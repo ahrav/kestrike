@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
-    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, ReleaseStage, Returned, Stage,
-    Stages, StartError, run,
+    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, Release, ReleaseReport,
+    ReleaseStage, Returned, Stage, Stages, StartError, run,
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
@@ -201,6 +201,8 @@ pub(super) struct Script {
     pub(super) counted: Arc<Steps>,
     /// The receive ring's bound and the reserve of a start whose case sizes them otherwise than the bring-up cases' configuration.
     pub(super) sized: Cell<Option<(u32, u32)>>,
+    /// The DMA policy the registration stage is to be given: its configuration's for a start through [`Process::start`], else the bring-up cases' configuration's.
+    policy: Cell<Option<DmaPolicy>>,
     log: RefCell<Vec<Step>>,
     /// The stages the caller's stage was told are reached, in order.
     reached: RefCell<Vec<Stage>>,
@@ -472,7 +474,8 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::Registration) {
             return Err(refused(RegistrationStep::Mode));
         }
-        assert_eq!(policy, config().dma);
+        let expected = self.script.policy.get().unwrap_or(config().dma);
+        assert_eq!(policy, expected, "the configuration's DMA policy");
         let unfinished = Plant::Late(ReleaseStage::EnvironmentFinish);
         if self.script.plants(Plant::RetainedRegistration) || self.script.plants(unfinished) {
             let cleanup = Call::ExtmemUnregister;
@@ -1069,6 +1072,7 @@ impl Process {
     ) -> (Ended<R, Refused>, Vec<Step>) {
         self.script.fail.set(fail);
         self.script.plant.set(plant);
+        self.script.policy.set(Some(config.dma));
         self.script.log.borrow_mut().clear();
         self.script.reached.borrow_mut().clear();
         self.stages.armed = 0;
@@ -1376,6 +1380,160 @@ fn each_failed_stage_ends_with_its_error_the_arena_released_and_the_environment_
 #[should_panic(expected = "the release held at ArenaRelease: ReleaseBlocked")]
 fn negative_control_a_release_that_keeps_a_pool_fails_the_failed_start_at_the_arena() {
     failed_start(Stage::Burst, Some(Plant::KeptPool));
+}
+
+/// The bring-up cases' configuration under a policy that admits a host with
+/// no IOMMU, where a function the environment's probe enabled has no
+/// isolation behind it.
+fn admitting() -> DataplaneConfig<'static> {
+    DataplaneConfig {
+        dma: DmaPolicy {
+            allow_no_iommu: true,
+        },
+        ..config()
+    }
+}
+
+/// What a start left of the function the environment's probe enabled and
+/// of its release, as plain values.
+#[derive(Debug, PartialEq, Eq)]
+struct Left {
+    /// Whether the scripted function's bus mastering reads enabled.
+    mastering: bool,
+    /// How the release ended.
+    release: Release<Refused>,
+}
+
+/// A start under [`admitting`] whose `fail` stage refuses, under `plant`:
+/// what it left, the release stages its script was called for, in order,
+/// and its process. The scripted function stands for one the environment's
+/// probe enabled: its command register reads bus mastering enabled ahead of
+/// the start.
+fn left_behind_the_probe(
+    fail: Option<Stage>,
+    plant: Option<Plant>,
+) -> (Left, Vec<ReleaseStage>, Process) {
+    let mut process = Process::new();
+    let enabled = process.stages.pci.command() & BUS_MASTER;
+    assert_ne!(enabled, 0, "premise: the probe left bus mastering enabled");
+    let (ended, log) = process.start(fail, plant, &admitting(), |dataplane, _| {
+        (Returned::Transport(dataplane.transport), ())
+    });
+    assert_eq!(ended.body.err(), fail.map(planted), "{fail:?}");
+    let left = Left {
+        mastering: process.stages.pci.command() & BUS_MASTER != 0,
+        release: ended.release,
+    };
+    (left, downs(&log), process)
+}
+
+/// A start refused at `stage`, under `plant`, behind the environment's
+/// start and with no port attached, under a configuration that admits a
+/// host with no IOMMU:
+/// the scripted function's bus mastering reads clear, and the release ran
+/// to its end through `stages`, the port's stop among them ahead of
+/// everything the release gives back. The script was called for those
+/// stages and no other, the arena unmapped once, and nothing asked for
+/// containment. A start that releases with the function left as the probe
+/// left it fails here on both values: bus mastering reads enabled, and the
+/// release names no stop.
+fn stops_the_function_it_leaves_probed(
+    stage: Stage,
+    plant: Option<Plant>,
+    stages: &[ReleaseStage],
+) {
+    let (left, called, process) = left_behind_the_probe(Some(stage), plant);
+    let stopped = Left {
+        mastering: false,
+        release: Ok(ReleaseReport {
+            stages: stages.to_vec(),
+        }),
+    };
+    assert_eq!(left, stopped, "{stage:?}");
+    assert_eq!(called, stages, "{stage:?}: the stages the script ran");
+    assert_eq!(process.unmaps(), 1, "{stage:?}: the arena unmaps once");
+    assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
+}
+
+/// A registration refused behind the environment's start, as one refused at
+/// its mode check on a host with no IOMMU: the start stops the function the
+/// probe enabled ahead of the environment's finish and the arena's release.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_registration_stops_the_function_the_probe_enabled() {
+    let stages = [
+        ReleaseStage::PortStop,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ArenaRelease,
+    ];
+    stops_the_function_it_leaves_probed(Stage::Registration, None, &stages);
+}
+
+/// A caller's attach refused behind the registration: the start stops the
+/// function the probe enabled ahead of the registration's undo.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_caller_attach_stops_the_function_the_probe_enabled() {
+    let stages = [
+        ReleaseStage::PortStop,
+        ReleaseStage::Undo,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ArenaRelease,
+    ];
+    stops_the_function_it_leaves_probed(Stage::CallerAttach, None, &stages);
+}
+
+/// A port's attach refused behind the caller's: the start stops the function
+/// the probe enabled behind the caller's stop and ahead of the
+/// registration's undo, though no port attached to stop it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_port_attach_stops_the_function_the_probe_enabled() {
+    let stages = [
+        ReleaseStage::CallerStop,
+        ReleaseStage::PortStop,
+        ReleaseStage::Undo,
+        ReleaseStage::CallerDetach,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ArenaRelease,
+    ];
+    stops_the_function_it_leaves_probed(Stage::PortAttach, None, &stages);
+}
+
+/// The control of the three cases above: a start that comes up under the
+/// same configuration releases in [`DOWN`]'s order, as a start under the
+/// bring-up cases' configuration does. Its port's stop clears the
+/// function's bus mastering, and the script is called for that stage once.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_admitted_start_under_that_configuration_releases_through_its_port_s_one_stop() {
+    let (left, called, process) = left_behind_the_probe(None, None);
+    let down = DOWN.map(|(stage, _)| stage);
+    let stopped = Left {
+        mastering: false,
+        release: Ok(ReleaseReport {
+            stages: down.to_vec(),
+        }),
+    };
+    assert_eq!(left, stopped);
+    assert_eq!(
+        called, down,
+        "each stage is called once, the port's stop too"
+    );
+    assert_eq!(process.unmaps(), 1);
+    assert_eq!(process.supervisor.requests(), 0);
 }
 
 /// A start that reaches its body and gets its transport back, under `plant`:
