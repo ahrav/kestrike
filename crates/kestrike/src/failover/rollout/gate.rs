@@ -170,6 +170,7 @@
 //! - RECEIPTS: the gate keeps each handoff's row for its life, as the receipt a replayed command answers from, and
 //!   holds at most [`MAX_HOSTS`] of them: at that bound a `Handoff` under a new id is refused
 //!   ([`Reason::Receipts`]) and a replay still answers its first action.
+//!   A rebuild preserves the gate's handoff receipt limit.
 //! - SERIAL: the caps hold for one gate per zone. A second gate counts another gate's action only once a report
 //!   shows its exit, so one controller per zone serializes admissions, and a successor gate rebuilds from the complete
 //!   action log, the controller's standing moves, its recorded owners (KEPT) and its whole record of members
@@ -1805,6 +1806,7 @@ impl Gate {
         let mut unverified = (actions.iter())
             .filter(|admitted| admitted.progress == Progress::Unverified)
             .count();
+        let mut receipts = self.receipts();
         let mut handed = None;
         if let Some(canary) = canary {
             let logged_us = canary.action.admitted_us;
@@ -1847,10 +1849,12 @@ impl Gate {
                 Some(_) => continue,
                 None => None,
             };
-            if unverified >= MAX_HOSTS {
+            let receipt = place.is_none() && target(&action).is_some() && action.retry == 0;
+            if unverified >= MAX_HOSTS || (receipt && receipts >= MAX_HOSTS) {
                 return Err(RebuildError::Length);
             }
             unverified += 1;
+            receipts += usize::from(receipt);
             let before = (action.host, generation, attempts);
             let differs = (actions.iter())
                 .filter(|admitted| admitted.progress == Progress::Unverified)

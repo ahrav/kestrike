@@ -3115,48 +3115,86 @@ fn an_earlier_color_that_gains_a_shard_after_it_finished_lets_the_next_color_sta
     assert_eq!(order.first(), Some(&(3, 3)));
 }
 
-/// A gate keeps each handoff's receipt for its life, and holds at most `MAX_HOSTS` of them: once that many
-/// handoffs were admitted, a handoff under a new id is refused, while a replay of a held id still answers its first
-/// action and admits nothing.
-#[test]
-fn a_gate_at_its_bound_of_handoff_receipts_refuses_a_new_handoff_and_answers_a_replay() {
-    use crate::failover::zone_loop::directory::MAX_HOSTS;
-    let wide = |n: usize| {
-        let mut bytes = [0xA0; 16];
-        bytes[..8].copy_from_slice(&(n as u64 + 1).to_be_bytes());
-        ExitOperation::new(bytes).unwrap()
-    };
-    let command = |world: &World, n: usize| {
-        let record = &world.records[&shard(1)];
-        Command::Handoff {
-            id: wide(n),
-            shard: shard(1),
-            generation: record.generation,
-            attempts: record.attempts,
-        }
-    };
+fn receipt_id(n: usize) -> ExitOperation {
+    let mut bytes = [0xA0; 16];
+    bytes[..8].copy_from_slice(&(n as u64 + 1).to_be_bytes());
+    ExitOperation::new(bytes).unwrap()
+}
+
+fn receipt_command(world: &World, n: usize) -> Command {
+    let record = &world.records[&shard(1)];
+    Command::Handoff {
+        id: receipt_id(n),
+        shard: shard(1),
+        generation: record.generation,
+        attempts: record.attempts,
+    }
+}
+
+fn receipts(count: usize) -> (World, Gate, Action) {
     let mut world = World::new();
     let mut gate = gate();
     let mut first = None;
-    for n in 0..MAX_HOSTS {
-        let abandon = Command::Abandon { id: wide(n) };
-        let commands = vec![command(&world, n), abandon];
+    for n in 0..count {
+        let abandon = Command::Abandon { id: receipt_id(n) };
+        let commands = vec![receipt_command(&world, n), abandon];
         let outcome = tick(&mut gate, &mut world, commands);
         let [Decision::Admitted(action), Decision::Accepted] = outcome.decisions[..] else {
             panic!("handoff {n}: {:?}", outcome.decisions);
         };
         first.get_or_insert(action);
     }
-    let commands = vec![command(&world, MAX_HOSTS), command(&world, 0)];
+    (world, gate, first.expect("a count above zero"))
+}
+
+/// A gate keeps each handoff's receipt for its life, and holds at most `MAX_HOSTS` of them: once that many
+/// handoffs were admitted, a handoff under a new id is refused, while a replay of a held id still answers its first
+/// action and admits nothing.
+#[test]
+fn a_gate_at_its_bound_of_handoff_receipts_refuses_a_new_handoff_and_answers_a_replay() {
+    use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let (mut world, mut gate, first) = receipts(MAX_HOSTS);
+    let commands = vec![
+        receipt_command(&world, MAX_HOSTS),
+        receipt_command(&world, 0),
+    ];
     let full = tick(&mut gate, &mut world, commands);
     assert_eq!(
         full.decisions,
         [
             Decision::Refused(Reason::Receipts),
-            Decision::Admitted(first.unwrap())
+            Decision::Admitted(first)
         ]
     );
     assert_eq!(full.admitted, []);
+}
+
+#[test]
+fn a_rebuild_adds_no_handoff_receipt_past_the_bound() {
+    use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let rows = [
+        ("one below the bound", MAX_HOSTS - 1, Ok(())),
+        ("the bound", MAX_HOSTS, Err(RebuildError::Length)),
+    ];
+    for (name, held, answer) in rows {
+        let (world, mut gate, first) = receipts(held);
+        let copy = gate.rebuild([first], [], [], None, world.now_us);
+        assert_eq!(
+            (copy, gate.rebuilt()),
+            (Ok(()), true),
+            "{name}: the state is a gate with {held} receipts, and a log row that repeats one adds none"
+        );
+        let new = Action {
+            id: receipt_id(held),
+            ..first
+        };
+        let added = gate.rebuild([new], [], [], None, world.now_us);
+        assert_eq!(
+            (added, gate.rebuilt()),
+            (answer, answer.is_ok()),
+            "{name}: the command is a rebuild whose log holds one handoff under an id the gate lacks"
+        );
+    }
 }
 
 #[test]
