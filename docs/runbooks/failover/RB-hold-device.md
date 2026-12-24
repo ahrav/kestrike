@@ -627,14 +627,14 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   that: read `complete.volumes` on each document, since a failed or incomplete volume listing starts the run
   again, and read the journal of the unit `kestrike-reconciler` on `{reconciler_host}` over the ticks on which
   the row stayed so (`journalctl -u kestrike-reconciler --since '{since}'`, a read of the journal alone) for its
-  lines on a tick's timing ([RB-control-plane](RB-control-plane.md#a-late-status)). `tick <n> took <d> us, longer than tick_us (<t> us)`
-  is an overrun: the tick ran long, its observation counts and the run goes on across it.
-  `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)` is a slow publish, and the run goes on across it as well, unless the same tick prints the line on no progress.
-  `tick <n> made no progress for <s> us` is a standstill inside that tick: its listing counts from the tick's start, the run starts again at that listing where it answered behind the standstill, and it starts again where the next tick prints a gap line.
-  `tick started <n> us after the previous one, more than 2 tick periods (<g> us)` is a gap: the loop stood still
-  and the run started again at that tick, so a gap line on every tick keeps the volume impaired; escalate to
-  `{escalation_owner}` with the lines. Neither is the `status_schema=<n>` line, which a run prints once ahead of
-  its first status line. A row that still reads `VolumeImpaired` over the volume in state `error` at
+  lines on a tick's timing, and read the lines of one tick together, as
+  [a late status](RB-control-plane.md#a-late-status) reads them. A tick that printed an overrun line, a line on
+  a slow publish or both, and no line on no progress: its observation counts and the volume's run goes on
+  across it. A tick that printed a line on no progress, or the line on a failed reading of the clock in its
+  place: the run starts again at that tick's listing where the listing answered behind the standstill, and it
+  starts again where the next tick prints a gap line. A tick that printed a gap line: the run started again at
+  that tick, so a gap line on every tick keeps the volume impaired; escalate to
+  `{escalation_owner}` with the lines. A row that still reads `VolumeImpaired` over the volume in state `error` at
   `{recovery_wait}`, whatever share of the ticks printed a gap line: escalate to `{escalation_owner}` with the
   lines and each document's `complete.volumes`; steps V2 and V3 run meanwhile.
 - **Rollback or roll-forward:** none.
