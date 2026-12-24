@@ -5755,6 +5755,27 @@ fn each_input_of_a_merge_is_keyed_by_its_own_report() {
 }
 
 #[test]
+fn a_timeout_and_a_crash_of_one_input_are_two_keys_each_with_that_input() {
+    session!(case, plan, worker, session);
+    let named = |report: String, file: &str| report.replace("crash-b567", file);
+    let output = [
+        named(timed_out(&SECOND), "timeout-1"),
+        named(reported(OVERREAD, &FIRST), "crash-1"),
+    ]
+    .concat();
+    let files = [("timeout-1", "a"), ("crash-1", "a"), ("slow-unit-1", "a")];
+    left(&session, "merge", &files);
+    std::fs::write(session.directory.join("merge.stderr"), output).unwrap();
+    drained(&session, "merge");
+    let timed = "libfuzzer: timeout in kestrike::b::second: libFuzzer: timeout";
+    assert_eq!(keys(&plan.root), [timed, AT_FIRST]);
+    for key in [timed, AT_FIRST] {
+        assert_eq!(input(&plan.root, key), "a", "{key}");
+        assert_eq!(count(&plan.root, key), Some(1), "{key}");
+    }
+}
+
+#[test]
 fn an_oom_file_keeps_the_kind_key() {
     session!(case, plan, worker, session);
     let profile = [

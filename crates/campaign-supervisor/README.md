@@ -1716,7 +1716,8 @@ reads a merge's output size every 100 ms and kills the merge once it
 passes 64 MiB, so an output can end longer than that, and an input
 whose report or file line lies past the first 64 MiB keeps the kind
 key. Each other failing input of a merge is keyed by the report that
-names it. The error type is
+names it. An input that a merge left under two kinds, as a `timeout-`
+and a `crash-` file of the same bytes, is filed once under each. The error type is
 that line's words behind `ERROR: `, up to the first word that is `on`,
 `after` or `at` or holds a digit, such as
 `AddressSanitizer: heap-buffer-overflow` or `libFuzzer: deadly signal`.

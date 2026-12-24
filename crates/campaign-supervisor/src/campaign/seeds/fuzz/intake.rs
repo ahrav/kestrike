@@ -511,6 +511,13 @@ fn claimed(claim: &str) -> String {
 /// and that have a key of their own.
 const KINDS: [&str; 4] = ["timeout", "oom", "crash", "leak"];
 
+fn kind(name: &OsStr) -> Option<usize> {
+    let name = name.to_string_lossy();
+    KINDS
+        .iter()
+        .position(|kind| name.starts_with(&format!("{kind}-")))
+}
+
 /// The one key of a failed process, the first that applies: its claim's
 /// text; an input kept without a claim; the kind of file libFuzzer wrote,
 /// a [`KINDS`] file before any other and a `slow-unit-` file never; a kill
@@ -534,11 +541,6 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
     if kept.is_none() {
         read.push((OsString::from(KEPT[0]), None));
     }
-    let kind = |name: &str| {
-        KINDS
-            .iter()
-            .position(|kind| name.starts_with(&format!("{kind}-")))
-    };
     let mut written = Vec::new();
     for name in artifacts.names_within(crate::scan_bound()).map_err(held)? {
         let rank = {
@@ -547,7 +549,7 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
                 continue;
             }
             let slow = usize::from(text.starts_with("slow-unit-"));
-            kind(&text).unwrap_or(KINDS.len() + slow)
+            kind(&name).unwrap_or(KINDS.len() + slow)
         };
         written.push((rank, name));
     }
@@ -1252,17 +1254,23 @@ fn taken(
 
 /// `owned` selects the worker's files for the failing input in
 /// [`Evidence::files`] order: its kept files, its input, and each file of
-/// `artifacts` whose contents equal `bytes`.
+/// `artifacts` whose contents equal `bytes`. Where the input is a file of
+/// one of the [`KINDS`], a file of another kind stays for its own filing:
+/// the same bytes failed a second way.
 fn owned(
     artifacts: &HeldDir,
     found: &Evidence,
     bytes: Option<&[u8]>,
 ) -> Result<Vec<(OsString, Option<Identity>)>, Error> {
+    let filed = found.input.as_deref().and_then(kind);
     let mut owned = Vec::new();
     for file in &found.files {
         let kept = KEPT.iter().any(|kept| file.as_os_str() == OsStr::new(kept));
+        let other = filed.is_some() && kind(file).is_some_and(|kind| Some(kind) != filed);
         if kept || found.input.as_ref() == Some(file) {
             owned.push((file.clone(), None));
+        } else if other {
+            continue;
         } else if let Some(identity) = matched(artifacts, file, bytes)? {
             owned.push((file.clone(), Some(identity)));
         }
