@@ -157,7 +157,8 @@ samples file whose SHA-256 is not its record's samples_sha256, or that lacks its
 phases in order, or holds a line above 4096 bytes, a get under load or refill, an invalidate or a replace outside
 steady and restart or in a unit whose record states no composition, a row under load that is not an acknowledged
 fill, but for a refused fill of a unit whose record states a composition that an acknowledged fill of its key
-follows in that load, a load with no acknowledged fill or a row of more than 536870912 bytes, the object limit; a generator of null,
+follows in that load, more than 4096 keys of such refused fills that wait at once for their acknowledged
+fills, a load with no acknowledged fill or a row of more than 536870912 bytes, the object limit; a generator of null,
 one whose
 share_ppm is not the quotient of its other members or whose span_us and hit_bytes are not the saturation's in
 the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
@@ -180,7 +181,8 @@ cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha2
 or whose identities differ in bytes;
 units of which some state a composition and some none, or that differ in its retired_units, reserve_units,
 low_units or attach_budget_bytes, read ahead of every unit's rows; a composition whose retired_units is not 1 to
-4294967295 or whose attach_budget_bytes is no power of two from 268435456 to 4294967296;
+4294967295, whose attach_budget_bytes is no power of two from 268435456 to 4294967296, whose reserve_units is 0
+or whose low_units is not above reserve_units plus retired_units;
 units whose loads differ in acknowledged fills or in filled bytes, which one seed and one workload make alike; two
 units of one
 device (a namespace in common, or a serial in common: the same text, or, where either of the two units is of the
@@ -251,6 +253,7 @@ pub(crate) const COMPARED: [&str; 11] = [
 const PHASE_LINES_MAX: u64 = 2 * 96;
 const LOAD: usize = 0;
 const SATURATION: usize = 2;
+const WAITING_MAX: usize = 4096;
 pub(crate) const ARENA_PAGES_MAX: u64 = (DRY_BACKING / HugepageSize::TwoMiB.bytes()) as u64;
 pub(crate) const ROW_BYTES_MAX: u64 = if MAX_RECORD < OBJECT_LIMIT {
     MAX_RECORD
@@ -447,6 +450,11 @@ pub(crate) fn parts_of(text: &str, header: &str, composed: bool) -> Result<Vec<P
             let again = composed && (op, outcome) == ("fill", "refused");
             if phase == "load" {
                 match again {
+                    true if unanswered.len() == WAITING_MAX && !unanswered.contains(&key) => {
+                        return Err(format!(
+                            "the samples file's load holds more than {WAITING_MAX} refused fills whose keys wait for an acknowledged fill"
+                        ));
+                    }
                     true => drop(unanswered.insert(key)),
                     false => drop(unanswered.remove(&key)),
                 }
@@ -820,7 +828,9 @@ impl Composition {
         let retired = (1..=u64::from(u32::MAX)).contains(&self.retired_units);
         let budget = self.attach_budget_bytes;
         let budgeted = (1 << 28..=1 << 32).contains(&budget) && budget.is_power_of_two();
-        (retired && budgeted).then_some([
+        let held = self.reserve_units.checked_add(self.retired_units);
+        let marked = self.reserve_units > 0 && held.is_some_and(|held| self.low_units > held);
+        (retired && budgeted && marked).then_some([
             self.retired_units,
             self.reserve_units,
             self.low_units,

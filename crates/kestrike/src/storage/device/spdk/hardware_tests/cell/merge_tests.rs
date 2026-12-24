@@ -1566,6 +1566,81 @@ fn a_merge_takes_units_that_state_one_composition_or_none_and_names_the_two_that
 }
 
 #[test]
+fn a_merge_refuses_watermarks_that_no_plan_of_the_cell_gives_where_both_units_state_them() {
+    let form = "cell-record is not of the form the measure command writes";
+    let mut pair = Pair::golden();
+    for (member, value) in [
+        ("reserve_units", 0u64),
+        ("reserve_units", u64::MAX),
+        ("low_units", 0),
+        ("low_units", 532),
+    ] {
+        let mut unplanned = composition();
+        unplanned[member] = value.into();
+        for unit in [0, 1] {
+            set(&mut pair, unit, "composition", unplanned.clone());
+        }
+        let (exit, record) = pair.merged(None);
+        let refusal = record["refusal"].as_str().unwrap_or("no refusal");
+        assert!(
+            exit == 1 && refusal.ends_with(form),
+            "{member} {value}: exit {exit}, {refusal}"
+        );
+        assert_eq!(
+            read(pair.run.path(), CELL_SAMPLES),
+            None,
+            "{member} {value}"
+        );
+    }
+    let mut least = composition();
+    least["low_units"] = 533.into();
+    for unit in [0, 1] {
+        set(&mut pair, unit, "composition", least.clone());
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+}
+
+#[test]
+fn a_composed_load_holds_at_most_4096_refused_keys_that_wait_for_their_acknowledgment() {
+    let header = header();
+    let acked = (SAMPLES.lines())
+        .find(|line| line.contains("\"fill\"") && line.ends_with("\"acked\"]"))
+        .expect("a fill of the golden load");
+    let fields: Vec<&str> = acked.split(',').collect();
+    let keyed = |key: u64, outcome: &str| {
+        let mut row = fields.clone();
+        let (key, outcome) = (key.to_string(), format!("\"{outcome}\"]"));
+        (row[4], row[6]) = (&key, &outcome);
+        row.join(",")
+    };
+    let waiting = |keys: u64, each: u64| {
+        let first = 1_000_000;
+        let refusals = (0..keys).flat_map(|at| (0..each).map(move |_| at));
+        let refused: Vec<String> = refusals.map(|at| keyed(first + at, "refused")).collect();
+        let answered: Vec<String> = (0..keys).map(|at| keyed(first + at, "acked")).collect();
+        let rows = format!("{}\n{}\n{acked}", refused.join("\n"), answered.join("\n"));
+        SAMPLES.replacen(acked, &rows, 1)
+    };
+    let read = |text: &str| super::merge::parts_of(text, &header, true).map(drop);
+    assert_eq!(read(&waiting(4096, 1)), Ok(()), "4096 keys wait at once");
+    assert_eq!(
+        read(&waiting(2048, 3)),
+        Ok(()),
+        "a key refused three times waits once"
+    );
+    let over = "the samples file's load holds more than 4096 refused fills whose keys wait for an acknowledged fill";
+    assert_eq!(read(&waiting(4097, 1)), Err(over.to_owned()));
+    let plain = super::merge::parts_of(&waiting(4097, 1), &header, false).map(drop);
+    let unacknowledged = "the samples file holds a fill under load that is not acknowledged";
+    assert_eq!(
+        plain,
+        Err(unacknowledged.to_owned()),
+        "a unit with no composition"
+    );
+}
+
+#[test]
 fn a_composed_load_s_refused_fill_is_held_to_a_later_acknowledged_fill_of_its_key() {
     let header = header();
     let acked = (SAMPLES.lines())
