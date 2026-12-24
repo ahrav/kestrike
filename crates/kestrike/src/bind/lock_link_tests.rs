@@ -590,13 +590,17 @@ struct Reopened {
 /// of the FIFO reads no open. The device lock is taken on the file moved aside. The owner lock takes that
 /// file's lock and refuses with `Other` at its last lookup, which finds another entry at the name than the
 /// file it locked. An open by the lock's name would open the FIFO for writing. The control: a writer the case
-/// opens on the FIFO under a watch reads as an open and, once dropped, as a hang-up.
+/// opens on the FIFO under a watch reads as an open and, once dropped, as a hang-up. The owner lock's last
+/// lookup pins the entry at its name, by then the FIFO, so the watch's reading rests on the premise the other
+/// FIFO cases read by a pin of their own: where the watch reads that pin, the case holds the hang-up and the
+/// locks' answers alone and ends through [`not_run`].
 #[test]
 fn a_fifo_that_takes_a_lock_name_behind_the_type_s_read_is_not_opened() {
     let fixture = Fixture::new(4096);
     let locks = device_locks(&fixture);
     let state = state_dir(&fixture);
     let entries = [locks.join(format!("{BDF}.lock")), state.join("bind.lock")];
+    let mut tells = true;
     let observed = [false, true].map(|owner| {
         let entry = &entries[usize::from(owner)];
         let (aside, moved) = (entry.with_extension("aside"), entry.with_extension("moved"));
@@ -607,6 +611,8 @@ fn a_fifo_that_takes_a_lock_name_behind_the_type_s_read_is_not_opened() {
             let reader = reader.as_ref()?;
             readable_within(reader.as_raw_fd(), Duration::ZERO).ok()
         };
+        let told = watch_tells_a_pin(&aside);
+        tells &= told;
         let acted = Rc::new(Cell::new(false));
         let (ran, at, fifo, kept) = (
             Rc::clone(&acted),
@@ -634,7 +640,7 @@ fn a_fifo_that_takes_a_lock_name_behind_the_type_s_read_is_not_opened() {
         Reopened {
             acted: acted.get(),
             taken,
-            fifo_opened,
+            fifo_opened: told && fifo_opened,
             hung_up: hung_up_behind,
             control: (came, read, hung_up()),
         }
@@ -659,6 +665,9 @@ fn a_fifo_that_takes_a_lock_name_behind_the_type_s_read_is_not_opened() {
         "for the device lock and for the owner lock: \
          an acquisition opened the FIFO that took the lock's name behind the type's read"
     );
+    if !tells {
+        not_run(NO_WATCH);
+    }
 }
 
 #[test]
