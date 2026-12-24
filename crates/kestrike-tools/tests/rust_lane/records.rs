@@ -88,8 +88,8 @@ const SHADOWS: &str = "unset() { echo unset >> \"$STARTUP_RECORD\"; return 0; }\
 
 /// Bash prefixes `OFF` with the script name and line number when the lane's head finds posix mode
 /// off.
-const OFF: &str = ": SHELLOPTS[1]: posix mode stays off behind the assignment of POSIXLY_CORRECT, \
-                   so a function can stand in for a builtin the lane runs\n";
+const OFF: &str = ": SHELLOPTS[1]: POSIXLY_CORRECT does not turn posix mode on, so a function can \
+                   stand in for a builtin the lane runs\n";
 
 fn started(lane: &Lane, state: &str) -> Run {
     let text = format!("echo ran >> \"$STARTUP_RECORD\"\n{state}");
@@ -236,7 +236,7 @@ fn a_qemu_attempt_keeps_the_entries_of_a_mount_at_or_under_its_old_guest_output(
         eprintln!("not run: `unshare` makes no user and mount namespace here: {made:?}");
         return;
     }
-    let script = "mount -t tmpfs tmpfs \"$HELD\" || exit 97\n\
+    let script = "mount -t tmpfs tmpfs \"$HELD\" || { echo 'no mount'; exit 0; }\n\
                   : > \"$HELD/kept\" || exit 97\n\
                   code=0\n\
                   bash scripts/rust-lane.sh qemu > /dev/null || code=$?\n\
@@ -270,6 +270,10 @@ fn a_qemu_attempt_keeps_the_entries_of_a_mount_at_or_under_its_old_guest_output(
         );
         command.env("HELD", lane.path(held));
         let step = lane.run(command);
+        if step.stdout == "no mount\n" {
+            eprintln!("not run: no tmpfs mounts in the namespace here: {step:?}");
+            return;
+        }
         assert_eq!(step.stdout, "kept 1\n", "{held} {answer:?}: {step:?}");
         let guest = lane.path("evidence/guest");
         assert_eq!(
