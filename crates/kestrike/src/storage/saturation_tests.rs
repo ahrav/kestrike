@@ -14,7 +14,7 @@ use crate::storage::recovery::delta::{Packer, UNIT_LEN as BLOCK_LEN};
 use crate::storage::recovery::io_share::{HostShare, IoShare, RESERVE};
 use crate::storage::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use crate::storage::recovery::suffix_tests::take;
-use crate::storage::recovery::{CaptureError, reusable};
+use crate::storage::recovery::{CaptureError, LSN_SHIFT, reusable};
 use crate::storage::volume::PlacementRefusal;
 
 /// The message `run` panics with, or `None` when it returns.
@@ -241,7 +241,7 @@ fn an_indefinite_store_outage_refuses_new_history_and_keeps_the_named_checkpoint
             match log.append(now, &Record::Insert(insert.clone())) {
                 Ok(position) => {
                     acknowledged.push(insert);
-                    assert!(position >> 32 < recorded.end, "round {round}");
+                    assert!(position >> LSN_SHIFT < recorded.end, "round {round}");
                 }
                 Err(refusal) => {
                     refused += 1;
@@ -492,7 +492,11 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
         let position = log
             .append(0, &Record::Insert(insert_at_cut.clone()))
             .unwrap();
-        assert_eq!(position >> 32, late, "the second insert lies at the cut");
+        assert_eq!(
+            position >> LSN_SHIFT,
+            late,
+            "the second insert lies at the cut"
+        );
         log.seal_cut();
         land_sealed(&mut log, &mut bytes);
         let before = stored(&store).1;
