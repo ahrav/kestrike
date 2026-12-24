@@ -156,8 +156,14 @@ fn name_admitted(
     }
 }
 
-/// The longest deadline of one read of a tick, a zone listing's, in microseconds.
-const READ_US: u64 = kestrike_aws::EC2.deadline.as_secs() * 1_000_000;
+/// `READ_US` bounds the deadline, in microseconds, for a single zone listing or store read within a tick.
+const READ_US: u64 = {
+    let listing = kestrike_aws::EC2.deadline.as_micros();
+    let store = kestrike_aws::DYNAMODB.deadline.as_micros();
+    let longest = if listing > store { listing } else { store };
+    assert!(longest <= u64::MAX as u128);
+    longest as u64
+};
 
 /// Clock readings count as tick progress when their interval is at most two read deadlines and one tick period.
 fn late_us(tick_us: u64) -> u64 {
@@ -416,3 +422,7 @@ where
         }
     }
 }
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;
