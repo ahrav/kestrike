@@ -2900,9 +2900,6 @@ fn each_takeover_the_wait_runs_is_one_attempt_that_completes_with_its_tenure() {
     assert_eq!(stood.recovery, takeover_part(RecoveryOutcome::Completed, 2));
 }
 
-/// A refused takeover leaves its attempt refused with the refusal's class. A takeover that refuses at step 1 over a
-/// stale target reads next step `stop` while the wait goes on to its stop request, and a takeover whose write has an
-/// unknown reply reads next step `restart` as it ends the incarnation.
 #[test]
 fn a_waiting_standby_publishes_its_refused_takeover_attempt_at_its_next_role_read() {
     use crate::failover::report::{RecoveryKind, RecoveryOutcome};
@@ -2966,6 +2963,9 @@ fn a_waiting_standby_publishes_its_refused_takeover_attempt_at_its_next_role_rea
     );
 }
 
+/// A refused takeover leaves its attempt refused with the refusal's class. A takeover that refuses at step 1 over a
+/// stale target reads next step `stop` while the wait goes on to its stop request, and a takeover whose write has an
+/// unknown reply reads next step `restart` as it ends the incarnation.
 #[test]
 fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_where_it_ends() {
     use crate::failover::report::{Recovery, RecoveryOutcome, StoreClass};
