@@ -1365,23 +1365,24 @@ fn a_start_that_blocks_past_the_limit_ends_the_starts_child() {
 /// has no process to signal. `launched` returns ten seconds behind the cut with an error that
 /// says the start stayed out.
 ///
-/// The body runs in the role that `signalled_role` starts: this case, started again in a
-/// process of its own.
+/// The body runs in the role that `signalled_role` starts: the case `name`, started again in a
+/// process of its own under the variable `start`. With `planted`, the stand-in's first line
+/// stands in the role's directory ahead of the start, as a start that ran its program leaves
+/// it, so the role's last assertion fails.
 #[cfg(target_os = "linux")]
-#[test]
-fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
+fn a_start_that_stays_out(name: &str, start: &str, planted: bool) {
     use super::super::quint::{Cause, Failure};
     use std::sync::mpsc;
 
-    let Some(directory) = signalled_role(
-        "a_start_that_stays_out_is_reported_and_starts_no_job_once_released",
-        "KESTRIKE_POOL_LATE_START",
-    ) else {
+    let Some(directory) = signalled_role(name, start) else {
         return;
     };
     let quint = directory.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
     let ran = directory.join("ran");
+    if planted {
+        fs::write(&ran, "ran\n").expect("the planted line is written");
+    }
     let (release, held) = mpsc::channel::<()>();
     let (resumed, ended) = mpsc::channel::<()>();
     let set = move |command: &mut std::process::Command| {
@@ -1426,6 +1427,51 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
         !ran.exists(),
         "the start ran its program behind its worker's return"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
+    a_start_that_stays_out(
+        "a_start_that_stays_out_is_reported_and_starts_no_job_once_released",
+        "KESTRIKE_POOL_LATE_START",
+        false,
+    );
+}
+
+/// The planted mutation: a role whose last assertion fails, on the stand-in's line that stands
+/// ahead of the start. The role is a child of the case that started it, and that case fails on
+/// the child's failed run: its message opens with the assertion that the child's case passes
+/// and holds the child's own report, with the role's failed assertion and libtest's summary of
+/// one failed case. A case that took the planted role's run as a pass would return here with
+/// no failure.
+#[cfg(target_os = "linux")]
+#[test]
+fn negative_control_a_role_whose_last_assertion_fails_fails_the_case_that_started_it() {
+    const NAME: &str =
+        "negative_control_a_role_whose_last_assertion_fails_fails_the_case_that_started_it";
+    const START: &str = "KESTRIKE_POOL_LATE_START_PLANTED";
+    if crate::restart::started_again(START).is_some() {
+        a_start_that_stays_out(NAME, START, true);
+        return;
+    }
+    let failed = std::panic::catch_unwind(|| a_start_that_stays_out(NAME, START, true))
+        .expect_err("the planted role's run was taken as a pass");
+    let message = failed
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| failed.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        message.starts_with("the child's case passes:"),
+        "the case failed otherwise than on its child's run: {message}"
+    );
+    for line in [
+        "the start ran its program behind its worker's return",
+        "test result: FAILED. 0 passed; 1 failed;",
+    ] {
+        assert!(message.contains(line), "{line:?} in {message}");
+    }
 }
 
 #[cfg(target_os = "linux")]

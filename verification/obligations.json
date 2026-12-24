@@ -1921,6 +1921,25 @@
       "reference": "the doc-test runs of the default build, cargo test --doc -p kestrike -p kestrike-reconciler, in which the four blocks fail to compile; the pinned stable toolchain's run shows the failure, and a nightly toolchain's run checks the stated codes E0423 and E0599; the cases read source text and compile nothing, and a pass leaves unjudged a gate made without the text the rule reads; the test-build arm of HostGate::lab is compiled by no command of the tree and is held by the rule's text pin and by review alone"
     },
     {
+      "id": "a-start-that-stays-out-is-judged-in-a-process-of-one-test-thread-and-a-failed-child-fails-its-parent",
+      "property": "a-start-that-stays-out-is-judged-in-a-process-of-one-test-thread-and-a-failed-child-fails-its-parent",
+      "transition": "the tools library's case on a pooled writer's start that stays out behind its cut, which starts itself again through restart::rerun as one exact case of the test executable on one test thread, under a start token; the role runs the limited start whose setup blocks on its own thread ahead of the fork",
+      "invariant": "the case's body runs in the child that the rerun starts, a process in which libtest runs that one case on one thread, so no other thread forks while the start holds its pipes; there the limited start returns ten seconds behind its cut with the error that the start stayed out, and the released start runs no program; the case that started the child passes only where the child exits with success, reports one passed case and took the start's token, so a child whose assertion fails fails the case that started it, whose failure holds the child's report",
+      "job": "workspace",
+      "tests": [
+        "fixtures::pooled::tests::a_start_that_stays_out_is_reported_and_starts_no_job_once_released",
+        "restart::a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_child",
+        "restart::a_failed_rerun_reports_its_child_s_captured_lines_under_an_inherited_nocapture"
+      ],
+      "controls": [
+        {
+          "test": "fixtures::pooled::tests::negative_control_a_role_whose_last_assertion_fails_fails_the_case_that_started_it",
+          "violation": "test result: FAILED. 0 passed; 1 failed;"
+        }
+      ],
+      "reference": "the role's directory, where the stand-in program's first line would stand, with the error and the elapsed time that the limited start returns; for the rerun, the child's exit status and its libtest report as the starting case quotes them; the control starts the case's own role with the stand-in's line planted ahead of the start, so that the role's last assertion fails, and reads the failure of the case that started it; LIMITS: the isolation of the pooled writer's case under forking threads is bound to timing, so its control is the failed child and not an in-process run; the case and its control start a child process and wait out the start's ten-second cut"
+    },
+    {
       "id": "a-starting-model-replays-on-the-core",
       "property": "p10-p11-the-starting-order-replayed-on-the-supervisor-core; STARTING-ORDER; HAND-OVER-FIRST; NEXT-INCARNATION; INCARNATION-ORDER",
       "transition": "host::starting_replay_tests drives host::supervise::Core, host::supervise::Unpublished, host::link::StatusCell and host::Agent::turn through each action of the fourteen committed traces of quint/starting.qnt, eight directed recipes and six seeded runs of sixteen steps: a tick is Event::Tick at the model's clock, a publication is StatusCell::publish with Event::status, a take is StatusCell::take with one agent turn, an end is Unpublished::end with the incarnation of the child that ended, a publish try is StatusCell::publish of the status the keeper hands out, which the replay requires to be the final status the incarnation returned unpublished, refused under a hold of the cell's lock that the replay injects where the model's try is refused, with Event::Published, and a stop request is Event::Stop",

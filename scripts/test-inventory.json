@@ -6764,12 +6764,18 @@
       "required": {
         "kestrike_tools": {
           "modules": [
+            "fixtures::pooled::tests",
+            "restart",
             "tools::measure_pair::gate::tests",
             "tools::measure_pair::rows::tests",
             "tools::measure_pair::schedule::tests",
             "verify_receipts::pointer_tests"
           ],
           "tests": [
+            "fixtures::pooled::tests::a_start_that_stays_out_is_reported_and_starts_no_job_once_released",
+            "fixtures::pooled::tests::negative_control_a_role_whose_last_assertion_fails_fails_the_case_that_started_it",
+            "restart::a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_child",
+            "restart::a_failed_rerun_reports_its_child_s_captured_lines_under_an_inherited_nocapture",
             "tools::measure_pair::gate::tests::each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it",
             "tools::measure_pair::rows::tests::each_latency_line_stands_at_the_nearest_rank_between_the_interval_s_ranks",
             "tools::measure_pair::rows::tests::negative_control_a_floor_rank_stands_at_another_value",
