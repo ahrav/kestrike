@@ -227,7 +227,11 @@ hold.
   whatever `holds.operator` reads.
   After this run sets the hold, expect one repeat at the raised version; if the hold still reads true, that pass
   writes no flag.
-  If a fresh document cannot be read, record that and do not rely on the hold an older document displays.
+  If a fresh document cannot be read, record that, do not rely on the hold an older document displays, and, if
+  its step 1 precondition holds, open [RB-control-plane](RB-control-plane.md), whose step 1 tells an outage from
+  a stopped service. `status.json` stays after the service stops, so judge liveness by whether new documents
+  keep arriving ([reading the reconciler status](README.md#reading-the-reconciler-status)); take this review
+  again on a fresh document before relying on the hold.
   If `directory_version` is null, record the displayed hold but do not rely on it or edit the hold by it: that
   tick admitted no directory, so open [RB-control-plane](RB-control-plane.md), whose step 1 reads the refusal;
   where the refused file is this run's own edit of the hold through step 1, take no repair of the directory file
