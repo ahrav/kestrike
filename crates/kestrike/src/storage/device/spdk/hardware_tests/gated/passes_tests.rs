@@ -267,8 +267,9 @@ fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<Handed>) {
 ///
 /// # Panics
 ///
-/// `armed` panics with the client's error beside the tenure, and where the lane's start left the lane's hook on
-/// the tenure's thread, which the open reads: an inline job would wait in it on the owner thread. It panics where
+/// `armed` panics with the client's error beside the tenure, where the wire did not apply the client's kill, and
+/// where the lane's start left the lane's hook on the tenure's thread, which the open reads: the start takes the
+/// hook for the lane thread it spawns, and an inline lane drops it. It panics where
 /// the scene wraps the lane's hook of a watch that installed none.
 fn armed<T: Send>(
     setup: &Setup,
@@ -607,7 +608,7 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
         assert_eq!(
             loaded,
             Some(stands),
-            "{word}: the checkpoint the next start's record names, the one its role read's shard record named"
+            "{word}: the checkpoint the next start's record names, the one its tenure's load was given"
         );
     }
     let units = whole_stages.last().map(|(_, units)| *units);
