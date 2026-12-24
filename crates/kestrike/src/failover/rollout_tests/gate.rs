@@ -1787,7 +1787,12 @@ fn a_restarted_gate_admits_nothing_before_its_rebuild_and_counts_the_same_flight
         .unwrap();
     let observation = world.observation();
     assert_eq!(restarted.flight(&observation), first.flight(&observation));
-    assert_eq!(restarted.unreleased().copied().collect::<Vec<_>>(), log);
+    let restored = log.iter().map(|row| Action {
+        admitted_us: world.now_us,
+        ..*row
+    });
+    let unreleased: Vec<Action> = restarted.unreleased().copied().collect();
+    assert_eq!(unreleased, restored.collect::<Vec<_>>());
 }
 
 #[test]
@@ -2735,7 +2740,7 @@ fn a_rebuild_refuses_a_retry_row_on_another_volume_than_its_action_of_an_omitted
         assert_eq!(closed.decisions, [Decision::Refused(Reason::Rebuilding)]);
         assert_eq!(closed.admitted, []);
     }
-    let mut gate = rebuilt(vec![canary, restart, retry], world.now_us);
+    let mut gate = rebuilt(vec![canary, restart, retry], world.now_us - 20);
     let unreleased: Vec<_> = gate.unreleased().map(|action| action.id).collect();
     assert_eq!(unreleased, [canary.id, retry.id]);
     let mut spare = standby_entry(&world.records[&shard(6)]);
@@ -2764,7 +2769,7 @@ fn rebuilt(log: Vec<Action>, now_us: u64) -> Gate {
 fn a_rebuilt_gate_refuses_a_restart_beside_a_restored_action_on_an_omitted_shard_until_a_report_names_its_volume()
  {
     let (mut world, log) = sixth_restart_logged();
-    let mut gate = rebuilt(log, world.now_us);
+    let mut gate = rebuilt(log, world.now_us - 20);
     let command = handoff(&world, 3, 2);
     let transfer = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(transfer.decisions, [Decision::Refused(Reason::Inventory)]);
@@ -2810,7 +2815,7 @@ fn a_name_of_another_volume_of_the_shard_lifts_no_refusal_beside_a_restored_acti
     let refused = [Decision::Refused(Reason::Inventory)];
     let (mut world, log) = sixth_restart_logged();
     assert_eq!(log[1].volume, volume(SIXTH));
-    let mut gate = rebuilt(log.clone(), world.now_us);
+    let mut gate = rebuilt(log.clone(), world.now_us - 20);
     let command = handoff(&world, 5, 2);
     let unnamed = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(unnamed.decisions, refused);
@@ -2827,7 +2832,7 @@ fn a_name_of_another_volume_of_the_shard_lifts_no_refusal_beside_a_restored_acti
     let mut failures = Vec::new();
     judged(&gate, &mut world, 2, &mut failures);
     assert_eq!(failures, [""; 0]);
-    let mut unbound = rebuilt(log[..1].to_vec(), world.now_us);
+    let mut unbound = rebuilt(log[..1].to_vec(), world.now_us - 20);
     let command = handoff(&world, 5, 3);
     let alone = tick(&mut unbound, &mut world, vec![command]);
     assert_eq!(admitted_pairs(&alone), [(1, 5)], "no action on shard 6");
@@ -2862,7 +2867,7 @@ fn sixth_available(rows: Vec<ListedVolume>) -> Option<Vec<ListedVolume>> {
 fn an_in_use_row_with_no_attachment_record_counts_as_the_bound_volume_s_attachment() {
     let named = |relist: Relist| {
         let (mut world, log) = sixth_restart_logged();
-        let gate = rebuilt(log, world.now_us);
+        let gate = rebuilt(log, world.now_us - 20);
         world.unreported.clear();
         world.relist = relist;
         world.later(1);
@@ -2928,17 +2933,17 @@ fn an_action_carries_the_active_volume_of_its_shard_s_record_at_admission() {
 fn a_rebuilt_gate_refuses_nothing_for_an_omitted_shard_it_holds_no_unreleased_action_on() {
     let first = || vec![start(A, release(1, NEW))];
     let (mut world, log) = sixth_restart_logged();
-    let mut gate = rebuilt(log[..1].to_vec(), world.now_us);
+    let mut gate = rebuilt(log[..1].to_vec(), world.now_us - 20);
     let unknown = tick(&mut gate, &mut world, first());
     assert_eq!(admitted_pairs(&unknown), [(1, 5)], "no action on shard 6");
     let (mut world, log) = sixth_restart_logged();
     world.omitted.clear();
-    let mut gate = rebuilt(log, world.now_us);
+    let mut gate = rebuilt(log, world.now_us - 20);
     let listed = tick(&mut gate, &mut world, first());
     assert_eq!(admitted_pairs(&listed), [(1, 5)], "shard 6 listed");
     let (mut world, log) = sixth_restart_logged();
     let abandon = Command::Abandon { id: log[1].id };
-    let mut gate = rebuilt(log, world.now_us);
+    let mut gate = rebuilt(log, world.now_us - 20);
     let ended = tick(&mut gate, &mut world, vec![abandon, first().remove(0)]);
     assert_eq!(admitted_pairs(&ended), [(1, 5)], "the action abandoned");
 }
@@ -2948,7 +2953,7 @@ fn a_rebuilt_gate_refuses_nothing_for_an_omitted_shard_it_holds_no_unreleased_ac
 #[test]
 fn a_restored_action_on_an_omitted_shard_halts_past_the_progress_bound() {
     let (mut world, log) = sixth_restart_logged();
-    let mut gate = rebuilt(log, world.now_us);
+    let mut gate = rebuilt(log, world.now_us - 20);
     let held = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(
         (held.state, held.reason),
