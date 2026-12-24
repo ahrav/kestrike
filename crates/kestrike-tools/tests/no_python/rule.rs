@@ -2244,6 +2244,30 @@ fn a_source_whose_matching_passes_the_limit_has_no_list_of_lines() {
     assert_eq!(launches(source, first + lists - 1), None);
 }
 
+/// The words that may end the path of a `use` with a repetition, what the `)` of each open
+/// repetition restores, and the piece that opens each group are lists of the source's room.
+/// This source asks for each of them: its `use` holds a repetition ahead of the name it
+/// renames, and the receiver of its start stands in angle brackets ahead of a list whose
+/// arrow the two readings end apart. Its 47 pieces take the reader's second request for
+/// pieces, 63 slots of four words. The search for the constant's value takes 64 slots of
+/// one word and 32 for the braces, the constant 32 slots of three words, the rename 32 pairs
+/// of four, the words that may end the path 32 slots of two, the restores 32 of three, the
+/// matching 64 slots of two, the names 32 of two, the openers 64 of one, and the finding 32
+/// offsets of one word and 32 lines of two. The limit holds the requests to the byte: a
+/// reader that puts a word, a restore or an opener behind its list with no charge gives the
+/// line with one byte less.
+#[test]
+fn the_lists_of_a_use_with_a_repetition_are_charged_to_the_source_s_room() {
+    let source = b"const P: &str = \"python3\";\nuse $($m::)*P as T;\nfn run() {\n    \
+                   <Command>::new::<fn() -> u8>(T);\n}\n";
+    let line: &[u8] = b"    <Command>::new::<fn() -> u8>(T);";
+    let pieces = 63 * 4 + 64 + 32;
+    let lists = 32 * (3 + 4 + 2 + 3 + 2) + 64 * 2 + 64 + 32 * (1 + 2);
+    let all = (pieces + lists) * size_of::<usize>();
+    assert_eq!(launches(source, all), Some(vec![line]));
+    assert_eq!(launches(source, all - 1), None);
+}
+
 /// `spread` takes each rename once, whatever order the renames stand in. The chain here is
 /// 32 renames, each of which brings the name that the one ahead of it brought another under,
 /// given in the chain's order and in the reverse, and `spread` reaches all 33 names from the
