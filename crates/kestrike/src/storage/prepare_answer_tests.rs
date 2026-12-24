@@ -96,6 +96,10 @@ fn ends(storage: &Storage<TestPlatform>, asked: Key, shape: Shape, between: impl
                 })
                 .collect();
             assert!(
+                hinted.contains(&summary_line(storage, &asked)),
+                "the lookahead asks for the asked key's summary line, {shape:?}: {hinted:?}"
+            );
+            assert!(
                 hinted.iter().all(|hint| search.contains(hint)),
                 "a bucket that names no slot leaves the lookahead's hints at its keys' summary \
                  and bucket lines, {shape:?}: {hinted:?}"

@@ -902,6 +902,17 @@ fn packed_poll(capacity: usize, chunks: &[Chunk]) -> Packed {
     use crate::storage::prefetch::{READ_HINTS, WRITE_HINTS};
     let mut storage = storage_windowed(capacity, 8);
     storage.install_hasher(crate::index::KeyHasher::with_seam(hashed_into_one_bucket));
+    let routed = |name| {
+        let route = storage
+            .route(&super::owner_tests::key(name))
+            .expect("a route");
+        (route.shard(), route.bucket(), route.tag())
+    };
+    assert_eq!(
+        [7, 8].map(routed),
+        [routed(1); 2],
+        "premise: the forged frames' keys share the published key's bucket and tag"
+    );
     let mut seen = None;
     let principals = &super::owner_tests::PRINCIPALS;
     scene_over(storage, config(8), principals, |mut scene| {
@@ -1022,6 +1033,7 @@ fn a_packed_frame_outside_every_window_is_prepared_alone() {
                 control.malformed,
                 control.lookups,
                 &control.trace,
+                control.lookahead_empty,
             ),
             (
                 formed,
@@ -1029,6 +1041,7 @@ fn a_packed_frame_outside_every_window_is_prepared_alone() {
                 (chunks.len() - hits) as u64,
                 hits as u64,
                 &verified,
+                true,
             ),
             "premise: the control's chunks fail the parse where the forged frames stand, {at}"
         );
