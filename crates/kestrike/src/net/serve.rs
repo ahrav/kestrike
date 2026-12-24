@@ -359,7 +359,7 @@ impl<C: Chunk> Serve<C> {
         let horizon = self.horizon();
         let (mut kept, mut holding) = (0, false);
         // A kept chunk swaps down past the dropped ones before it, which keeps payload order; with none dropped, every chunk stays in place.
-        for at in 0..HELD_CHUNKS {
+        for at in 0..usize::from(self.held).min(HELD_CHUNKS) {
             let retain = Self::retain(&self.chunks[at], horizon);
             holding |= retain.holding;
             if retain.keep {
