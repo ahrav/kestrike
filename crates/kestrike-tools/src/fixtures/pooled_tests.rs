@@ -1614,6 +1614,63 @@ fn a_start_released_inside_the_wait_behind_its_cut_ends_at_its_permit() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_start_through_started_that_stays_out_starts_no_job_once_released() {
+    use std::sync::mpsc;
+
+    let Some(directory) = signalled_role(
+        "a_start_through_started_that_stays_out_starts_no_job_once_released",
+        "KESTRIKE_POOL_LATE_STARTED",
+    ) else {
+        return;
+    };
+    let quint = directory.join("quint");
+    super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
+    record_signals(Some(Duration::ZERO)).expect("the writer records its signals");
+    let own = Command::new("kill")
+        .args(["-HUP", &std::process::id().to_string()])
+        .status();
+    assert!(
+        own.is_ok_and(|sent| sent.success()),
+        "the role signals itself"
+    );
+    let (release, held) = mpsc::channel::<()>();
+    let (resumed, ended) = mpsc::channel::<()>();
+    let factory = move || {
+        let _ = held.recv();
+        let _ = resumed.send(());
+        Stdio::null()
+    };
+    let limit = Some(Duration::from_secs(60));
+    let outcome = started(quint.as_os_str(), &[], &directory, factory, limit);
+    release.send(()).expect("the start's thread waits");
+    let told = outcome.as_ref().map_err(told);
+    assert_eq!(
+        told,
+        Err(format!(
+            "the writer took signal {}; the start stayed out behind its cut; its permit is \
+             taken, so it starts no Quint",
+            libc::SIGHUP
+        )),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        ended.recv_timeout(Duration::from_secs(30)),
+        Ok(()),
+        "the released start stayed out"
+    );
+    assert_eq!(
+        ended.recv_timeout(Duration::from_secs(30)),
+        Err(mpsc::RecvTimeoutError::Disconnected),
+        "the start's thread stayed out behind its release"
+    );
+    assert!(
+        !directory.join("ran").exists(),
+        "the start ran its program behind its worker's return"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_inside_its_limit() {
     let scratch = Scratch::new("pool-start-beside-a-paused-cut");
     let quint = scratch.0.join("quint");
