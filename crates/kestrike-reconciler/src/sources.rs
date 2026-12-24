@@ -109,21 +109,35 @@ impl Failures {
 
 /// The run's clock with the longest time between two of its readings since the last [`Marks::take`]. The run
 /// and the sources it reads through share one, so they mark one tick's progress.
-pub struct Marks<C>(RefCell<(C, Option<u64>, u64, Option<String>)>);
+pub struct Marks<C>(RefCell<Readings<C>>);
+
+struct Readings<C> {
+    clock: C,
+    last: Option<u64>,
+    longest: Result<u64, String>,
+}
 
 impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     pub fn new(clock: C) -> Rc<Self> {
-        Rc::new(Self(RefCell::new((clock, None, 0, None))))
+        Rc::new(Self(RefCell::new(Readings {
+            clock,
+            last: None,
+            longest: Ok(0),
+        })))
     }
 
-    /// Reads the clock. A failed reading counts as the longest time.
     pub fn mark(&self) -> io::Result<u64> {
-        let (clock, last, longest, failed) = &mut *self.0.borrow_mut();
-        let now = clock().inspect_err(|error| {
-            *longest = u64::MAX;
-            failed.get_or_insert_with(|| error.to_string());
-        })?;
-        if let Some(last) = last.replace(now) {
+        let readings = &mut *self.0.borrow_mut();
+        let now = match (readings.clock)() {
+            Ok(now) => now,
+            Err(error) => {
+                if readings.longest.is_ok() {
+                    readings.longest = Err(error.to_string());
+                }
+                return Err(error);
+            }
+        };
+        if let (Some(last), Ok(longest)) = (readings.last.replace(now), &mut readings.longest) {
             *longest = (*longest).max(now.saturating_sub(last));
         }
         Ok(now)
@@ -135,14 +149,14 @@ impl<C: FnMut() -> io::Result<u64>> Marks<C> {
     ///
     /// `take` returns the error text from the first failed clock reading since the previous `take`.
     pub fn take(&self) -> Result<u64, String> {
-        let (_, _, longest, failed) = &mut *self.0.borrow_mut();
-        let still_us = std::mem::take(longest);
-        failed.take().map_or(Ok(still_us), Err)
+        std::mem::replace(&mut self.0.borrow_mut().longest, Ok(0))
     }
 
-    /// The longest time between two readings since the last [`Marks::take`].
-    pub fn still_us(&self) -> u64 {
-        self.0.borrow().2
+    pub fn late(&self, bound_us: u64) -> bool {
+        match &self.0.borrow().longest {
+            Ok(longest) => *longest > bound_us,
+            Err(_) => true,
+        }
     }
 }
 
@@ -242,7 +256,7 @@ where
     }
 
     fn late(&mut self) -> bool {
-        self.marks.still_us() > self.late_us
+        self.marks.late(self.late_us)
     }
 }
 
@@ -265,7 +279,7 @@ where
     }
 
     fn late(&mut self) -> bool {
-        self.marks.still_us() > self.late_us
+        self.marks.late(self.late_us)
     }
 }
 

@@ -107,3 +107,54 @@ fn the_next_tick_s_listings_read_on_time_behind_a_late_one() {
     sources.instances.us = 0;
     assert_eq!(late(sources), (false, false));
 }
+
+fn scripted(
+    late_us: u64,
+    readings: &[Option<&'static str>],
+) -> Sources<NoReports, Slow, Slow, Clock> {
+    let now = Rc::new(Cell::new(7));
+    let mut script: std::collections::VecDeque<Option<&'static str>> =
+        readings.iter().copied().collect();
+    let clock: Clock = Box::new(move || match script.pop_front().flatten() {
+        Some(text) => Err(io::Error::other(text)),
+        None => Ok(7),
+    });
+    let listing = || Slow {
+        now: Rc::clone(&now),
+        us: 0,
+    };
+    Sources {
+        reports: NoReports,
+        instances: listing(),
+        volumes: listing(),
+        failures: Failures::default(),
+        marks: Marks::new(clock),
+        late_us,
+    }
+}
+
+#[test]
+fn a_clock_reading_that_fails_at_a_listing_s_mark_reads_late_at_every_bound() {
+    for late_us in [LATE_US, u64::MAX] {
+        let at_instances = scripted(late_us, &[None, Some("first"), Some("second")]);
+        at_instances.marks.mark().unwrap();
+        let marks = Rc::clone(&at_instances.marks);
+        assert_eq!(late(at_instances), (true, true), "{late_us}");
+        assert_eq!(marks.take(), Err("first".to_owned()), "{late_us}");
+        let at_volumes = scripted(late_us, &[None, None, Some("volumes")]);
+        at_volumes.marks.mark().unwrap();
+        assert_eq!(late(at_volumes), (false, true), "{late_us}");
+        let recovered = scripted(late_us, &[None, Some("instances"), None]);
+        recovered.marks.mark().unwrap();
+        assert_eq!(late(recovered), (true, true), "{late_us}");
+    }
+    let next = scripted(u64::MAX, &[None, Some("first")]);
+    next.marks.mark().unwrap();
+    assert!(next.marks.mark().is_err());
+    assert_eq!(next.marks.take(), Err("first".to_owned()));
+    assert_eq!(
+        late(next),
+        (false, false),
+        "the tick behind a failed reading"
+    );
+}
