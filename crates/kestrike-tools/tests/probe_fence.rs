@@ -1,7 +1,7 @@
 //! The cases run the tool `probe-fence` of the `kestrike-tools` binary Cargo built for this test
-//! executable over a scratch tree whose ledger holds one fence with two stand-in commands, and
-//! read the contract's validator for its findings on that fence. A stand-in ends at once, but
-//! for the one that sleeps until the tool stops it and the one that stops under the tool's
+//! executable over a scratch tree whose ledger holds one fence, or two, with stand-in commands,
+//! and read the contract's validator for its findings on that fence. A stand-in ends at once,
+//! but for the one that sleeps until the tool stops it and the one that stops under the tool's
 //! trace.
 
 #![cfg(target_os = "linux")]
@@ -62,10 +62,19 @@ const KILLED: &str = "/bin/sh  killed.sh";
 const ENDED: &str = "killed.started";
 /// The id of a second fence, which a ledger of one fence does not hold.
 const OTHER: &str = "other-fence";
+/// The stand-in identity of [`OTHER`]: it makes the file [`OTHER_ASKED`] and prints its text.
+const OTHER_IDENTITY: &str = "/bin/sh  other-identity.sh";
+/// The stand-in probe of [`OTHER`] that is refused: it makes the file [`OTHER_STARTED`], writes
+/// its refusal on its standard error and exits 5.
+const OTHER_REFUSED: &str = "/bin/sh  other-refused.sh";
+/// The file [`OTHER_IDENTITY`] makes in the top level as it starts.
+const OTHER_ASKED: &str = "other-identity.started";
+/// The file [`OTHER_REFUSED`] makes in the top level as it starts.
+const OTHER_STARTED: &str = "other-refused.started";
 /// The receipt of [`OTHER`], from the top level.
 const OTHER_PLACE: &str = "chaos/receipts/fences/other-fence.json";
-/// The files the stand-ins of a fence make as they start.
-const MADE: [&str; 2] = [ASKED, STARTED];
+/// The files the stand-ins of both fences make as they start.
+const MADE: [&str; 4] = [ASKED, STARTED, OTHER_ASKED, OTHER_STARTED];
 /// The receipt the tool writes for [`IDENTITY`] and [`REFUSED`], ahead of and behind the time of
 /// its write: sorted keys, two spaces a level and one line feed at the end, the identity's output
 /// without the line feed at its end, and the probe's standard output with its standard error
@@ -89,12 +98,22 @@ const RECEIPT: [&str; 2] = [
 /// The form of a receipt's time, with `0` for a digit.
 const TIME: &str = "0000-00-00T00:00:00Z";
 
-/// `row` is a row of [`FENCE`] with the three probe texts.
-fn row(identity: &str, command: &str, expect: &str) -> String {
+/// `row_of` is a row of the fence `id` with the three probe texts.
+fn row_of(id: &str, identity: &str, command: &str, expect: &str) -> String {
     let stated = r#""text": "The stand-in has no reach.", "enforced_by": "a stand-in""#;
     format!(
-        r#"{{"id": "{FENCE}", {stated}, "probe": {{"identity": "{identity}", "command": "{command}", "expect": "{expect}"}}}}"#
+        r#"{{"id": "{id}", {stated}, "probe": {{"identity": "{identity}", "command": "{command}", "expect": "{expect}"}}}}"#
     )
+}
+
+/// `row` is a row of [`FENCE`] with the three probe texts.
+fn row(identity: &str, command: &str, expect: &str) -> String {
+    row_of(FENCE, identity, command, expect)
+}
+
+/// `other_row` is the row of [`OTHER`] with its own stand-ins.
+fn other_row() -> String {
+    row_of(OTHER, OTHER_IDENTITY, OTHER_REFUSED, EXPECT)
 }
 
 /// `listed` is a ledger whose fences are `rows`.
@@ -106,11 +125,9 @@ fn ledger(identity: &str, command: &str, expect: &str) -> String {
     listed(&[row(identity, command, expect)])
 }
 
-/// `tree` makes a top level whose ledger gives [`FENCE`] the three probe texts, with the stand-ins
-/// beside it and an empty directory for the fences' receipts.
-fn tree(identity: &str, command: &str, expect: &str) -> Scratch {
-    let scratch = Scratch::within(scratch_root(), "probe-fence");
-    let top = &scratch.0;
+/// `filled` makes `top` a top level whose ledger gives [`FENCE`] the three probe texts, with the
+/// stand-ins of both fences beside it and an empty directory for the fences' receipts.
+fn filled(top: &Path, identity: &str, command: &str, expect: &str) {
     fs::create_dir_all(top.join("chaos/receipts/fences")).expect("the receipts' directory is made");
     let files = [
         ("chaos/ledger.json", ledger(identity, command, expect)),
@@ -138,12 +155,28 @@ fn tree(identity: &str, command: &str, expect: &str) -> Scratch {
             "killed.sh",
             format!(": > {ENDED}\necho 'stand-in: the caller {EXPECT}'\nkill -KILL $$\n"),
         ),
+        (
+            "other-identity.sh",
+            format!(": > {OTHER_ASKED}\necho 'unix user other stand-in'\n"),
+        ),
+        (
+            "other-refused.sh",
+            format!(
+                ": > {OTHER_STARTED}\necho 'stand-in: the other caller {EXPECT}' >&2\nexit 5\n"
+            ),
+        ),
     ];
     for (name, text) in files {
         fs::write(top.join(name), text).expect("a file of the tree is written");
     }
     fs::set_permissions(top.join("unformatted"), Permissions::from_mode(0o755))
         .expect("the file is made executable");
+}
+
+/// `tree` makes a top level that is [`filled`] with the three probe texts.
+fn tree(identity: &str, command: &str, expect: &str) -> Scratch {
+    let scratch = Scratch::within(scratch_root(), "probe-fence");
+    filled(&scratch.0, identity, command, expect);
     scratch
 }
 
@@ -152,15 +185,18 @@ fn stand_in(top: &Path, name: &str, text: &str) {
     fs::write(top.join(name), text).expect("the stand-in is written");
 }
 
-/// `probed` runs the tool for `fence` with `top` as its top level and returns its ending.
-fn probed(top: &Path, fence: &str) -> Output {
+/// `probed_at` runs the tool for `fence` with `top` as its top level and `ledger` as the ledger it
+/// is given, and returns its ending.
+fn probed_at(top: &Path, ledger: &Path, fence: &str) -> Output {
     let mut command = Command::new(BINARY);
-    command
-        .arg(top)
-        .arg("probe-fence")
-        .arg(top.join("chaos/ledger.json"))
-        .arg(fence);
+    command.arg(top).arg("probe-fence").arg(ledger).arg(fence);
     bounded(command, RUN)
+}
+
+/// `probed` runs the tool for `fence` with `top` as its top level and the ledger of `top` named
+/// by its whole path, and returns its ending.
+fn probed(top: &Path, fence: &str) -> Output {
+    probed_at(top, &top.join("chaos/ledger.json"), fence)
 }
 
 /// `probed_from` runs the tool for [`FENCE`] with `top` as its top level and `folder` as its
@@ -789,4 +825,110 @@ fn a_fences_directory_put_behind_a_link_while_the_probe_runs_takes_no_receipt() 
     let linked = fs::symlink_metadata(tree.0.join(fences)).is_ok_and(|entry| entry.is_symlink());
     assert!(linked, "the stand-in put the link in place");
     assert_eq!(listing_top(&outside.0), NONE);
+}
+
+/// A ledger of two fences gives each fence its own row. Asked for either, the tool starts that
+/// fence's two stand-ins and no stand-in of the other, ends with status 0, and writes that
+/// fence's receipt alone: the receipt holds the fence's id, its row's two strings and its
+/// probe's exit status, and a receipt of an earlier attempt at the other fence holds its bytes.
+/// A guard that refuses every ledger of more than one row ends each run with status 2, and a
+/// tool that takes the list's first row records the first fence under the second one's name.
+#[test]
+fn each_fence_of_a_ledger_of_two_is_recorded_from_its_own_row() {
+    let fences = [
+        (
+            (FENCE, PLACE, OTHER_PLACE),
+            (IDENTITY, REFUSED, 3),
+            [ASKED, STARTED],
+        ),
+        (
+            (OTHER, OTHER_PLACE, PLACE),
+            (OTHER_IDENTITY, OTHER_REFUSED, 5),
+            [OTHER_ASKED, OTHER_STARTED],
+        ),
+    ];
+    for ((fence, own, beside), (identity, command, status), started) in fences {
+        let tree = tree(IDENTITY, REFUSED, EXPECT);
+        let two = listed(&[row(IDENTITY, REFUSED, EXPECT), other_row()]);
+        fs::write(tree.0.join("chaos/ledger.json"), two).expect("the ledger is written");
+        seeded(&tree.0, own);
+        seeded(&tree.0, beside);
+        let ran = probed(&tree.0, fence);
+        assert_eq!(
+            (ran.status.code(), text(&ran.stderr).as_str()),
+            (Some(0), ""),
+            "{fence}"
+        );
+        assert_eq!(made(&tree.0), started, "{fence}");
+        assert_eq!(kept(&tree.0, beside).as_deref(), Some("{}\n"), "{fence}");
+        let written = kept(&tree.0, own).expect("the fence's receipt reads");
+        let members = [
+            format!(r#""fence": "{fence}""#),
+            format!(r#""command": "{identity}""#),
+            format!(r#""command": "{command}""#),
+            format!(r#""exit_status": {status}"#),
+        ];
+        for member in members {
+            assert!(written.contains(&member), "{fence}: {member}: {written}");
+        }
+    }
+}
+
+/// The tool refuses the id its ledger holds twice, and no other: a ledger holds one fence once
+/// and the other twice, around the first. Asked for the fence held once, the tool starts its
+/// two stand-ins alone, ends with status 0 and writes its receipt. Asked for the fence held
+/// twice, it ends with status 2 and one line ahead of its removal and of both commands: the
+/// earlier receipt of that fence holds its bytes, and no stand-in made its file. A guard that
+/// refuses a ledger for an id it holds twice, whichever fence is asked for, ends the first run
+/// with status 2 as well.
+#[test]
+fn an_id_held_twice_is_refused_and_a_fence_held_once_beside_it_is_recorded() {
+    let twice = listed(&[other_row(), row(IDENTITY, REFUSED, EXPECT), other_row()]);
+    let once = tree(IDENTITY, REFUSED, EXPECT);
+    fs::write(once.0.join("chaos/ledger.json"), &twice).expect("the ledger is written");
+    assert_eq!(probed(&once.0, FENCE).status.code(), Some(0));
+    assert_eq!(made(&once.0), [ASKED, STARTED]);
+    assert_eq!(receipts(&once.0), ["one-fence.json"]);
+    let held = tree(IDENTITY, REFUSED, EXPECT);
+    fs::write(held.0.join("chaos/ledger.json"), &twice).expect("the ledger is written");
+    seeded(&held.0, OTHER_PLACE);
+    stopped(&probed(&held.0, OTHER), 2, "the fence held twice");
+    assert_eq!(kept(&held.0, OTHER_PLACE).as_deref(), Some("{}\n"));
+    assert_eq!(made(&held.0), NONE);
+}
+
+/// The ledger the tool is given is its top's own, also where it is named by its whole path. Two
+/// trees and a checkout nested under the first hold the same valid row and the same stand-ins.
+/// With the first tree as the tool's top, the second tree's ledger and the nested checkout's,
+/// each named by its whole path, end the tool with status 2 and one line ahead of its removal
+/// and of both commands: the first tree's earlier receipt holds its bytes, and no stand-in made
+/// its file in any of the three. A tool that reads the ledger where a whole path leads starts
+/// that row in the first tree, and so does, for the nested checkout, a guard that asks only
+/// whether the ledger's path starts with the top's. Started with the nested checkout as its top,
+/// the tool starts the probe there and records its refusal there, and the first tree's earlier
+/// receipt holds its bytes.
+#[test]
+fn a_ledger_named_by_its_whole_path_in_another_tree_or_a_nested_checkout_ends_the_tool() {
+    let own = tree(IDENTITY, REFUSED, EXPECT);
+    let other = tree(IDENTITY, REFUSED, EXPECT);
+    let nested = own.0.join("nested");
+    filled(&nested, IDENTITY, REFUSED, EXPECT);
+    earlier(&own.0);
+    let holders = [
+        ("the ledger of another tree", &other.0),
+        ("the ledger of a nested checkout", &nested),
+    ];
+    for (name, holder) in holders {
+        let ran = probed_at(&own.0, &holder.join("chaos/ledger.json"), FENCE);
+        stopped(&ran, 2, name);
+        assert_eq!(kept(&own.0, PLACE).as_deref(), Some("{}\n"), "{name}");
+        for top in [&own.0, &other.0, &nested] {
+            assert_eq!(made(top), NONE, "{name}: {}", top.display());
+        }
+    }
+    assert_eq!(probed(&nested, FENCE).status.code(), Some(0));
+    assert_eq!(made(&nested), [ASKED, STARTED]);
+    assert_eq!(receipts(&nested), ["one-fence.json"]);
+    assert_eq!(made(&own.0), NONE);
+    assert_eq!(kept(&own.0, PLACE).as_deref(), Some("{}\n"));
 }
