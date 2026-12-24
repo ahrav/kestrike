@@ -1562,12 +1562,118 @@ fn a_path_below_a_kept_name_that_no_entry_stands_at_collides_by_its_spelling() {
     let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
     assert!(!state.exists());
-    let spelled = "The check compares each path's spelling with the state directory's resolved path; an input that reaches an entry at or below such a name through another mount of the state directory, of a directory above it or of an entry under it, or through a hard link to a file under it, is the operator's to keep out of a run.";
+    let spelled = "The check compares each path's spelling with the state directory's resolved path. Where the state directory stands, it also compares device and inode numbers: it refuses a path that reaches such a name through a directory with the state directory's numbers, and a path that visits an entry with the numbers of an entry at such a name. So it refuses an input given through another mount of the state directory, of a directory above it or of an entry at such a name, and through a hard link to a file at such a name. An input that reaches an entry below such a name through a mount of that entry or through a hard link to it is the operator's to keep out of a run.";
     assert_eq!(usage_words().matches(spelled).count(), 1);
 }
 
 #[test]
-fn a_hard_link_outside_the_state_directory_to_a_kept_file_passes_the_collision_check() {
+fn an_input_given_through_a_mount_of_the_state_directory_or_of_a_kept_entry_collides() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::inputs_tests::",
+        "an_input_given_through_a_mount_of_the_state_directory_or_of_a_kept_entry_collides",
+    );
+    let what = "bind mounts of a state directory's entries";
+    super::binding_tests::in_namespaces(id, what, kept_entries_behind_mounts);
+}
+
+fn kept_entries_behind_mounts() -> Result<(), String> {
+    use super::device_tests::{BuildScratch, bind, bind_admitted, unbind};
+    bind_admitted()?;
+    let scratch = BuildScratch::new();
+    let root = std::fs::canonicalize(scratch.path()).unwrap();
+    let state = root.join("state");
+    let store = state.join(crate::soak::STORE_DIR);
+    std::fs::create_dir_all(store.join("deeper")).unwrap();
+    std::fs::create_dir(state.join("other")).unwrap();
+    for file in [store.join("w"), state.join("cell-tape")] {
+        std::fs::write(file, b"x").unwrap();
+    }
+    let at = |name: &str| root.join(name);
+    for over in ["store", "whole", "above", "deeper", "unkept"] {
+        std::fs::create_dir(at(over)).unwrap();
+    }
+    std::fs::write(at("tape"), b"").unwrap();
+    let binds = [
+        (store.clone(), at("store")),
+        (state.clone(), at("whole")),
+        (root.clone(), at("above")),
+        (state.join("cell-tape"), at("tape")),
+        (store.join("deeper"), at("deeper")),
+        (state.join("other"), at("unkept")),
+    ];
+    for (source, over) in &binds {
+        bind(source, over).unwrap_or_else(|error| panic!("{}: {error}", over.display()));
+    }
+    let rows = [
+        (
+            "the kept file by its own path",
+            state.join("cell-tape"),
+            true,
+        ),
+        (
+            "an entry below a mount of a kept directory",
+            at("store").join("w"),
+            true,
+        ),
+        (
+            "a name with no entry below that mount",
+            at("store").join("none"),
+            true,
+        ),
+        (
+            "a kept name below a mount of the state directory",
+            at("whole").join("cell-tape"),
+            true,
+        ),
+        (
+            "a kept name with no entry below that mount",
+            at("whole").join("cell-record"),
+            true,
+        ),
+        (
+            "a kept name below a mount of the directory above the state directory",
+            at("above").join("state/cell-tape"),
+            true,
+        ),
+        ("a mount of a kept file", at("tape"), true),
+        (
+            "another name below a mount of the state directory",
+            at("whole").join("other/w"),
+            false,
+        ),
+        (
+            "a mount of a directory at no kept name",
+            at("unkept").join("w"),
+            false,
+        ),
+        (
+            "a mount of a directory below a kept directory",
+            at("deeper").join("w"),
+            false,
+        ),
+    ];
+    let found: Vec<_> = (rows.iter())
+        .map(|(row, path, _)| {
+            (
+                *row,
+                super::measure::reaches_kept(&state, path).map_err(|error| error.kind()),
+            )
+        })
+        .collect();
+    for (_, over) in binds.iter().rev() {
+        unbind(over).unwrap_or_else(|error| panic!("{}: {error}", over.display()));
+    }
+    let expected: Vec<_> = rows
+        .iter()
+        .map(|(row, _, collides)| (*row, Ok(*collides)))
+        .collect();
+    assert_eq!(found, expected);
+    Ok(())
+}
+
+#[test]
+fn a_hard_link_outside_the_state_directory_to_a_kept_file_collides_and_one_to_a_file_below_a_kept_directory_passes()
+ {
     use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
@@ -1580,17 +1686,36 @@ fn a_hard_link_outside_the_state_directory_to_a_kept_file_passes_the_collision_c
     std::fs::write(&kept, b"x").unwrap();
     let link = root.join("link");
     std::fs::hard_link(&kept, &link).unwrap();
+    let store = state.join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("w"), b"x").unwrap();
+    let below = root.join("below");
+    std::fs::hard_link(store.join("w"), &below).unwrap();
+    let unkept = state.join("other");
+    std::fs::write(&unkept, b"x").unwrap();
+    let beside = root.join("beside");
+    std::fs::hard_link(&unkept, &beside).unwrap();
     let identity = |path: &Path| {
         let meta = std::fs::symlink_metadata(path).unwrap();
         (meta.dev(), meta.ino())
     };
     assert_eq!(identity(&link), identity(&kept));
-    assert!(super::measure::collides(&state, &kept).unwrap());
-    assert!(!super::measure::collides(&state, &link).unwrap());
+    assert_eq!(identity(&below), identity(&store.join("w")));
+    let collides = |path: &Path| super::measure::reaches_kept(&state, path).unwrap();
+    let found = [&kept, &link, &below, &unkept, &beside].map(|path| collides(path));
+    assert_eq!(
+        found,
+        [true, true, false, false, false],
+        "the kept file, a link to it, a link to a file below a kept directory, a file at no kept name, a link to it"
+    );
+    let spelled = super::measure::collides(&state, &link).unwrap();
+    assert!(!spelled, "the spelling rule alone passes the link");
     let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
-    let shape = ("SHAPE", kept.to_str().unwrap());
-    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
+    for refused in [&kept, &link] {
+        let shape = ("SHAPE", refused.to_str().unwrap());
+        assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
+    }
     let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
-    let shape = ("SHAPE", link.to_str().unwrap());
+    let shape = ("SHAPE", below.to_str().unwrap());
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
 }

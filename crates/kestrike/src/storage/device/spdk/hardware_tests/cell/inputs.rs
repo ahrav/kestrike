@@ -84,9 +84,12 @@ stands at or below a name this command keeps in the state directory. The check w
 the path whose entries it reads, with each symbolic link that part crosses, and joins the rest of the path by its
 spelling to that part's resolved path; it refuses a path where an entry that walk visits, or the joined path, stands
 at or below such a name, and a path where that walk or that resolution fails. The check compares each path's spelling
-with the state directory's resolved path; an input that reaches an entry at or below such a name through another
-mount of the state directory, of a directory above it or of an entry under it, or through a hard link to a file
-under it, is the operator's to keep out of a run.
+with the state directory's resolved path. Where the state directory stands, it also compares device and inode
+numbers: it refuses a path that reaches such a name through a directory with the state directory's numbers, and a
+path that visits an entry with the numbers of an entry at such a name. So it refuses an input given through another
+mount of the state directory, of a directory above it or of an entry at such a name, and through a hard link to a
+file at such a name. An input that reaches an entry below such a name through a mount of that entry or through a
+hard link to it is the operator's to keep out of a run.
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,

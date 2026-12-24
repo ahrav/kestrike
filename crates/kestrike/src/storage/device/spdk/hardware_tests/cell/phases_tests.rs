@@ -3266,14 +3266,18 @@ fn a_wait_whose_go_s_readiness_check_fails_ends_with_step_and_its_worker_serves_
     release.write_all(b"steady\n").unwrap();
     let polls = Arc::new(AtomicUsize::new(0));
     let polled = polls.clone();
+    const STALLED: Duration = Duration::from_millis(1_500);
     let unread_once = move |pipe: &PipeReader| match polled.fetch_add(1, Relaxed) {
         0 => Err(std::io::Error::other("readiness")),
-        _ => readable(pipe),
+        _ => {
+            std::thread::sleep(STALLED);
+            readable(pipe)
+        }
     };
     let mut step = Step::polled(stepped(go, ready), Box::new(unread_once)).unwrap();
     let waited = within(move || {
-        let first = counted(&mut step, ticks(1), secs(40));
-        (first, counted(&mut step, ticks(1), secs(40)))
+        let first = counted(&mut step, || Some(1), secs(40));
+        (first, counted(&mut step, || Some(1), secs(40)))
     });
     let (first, second) = waited.expect("both waits' ends within the bound");
     assert!(
@@ -3373,6 +3377,7 @@ struct Counted {
     waited: Result<(), String>,
     turns: u32,
     reads: u32,
+    order: String,
 }
 
 impl Counted {
@@ -3380,23 +3385,36 @@ impl Counted {
         self.waited.as_ref().err().map(String::as_str)
     }
 
-    /// When a look ends the wait, a final clock reading precedes the next turn, giving `reads == turns + 2`. A cutoff at the reading after a turn gives `reads == turns + 1`.
     fn ended_at_a_look(&self) -> bool {
-        self.turns + 2 == self.reads
+        self.order.replace('l', "").ends_with("rr")
     }
 }
 
-fn counted(step: &mut Step, mut clock: impl FnMut() -> Option<u64>, limit_us: u64) -> Counted {
-    let (mut reads, mut turns) = (0, 0);
+type Order = Arc<Mutex<String>>;
+
+fn counted(step: &mut Step, clock: impl FnMut() -> Option<u64>, limit_us: u64) -> Counted {
+    counted_in(step, clock, limit_us, &Order::default())
+}
+
+fn counted_in(
+    step: &mut Step,
+    mut clock: impl FnMut() -> Option<u64>,
+    limit_us: u64,
+    order: &Order,
+) -> Counted {
     let mut read = || {
-        reads += 1;
+        order.lock().unwrap().push('r');
         clock()
     };
-    let waited = released(step, "steady", (&mut read, limit_us), &mut || turns += 1);
+    let mut turn = || order.lock().unwrap().push('t');
+    let waited = released(step, "steady", (&mut read, limit_us), &mut turn);
+    let order = order.lock().unwrap().clone();
+    let count = |event: char| order.matches(event).count() as u32;
     Counted {
         waited: waited.map_err(|cut| cut.what),
-        turns,
-        reads,
+        turns: count('t'),
+        reads: count('r'),
+        order,
     }
 }
 
@@ -3598,10 +3616,7 @@ fn a_reading_at_the_limit_or_a_failed_one_behind_the_reply_that_ends_a_wait_cuts
         let mut readings = [Some(secs(1)), behind.map(secs)].into_iter();
         let clock = || readings.next().expect("a third reading");
         let waited = counted(&mut step, clock, secs(8));
-        assert!(
-            waited.ended_at_a_look() && waited.turns == 0,
-            "{reply:?} {behind:?}: {waited:?}"
-        );
+        assert_eq!(waited.order, "rr", "{reply:?} {behind:?}: {waited:?}");
         waited.waited
     };
     let cut = |what: &str| Err(what.to_owned());
@@ -3612,6 +3627,49 @@ fn a_reading_at_the_limit_or_a_failed_one_behind_the_reply_that_ends_a_wait_cuts
     assert_eq!(late(None, Some(7)), cut("step"));
     assert_eq!(late(None, Some(8)), cut("limit"));
     assert_eq!(late(None, None), cut("clock"));
+}
+
+#[test]
+fn a_mismatch_and_an_end_of_go_are_refused_at_the_wait_s_first_look() {
+    for (row, sent) in [
+        ("another word", Some(&b"load\n"[..])),
+        ("the end of go", None),
+    ] {
+        let (go, mut release) = std::io::pipe().unwrap();
+        let (_word, ready) = std::io::pipe().unwrap();
+        let release = match sent {
+            Some(bytes) => {
+                release.write_all(bytes).unwrap();
+                Some(release)
+            }
+            None => {
+                drop(release);
+                None
+            }
+        };
+        let order = Order::default();
+        let looked = order.clone();
+        let recording = move |pipe: &PipeReader| {
+            looked.lock().unwrap().push('l');
+            readable(pipe)
+        };
+        let mut step = Step::polled(stepped(go, ready), Box::new(recording)).unwrap();
+        let waited = within(move || counted_in(&mut step, || Some(1), secs(40), &order));
+        let waited = waited.expect("the wait's end within the bound");
+        let looks = waited.order.matches('l').count();
+        assert_eq!(
+            (waited.cut(), looks),
+            (Some("step"), 1),
+            "{row}: {waited:?}"
+        );
+        assert!(waited.ended_at_a_look(), "{row}: {waited:?}");
+        let (look, last) = (waited.order.rfind('l'), waited.order.rfind('r'));
+        assert!(
+            look < last,
+            "{row}: the last reading stands behind the look: {waited:?}"
+        );
+        drop(release);
+    }
 }
 
 /// `Asleep` holds the first look until the wait has returned, so the reply wait times out. The reading behind the turn that follows the timeout cuts the wait with `limit` or `clock`.
@@ -3629,9 +3687,8 @@ fn a_reading_at_the_limit_or_a_failed_one_behind_a_reply_timeout_cuts_the_wait_b
         let (_step, waited) = waited.expect("the wait's end within the bound");
         let _ = stalled.release.send(());
         assert_eq!(stalled.look_end.recv_timeout(HELD), Ok(true), "{cut}");
-        let ended = (waited.cut(), waited.turns, waited.reads);
-        assert_eq!(ended, (Some(cut), 1, 2));
-        assert!(!waited.ended_at_a_look(), "{waited:?}");
+        let ended = (waited.cut(), waited.order.as_str());
+        assert_eq!(ended, (Some(cut), "rtr"));
     }
 }
 
@@ -3840,7 +3897,7 @@ fn read_whole(mut pipe: PipeReader) -> Option<Vec<u8>> {
 /// `LINE_MOST` bounds the bytes of one line the starter reads, its line feed included.
 const LINE_MOST: usize = 64;
 
-/// `line_of` includes the line feed and leaves subsequent bytes for the next call. At EOF it returns the accumulated text, including an empty string at immediate EOF. It returns `None` if the next poll would start after `until` or if all `LINE_MOST` bytes precede the line feed.
+/// `line_of` includes the line feed and leaves subsequent bytes for the next call. At EOF it returns the accumulated text, including an empty string at immediate EOF. It returns `None` if the pre-poll clock reading reaches `until`, if a poll fails, or if all `LINE_MOST` bytes precede the line feed.
 fn line_of(word: &mut PipeReader, until: Instant) -> Option<String> {
     line_on(word, until, &mut Instant::now, &mut readable)
 }
@@ -3853,10 +3910,10 @@ fn line_on(
 ) -> Option<String> {
     let mut line = Vec::new();
     while line.last() != Some(&b'\n') {
-        if now() > until || line.len() == LINE_MOST {
+        if now() >= until || line.len() == LINE_MOST {
             return None;
         }
-        if !ready(word).unwrap() {
+        if !ready(word).ok()? {
             continue;
         }
         let mut byte = [0u8; 1];
@@ -3934,55 +3991,80 @@ fn the_ready_capture_and_the_starter_s_line_read_stop_at_their_byte_and_time_bou
     let rest = [Some("\n".to_owned()), Some("next\n".to_owned())];
     assert_eq!((read, wrote), ((None, true, rest), Some(Ok(past.len()))));
 
-    // Each readiness poll follows a clock reading under the deadline, and the reading past the deadline is the reader's last event.
-    let scripted = |polls: &[&'static str]| {
+    // Each readiness poll follows a clock reading below `until`.
+    let scripted = |polls: &[&'static str], past: Duration| {
         let (start, ahead) = (Instant::now(), polls.len());
         let (until, seen) = (start + HELD, Arc::new(Mutex::new(Vec::new())));
         let (clocked, polled) = (seen.clone(), seen.clone());
+        let mut readings = 0;
         let now = move || {
-            let readings = {
-                let mut seen = clocked.lock().unwrap();
-                seen.push("clock");
-                seen.iter().filter(|event| **event == "clock").count()
-            };
+            readings += 1;
+            clocked.lock().unwrap().push("clock");
             match readings {
                 readings if readings <= ahead => start,
-                readings if readings == ahead + 1 => until + Duration::from_millis(1),
+                readings if readings == ahead + 1 => until + past,
                 readings => panic!("reading {readings} behind the deadline's"),
             }
         };
+        let fails = polls.last() == Some(&"failed");
+        let mut asked = 0;
         let ready = move |pipe: &PipeReader| -> std::io::Result<bool> {
+            asked += 1;
+            if fails && asked == ahead {
+                polled.lock().unwrap().push("failed");
+                return Err(std::io::Error::other("poll"));
+            }
             let ready = readable(pipe)?;
             let event = if ready { "ready" } else { "empty" };
             polled.lock().unwrap().push(event);
             Ok(ready)
         };
         let each = polls.iter().flat_map(|poll| ["clock", *poll]);
-        let order: Vec<&str> = each.chain(["clock"]).collect();
+        let order: Vec<&str> = match fails {
+            true => each.collect(),
+            false => each.chain(["clock"]).collect(),
+        };
         (until, now, ready, seen, order)
     };
-    let (mut pipe, mut writer) = std::io::pipe().unwrap();
-    writer.write_all(b"xy").unwrap();
-    let (until, mut now, mut ready, seen, order) = scripted(&["ready", "empty"]);
-    let read = within(move || {
-        let read = captured_on(&mut pipe, until, &mut now, &mut ready);
-        (read, readable(&pipe).ok())
-    });
-    assert_eq!(read, Some((None, Some(false))));
-    assert_eq!(*seen.lock().unwrap(), order);
-    drop(writer);
-    let rows: [(&[u8], &[&str]); 2] = [(b"lo", &["ready", "ready", "empty"]), (b"", &["empty"])];
-    for (ahead, polls) in rows {
-        let (mut word, mut writer) = std::io::pipe().unwrap();
-        writer.write_all(ahead).unwrap();
-        let (until, mut now, mut ready, seen, order) = scripted(polls);
-        let read = within(move || {
-            let read = line_on(&mut word, until, &mut now, &mut ready);
-            (read, readable(&word).ok())
-        });
-        assert_eq!(read, Some((None, Some(false))), "{ahead:?}");
-        assert_eq!(*seen.lock().unwrap(), order, "{ahead:?}");
-        drop(writer);
+    let pasts = [Duration::ZERO, Duration::from_millis(1)];
+    let captures: [(&[u8], &[&str]); 2] =
+        [(b"xy", &["ready", "empty"]), (b"xy", &["ready", "failed"])];
+    for (ahead, polls) in captures {
+        for past in pasts {
+            let (mut pipe, mut writer) = std::io::pipe().unwrap();
+            writer.write_all(ahead).unwrap();
+            let (until, mut now, mut ready, seen, order) = scripted(polls, past);
+            let read = within(move || {
+                let read = captured_on(&mut pipe, until, &mut now, &mut ready);
+                (read, readable(&pipe).ok())
+            });
+            assert_eq!(read, Some((None, Some(false))), "{polls:?} {past:?}");
+            assert_eq!(*seen.lock().unwrap(), order, "{polls:?} {past:?}");
+            drop(writer);
+        }
+    }
+    let rows: [(&[u8], &[&str], bool); 3] = [
+        (b"lo", &["ready", "ready", "empty"], false),
+        (b"", &["empty"], false),
+        (b"lo", &["ready", "failed"], true),
+    ];
+    for (ahead, polls, unread) in rows {
+        for past in pasts {
+            let (mut word, mut writer) = std::io::pipe().unwrap();
+            writer.write_all(ahead).unwrap();
+            let (until, mut now, mut ready, seen, order) = scripted(polls, past);
+            let read = within(move || {
+                let read = line_on(&mut word, until, &mut now, &mut ready);
+                (read, readable(&word).ok())
+            });
+            assert_eq!(
+                read,
+                Some((None, Some(unread))),
+                "{ahead:?} {polls:?} {past:?}"
+            );
+            assert_eq!(*seen.lock().unwrap(), order, "{ahead:?} {polls:?} {past:?}");
+            drop(writer);
+        }
     }
 }
 
