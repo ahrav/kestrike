@@ -597,6 +597,14 @@ pub fn dispose(
 ) -> Result<serde_json::Value, Error> {
     Disposition::new(id.clone(), 1, decision, evidence.clone())
         .map_err(|error| Error::Rejected(error.into()))?;
+    if decision == Decision::Resolved
+        && let Some(word) = placeholder(evidence.as_str())
+    {
+        return Err(Error::Rejected(format!(
+            "--evidence holds the placeholder {word}; a resolved disposition names the evidence \
+             itself"
+        )));
+    }
     crate::sys::controller_file_limit().map_err(crate::store::Error::Io)?;
     crate::store::given_ancestors(path).map_err(Error::input_path)?;
     let view = View::open(path)?;
@@ -604,6 +612,22 @@ pub fn dispose(
     let store = Store::open(path)?;
     store.check_path()?;
     append(&store, &view, id, decision, evidence)
+}
+
+fn placeholder(evidence: &str) -> Option<&str> {
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let bytes = evidence.as_bytes();
+    (0..bytes.len()).find_map(|open| {
+        if bytes[open] != b'<' || (open > 0 && word(bytes[open - 1])) {
+            return None;
+        }
+        let name = bytes[open + 1..]
+            .iter()
+            .take_while(|byte| word(**byte) || **byte == b'-')
+            .count();
+        let close = open + 1 + name;
+        (name > 0 && bytes.get(close) == Some(&b'>')).then(|| &evidence[open..=close])
+    })
 }
 
 pub(super) fn append(

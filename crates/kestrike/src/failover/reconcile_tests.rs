@@ -2580,6 +2580,50 @@ fn a_standby_attach_behind_the_owner_s_fenced_end_keeps_the_mark_s_row() {
     assert!(!reserved, "the reserve ends at the mark");
 }
 
+/// The volume keeps one event row for the owner's pending mark, so a host that needs the last row for its attach
+/// takes no census slot. With one more free row the same reservation takes the slot.
+#[test]
+fn a_reservation_behind_the_owner_s_fenced_end_takes_no_slot_for_an_attach_the_mark_s_row_refuses()
+{
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::MAX_EVENTS;
+    for (free, slot) in [(1, false), (2, true)] {
+        let active = record().active;
+        let store = activated();
+        bump(&store);
+        edit_volume(&store, active, |held| {
+            let mut next = ended(held, OWNER);
+            let at = next.latest(host(OWNER)).unwrap().0;
+            let entry = next.events.iter_mut().find(|event| event.seq == at);
+            entry.unwrap().instance = Some(InstanceId::new("i-0000000000000000b").unwrap());
+            while next.events.len() < MAX_EVENTS - free {
+                next.push(EventKind::Detach, host(77), ERA).unwrap();
+            }
+            next
+        });
+        let reserved = reconciler(&store).reserve(
+            &StandbyGate::qualified(),
+            &Population { cap: 1 },
+            &wide(),
+            ZONE,
+            sid(),
+            crate::storage::store_tests::target_now(&store, sid()),
+            &roomy(host(SPARE)),
+            |_| None,
+            |_| false,
+        );
+        let listed = store.0.borrow().current(&Key::Standbys(ZONE)).is_some();
+        assert_eq!(listed, slot, "{free} free rows: {reserved:?}");
+        match slot {
+            true => assert!(reserved.is_ok(), "{reserved:?}"),
+            false => assert_eq!(
+                reserved,
+                Err(ReconcileError::Population(PopulationRefusal::Closed))
+            ),
+        }
+    }
+}
+
 #[test]
 fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
     let gate = StandbyGate::qualified();
