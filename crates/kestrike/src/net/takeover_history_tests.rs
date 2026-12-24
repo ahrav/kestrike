@@ -3403,8 +3403,12 @@ thread_local! {
 
 impl Grounds {
     fn over(storage: Storage<TestPlatform>) -> Self {
+        Self::reading(storage, IO_UNIT as u32)
+    }
+
+    fn reading(storage: Storage<TestPlatform>, read_len: u32) -> Self {
         use crate::storage::volume_fixture::{BUFFER, pools_maintained};
-        let maintenance = (MAINTENANCE.get(), 4096);
+        let maintenance = (MAINTENANCE.get(), read_len);
         Self {
             storage,
             buffers: pools_maintained(
@@ -3427,17 +3431,11 @@ impl Grounds {
         let read = u64::from(FLEET_READ_BLOCKS) * IO_UNIT as u64;
         let roles = u64::from(share.owners.max(fleet::ROLES_MAX));
         let admitted = share.bytes / roles >= read + IO_UNIT as u64;
-        let len = if admitted { read as u32 } else { 0 };
-        let _before = ReadLen(crate::storage::volume_fixture::MAINTENANCE_LEN.replace(len));
-        Self::over(crate::storage::warm_sim::storage_shared(1, share))
-    }
-}
-
-struct ReadLen(u32);
-
-impl Drop for ReadLen {
-    fn drop(&mut self) {
-        crate::storage::volume_fixture::MAINTENANCE_LEN.set(self.0);
+        let read_len = if admitted { read } else { IO_UNIT as u64 };
+        Self::reading(
+            crate::storage::warm_sim::storage_shared(1, share),
+            read_len as u32,
+        )
     }
 }
 
