@@ -85,9 +85,10 @@ impl Launch {
         if !self.orphan {
             return None;
         }
-        let printed = read(&self.given)?;
-        let level = named(&printed);
-        if !self.holds(level) {
+        let printed = read(&self.given);
+        if let Some(level) = printed.as_deref().map(named)
+            && !self.holds(level)
+        {
             return Some(refusal(&self.top, level));
         }
         self.unbounded.as_ref().map(|sentence| {

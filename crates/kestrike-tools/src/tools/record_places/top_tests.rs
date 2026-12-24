@@ -218,16 +218,7 @@ fn a_copy_that_the_repository_above_names_as_its_work_tree_finds_no_repository()
                 let named_above = refused(&launch, &here);
                 let found = git(launch.environ(), &here, &["rev-parse", "--git-dir"]);
                 if colon {
-                    let words = named_above.expect("the start is refused");
-                    let lead = format!("{} holds a colon, so ", outer.display());
-                    let end = format!(
-                        ", and no directory from {} up to it holds a .git entry",
-                        here.display()
-                    );
-                    assert!(
-                        words.starts_with(&lead) && words.ends_with(&end),
-                        "{place}: {words}"
-                    );
+                    unbounded(named_above, &outer, &here, &place);
                 } else {
                     assert_eq!(named_above, None, "{place}");
                     assert_eq!(
@@ -235,6 +226,56 @@ fn a_copy_that_the_repository_above_names_as_its_work_tree_finds_no_repository()
                         "{place}: Git finds no repository below the ceiling"
                     );
                 }
+            }
+        }
+    }
+}
+
+fn unbounded(refusal: Option<String>, above: &Path, here: &Path, place: &str) {
+    let words = refusal.expect("the start is refused");
+    let lead = format!("{} holds a colon, so ", above.display());
+    let end = format!(
+        ", and no directory from {} up to it holds a .git entry",
+        here.display()
+    );
+    assert!(
+        words.starts_with(&lead) && words.ends_with(&end),
+        "{place}: {words}"
+    );
+}
+
+#[test]
+fn a_copy_in_a_bare_repository_finds_no_repository_and_is_refused_where_no_ceiling_stands() {
+    let scratch = Scratch::new("launch");
+    let root = rooted(&scratch);
+    let environ = quiet(&root, "/usr/bin:/bin");
+    for (above, colon) in [("plain", false), ("a:b", true)] {
+        let bare = root.join(above).join("bare");
+        fs::create_dir_all(&bare).expect("the directory is made");
+        let made = ["init", "--quiet", "--bare", "--template="];
+        assert!(git(&environ, &bare, &made).is_some());
+        let copy = bare.join("copy");
+        fs::create_dir_all(copy.join("docs")).expect("the copy is made");
+        for here in [copy.clone(), copy.join("docs")] {
+            let place = format!("{above}, from {}", here.display());
+            assert_eq!(level(&environ, &here), None, "{place}: no top level");
+            let reached = git(&environ, &here, &["rev-parse", "--git-dir"]);
+            assert_eq!(
+                reached.map(PathBuf::from_vec_lossy),
+                Some(bare.clone()),
+                "{place}: the caller's search reaches the bare repository"
+            );
+            let launch = Launch::at(&copy, &here, environ.clone()).expect("the paths resolve");
+            let named_above = refused(&launch, &here);
+            let found = git(launch.environ(), &here, &["rev-parse", "--git-dir"]);
+            if colon {
+                unbounded(named_above, &bare, &here, &place);
+            } else {
+                assert_eq!(named_above, None, "{place}");
+                assert_eq!(
+                    found, None,
+                    "{place}: Git finds no repository below the ceiling"
+                );
             }
         }
     }

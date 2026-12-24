@@ -362,13 +362,17 @@ fn a_copy_named_as_a_work_tree_below_a_directory_with_a_colon_is_refused() {
         "tracker-references",
         &["--commit", "HEAD"],
     );
+    refused_with_no_ceiling(&run, &outer, &copy);
+}
+
+fn refused_with_no_ceiling(run: &Run, above: &Path, copy: &Path) {
     assert_eq!(
         (run.code, run.stdout.as_str()),
         (Some(2), ""),
         "{}",
         run.stderr
     );
-    let lead = format!("tracker-references: {} holds a colon, so ", outer.display());
+    let lead = format!("tracker-references: {} holds a colon, so ", above.display());
     let end = format!(
         ", and no directory from {} up to it holds a .git entry\n",
         copy.display()
@@ -378,6 +382,27 @@ fn a_copy_named_as_a_work_tree_below_a_directory_with_a_colon_is_refused() {
         "{}",
         run.stderr
     );
+}
+
+#[test]
+fn a_copy_in_a_bare_repository_below_a_directory_with_a_colon_is_refused() {
+    let repo = Repo::new("top-level-bare");
+    let source = repo.temp.join("source");
+    noted(&repo, &source);
+    let bare = repo.temp.join("a:b").join("bare");
+    let path = bare.to_str().expect("a UTF-8 scratch path");
+    let cloned = ["clone", "-q", "--bare", "--template=", ".", path];
+    git_at(&repo, &source, &cloned);
+    let copy = bare.join("copy");
+    fs::create_dir_all(&copy).expect("the copy is made");
+    let run = started(
+        &repo,
+        &copy,
+        &copy,
+        "tracker-references",
+        &["--commit", "HEAD"],
+    );
+    refused_with_no_ceiling(&run, &bare, &copy);
 }
 
 fn host_git() -> PathBuf {

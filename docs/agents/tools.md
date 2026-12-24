@@ -308,9 +308,10 @@ worktree, whose `.git` entry is a file; a `<top>` named through a symbolic link;
 tools that read commits and the index alone, a `GIT_DIR`, a `GIT_WORK_TREE` or a `core.worktree`.
 
 Limits. A `<top>` below a directory whose path holds a colon takes no bound, since the variable
-separates its entries by colons. There the refusal stands for a start with no `.git` entry on its
-way, also where the repository above names `<top>` as its work tree, and a `.git` entry that Git
-does not take as a repository lets the search go above `<top>`. The bound ends Git's search upward
+separates its entries by colons. There the tool refuses each start with no `.git` entry on its way
+and `GIT_DIR` unset, also where the repository above names `<top>` as its work tree and where the
+read gives no answer, as in a bare repository, and a `.git` entry that Git does not take as a
+repository lets the search go above `<top>`. The bound ends Git's search upward
 and says nothing of the repository found: a start in a repository of its own below `<top>` reads
 that repository.
 
