@@ -815,7 +815,7 @@
   {"case": "a_committed_handoff_reads_the_final_entry_of_a_hold_on_a_collided_or_metadata_failed_load_as_no_entry",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"row": "Revision"}],
-   "equals": "45"},
+   "equals": "46"},
   {"case": "a_committed_handoff_reads_the_final_entry_of_a_hold_on_a_collided_or_metadata_failed_load_as_no_entry",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4", "field": "Expected invariant"}],

@@ -313,7 +313,7 @@ pub enum DropReason {
     Body,
     /// A handler exit or the PUT core refused it. The CONFIRM token check and the PROBE queue and shard checks run
     /// before session admission, so they name this reason even when the session table would also refuse the frame;
-    /// a WHO HOLDS meets the same queue and shard checks and takes no session admission. The exits, by kind:
+    /// a WHO HOLDS meets the same queue and shard checks and takes no session admission. Among the exits, by kind:
     /// - HELLO: the session table took it and its peer has no reply slot.
     /// - CONFIRM: no serving token, or one that admits no reply; after session admission, a repeat CONFIRM under
     ///   another tenure, or a peer with no reply slot.
@@ -2544,10 +2544,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.poisoned || self.armed
     }
 
-    /// Whether this attach lost its device ([`Volume::is_lost`]): the command table lost its admission, on a submit
-    /// the driver refused `DeviceGone`, as it does after a controller event, or on a submit that unwound; or a
-    /// volume tick or close unwound. Admission ends for the rest of the attach, and the call that first observes
-    /// the loss withdraws the storage's readiness attempt.
+    /// Whether this attach lost its device ([`Volume::is_lost`]).
     pub fn lost(&self) -> bool {
         self.volume.is_lost()
     }
