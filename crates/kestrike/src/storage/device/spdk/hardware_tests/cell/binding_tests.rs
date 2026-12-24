@@ -13888,6 +13888,21 @@ fn the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each
         "a bind write past the capture's bound",
     );
     assert_eq!(overflowed, "the bind file took more than 4096 bytes");
+    let past = failed(
+        &|bound, bind| {
+            std::fs::write(&bound.restored, "nvme").unwrap();
+            std::fs::write(bind, [b'0'; 4097]).unwrap();
+        },
+        "a bind write one byte past the capture's bound",
+    );
+    assert_eq!(past, overflowed);
+    let (bound, bind) = unbound();
+    let ((), taken) = beside_a_kernel_bind(&bound, || {
+        std::fs::write(&bound.restored, "nvme").unwrap();
+        std::fs::write(&bind, [b'0'; 4096]).unwrap();
+    });
+    let whole = "0".repeat(4096);
+    assert_eq!(taken, Some(whole), "a bind write at the capture's bound");
     let unread = failed(
         &|_, bind| {
             std::fs::remove_file(bind).unwrap();
@@ -13961,39 +13976,91 @@ pub(crate) const UNREAD_WRITER: &str = concat!(
 
 #[test]
 fn a_writer_of_a_fifo_that_no_reader_opens_ends_its_process_and_leaves_the_fifo() {
-    use std::os::unix::fs::FileTypeExt;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
     use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
     const UNREAD: &str = "KESTRIKE_CELL_CASE_UNREAD_FIFO";
+    const BOUND_MS: &str = "KESTRIKE_CELL_CASE_UNREAD_FIFO_BOUND_MS";
+    const LONG_MS: u64 = 1000 * super::commands_tests::CHILD_LIMIT_S;
     if let Some(unread) = std::env::var_os(UNREAD) {
         super::tools_tests::coreless();
-        writer_within(std::path::Path::new(&unread), std::time::Duration::ZERO);
+        let bound = std::env::var(BOUND_MS).unwrap().parse().unwrap();
+        writer_within(std::path::Path::new(&unread), Duration::from_millis(bound));
         return;
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
-    let unread = scratch.path().join("unread");
-    fifo(&unread);
-    let said = scratch.path().join("stderr");
-    let status = super::commands_tests::child_of(UNREAD_WRITER, |child| {
-        let stream = std::fs::File::create_new(&said).unwrap();
-        child.env(UNREAD, &unread).stderr(stream);
-    });
-    let said = std::fs::read_to_string(&said).unwrap();
-    assert_eq!(status.signal(), Some(libc::SIGABRT), "{status}: {said}");
-    assert!(
-        !status.core_dumped(),
-        "{status}: the child's abort dumped core"
+    let (unread, missing) = (
+        scratch.path().join("unread"),
+        scratch.path().join("missing"),
     );
-    let words = format!("no reader opened {} within 0ns", unread.display());
-    assert!(said.lines().any(|line| line == words), "{said}");
-    let kind = std::fs::symlink_metadata(&unread).unwrap().file_type();
-    assert!(kind.is_fifo(), "the FIFO stands: {kind:?}");
+    let directory = scratch.path().join("directory");
+    fifo(&unread);
+    std::fs::create_dir(&directory).unwrap();
+    let standing = || {
+        let held = std::fs::symlink_metadata(&unread).unwrap();
+        (held.file_type().is_fifo(), held.ino())
+    };
+    let stood = standing();
+    let refused = |code: i32| io::Error::from_raw_os_error(code);
+    let unopened = |path: &std::path::Path, code: i32| {
+        let (path, error) = (path.display(), refused(code));
+        format!("the writer of {path} could not open it: {error}")
+    };
+    let rows = [
+        (
+            &unread,
+            0,
+            format!("no reader opened {} within 0ns", unread.display()),
+        ),
+        (
+            &unread,
+            300,
+            format!("no reader opened {} within 300ms", unread.display()),
+        ),
+        (&missing, LONG_MS, unopened(&missing, libc::ENOENT)),
+        (&directory, LONG_MS, unopened(&directory, libc::EISDIR)),
+    ];
+    for (row, (path, bound_ms, words)) in rows.into_iter().enumerate() {
+        let said = scratch.path().join(format!("stderr.{row}"));
+        let began = Instant::now();
+        let status = super::commands_tests::child_of(UNREAD_WRITER, |child| {
+            let stream = std::fs::File::create_new(&said).unwrap();
+            child.env(UNREAD, path).env(BOUND_MS, bound_ms.to_string());
+            child.stderr(stream);
+        });
+        let spent = began.elapsed();
+        let said = std::fs::read_to_string(&said).unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGABRT), "{status}: {said}");
+        assert!(
+            !status.core_dumped(),
+            "{status}: the child's abort dumped core"
+        );
+        assert!(said.lines().any(|line| line == words), "{words}: {said}");
+        let within = match bound_ms {
+            LONG_MS => spent < Duration::from_millis(LONG_MS),
+            bound_ms => spent >= Duration::from_millis(bound_ms),
+        };
+        assert!(
+            within,
+            "{words}: the child ended {spent:?} behind its start"
+        );
+        assert_eq!(standing(), stood, "{words}: the FIFO the case made stands");
+    }
     let mut left: Vec<_> = std::fs::read_dir(scratch.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
     left.sort();
-    assert_eq!(left, ["stderr", "unread"], "the writer makes no file");
+    let made = [
+        "directory",
+        "stderr.0",
+        "stderr.1",
+        "stderr.2",
+        "stderr.3",
+        "unread",
+    ];
+    assert_eq!(left, made, "the writer makes no file");
 }
 
 #[test]
