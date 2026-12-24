@@ -488,7 +488,7 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
-const LISTED_BY_ANOTHER_CRATE: [&str; 27] = [
+const LISTED_BY_ANOTHER_CRATE: [&str; 28] = [
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
     "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
@@ -515,6 +515,7 @@ const LISTED_BY_ANOTHER_CRATE: [&str; 27] = [
     "probe_fence::a_string_that_can_never_start_ends_the_tool_ahead_of_its_removal",
     "probe_fence::a_write_that_fails_ends_the_tool_with_no_receipt",
     "probe_fence::each_ending_ahead_of_the_removal_leaves_the_receipt_s_path_and_starts_no_command",
+    "probe_fence::a_signal_ends_the_tool_whose_line_waits_on_a_pipe_that_takes_nothing",
     "probe_fence::a_receipt_for_another_command_than_its_row_s_reads_stale",
 ];
 
