@@ -1226,6 +1226,12 @@ fn exited(
         // SAFETY: a `waitid` for `WEXITED` writes the child fields of the
         // record, and a zero `si_pid` shows that no child had a report.
         let (pid, status) = unsafe { (info.si_pid(), info.si_status()) };
+        if pid == 0 && block {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "a blocking `waitid` returned 0 and wrote no record",
+            ));
+        }
         if pid == 0 {
             return Ok(None);
         }

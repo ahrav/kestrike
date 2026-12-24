@@ -2624,6 +2624,37 @@ fn a_blocking_wait_repeats_only_behind_an_eintr_of_its_own() {
 }
 
 #[test]
+fn a_wait_answered_zero_beside_an_unwritten_record_fails_where_it_blocked() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_answered_zero_beside_an_unwritten_record_fails_where_it_blocked",
+        CHILD_DEADLINE,
+        || {
+            let tool = spawn_sh("exec sleep 20");
+            let pid = tool.id();
+            let replies = Mutex::new(Replies::default());
+            scripted(&replies, &[libc::SYS_waitid], || {
+                Replies::set(&replies, &[(libc::SYS_waitid, Ok(0))]);
+                let running = Running::new(tool);
+                assert_eq!(
+                    (tool::acts(), Replies::seen(&replies, libc::SYS_waitid)),
+                    (vec![OPENED, RUNNING], 1),
+                    "new, whose wait that does not block was answered 0 with no record written"
+                );
+                Replies::set(&replies, &[(libc::SYS_waitid, Ok(0))]);
+                drop(running);
+                let unsettled = blocked(By::Descriptor, Found::Failed(None));
+                assert_eq!(
+                    (tool::acts(), Replies::seen(&replies, libc::SYS_waitid)),
+                    (vec![BY_DESCRIPTOR, unsettled], 1),
+                    "the drop, whose blocking wait was answered 0 with no record written"
+                );
+                assert!(is_child(pid), "a wait the listener answered reaped {pid}");
+            });
+        },
+    );
+}
+
+#[test]
 fn a_failed_descriptor_signal_settles_no_tool_and_the_wait_behind_it_does() {
     exact_child::run(
         "bind::tool_tests::a_failed_descriptor_signal_settles_no_tool_and_the_wait_behind_it_does",
