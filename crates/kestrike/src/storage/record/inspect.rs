@@ -217,7 +217,7 @@ pub fn inspect<I: Image + ?Sized>(
             offset = next;
             continue;
         }
-        let finding = candidate(image, offset, room, &fixed, crc)?;
+        let finding = candidate(image, offset, room, fixed, crc)?;
         let advance = match (finding.verdict, finding.record_len) {
             (Verdict::Valid, Some(len)) => len.div_ceil(UNIT) * UNIT,
             _ => UNIT,
@@ -256,17 +256,17 @@ fn stated_config(stated: Option<u32>) -> ValidRecordConfig {
         .expect("one I/O unit is a chunk length of a record")
 }
 
-/// Verifies the candidate at `offset`, whose first bytes `fixed` holds and
+/// Verifies the candidate at `offset`, whose first bytes `header` holds and
 /// after which the window has `room` bytes.
 fn candidate<I: Image + ?Sized>(
     image: &I,
     offset: u64,
     room: u64,
-    fixed: &[u8],
+    mut header: Vec<u8>,
     crc: Crc32c,
 ) -> io::Result<Finding> {
-    let lengths = claimed_lengths(fixed);
-    let chunk_len = stated_chunk_len(fixed);
+    let lengths = claimed_lengths(&header);
+    let chunk_len = stated_chunk_len(&header);
     let config = &stated_config(chunk_len);
     let mut finding = Finding {
         offset,
@@ -279,15 +279,16 @@ fn candidate<I: Image + ?Sized>(
         chunk_crcs: Vec::new(),
     };
     // The finding and its header verdict use the same fixed-field bytes from the first read.
-    let mut header = fixed.to_vec();
-    if let Err(HeaderMismatch::Truncated { needed, .. }) = claim_header(crc, config, &header) {
+    let mut claim = claim_header(crc, config, &header);
+    if let Err(HeaderMismatch::Truncated { needed, .. }) = claim {
         let len = (needed as u64).min(room) as usize;
-        if fixed.len() == CHUNK_TABLE && len > CHUNK_TABLE {
+        if header.len() == CHUNK_TABLE && len > CHUNK_TABLE {
             header.resize(len, 0);
             image.read_into(&mut header[CHUNK_TABLE..], offset + CHUNK_TABLE as u64)?;
+            claim = claim_header(crc, config, &header);
         }
     }
-    let claimed = match claim_header(crc, config, &header) {
+    let claimed = match claim {
         Ok(claimed) => claimed,
         Err(mismatch) => {
             finding.verdict = Verdict::Header(mismatch);
@@ -348,11 +349,12 @@ fn misplaced(header: &[u8]) -> Option<HeaderMismatch> {
 pub(super) const AUTHORITY: &str = "findings are observations of these bytes; a valid record has no live or \
 recoverable status, which only the recovery owner's separate authority grants";
 
-pub(super) const UNSEEN: &str = "the scan reads headers at unit boundaries and no index: a record whose \
-first unit lost its header is not found; a write that landed wrong leaves no header at its place, or a \
-whole older record that reads valid; a valid record can be one the cache replaced or freed; a valid record \
-was checked under the chunk length its line prints, and a volume read holds an object to the volume's own \
-length; hold this report against an earlier one of the volume at rest";
+pub(super) const UNSEEN: &str = "the scan reads headers at unit boundaries and no index, and steps over \
+the units of a record that reads valid: a record whose first unit lost its header is not found; a write \
+that landed wrong leaves no header at its place, or a whole older record that reads valid; a valid record \
+can be one the cache replaced or freed; a valid record was checked under the chunk length its line prints, \
+and a volume read holds an object to the volume's own length; hold this report against an earlier one of \
+the volume at rest";
 
 pub(super) const FAILED: &str = "a record the cache freed keeps its bytes until its units are written \
 again, so it can fail behind a fill that ended early; the scan cannot tell it from a damaged record in \

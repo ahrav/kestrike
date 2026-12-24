@@ -22,7 +22,7 @@ const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
-  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
+  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a file's bytes; the scan holds the opened image to the stated value ahead of its first line
   exit 0: a record found, every record valid and, where the root slots are read, one whole
@@ -811,6 +811,7 @@ mod volume {
         let unseen = closing(&stdout)[2];
         for words in [
             "no index",
+            "steps over the units of a record that reads valid",
             "lost its header",
             "a whole older record that reads valid",
             "replaced or freed",
@@ -936,10 +937,74 @@ impl Held {
         let stderr = String::from_utf8(output.stderr).unwrap();
         (output.status.code(), stdout, stderr)
     }
+
+    fn closed(self) -> (Option<i32>, String) {
+        let Self { child, report, .. } = self;
+        drop(report);
+        let output = child.wait_with_output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
 }
 
 fn many() -> Vec<u8> {
     golden().repeat(512)
+}
+
+#[test]
+fn a_write_refused_at_a_record_s_line_ends_the_scan_there_ahead_of_the_records_behind_it() {
+    let dir = scratch("refused-line");
+    let image = dir.join("many.img");
+    fs::write(&image, many()).unwrap();
+    let mut held = Held::start(&["--image".as_ref(), image.as_os_str()]);
+    held.full();
+    let cut = fs::OpenOptions::new().write(true).open(&image).unwrap();
+    cut.set_len((400 * UNIT + 108) as u64).unwrap();
+    let (ended, stderr) = held.closed();
+    assert_eq!(
+        stderr,
+        format!("kestrike-inspect: writing the report of {image:?}: Broken pipe (os error 32)\n"),
+        "the scan ends at the line its output refused: a scan that drops that error reads on into the cut \
+         record and ends with that read's error"
+    );
+    assert_eq!(ended, Some(2));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_read_of_a_record_s_chunk_table_exits_2_behind_the_lines_of_the_records_before_it() {
+    let dir = scratch("table-read");
+    let image = dir.join("many.img");
+    fs::write(&image, many()).unwrap();
+    let whole = scan(&image);
+    let whole = String::from_utf8_lossy(&whole.stdout);
+    assert_eq!(
+        whole
+            .lines()
+            .filter(|line| line.starts_with("record at "))
+            .count(),
+        512,
+        "premise: the image at rest holds 512 records"
+    );
+    let mut held = Held::start(&["--image".as_ref(), image.as_os_str()]);
+    held.full();
+    let cut = fs::OpenOptions::new().write(true).open(&image).unwrap();
+    cut.set_len((400 * UNIT + 108) as u64).unwrap();
+    let (ended, stdout, stderr) = held.drained();
+    assert_eq!(
+        stderr,
+        format!("kestrike-inspect: reading {image:?}: failed to fill whole buffer\n"),
+        "the record at unit 400 keeps its 108 fixed bytes and loses its chunk table"
+    );
+    assert_eq!(ended, Some(2));
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        whole.lines().take(401).collect::<Vec<_>>(),
+        "the image line and the 400 records ahead of the cut one, and no line for it or behind it"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 mod opened {
