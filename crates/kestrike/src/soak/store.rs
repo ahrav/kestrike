@@ -1469,6 +1469,7 @@ impl Shared {
         values.retain(|(_, value)| value.strong_count() > 0);
         let live = values.iter().find(|(at, _)| *at == place);
         if let Some(value) = live.and_then(|(_, value)| value.upgrade()) {
+            drop(values);
             let shared = Self(Some(value));
             let first = shared.with(|held| first_run(&held.store, &mut held.log))?;
             return Ok((shared, first));

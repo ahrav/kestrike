@@ -3889,6 +3889,37 @@ fn two_shared_clients_of_a_directory_raise_different_keys_into_one_watermark_log
 }
 
 #[test]
+fn a_joining_shared_open_whose_look_fails_returns_its_refusal_and_leaves_the_registry_free() {
+    run_body(
+        "soak::store::tests::a_joining_shared_open_whose_look_fails_returns_its_refusal_and_leaves_the_registry_free",
+        Duration::from_secs(60),
+        || {
+            let state = state("shared-join-refused");
+            let mut lock = lock(&state);
+            volume_session(&mut lock, "vol-0a").unwrap();
+            let (live, _) = gated_client(&lock).unwrap();
+            let (record, second) = (
+                state.join(STORE_DIR).join("shard-1"),
+                state.join("second-name"),
+            );
+            fs::hard_link(&record, &second).unwrap();
+            let refused = gated_client(&lock).map(drop);
+            fs::remove_file(&second).unwrap();
+            let joined = gated_client(&lock).map(drop);
+            drop(live);
+            drop(lock);
+            remove(&state);
+            let linked = refused.is_err_and(|line| line.contains("has more than one hard link"));
+            assert_eq!(
+                (linked, joined),
+                (true, Ok(())),
+                "(the join over a record with a second name is refused for it; the join behind its removal)"
+            );
+        },
+    );
+}
+
+#[test]
 fn the_shared_registry_keys_a_store_by_its_directory_s_place_and_refuses_a_place_with_no_mount_id()
 {
     use crate::bind::UNREPORTED;
