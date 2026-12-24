@@ -2000,3 +2000,76 @@ fn a_standby_row_that_names_another_host_s_instance_holds_the_end_until_the_list
         );
     }
 }
+
+#[test]
+fn a_standby_s_two_agreeing_rows_name_its_instance_and_two_that_differ_name_none() {
+    let owner = shard_record().owner;
+    let gate = StandbyGate::qualified();
+    let ids = [instance_of(c_host()), instance_of(d_host())];
+    let [low, high] = match ids[0].as_str() < ids[1].as_str() {
+        true => ids,
+        false => [ids[1], ids[0]],
+    };
+    let own = instance_of(owner);
+    let own_row = row(owner, own);
+    for (standby, other) in [(low, high), (high, low)] {
+        let planted = || {
+            let (store, steps, read) = first_witness();
+            rewrite_volume(&store, |volume| {
+                let seq = volume.live(c_host()).unwrap();
+                let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+                entry.unwrap().instance = None;
+                let seq = volume.push(EventKind::Ended, d_host(), ERA).unwrap();
+                let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+                entry.unwrap().instance = Some(other);
+            });
+            (store, steps, read)
+        };
+        let named = |id: InstanceId| row(c_host(), id);
+        let cases = [
+            ([own_row, named(standby), named(standby)], standby, true),
+            ([own_row, named(standby), named(other)], other, false),
+            ([own_row, named(other), named(standby)], other, false),
+            ([own_row, named(other), named(other)], other, false),
+        ];
+        for (rows, beside, ends) in cases {
+            let (store, mut steps, read) = planted();
+            let written = commits(&store);
+            let listing = rows_of(&[own, beside]);
+            let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &listing);
+            let expected = match ends {
+                true => Ok(()),
+                false => Err(ReconcileError::Stale),
+            };
+            assert_eq!(ended, expected, "{rows:?}");
+            assert_eq!(commits(&store) != written, ends, "{rows:?}");
+        }
+    }
+}
+
+#[test]
+fn an_unbound_owner_s_row_that_names_another_host_s_relisted_gone_instance_ends_nothing() {
+    let owner = shard_record().owner;
+    let own = instance_of(owner);
+    let gate = StandbyGate::qualified();
+    for (case, listed, refused) in [
+        ("relisted", vec![instance_of(c_host()), own], true),
+        ("unlisted", vec![instance_of(c_host())], false),
+    ] {
+        let (store, mut steps, read) = first_witness();
+        rewrite_volume(&store, |volume| {
+            let seq = volume.push(EventKind::Gone, d_host(), ERA).unwrap();
+            let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = Some(own);
+        });
+        let written = commits(&store);
+        let rows = [row(owner, own), row(c_host(), instance_of(c_host()))];
+        let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &rows_of(&listed));
+        let expected = match refused {
+            true => Err(ReconcileError::Conflict),
+            false => Ok(()),
+        };
+        assert_eq!(ended, expected, "{case}");
+        assert_eq!(commits(&store) == written, refused, "{case}");
+    }
+}
