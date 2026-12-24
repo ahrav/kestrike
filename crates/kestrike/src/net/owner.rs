@@ -232,6 +232,7 @@ pub enum OwnerError {
     /// - `put.puts` exceeds the request slots;
     /// - `put.puts` times `put.window` exceeds the receive pool's data cap;
     /// - `put.publish_tries` or `put.publish_work` is zero, at any `put.puts`;
+    /// - `put.commands` is zero and the volume's `write_join` is nonzero;
     /// - with `put.puts` positive, `put.commands` is zero, `put.get_backlog` is zero, the volume's write share (its queue depth less the read, metadata and reservation shares) numbers fewer than the peers, `put.command_bytes` is below one segment, `put.copy_bytes` is below two maximum datagrams, or `put.window` lies outside `1..=MAX_WINDOW`.
     Puts,
     /// `put.puts` is positive and `put.run_waiters` lies outside `1..=put.puts`.
@@ -1414,10 +1415,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let write_cap = u64::from(bundle.volume.write_share());
         let segment_len = bundle.volume.segment_len();
-        if !config
-            .put
-            .fits((peers, slots), (receive.data_cap(), write_cap, segment_len))
-        {
+        let joins = bundle.volume.joins_writes();
+        if !config.put.fits(
+            (peers, slots),
+            (receive.data_cap(), write_cap, segment_len, joins),
+        ) {
             return refuse(OwnerError::Puts, bundle, transport);
         }
         let (puts, run_waiters) = (config.put.puts, config.put.run_waiters);

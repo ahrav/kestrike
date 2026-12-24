@@ -4456,7 +4456,8 @@ fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
         ..OWNER.put
     };
     let (peers, slots) = (2u16, base.puts);
-    let fits = |put: PutConfig, data_cap: u32| put.fits((peers, slots), (data_cap, 2, segment_len));
+    let fits =
+        |put: PutConfig, data_cap: u32| put.fits((peers, slots), (data_cap, 2, segment_len, false));
     let data_cap = base.puts * base.window;
     assert!(
         fits(base, data_cap),
@@ -4512,6 +4513,56 @@ fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
         ),
     ] {
         assert_eq!(fits(put, cap), expected, "{what}");
+    }
+    let putless = PutConfig {
+        puts: 0,
+        peer_puts: 0,
+        ..base
+    };
+    for (commands, joins, expected) in [
+        (0, false, true),
+        (0, true, false),
+        (1, false, true),
+        (1, true, true),
+    ] {
+        let put = PutConfig {
+            commands,
+            ..putless
+        };
+        assert_eq!(
+            put.fits((peers, slots), (data_cap, 2, segment_len, joins)),
+            expected,
+            "no PUT, {commands} write commands a turn, a volume that joins: {joins}"
+        );
+    }
+    assert!(
+        base.fits((peers, slots), (data_cap, 2, segment_len, true)),
+        "the base fits a volume that joins"
+    );
+}
+
+#[test]
+fn a_write_allowance_of_zero_refuses_start_on_a_volume_that_joins() {
+    let unit = crate::storage::IO_UNIT as u32;
+    let none = OwnerConfig {
+        put: PutConfig {
+            commands: 0,
+            ..PUTLESS.put
+        },
+        ..PUTLESS
+    };
+    for (join, config, expected) in [
+        (0, none, Ok(())),
+        (2 * unit, none, Err(OwnerError::Puts)),
+        (2 * unit, PUTLESS, Ok(())),
+    ] {
+        let storage = crate::storage::owner_fixture::storage_joining(join);
+        assert_eq!(
+            start_or_retry(&storage, config),
+            expected,
+            "write_join {join}, {} write commands a turn",
+            config.put.commands
+        );
     }
 }
 
