@@ -1174,8 +1174,7 @@ impl<'a> Zone<'a> {
         if !volume.live_attaches().any(unbound) && bindings_hold(volume) {
             return self.row_bound(volume, host) || full(volume);
         }
-        let rows = peers(self.view.directory.hosts().iter());
-        match bind_listed(volume, &rows, Some(listing)) {
+        match bind_listed(volume, &self.peers, Some(listing)) {
             Ok(filled) => self.row_bound(&filled, host) || full(&filled),
             Err(ReconcileError::RowUnlisted) => true,
             Err(_) => {
@@ -1197,9 +1196,8 @@ impl<'a> Zone<'a> {
     /// `ZoneLoop::binding` uses `Directory::host` to look up the ending host's instance across zones.
     /// The survey builds one `HostView` per `Directory::zone_hosts` row.
     fn end_unlisted(&self, volume: &VolumeRecord, host: Host) -> bool {
-        let rows = || peers(self.view.directory.hosts().iter());
         let listing = self.view.listing(volume.volume);
-        listing.is_some_and(|listing| end_refused(volume, &rows(), listing, host))
+        listing.is_some_and(|listing| end_refused(volume, &self.peers, listing, host))
     }
 
     fn end_waits(&self, volume: &VolumeRecord, host: Host) -> bool {
