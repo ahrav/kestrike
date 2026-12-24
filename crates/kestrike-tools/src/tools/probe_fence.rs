@@ -22,17 +22,19 @@
 //! its standard error behind it, read as UTF-8 with U+FFFD in the place of each malformed
 //! sequence and cut to its first 4,000 code points. A command that the tool does not see end
 //! within 120 seconds of its start ends the tool, which stops the command it started and no
-//! process below it; the tool ends once the kernel has ended that command, since the shared
+//! process below it, but for a command that stopped under the tool's trace, which it leaves as
+//! it is; the tool ends once the kernel has ended the command it stops, since the shared
 //! capture's wait behind its kill has no bound. A command that ends in time and leaves a process
 //! that holds its output open ends the tool so as well, at 120 seconds, with the line
 //! `it ran past 120 seconds`, exit 2 and no receipt. The tool keeps a command's whole output in
 //! memory until the command ends or its deadline falls, and cuts it then: a large output that
 //! ends can exhaust the memory, and the deadline bounds what the tool accepts and is no ceiling
 //! of bytes. The tool takes the shared capture's reading of a command's end as it is: a command
-//! that makes the tool its tracer, closes both streams and stops reads as ended, with a status
-//! that holds no exit code, so the tool ends with exit 2 and no receipt and leaves that child,
-//! which the kernel takes from the tool's trace at the tool's end. No row of the ledger starts
-//! such a command.
+//! that makes the tool its tracer and stops reads as ended, with a status that holds no exit
+//! code. It ends the tool with exit 2 and no receipt, at once where it closed both streams and
+//! at 120 seconds where it holds one open, and the tool leaves that child alive, since the
+//! capture skips its kill once it holds a status; the kernel takes the child from the tool's
+//! trace at the tool's end. No row of the ledger starts such a command.
 //!
 //! The tool writes a receipt only for a refused probe, one that exited with another status than 0
 //! and whose output, cut as above, holds the row's `probe.expect`: the receipt's own text is what

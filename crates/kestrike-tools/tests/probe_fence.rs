@@ -622,10 +622,10 @@ fn traced_wrapper(place: &Path) -> String {
 
 /// A process that claimed the wrapper's token writes its `/proc` record into the file the case
 /// made, prints the row's expected text, makes its parent its tracer and replaces itself with a
-/// sleeper whose two streams are the null device. The `execve` of a traced process stops it with
-/// SIGTRAP, which the stand-in sets to be ignored first: the stop is reported to the tracer all
-/// the same, and the sleeper runs on once its tracer has ended. Every other process returns at
-/// once.
+/// sleeper of ten seconds whose two streams are the null device. The `execve` of a traced
+/// process stops it with SIGTRAP, which the stand-in sets to be ignored first: the stop is
+/// reported to the tracer all the same, and the sleeper runs on once its tracer has ended. Every
+/// other process returns at once.
 #[test]
 fn a_stand_in_prints_the_expected_text_and_stops_under_its_starter_s_trace() {
     let Some(place) = started_by_shell(TRACED_AT) else {
@@ -652,7 +652,7 @@ fn a_stand_in_prints_the_expected_text_and_stops_under_its_starter_s_trace() {
     );
     try_trace_me().expect("the starter traces the stand-in");
     let mut held = Command::new("/usr/bin/sleep");
-    held.arg("60").stdout(Stdio::null()).stderr(Stdio::null());
+    held.arg("10").stdout(Stdio::null()).stderr(Stdio::null());
     panic!("the stand-in is replaced: {}", held.exec());
 }
 
