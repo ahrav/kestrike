@@ -2049,15 +2049,28 @@ impl VolumeRecord {
                 let last = self.events[at + 1..]
                     .iter()
                     .all(|later| later.host != event.host);
-                let exposed = self.events[..at]
+                let earlier = self.events[..at]
                     .iter()
-                    .rfind(|earlier| earlier.host == event.host)
-                    .is_some_and(|earlier| KINDS.contains(&earlier.kind));
+                    .rfind(|earlier| earlier.host == event.host);
+                let exposed = earlier.is_some_and(|earlier| KINDS.contains(&earlier.kind));
+                let ended = earlier.is_some_and(|earlier| {
+                    earlier.kind == EventKind::Ended && earlier.instance.is_some()
+                });
                 event.kind == EventKind::Gone
                     && event.instance.is_some()
                     && (event.host == host || !last || !exposed)
+                    && !(ended && self.shed_closes(at, None))
             })
             .map(|(at, _)| at)
+    }
+
+    pub(crate) fn leading_run(&self, absent: impl Fn(InstanceId) -> bool) -> usize {
+        let joins = |event: &&AttachmentEvent| match event.kind {
+            EventKind::Gone => event.instance.is_some_and(&absent),
+            EventKind::Detach => event.instance.is_none(),
+            EventKind::Attach | EventKind::Force | EventKind::Ended => false,
+        };
+        self.events.iter().take_while(joins).count()
     }
 
     /// `candidates` yields the indices of removable gone entries in a full record, and `attaching` names the host whose
@@ -2116,8 +2129,8 @@ impl VolumeRecord {
     /// pinning a retained attach, live or marked by a later format-2 detach or force detach, or an ended entry, is
     /// [`Registration::Recorded`]. An unrecorded pair under the key
     /// [`attachment_key`] gives an entry numbered below `next` that is no host's live attach, an ended, gone or
-    /// removed entry's, is [`Registration::Ended`]: KEY-PER-ATTACH gives that key to no later attach, so its
-    /// registrant is a late Register of an ended attach. Another host ID under a key that a recorded pair of a live or
+    /// removed entry's, is [`Registration::Ended`]: KEY-PER-ATTACH assigns each attach a fresh key. Another host ID
+    /// under a key that a recorded pair of a live or
     /// detach-marked attach holds is [`Registration::Unknown`]. Under the key of a recorded pair that pins an ended
     /// entry it takes the same spent-key rule: [`Registration::Ended`] when that key is the [`attachment_key`] of a
     /// number below `next` that no live attach holds, as ENDED-NEVER-RETIRES asks, and ENDED-PREEMPT removes it with
@@ -2138,8 +2151,8 @@ impl VolumeRecord {
         }
     }
 
-    /// A `true` result identifies a retired attachment sequence below `next`: a number no live attach holds and whose
-    /// retained event, if any, is an attachment entry. KEY-PER-ATTACH derives keys from attach entries alone, so the
+    /// A `true` result identifies a number below `next` that no live attach holds and whose retained event, if any,
+    /// is an attachment entry. KEY-PER-ATTACH derives keys from attach entries alone, so the
     /// key of a retained detach or force-detach event's number is no spent key. Later attaches use fresh sequences.
     pub(crate) fn spent_key(&self, key: Key) -> bool {
         attachment_seq(key).is_some_and(|seq| {
@@ -6628,6 +6641,145 @@ mod tests {
         assert_eq!(shed.push(EventKind::Attach, host(14), ERA), Some(3));
         assert_eq!(shed.succeeds(&full), Ok(()));
         assert_eq!(shed.live(host(12)), None);
+    }
+
+    #[test]
+    fn the_leading_run_holds_unlisted_gone_entries_and_unbound_detaches_up_to_the_first_other_event()
+     {
+        use EventKind::{Attach, Detach, Ended, Force, Gone};
+        const FREE: &str = "i-0000000c";
+        const OTHER: &str = "i-0000000d";
+        const LISTED: &str = "i-0000000e";
+        let shown = InstanceId::new(LISTED).unwrap();
+        let absent = |id: InstanceId| id != shown;
+        type Front = &'static [(EventKind, u64, Option<&'static str>)];
+        let rows: [(&str, Front, usize); 12] = [
+            (
+                "a gone entry no listing shows",
+                &[(Gone, 12, Some(FREE))],
+                1,
+            ),
+            ("a listed gone entry", &[(Gone, 14, Some(LISTED))], 0),
+            ("a gone entry with no instance", &[(Gone, 12, None)], 0),
+            ("an ended entry", &[(Ended, 12, Some(FREE))], 0),
+            ("a live attach", &[(Attach, 12, Some(FREE))], 0),
+            (
+                "an unbound attach behind its host's detach",
+                &[(Attach, 12, None), (Detach, 12, None)],
+                0,
+            ),
+            ("a force-detach", &[(Force, 12, None)], 0),
+            (
+                "a mark behind an ended entry",
+                &[(Ended, 12, Some(FREE)), (Detach, 12, None)],
+                0,
+            ),
+            (
+                "a mark behind a gone entry",
+                &[(Gone, 12, Some(FREE)), (Detach, 12, None)],
+                2,
+            ),
+            ("an orphaned mark", &[(Detach, 12, None)], 1),
+            (
+                "a run ahead of a listed gone entry and an orphaned mark",
+                &[
+                    (Detach, 13, None),
+                    (Gone, 12, Some(FREE)),
+                    (Gone, 14, Some(LISTED)),
+                    (Detach, 12, None),
+                ],
+                2,
+            ),
+            (
+                "a run ahead of a mark behind an ended entry",
+                &[
+                    (Gone, 13, Some(OTHER)),
+                    (Detach, 13, None),
+                    (Ended, 12, Some(FREE)),
+                    (Detach, 12, None),
+                ],
+                2,
+            ),
+        ];
+        for (row, front, run) in rows {
+            let tail = [
+                (Ended, 21, Some("i-00000015")),
+                (Attach, 22, Some("i-00000016")),
+            ];
+            let events = front.iter().chain(&tail).zip(0..);
+            let events: Vec<AttachmentEvent> = events
+                .map(|(&(kind, host_id, id), seq)| entry(seq, kind, host_id, ERA, id))
+                .collect();
+            let owner = events.len() as u32 - 2;
+            let mark =
+                |pair: &[(EventKind, u64, Option<&str>)]| (pair[0].0, pair[1].0) == (Ended, Detach);
+            let marked = front.windows(2).position(mark);
+            let pin = |seq: usize, tag: u8| RecordedPair {
+                host: events[seq].host,
+                pair: pair(tag, 1, seq as u32 + 1),
+                attach: seq as u32,
+            };
+            let pairs = marked.map(|seq| pin(seq, 0xE1)).into_iter();
+            let held = VolumeRecord {
+                next: events.len() as u32,
+                forced: front.iter().any(|&(kind, ..)| kind == Force),
+                fence: 0,
+                pairs: pairs.chain([pin(owner as usize, 0xE2)]).collect(),
+                events,
+                ..volume()
+            };
+            assert_eq!(
+                VolumeRecord::decode(&held.encode()),
+                Ok(held.clone()),
+                "{row}"
+            );
+            assert_eq!(held.leading_run(absent), run, "{row}");
+            let mut next = held.clone();
+            next.events.drain(..run);
+            assert_eq!(next.push(Detach, host(21), ERA), Some(held.next), "{row}");
+            assert_eq!(next.succeeds(&held), Ok(()), "{row}");
+            assert_eq!(
+                VolumeRecord::decode(&next.encode()),
+                Ok(next.clone()),
+                "{row}"
+            );
+            let fenced = InstanceId::new("i-00000015").unwrap();
+            assert_eq!(next.deposed(host(21)), Some((owner, fenced)), "{row}");
+            let before = marked.map(|seq| (seq as u32, InstanceId::new(FREE).unwrap()));
+            assert_eq!(held.deposed(host(12)), before, "{row}");
+            assert_eq!(next.deposed(host(12)), before, "{row}");
+            for kept in next.events.iter().filter(|kept| kept.host != host(21)) {
+                let latest = |record: &VolumeRecord| record.latest(kept.host).map(|(seq, _)| seq);
+                assert_eq!(held.event(kept.seq), Some(kept), "{row}");
+                assert_eq!(latest(&next), latest(&held), "{row}");
+            }
+        }
+        let mut bound = fresh();
+        (bound.events[0].kind, bound.events[0].instance) = (Detach, Some(shown));
+        assert_eq!(
+            bound.leading_run(|_| true),
+            0,
+            "a detach that binds an instance"
+        );
+    }
+
+    #[test]
+    fn a_format_2_detach_with_no_attach_of_its_host_joins_the_run_and_leaves_a_format_2_record() {
+        let mut held = fresh();
+        held.events = vec![entry(0, EventKind::Detach, 13, ERA, None), attach(1, 12)];
+        held.next = 2;
+        assert_eq!(held.encode()[4..6], [0, 2]);
+        assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
+        assert_eq!(held.leading_run(|_| false), 1);
+        let mut next = held.clone();
+        next.events.drain(..1);
+        assert_eq!(next.succeeds(&held), Ok(()));
+        assert_eq!(next.encode()[4..6], [0, 2]);
+        assert_eq!(VolumeRecord::decode(&next.encode()), Ok(next.clone()));
+        assert_eq!(
+            (next.latest(host(13)), next.live(host(12))),
+            (None, Some(1))
+        );
     }
 
     #[test]

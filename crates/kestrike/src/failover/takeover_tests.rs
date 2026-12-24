@@ -5889,3 +5889,93 @@ fn another_shard_s_name_on_the_volume_record_during_either_report_refuses_at_its
         assert_eq!(card.log, log, "{case}");
     }
 }
+
+#[test]
+fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preempts_past_it() {
+    use crate::failover::identity::{Epoch, Incarnation, Key as ReservationKey};
+    use crate::failover::records::{AttachmentEvent, MAX_EVENTS, Registration, attachment_key};
+    for len in [MAX_EVENTS, MAX_EVENTS - 1] {
+        let mut volume = with_c();
+        let front = [
+            (EventKind::Detach, d_host(), None),
+            (EventKind::Detach, d_host(), None),
+            (EventKind::Gone, b_host(), Some(instance_of(b_host()))),
+            (EventKind::Detach, b_host(), None),
+        ];
+        (volume.pairs.iter_mut()).for_each(|pair| pair.attach += front.len() as u32);
+        let planted = front.map(|(kind, host, instance)| AttachmentEvent {
+            seq: 0,
+            kind,
+            host,
+            era: ERA,
+            instance,
+        });
+        volume.events.splice(0..0, planted);
+        (volume.events.iter_mut().zip(0..)).for_each(|(entry, seq)| entry.seq = seq);
+        volume.next = volume.events.len() as u32;
+        while volume.events.len() < len {
+            volume.push(EventKind::Detach, d_host(), ERA).unwrap();
+        }
+        let (gone, mark) = (2, 3);
+        let late = Pair {
+            key: attachment_key(mark).unwrap(),
+            ..b_pair()
+        };
+        let ended = Pair {
+            key: attachment_key(gone).unwrap(),
+            ..b_pair()
+        };
+        let epoch = Epoch::new(2).unwrap();
+        let elsewhere = Pair {
+            key: ReservationKey::new(epoch, Incarnation::new(mark + 1).unwrap()),
+            ..late
+        };
+        assert_eq!(volume.registrant(&late), Registration::Unknown, "{len}");
+        assert_eq!(volume.registrant(&ended), Registration::Ended, "{len}");
+        let store = restart_tests::store(shard_record(), volume);
+        fence_owner(&store);
+        let record = volume_now(&store);
+        let full = len == MAX_EVENTS;
+        assert_eq!(record.event(mark).is_none(), full, "{len}: {record:?}");
+        let standing = match full {
+            true => Registration::Ended,
+            false => Registration::Unknown,
+        };
+        assert_eq!(record.registrant(&late), standing, "{len}");
+        assert_eq!(record.event(gone).is_none(), full, "{len}: {record:?}");
+        assert_eq!(record.registrant(&ended), Registration::Ended, "{len}");
+        let holding = [registrant(late, 3, true)];
+        assert!(!record.ended_registrant(&holding, &late), "{len}: a holder");
+        assert_eq!(
+            record.registrant(&elsewhere),
+            Registration::Unknown,
+            "{len}"
+        );
+        let reservation = a_holds_c_registered();
+        let mut entries = vec![registrant(late, 3, false)];
+        reservation.borrow_mut().entries.append(&mut entries);
+        let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+        let run = takeover_of(&store, c_host()).run(&mut client(&store), &stored_c(), &mut card);
+        let taken_over = match run {
+            Ok(taken_over) if full => taken_over,
+            Err(refused) if !full => {
+                let foreign = HolderRefusal::Registrants(NotSole::ForeignRegistrant);
+                assert_eq!(refused.check, Check::Holder(foreign), "{len}");
+                continue;
+            }
+            run => panic!("{len}: {:?}", run.err()),
+        };
+        assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+        let parts = taken_over.into_parts();
+        let (recorded, admitted) = (parts.recorded, parts.late);
+        let mut expected = record.recorded_pairs();
+        expected.push(late);
+        assert_eq!((recorded, admitted), (expected, 1));
+        let left = vec![registrant(c_pair(), 2, true), registrant(late, 3, false)];
+        assert_eq!(
+            reservation.borrow().entries,
+            left,
+            "the preempt names A's key alone"
+        );
+    }
+}

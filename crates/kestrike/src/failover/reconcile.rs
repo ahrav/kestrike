@@ -90,8 +90,8 @@
 //!   whose entry binds its instance.
 //!   BIND-LISTED: [`Reconciler::record_standby`] propagates [`ReconcileError::RowUnlisted`] from
 //!   `standby_successor` before writing.
-//!   A host takes a new entry only after its earlier one is gone (ATTACH-AFTER-GONE): a host that holds an ended entry,
-//!   or whose latest event is a format-2 detach or force-detach, takes none. A full record sheds its lowest-numbered
+//!   ATTACH-AFTER-GONE: an ended entry of a host, or a format-2 detach or force-detach as its latest event, closes
+//!   the host to a new entry. A full record sheds its lowest-numbered
 //!   gone entry whose bound instance is absent from the same tick's complete listing and that `removable_gone`
 //!   yields for the host, preferring an entry of the host or one clear of its own host's takeover-fence mark
 //!   (`VolumeRecord::preferred_shed`).
@@ -318,6 +318,8 @@
 //! ```
 //!
 //! [`check`]: crate::failover::attachments::check
+
+use core::ops::Range;
 
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
@@ -2168,8 +2170,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let mut next = held.clone();
         if held.events.len() >= MAX_EVENTS {
             let both = [first.instances, second.instances];
-            let shed = held.preferred_shed(None, mark_sheds(held, owner, Some(instance), &both));
-            next.events.remove(shed.ok_or(ReconcileError::Conflict)?);
+            let leaves = mark_sheds(held, owner, Some(instance), &both);
+            next.events.drain(leaves.ok_or(ReconcileError::Conflict)?);
         }
         (next.push(EventKind::Detach, owner, entry.era)).ok_or(ReconcileError::Conflict)?;
         self.client.replace(&read, next)?;
@@ -4239,24 +4241,40 @@ pub(crate) fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
     held.events.iter().any(binds)
 }
 
-/// `mark_sheds` yields the indices of gone entries the takeover fence can shed when it marks `owner`'s entry. A
-/// yielded entry is removable ([`VolumeRecord::removable_gone`]) and records `own`, the owner's instance, or an
-/// instance that every listing of `listings` omits ([`omits`]).
+/// `mark_sheds` returns the events the takeover fence removes from a full `held` when it marks `owner`'s entry:
+/// the record's leading run (`VolumeRecord::leading_run`), or one removable gone entry
+/// ([`VolumeRecord::preferred_shed`]) where the run is empty. A gone entry leaves only where it records `own`,
+/// the owner's instance, or an instance that every listing of `listings` omits ([`omits`]).
 ///
 /// Each element of `listings` is one listing the caller read, or [`UNREAD`] for a listing it could not read,
 /// which shows every instance present. Callers must supply at least one listing: an empty slice makes the `all`
 /// check succeed for every instance.
-pub(crate) fn mark_sheds<'a>(
-    held: &'a VolumeRecord,
+pub(crate) fn mark_sheds(
+    held: &VolumeRecord,
     owner: Host,
     own: Option<InstanceId>,
-    listings: &'a [&'a [String]],
-) -> impl Iterator<Item = usize> + 'a {
+    listings: &[&[String]],
+) -> Option<Range<usize>> {
     debug_assert!(!listings.is_empty(), "a shed is judged by a listing");
-    let sheds = move |gone: InstanceId| {
-        Some(gone) == own || (listings.iter()).all(|listing| omits(listing, Some(gone)))
-    };
-    (held.removable_gone(owner)).filter(move |&at| held.events[at].instance.is_some_and(sheds))
+    mark_drops(held, owner, |gone| unlisted(gone, own, listings))
+}
+
+fn unlisted(gone: InstanceId, own: Option<InstanceId>, listings: &[&[String]]) -> bool {
+    Some(gone) == own || (listings.iter()).all(|listing| omits(listing, Some(gone)))
+}
+
+fn mark_drops(
+    held: &VolumeRecord,
+    owner: Host,
+    leaves: impl Fn(InstanceId) -> bool,
+) -> Option<Range<usize>> {
+    let run = held.leading_run(&leaves);
+    if run > 0 {
+        return Some(0..run);
+    }
+    let gone = |&at: &usize| held.events[at].instance.is_some_and(&leaves);
+    let shed = held.preferred_shed(None, held.removable_gone(owner).filter(gone));
+    shed.map(|at| at..at + 1)
 }
 
 /// `mark_room` requires a sequence number and a row for each mark owed.
@@ -4269,13 +4287,13 @@ pub(crate) fn mark_room(
 ) -> bool {
     let owed: Vec<Option<InstanceId>> = marks_owed(held, standby).collect();
     let displaced = |gone: InstanceId| Some(gone) == own || owed.contains(&Some(gone));
-    let free = |at: &usize| {
-        (held.events[*at].instance).is_some_and(|gone| {
-            displaced(gone) || (omits(listing, Some(gone)) && !admits(held, peers, gone))
-        })
+    let leaves = |gone: InstanceId| {
+        displaced(gone) || (omits(listing, Some(gone)) && !admits(held, peers, gone))
     };
+    let run = held.leading_run(leaves);
+    let free = |&at: &usize| at >= run && held.events[at].instance.is_some_and(leaves);
     let marks = owed.len().max(1);
-    let sheds = held.removable_gone(owner).filter(free).count();
+    let sheds = run + held.removable_gone(owner).filter(free).count();
     let room = MAX_EVENTS.saturating_sub(held.events.len()) + sheds;
     usize::try_from(u32::MAX - held.next).is_ok_and(|numbers| numbers >= marks) && room >= marks
 }
@@ -4314,7 +4332,8 @@ pub(crate) fn standby_listed(
     let shows = |instance: Option<InstanceId>| {
         instance.is_some_and(|instance| listing.iter().any(|id| id == instance.as_str()))
     };
-    listing != UNREAD && (shows(bound.or_else(row)) || !shows(own))
+    let read = listing.iter().all(|id| InstanceId::new(id).is_some());
+    read && (shows(bound.or_else(row)) || !shows(own))
 }
 
 /// `UNREAD` represents a failed listing read. Its single empty string makes [`omits`] return `false` for every
