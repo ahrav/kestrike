@@ -234,6 +234,7 @@ fn placed(scratch: &Path, words: &Path, row: &Value) -> Result<(), String> {
 
 fn laid_out(row: &Value) -> (Scratch, Scratch, String) {
     let scratch = Scratch::new("quint-command");
+    crate::paths::tests::clear_default_list(&scratch.0);
     let top = Scratch::new("quint-command-top");
     placed(&scratch.0, &top.0.join(GIT_WORDS), row)
         .unwrap_or_else(|refusal| panic!("{}: {refusal}", text(member(row, "name"))));

@@ -3443,13 +3443,13 @@ fn a_failed_bounded_read_names_what_it_read() {
         );
         assert_eq!(source.served, fails);
     }
-    let mut endless = Served {
+    let mut tenth = Served {
         served: 0,
-        fails: None,
+        fails: Some(9),
     };
-    let over = read_limited(&mut endless, 8, &"the jar", jar).unwrap_err();
+    let over = read_limited(&mut tenth, 8, &"the jar", jar).unwrap_err();
     assert_eq!(over.to_string(), "the jar is larger than 8 bytes");
-    assert_eq!(endless.served, 9);
+    assert_eq!(tenth.served, 9);
 }
 
 #[test]
