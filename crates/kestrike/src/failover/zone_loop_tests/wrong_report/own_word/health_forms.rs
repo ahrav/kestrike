@@ -21,6 +21,9 @@ enum First {
         until_us: Option<u64>,
         restarts: bool,
     },
+    Rises {
+        until_us: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +134,7 @@ impl Proc {
 
     fn begin(&mut self, now: u64, drafts: &mut Vec<Draft>) -> bool {
         match self.script.first {
-            First::Ends => self.ended(self.first, now, None),
+            First::Ends | First::Rises { .. } => self.ended(self.first, now, None),
             First::Parks { until_us, restarts } => {
                 if until_us.is_none_or(|until| now < until) {
                     if (now - self.from_us).is_multiple_of(STATUS_US) {
@@ -177,6 +180,13 @@ impl Proc {
 
     fn turn(&mut self, now: u64) -> (Vec<Draft>, Act) {
         let mut drafts = Vec::new();
+        if let First::Rises { until_us } = self.script.first {
+            let act = match now >= until_us {
+                true => Act::Served,
+                false => Act::None,
+            };
+            return (drafts, act);
+        }
         if !self.began {
             self.began = self.begin(now, &mut drafts);
         }
@@ -333,6 +343,7 @@ struct Case {
     owners: usize,
     script: Script,
     out_us: Option<(u64, u64)>,
+    rising_us: Option<u64>,
     ticks: usize,
 }
 
@@ -350,6 +361,9 @@ impl Script {
                 restarts,
             },
             First::Ends => First::Ends,
+            First::Rises { until_us } => First::Rises {
+                until_us: from + until_us,
+            },
         };
         Self {
             first,
@@ -373,6 +387,7 @@ fn play(form: Form, case: &Case) -> Played {
     }
     mesh.watched = scripted.iter().map(|(_, shard)| *shard).collect();
     mesh.out = case.out_us.map(|(start, end)| (from + start, from + end));
+    mesh.rising_us = case.rising_us;
     for &at in &scripted {
         mesh.hush(at.0, at.1);
         (mesh.procs).insert(at, Proc::new(case.script.at(from), from));
@@ -556,6 +571,7 @@ fn one(script: Script, ticks: usize) -> Case {
         owners: 1,
         script,
         out_us: None,
+        rising_us: None,
         ticks,
     }
 }
@@ -752,6 +768,7 @@ fn outage(size: (u64, u32), owners: usize, out_s: u64, ticks: usize) -> Case {
         owners,
         script,
         out_us: Some((0, out_s * SECOND)),
+        rising_us: None,
         ticks,
     }
 }
@@ -867,4 +884,83 @@ fn row_1_with_starts_that_each_run_for_8_s() {
     assert_eq!(fell[0], None, "main");
     assert_eq!(fell[1], Some(600), "form A");
     assert!(fell[1] < fell[2] && fell[2] < fell[3], "{fell:?}");
+}
+
+impl Mesh {
+    pub(super) fn rise(&mut self, by: u64, number: u32, now: u64) {
+        let Some(rise_us) = self.rising_us else {
+            return;
+        };
+        self.hush(by, number);
+        let script = Script {
+            first: First::Rises {
+                until_us: now + rise_us,
+            },
+            ..Script::LOOP
+        };
+        (self.procs).insert((by, number), Proc::new(script, now));
+    }
+}
+
+fn slow(start_s: u64) -> Case {
+    let script = Script {
+        stretch_us: start_s * SECOND,
+        recover_us: STEP,
+        good_from_us: Some(0),
+        ..Script::LOOP
+    };
+    Case {
+        rising_us: Some(start_s * SECOND),
+        ..one(script, 60)
+    }
+}
+
+#[test]
+fn a_start_longer_than_the_grace_on_every_host_under_the_rule_as_it_stands() {
+    println!(
+        "== main: the owner's restart and every successor's bring-up take the same time to a first serving status"
+    );
+    let mut seen = Vec::new();
+    for start_s in [50, 60, 62, 66, 70, 90] {
+        let run = play(FORMS[0], &slow(start_s));
+        let moves: Vec<String> = (run.moved().iter())
+            .map(|(_, from, to, at)| format!("{from}->{to} at {}", seconds(*at)))
+            .collect();
+        let served: Vec<String> = (run.mesh.seen.served.iter())
+            .map(|((host, _), at)| format!("host {host} at {}", seconds(run.tenths(*at))))
+            .collect();
+        let record = run.mesh.lab.cell.shard(1);
+        println!(
+            "   {start_s} s: {} takeovers {:?} | serves {served:?} | at 600 s: owner {}, attempts {}, a scripted process still rising {}",
+            moves.len(),
+            moves.iter().take(10).collect::<Vec<_>>(),
+            record.owner.get(),
+            record.attempts,
+            !run.mesh.procs.is_empty()
+        );
+        seen.push((start_s, moves.len(), served.len()));
+    }
+    assert_eq!(seen[0], (50, 0, 1), "a start inside the grace serves");
+    assert_eq!(seen[1], (60, 0, 1));
+    assert_eq!(
+        seen[2].1, 0,
+        "62 s: declared for less than the detector needs"
+    );
+    let (_, moves, served) = seen[4];
+    assert!(
+        moves >= 8 && served == 0,
+        "70 s: {moves} takeovers, {served} served"
+    );
+}
+
+#[test]
+fn row_5_at_scale_one_restarting_owner() {
+    let name = "row 5: the store is out for 120 s, one restarting owner, 30 hosts and 72 shards";
+    let played = table(name, &outage(ZONE, 1, 120, 40), &FORMS[..4]);
+    for (form, run) in FORMS.iter().zip(&played) {
+        let moved = run.moved();
+        println!("   {:<5} every shard that moved: {moved:?}", form.name);
+        assert_eq!(run.fewer_than(&played[0]), None, "{}", form.name);
+    }
+    assert_eq!(played[0].moved(), []);
 }

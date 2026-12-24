@@ -118,6 +118,7 @@ struct Mesh {
     later: BTreeMap<(u64, u32), u64>,
     procs: BTreeMap<(u64, u32), health_forms::Proc>,
     out: Option<(u64, u64)>,
+    rising_us: Option<u64>,
     seen: Seen,
 }
 
@@ -153,6 +154,7 @@ impl Mesh {
             later: BTreeMap::new(),
             procs: BTreeMap::new(),
             out: None,
+            rising_us: None,
             seen: Seen::default(),
         }
     }
@@ -342,6 +344,7 @@ impl Mesh {
             self.unopened.insert((by, number), now + STEP);
         }
         self.lab.moved.push(number);
+        self.rise(by, number, now);
         self.seen.moves.push(Move {
             at_us: now,
             shard: number,
