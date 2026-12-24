@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::fault::Fault;
-use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed_by, written};
+use super::row_receipt::{Outcome, Receipt, absolute, identity, keyed, placed_by, written};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 
@@ -13,7 +13,7 @@ use crate::paths::tests::Scratch;
 /// the caller's alone, whoever owns the temporary directory of the host the cases run on and
 /// the directories above it: a case's scratch directory stands there.
 fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<PathBuf, Fault> {
-    placed_by(receipt, closed, &|_| Ok(Vec::new())).map(|place| place.to_path_buf())
+    placed_by(receipt, closed, &|_| Ok(Vec::new()), identity).map(|place| place.to_path_buf())
 }
 
 #[test]
@@ -179,7 +179,8 @@ fn a_place_under_a_directory_another_user_can_write_is_refused_and_left() {
         Ok(vec![above.clone()])
     };
     for place in [held.clone(), scratch.0.join("link/r.json")] {
-        let refused = placed_by(&place, &[], &shared).expect_err("a shared directory is refused");
+        let refused =
+            placed_by(&place, &[], &shared, identity).expect_err("a shared directory is refused");
         let reason = refused.reason().to_string();
         let names = format!(
             "--receipt {} names a file under {}",
@@ -204,7 +205,12 @@ fn a_place_under_a_directory_another_user_can_write_is_refused_and_left() {
 #[test]
 fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
     let scratch = Scratch::new("row-receipt");
-    let place = placed_by(&scratch.0.join("r.json"), &[], &|_| Ok(Vec::new()));
+    let place = placed_by(
+        &scratch.0.join("r.json"),
+        &[],
+        &|_| Ok(Vec::new()),
+        identity,
+    );
     let place = place.expect("the place is taken");
     let inputs = [
         ("a/statement.md", "0".repeat(64)),
@@ -275,7 +281,7 @@ fn a_receipt_s_directory_that_moved_behind_a_link_at_its_old_name_takes_no_recei
         fs::create_dir(directory).expect("a directory is made");
     }
     let take = || {
-        let place = placed_by(&out.join("r.json"), &[], &|_| Ok(Vec::new()));
+        let place = placed_by(&out.join("r.json"), &[], &|_| Ok(Vec::new()), identity);
         place.expect("the place is taken")
     };
     let receipt = Receipt {
@@ -332,7 +338,7 @@ fn a_closed_directory_that_comes_to_hold_the_receipt_s_place_takes_no_receipt() 
         fs::create_dir(directory).expect("a directory is made");
     }
     let closed = [evidence.clone()];
-    let place = placed_by(&out.join("r.json"), &closed, &|_| Ok(Vec::new()));
+    let place = placed_by(&out.join("r.json"), &closed, &|_| Ok(Vec::new()), identity);
     let place = place.expect("the place is taken");
     let receipt = Receipt {
         row: "a-row",
@@ -365,4 +371,73 @@ fn a_closed_directory_that_comes_to_hold_the_receipt_s_place_takes_no_receipt() 
     );
     let kept = fs::read_to_string(out.join("r.json")).expect("the child's file reads");
     assert_eq!(kept, "a file of a child");
+}
+
+/// `mounted` reads identities as a host does on which the closed tree of the case below is
+/// mounted a second time: the directory named `mount` has the device and the inode of its
+/// sibling `tree`, and every other entry its own. The second mount stands while the entry
+/// `mounted` stands beside the two.
+fn mounted(path: &Path) -> std::io::Result<(u64, u64)> {
+    let second = path.file_name().is_some_and(|name| name == "mount")
+        && path.with_file_name("mounted").exists();
+    match second {
+        true => identity(&path.with_file_name("tree")),
+        false => identity(path),
+    }
+}
+
+/// The receipt stands outside the tree, and the tree is told by what it is and not by the
+/// name that leads to it. A directory above the place that has the identity of a closed
+/// directory under another name, as a second mount of a closed tree gives it, makes the place
+/// one inside that tree: the placement refuses it and leaves the file that stands there, and
+/// a place that the second mount comes to hold behind the placement takes no receipt at the
+/// run's end and keeps a child's file. The same place under the host's own reading, where no
+/// name of it leads through the closed tree, is taken and its file removed, so the refusals
+/// are the identity's. A placement that compared the resolved names alone would take the
+/// first place and remove its file, and write the receipt at the second.
+#[test]
+fn a_place_below_a_closed_directory_under_another_name_is_refused_and_its_file_left() {
+    let scratch = Scratch::new("row-receipt-mount");
+    let [tree, mount] = ["tree", "mount"].map(|name| scratch.0.join(name));
+    fs::create_dir(&tree).expect("the closed tree is made");
+    fs::create_dir_all(mount.join("below")).expect("the second name is made");
+    let (shut, place) = ([tree.clone()], mount.join("below/r.json"));
+    let take = |read| placed_by(&place, &shut, &|_| Ok(Vec::new()), read);
+    let receipt = Receipt {
+        row: "a-row",
+        mode: "live",
+        command: &["scripts/tool.sh", "verify-receipts", "row"],
+        inputs: &[],
+        outcome: Outcome::Credited,
+        detail: "a-record: workspace credited at c",
+        started: "s",
+        seconds: 1.5,
+        commit: "c",
+    };
+    // The second mount comes behind the placement: the place was taken, and takes no receipt.
+    let taken = take(mounted).expect("a place outside the tree is taken");
+    fs::write(scratch.0.join("mounted"), "").expect("the second mount stands");
+    fs::write(&place, "a file of a child").expect("a child's file is written");
+    let refused = written(&taken, &receipt).expect_err("a place inside the tree");
+    let reason = refused.reason().to_string();
+    assert!(
+        reason.contains("lies inside") && reason.contains("at the run's end"),
+        "{reason}"
+    );
+    let kept = fs::read_to_string(&place).expect("the child's file stands");
+    assert_eq!(kept, "a file of a child");
+    // The second mount stands at the placement: the place is refused and its file is left.
+    let refused = take(mounted).expect_err("a place inside the tree");
+    let reason = refused.reason().to_string();
+    let inside = tree.canonicalize().expect("the tree resolves");
+    let names = format!(
+        "--receipt {} lies inside {}",
+        place.display(),
+        inside.display()
+    );
+    assert!(reason.starts_with(&names), "{reason}");
+    let kept = fs::read_to_string(&place).expect("the file at the place stands");
+    assert_eq!(kept, "a file of a child");
+    take(identity).expect("the same place by its name alone is taken");
+    assert!(!place.exists(), "a place that is taken is cleared");
 }
