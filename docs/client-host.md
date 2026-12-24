@@ -13,13 +13,23 @@ Type=notify
 User=root
 LimitMEMLOCK=infinity
 TimeoutStopSec=180
-ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings --peer 10.0.2.7:7000 --shard 7 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --pool read-response:1x16384 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu allowed
+ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings --peer 10.0.2.7:7000 --shard 7 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --pool read-response:1x16384 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused
 ```
 
 `serve` sends `READY=1` once the dataplane is up, so the unit is
 `Type=notify`. It runs as root with unlimited locked memory. The values of
-`--peer`, `--shard`, `--node`, `--port` and `--no-iommu` above are examples:
-each host states its own.
+`--peer`, `--shard`, `--node` and `--port` above are examples: each host
+states its own.
+
+`--mappings` names the file `kestrike-bind` wrote on this instance during
+the present boot. A start refuses mappings of another instance and of
+another boot.
+
+`--no-iommu` reads `refused` unless this host is on the deployment's
+no-IOMMU allowlist. `allowed` states that approval: on a host with no guest
+IOMMU the device then runs with no DMA isolation, and on a host with one
+the word changes nothing. A host with no guest IOMMU cannot start under
+`refused`.
 
 ## The size words
 
@@ -27,30 +37,50 @@ The `--pool` and `--page` words above back the arena with nine pages of
 2 MiB: 1,024 receive buffers of 16,384 bytes, 508 header buffers of 4,096
 bytes and one response buffer of 16,384 bytes are 18,874,368 bytes, nine
 times 2,097,152. A case of the crate reads the `ExecStart` line of this page
-and holds its words to nine pages.
+and holds its pools and their nine pages.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
 
 ## Hugepages
 
-Reserve, on `--node` and in the pool of the `--page` size, the arena's nine
-pages and the environment's draw from the same pool. One device run read
-2,112 free 2 MiB pages ahead of the start and 2,101 with the dataplane up:
-nine for the arena and two for the environment. That is one run on one host;
-a start records its own draw as `share` in its `end` record.
+The arena takes nine pages of the `--page` size on `--node`. The native
+environment takes more, from the pool of the `--hugepage-dir` mount, and
+this page states no figure for it. One device run read 2,112 free 2 MiB
+pages ahead of a start and 2,101 with the dataplane up: a drop of eleven on
+the host, nine of them the arena's. That is one run on one host and no peak. A start
+records the drop across its environment's stage as `share` in its `end`
+record.
 
-The counts are the host's. Keep the pool without surplus pages
-(`surplus_hugepages` and `nr_overcommit_hugepages` of 0), and let no other
-user of hugepages take or return a page between a start and its `check`.
+The counts are the host's. They show a start's own pages only while each
+pool keeps its size (`nr_hugepages`), holds and allows no surplus page
+(`surplus_hugepages` and `nr_overcommit_hugepages` of 0), and no other user
+of hugepages takes, returns or reserves a page between the start's first
+count and its `check`.
 
 ## The stop timeout
 
-The service manager counts `TimeoutStopSec` from the stop's signal to its
-kill. Stops of a served client on one device host took 0.26 to 0.27 s, so
-180 s bounds a stop on a slow device and is no expected time. A client whose
-port's stop stays unproven parks, and that timeout can end the park. The
-process's exit does not show the device contained.
+`TimeoutStopSec` is how long the service manager waits, from the stop's
+signal, before it kills the process. It bounds no stop of the program: the
+port's stop and the pools' release run under no deadline, `--teardown-ms`
+covers the watched steps behind them alone, and a stop sent ahead of ready
+first waits out the rest of the bring-up. Stops of a served client on one
+device host took 0.26 to 0.27 s; that reading sizes nothing.
+
+A client parks, in place of exiting, where its custody of the device may not
+end. The parked process is that custody and does not exit by itself. A stop
+or a restart of the unit ends it at the stop timeout and contains nothing.
+As it parks, the client makes at most one attempt at a line that ends
+`custody stays held until the host is contained`, so a journal without that
+line shows nothing.
+
+So a client's stop is unresolved where its process parked, where its process
+is gone with neither an `END` line of its run nor a refusal ahead of its
+first stage in the journal, and where its `end` record's `held` names a
+stage. Then leave a process that still runs as it is, stop and restart no
+unit, start no further `serve`, and run no bind and no release on the host.
+Step 3's Deviation of `docs/runbooks/failover/RB-bind-volume.md` has the
+reads and the escalation for the host's containment.
 
 ## The directories
 
@@ -69,26 +99,37 @@ these file system types, by the `f_type` that `fstatfs` reports:
 | overlayfs | `0x794c7630` |
 
 A refusal names the entry and the check it failed, with the owner, the mode
-or the `f_type` the step read.
+or the `f_type` the step read. The table is that check alone: the records
+are also staged in a file with no name, so the state directory's file system
+takes `O_TMPFILE`, with procfs mounted at `/proc`.
 
 ## The day's lines
 
 `READY`, `END` and `RESULT` go to standard output. Lines that open with
-`kestrike-client:` or `kestrike:` go to the error stream.
+`kestrike-client:` or `kestrike:` go to the error stream. A start writes its
+last lines as a best effort, so its exit status and its records hold the
+verdict. The table holds the lines of a start that reached its first count
+and of `check`. The head comment of `kestrike-client.rs` gives the lines of
+`stop` and of a start refused ahead of its first count, and a line that ends
+`see RB-bind-volume step 3` goes to that step's Deviation.
 
 | Line | What it asks |
 | --- | --- |
-| `READY ... run=<id>` | Nothing. `run` is this start's identity. |
-| `END ... run=<id> ... ok=true` | Nothing. |
-| `END ... ok=false`, behind `the start ended otherwise than at 0: <fact>` | Read the fact. Run `check` once the process has exited. |
-| `check: ok: the end record names run=<id> ...` | Hold `run` against the `END` line of the start you ran. Another `run` is an earlier start's: the start you ran wrote no record. |
-| `check:record: no end record stands, and the ready record names run=<id> ...` | That start came up and ended with no `end` record: it was killed or it parked. Read the unit's journal. |
-| `check:record: no end record and no ready record stand ...` | No start left a record. Read the line the start printed. |
-| `check:record: the end record ...` | The entry is no record the program wrote. Read the rule the line names. |
-| `check:running ...` | A start has not exited, a parked one among them, or another `check` ran. Run one `check` at a time, behind the unit's exit. |
-| `check:state: --state: <entry> ...` | Correct the entry the line names. |
-| `check:unequal ...` | The host's free pages differ from the start's first count. Find the other user of hugepages, or the pages that did not return. |
-| `check:release ... the release held at <stage>` | The release did not run to its end. Read that start's lines in the unit's journal. |
-| `check:start ...`, `check:first ...`, `check:count ...` | Read the fact the line names. |
-| `the start failed: the mappings: <file>: the file was written on another instance ...` | `--mappings` names another instance's bind directory. Name the directory `kestrike-bind` wrote on this instance. |
-| `kestrike: ... custody stays held until the host is contained` | The client parked with its port's stop unproven. Keep custody of the device, and reboot the host before a further `serve`. `docs/runbooks/failover/RB-bind-volume.md` reads this line. |
+| `READY ... run=<id>` | Nothing. `run` is this start's identity: keep it. |
+| `END ... run=<id> ... ok=true` | Read the unit's exit status. `ok=true` states the start's and the release's facts. The status is 0 only where the `end` record was published as well, and a line `the end record: <error>` says why it was not. |
+| `END ... ok=false`, behind `the start ended otherwise than at 0: <fact>` | Read the fact. Where the lines name a release that held, the stop is unresolved (see "The stop timeout"). Run `check` once the process has exited. |
+| `check: ok: the end record names run=<id> word=<word> ok=<bool> ...` | `check` judged the record that stands, with the host's count in the third count's place, and exits 0 for either answer once `RESULT` went out. Hold `run` against the `READY` or `END` line of the start you ran. With another `run`, or with no such line to hold it against, the answer says nothing of your start: read the lines that start printed. `ok=false (<fact>)` is the record's own verdict, which the start's exit status keeps. The answer is about pages and does not show the device contained. |
+| `check:record: no end record stands, and the ready record names run=<id>` | No `end` record stands for that run: its process was killed, it parked, its record's publication failed, or a later start was cut short while it removed the records. Read the unit's journal. The stop is unresolved unless the journal holds that run's `END` line. |
+| `check:record: no end record and no ready record stand` | No record stands: no start reached ready, or a later start that was refused under its locks removed the records. Read the lines of the start you ran. Where it printed none and its process is gone, its stop is unresolved. |
+| `check:record: the end record ...`, `check:record: no end record stands, and the ready record is ...` | The entry is no record the program wrote, and the line names the rule it fails. Leave the entry for whoever reads the fault, and read the journal of the start you ran. |
+| `check:running ...` | Another process holds the state directory's lock: a start that has not exited, a parked one among them, or another `check` at that moment. Run one `check` at a time. Stop no unit to free the lock (see "The stop timeout"). |
+| `check:state: --state: <path> <check>` | Correct what the line names: the entry's owner, its mode, its file system or the path itself. |
+| ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
+| `check:state: --state: this thread's user: ...`, `... the rule of owner: ...`, `... the mount table: ...` | The step could not read the host. No entry of the state directory is at fault. |
+| `check:count ...`, `check:first ...`, `check:unequal ...` | Read the fact the line names. Each stands ahead of `check:release`, so read `held` in the `end` record as well. |
+| `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). |
+| `check:start ...` | The start did not meet its rule with the host's count as its third count. Read the fact the line names. |
+| `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
+| `the start failed: Config(Mappings("<file>: Inventory(\"boot\")"))` | The file was written during an earlier boot. A start takes mappings of the present boot alone. |
+| Lines of `stop` | The words behind `--` ran ahead of every line of `stop`, so a refusal does not show that no stop was sent. |
+| `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither of its two lines shows that the device failed to prove its stop. See "The stop timeout". |
