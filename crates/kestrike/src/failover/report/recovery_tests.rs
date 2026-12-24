@@ -58,6 +58,7 @@ fn a_takeover_write_with_a_lost_reply_shows_unknown_and_restart() {
     for fault in faults.into_iter().chain([None]) {
         let lost = fault.is_some();
         let store = restart_tests::store(takeover_tests::shard_record(), with_c());
+        takeover_tests::fence_owner(&store);
         let path = takeover_of(&store, c_host());
         if let Some(fault) = fault {
             for arm in [Arm::Pass, Arm::Pass, fault] {
@@ -271,7 +272,7 @@ fn restart_refusals_read_their_check_store_class_and_next_step() {
 
 /// When a fresh refusal requests a flip, the report names the flip as the next step. Without a flip, a refusal of
 /// `Restart` or one after the acknowledged bump names the same-host restart, and each refusal before the bump names
-/// a stop. `Superseded` names a stop too, directly and under a failed retention release: its Confirm reread showed
+/// a stop. `Superseded` names a stop too, directly and under a failed retention: its Confirm reread showed
 /// the shard record naming another tenure or active volume, so the next start runs no same-host restart of this
 /// volume. A coverage page fenced by a later tenure's activated session shows the same and names a stop, while a
 /// fence above the own session that no tenure can activate (an exhausted generation, a candidate epoch) is page
@@ -287,7 +288,6 @@ fn fresh_refusals_read_their_check_store_class_and_next_step() {
         "Acquire",
         "Report",
         "NotSole",
-        "Hold",
         "Write",
         "Read",
         "Activation",
@@ -296,7 +296,6 @@ fn fresh_refusals_read_their_check_store_class_and_next_step() {
         "Fencing",
         "Fence",
         "UnresolvedPage",
-        "Release",
         "Retention",
     ];
     let target = Target::of(&shard_record(0));
@@ -574,6 +573,13 @@ fn each_check_variant_reads_the_label_of_its_name() {
         ];
         assert_eq!(carriers, [3, 3, 6], "rows carrying a store error");
     }
+    for (check, _) in crate::failover::single_reach::tests::single_exit_samples() {
+        let refused = crate::failover::single_reach::Refused {
+            check,
+            recovery: None,
+        };
+        labels.push(RecoveryRefusal::of_single_reach(&refused, RecoveryNext::Stop).check);
+    }
     for label in super::super::CHECKS {
         assert!(labels.contains(label), "{label:?} has no producing check");
     }
@@ -730,6 +736,7 @@ fn takeover_checks(
         ),
         (takeover::Check::Volume(Trigger::Activation), None),
         (takeover::Check::Predecessor, None),
+        (takeover::Check::Unfenced, None),
         (takeover::Check::Local(Local::Absent), None),
         (takeover::Check::TakeOver(store), Some(class)),
         (takeover::Check::Driver(Driver::LiveQueues), None),
@@ -809,7 +816,6 @@ fn fresh_checks(
             fresh::Check::NotSole(crate::failover::evidence::NotSole::Excess),
             None,
         ),
-        (fresh::Check::Hold(admission), None),
         (fresh::Check::Write(failed), None),
         (fresh::Check::Read(failed), None),
         (
@@ -830,7 +836,6 @@ fn fresh_checks(
         (fresh::Check::Fence(Withdraw::Malformed { page: 0 }), None),
         (fresh::Check::Fence(Withdraw::Unpaired), None),
         (fresh::Check::UnresolvedPage { page: 0 }, None),
-        (fresh::Check::Release(admission), None),
         (
             fresh::Check::Retention {
                 original: Box::new(fresh::Check::Confirm(store)),
