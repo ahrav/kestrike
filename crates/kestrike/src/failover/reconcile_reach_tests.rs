@@ -1063,33 +1063,49 @@ fn a_reach_that_changes_behind_the_standby_write_returns_no_witness_and_no_singl
 }
 
 #[test]
-fn each_retirement_refuses_a_shard_record_of_format_5_before_its_volume_or_receipt_write() {
+fn each_retirement_refuses_a_shard_record_of_format_5_or_6_before_its_volume_or_receipt_write() {
     use crate::storage::store_tests::ending_at;
     const NARROW_END: u64 = 0xFFFF_FFFF;
-    for end in [NARROW_END, NARROW_END + 1] {
-        let wide = end > NARROW_END;
+    for (end, named, format) in [
+        (NARROW_END, None, 2),
+        (NARROW_END + 1, None, 5),
+        (NARROW_END + 1, Some(host(SPARE + 1)), 6),
+    ] {
         let (store, _) = spared();
         let mut reconciler = reconciler(&store);
         attach(&mut reconciler, vol("vol-0e"), 15);
-        rewrite(&store, |record| ending_at(record, end));
-        let format = store.0.borrow().current(&Key::Shard(sid())).unwrap().value[5];
-        assert_eq!(format, if wide { 5 } else { 2 });
+        rewrite(&store, |record| ShardRecord {
+            standby: named,
+            ..ending_at(record, end)
+        });
+        let stored_format = store.0.borrow().current(&Key::Shard(sid())).unwrap().value[5];
+        assert_eq!(stored_format, format);
         let target = Target::of(&stored(&store).1);
         let before = all_commits(&store);
+        let active = reconciler.retire(sid(), record().active).map(drop);
+        let refusal = match format {
+            2 => ReconcileError::Named,
+            _ => ReconcileError::Conflict,
+        };
+        assert_eq!(active, Err(refusal), "format {format}");
         let displaced = reconciler.retire(sid(), vol("vol-0e")).map(drop);
         let after_displaced = all_commits(&store);
         let request = drop_request(vol("vol-0b"), target);
         let spare = reconciler.retire_spare(sid(), &request).map(drop);
         let after_spare = all_commits(&store);
-        match wide {
-            true => {
-                assert_eq!(displaced, Err(ReconcileError::Conflict));
-                assert_eq!(spare, Err(ReconcileError::Conflict));
-                assert_eq!((after_displaced, after_spare), (before, before));
-            }
-            false => {
+        match format {
+            2 => {
                 assert_eq!((displaced, spare), (Ok(()), Ok(())));
                 assert!(after_displaced > before && after_spare > after_displaced);
+            }
+            _ => {
+                assert_eq!(displaced, Err(ReconcileError::Conflict), "format {format}");
+                assert_eq!(spare, Err(ReconcileError::Conflict), "format {format}");
+                assert_eq!(
+                    (after_displaced, after_spare),
+                    (before, before),
+                    "format {format}"
+                );
             }
         }
     }
