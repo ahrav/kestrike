@@ -41,7 +41,7 @@ use super::cycles::{Verdict, hex};
 use super::fleet::hosts::Scenario;
 use super::fleet::{Config, Evidence, Plant, Report, ShardReport, run};
 use super::{content, first};
-use crate::bind::fixture::output_quiet;
+use crate::bind::fixture::{euid, output_quiet};
 use crate::failover::loss::Receipt;
 use crate::failover::loss::Request;
 use crate::failover::loss::tests::receipt;
@@ -49,7 +49,6 @@ use crate::failover::records::{Host, ShardRecord};
 use crate::failover::standbys::MAX_SLOTS;
 use crate::failover::zone_loop::directory::MAX_HOSTS;
 use crate::net::ownership::ShardGeneration;
-use crate::storage::store_tests::fresh_directory;
 
 /// The round of the boot, before the first host round.
 const BOOT: i64 = -1;
@@ -482,13 +481,26 @@ impl Drop for Scratch {
     }
 }
 
+fn scratch() -> Scratch {
+    static CASES: AtomicUsize = AtomicUsize::new(0);
+    let case = CASES.fetch_add(1, Ordering::Relaxed);
+    let base = crate::scratch::temp_base(euid());
+    let name = format!("gameday-export-{case}");
+    Scratch(crate::scratch::own_dir(&base, &name, 0o700))
+}
+
+#[test]
+fn the_export_s_scratch_stands_under_a_base_the_scratch_check_admits() {
+    let scratch = scratch();
+    let base = scratch.0.parent().expect("a scratch under a base");
+    assert_eq!(crate::scratch::checked(base, euid()).as_deref(), Ok(base));
+}
+
 /// `judgment` writes `files` to a fresh evidence directory and runs the judge over it. It returns the judge's exit
 /// code, its standard error and the scratch directory that holds `record.json`, which the caller reads for the code
 /// it expects.
 fn judgment(files: Files) -> (i32, String, Scratch) {
-    static CASES: AtomicUsize = AtomicUsize::new(0);
-    let case = CASES.fetch_add(1, Ordering::Relaxed);
-    let scratch = Scratch(fresh_directory(&format!("gameday-export-{case}")));
+    let scratch = scratch();
     let evidence = scratch.0.join("evidence");
     for (rel, bytes) in files {
         let path = evidence.join(rel);
@@ -1335,6 +1347,8 @@ fn control_a_resealed_export_is_refused_against_the_seal_pinned_before_its_colle
     assert_ne!(resealed, pinned);
     let admitted = admission(files, |_| {}, &pinned, true);
     assert_eq!(admitted["refused"]["grade"], "MISSING", "{admitted:#}");
+    assert_eq!(admitted.get("doubt"), Some(&Value::Null), "{admitted:#}");
+    assert_eq!(admitted.get("image"), Some(&Value::Null), "{admitted:#}");
     let reason = admitted["refused"]["reason"].as_str().expect("a reason");
     let words = format!("the record's seal {resealed} differs from the seal_sha256 {pinned}");
     assert!(reason.contains(&words), "{reason}");
