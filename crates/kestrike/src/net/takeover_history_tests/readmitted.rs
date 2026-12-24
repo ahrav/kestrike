@@ -32,8 +32,12 @@ use super::*;
 use crate::failover::fresh::tests::registrant;
 use crate::failover::restart;
 use crate::failover::takeover::tests::holder_of;
+use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::warm_sim::{block_unit, layout};
 use crate::storage::{FillPublishError, FillReserveError, ReceiveError, RecoveryReport};
+
+/// C's suffix reserves `RESERVED` blocks.
+const RESERVED: u64 = 2;
 
 /// One thing the readmitted owner does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -626,7 +630,11 @@ fn run(row: Row) -> Shown {
             seen
         } else {
             let seen = loaded(c, outcome);
-            let opened = c.open_certifying(&world.records, &seen.ends);
+            let bounds = SuffixBounds {
+                step: RESERVED,
+                ..suffix_bounds()
+            };
+            let opened = c.open_suffix_over(&world.records, bounds, &seen.ends);
             assert!(opened, "premise: C's suffix opens");
             seen
         };
