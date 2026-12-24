@@ -1,5 +1,5 @@
 use crate::failover::records::Host;
-use crate::failover::report::RecordedRole;
+use crate::failover::report::{RecordedRole, VolumeEntry};
 use crate::failover::zone_loop::plan::{Step, Survey, Unit};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 
@@ -283,23 +283,43 @@ fn a_successor_takes_the_designation_once_its_own_wait_entry_stands() {
     }
     assert!(cell.volume(1).enrolled(successor).is_some());
     cell.fixture.stopped.remove(&(successor.get(), 1));
-    let mut unrecorded = cell.fixture.waits(successor.get()).remove(0);
-    let sealed = (unrecorded.role, unrecorded.named);
-    assert_eq!(sealed, (Some(RecordedRole::Standby), Some(false)));
-    unrecorded.role = Some(RecordedRole::Unrecorded);
-    for at in 0..3 {
-        let survey = cell.survey_of(|number| match number == successor.get() {
-            true => vec![unrecorded],
-            false => Vec::new(),
-        });
-        cell.actuate(&survey);
-        cell.after_actuate();
-        let steps = kinds(&survey);
-        assert!(
-            steps.iter().all(|step| step.0 != "designate"),
-            "{at}: {steps:?}"
-        );
+    let sealed = cell.fixture.waits(successor.get()).remove(0);
+    let role = (sealed.role, sealed.named);
+    assert_eq!(role, (Some(RecordedRole::Standby), Some(false)));
+    cell.fixture.stopped.insert((successor.get(), 1));
+    let other_shard = VolumeEntry {
+        shard: crate::net::ownership::Shard::new(2).unwrap(),
+        ..sealed
+    };
+    let other_volume = VolumeEntry {
+        volume: crate::failover::records::VolumeId::new("vol-0000000000000beef").unwrap(),
+        ..sealed
+    };
+    let unrecorded = VolumeEntry {
+        role: Some(RecordedRole::Unrecorded),
+        ..sealed
+    };
+    let rows = [
+        ("another shard", other_shard),
+        ("another volume", other_volume),
+        ("role unrecorded", unrecorded),
+    ];
+    for (row, offered) in rows {
+        for at in 0..3 {
+            let survey = cell.survey_of(|number| match number == successor.get() {
+                true => vec![offered],
+                false => Vec::new(),
+            });
+            cell.actuate(&survey);
+            cell.after_actuate();
+            let steps = kinds(&survey);
+            assert!(
+                steps.iter().all(|step| step.0 != "designate"),
+                "{row}, tick {at}: {steps:?}"
+            );
+        }
     }
+    cell.fixture.stopped.remove(&(successor.get(), 1));
     let (survey, named, _) = tick(&mut cell);
     assert_eq!(kinds(&survey), [("designate", successor)]);
     assert_eq!(named, Some(successor));
@@ -383,14 +403,16 @@ fn an_entry_that_returns_behind_the_reservation_leaves_the_successor_s_enrollmen
 fn a_successor_that_is_lost_leaves_the_row_naming_the_silent_standby() {
     let (mut cell, silent, successor) = succeeding(3);
     cell.lose(successor.get());
-    let mut last = tick(&mut cell);
-    for _ in 0..40 {
-        last = tick(&mut cell);
-    }
-    let (survey, named, _) = last;
     let silenced = (ShardState::StandbySilent, NAMES_SILENT);
-    assert_eq!(state_of(survey.plan(), 1), silenced);
-    assert_eq!((kinds(&survey), named), (vec![], Some(silent)));
+    for at in 0..=40 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!(state_of(survey.plan(), 1), silenced, "tick {at}");
+        assert_eq!(
+            (kinds(&survey), named, slot),
+            (vec![], Some(silent), Some(successor)),
+            "tick {at}"
+        );
+    }
 }
 
 /// The silent standby's host reports a device-failure hold on the shard's volume, so DEVICE-HOLD-GUARD starts no
@@ -404,22 +426,27 @@ fn a_device_failure_hold_beside_the_silent_standby_starts_no_successor_and_the_r
     let silent = cell.shard(1).standby.unwrap();
     let mut held = cell.fixture.waits(silent.get()).remove(0);
     held.phase = Some(Phase::Held);
-    let mut rows = Vec::new();
-    for _ in 0..20 {
+    let silenced = (ShardState::StandbySilent, NAMES_SILENT);
+    for at in 0..20 {
         let survey = cell.survey_of(|number| match number == silent.get() {
             true => vec![held],
             false => Vec::new(),
         });
         cell.actuate(&survey);
         cell.after_actuate();
-        rows.push((state_of(survey.plan(), 1), kinds(&survey)));
+        let expected = if at < 10 { PROTECTED } else { silenced };
+        assert_eq!(state_of(survey.plan(), 1), expected, "tick {at}");
+        let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+        assert_eq!(
+            (
+                kinds(&survey),
+                cell.shard(1).standby,
+                slot.map(|slot| slot.host)
+            ),
+            (vec![], Some(silent), Some(silent)),
+            "tick {at}"
+        );
     }
-    assert_eq!(rows[0].0.0, ShardState::Protected);
-    let silenced = (ShardState::StandbySilent, NAMES_SILENT);
-    for (at, row) in rows.iter().enumerate().skip(11) {
-        assert_eq!(*row, (silenced, vec![]), "tick {at}");
-    }
-    assert_eq!(cell.shard(1).standby, Some(silent));
 }
 
 #[test]

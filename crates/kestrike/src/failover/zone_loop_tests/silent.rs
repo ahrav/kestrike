@@ -327,11 +327,16 @@ fn a_survey_with_no_instance_listing_keeps_the_run_and_reads_no_standby_silent()
     let mut fixture = zone(1);
     designate_all(&fixture);
     fixture.stopped.insert((3, 1));
+    let unlisted = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
     for at in 0..=11 {
         fixture.world.faults.instances = at == 5 || at == 11;
-        let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
+        let seen = tick(&mut fixture, &[], NAMED + at * 10 * S);
+        let row = read(&seen, 1);
         match at {
-            5 | 11 => assert_eq!(row.1, 0, "{at}0 s: {row:?}"),
+            5 | 11 => {
+                assert!(seen.survey.silent().is_empty(), "{at}0 s");
+                assert_eq!(row, (unlisted, 0, true), "{at}0 s");
+            }
             10 => assert_eq!(row, (SILENT, 1, true)),
             _ => assert_eq!(row, (PROTECTED, 0, false), "{at}0 s"),
         }

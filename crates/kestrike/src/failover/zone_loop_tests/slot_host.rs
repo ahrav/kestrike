@@ -866,6 +866,45 @@ fn a_displaced_shard_runs_no_exposure_clock_while_its_named_standby_is_live() {
     cell.clean();
 }
 
+#[test]
+fn a_displaced_shard_whose_named_standby_reads_silent_runs_its_exposure_clock_past_the_target() {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    let (first, next) = moved_inside_the_designation(&mut cell);
+    let target = cell.bounds.config().standby_target_us;
+    cell.fixture.stopped.insert((first.get(), 1));
+    cell.silent.push(next.get());
+    let silenced = (ShardState::StandbySilent, Some(Blocker::StandbySilent));
+    let mut opened_us = None;
+    for _ in 0..16 {
+        let tick = part_tick(&mut cell);
+        if row(&tick).0 == silenced {
+            assert_eq!(row(&tick).1, (Some(0), false));
+            opened_us = Some(cell.now_us);
+            break;
+        }
+        assert_eq!(row(&tick).1, (None, false), "{:?}", row(&tick).0);
+        assert_eq!(tick.part.standby[2..], [0, 0, 0], "named or enrolling");
+        cell.now_us += 10 * S;
+    }
+    let opened_us = opened_us.expect("the named standby reads silent behind the bound");
+    let mut tick = part_tick(&mut cell);
+    while cell.now_us < opened_us + target {
+        cell.now_us += 10 * S;
+        tick = part_tick(&mut cell);
+        let open = (Some(cell.now_us - opened_us), false);
+        assert_eq!(row(&tick), (silenced, open));
+    }
+    assert_eq!(tick.part.standby, [0, 0, 1, 0, 0], "within at the target");
+    cell.now_us += 1;
+    let past = part_tick(&mut cell);
+    assert_eq!(row(&past), (silenced, (Some(target + 1), true)));
+    assert_eq!(past.part.standby, [0, 0, 0, 1, 0]);
+    assert_eq!(cell.shard(1).standby, Some(first));
+    assert_eq!(slot_host(&cell), next);
+    cell.clean();
+}
+
 /// The displaced shard of `moved_inside_the_designation` once the loop has recorded the entry host's attach entry,
 /// before any attach request for it.
 fn recorded_unrequested(cell: &mut Cell) -> (Host, Host) {
