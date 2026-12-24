@@ -4,6 +4,8 @@
 use crate::failover::records::{ERA, EventKind, Host, MAX_EVENTS};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::Step;
+use crate::net::takeover_history_tests::fleet::degraded::Deadlines;
+use crate::net::takeover_history_tests::fleet::reconcile::Stepped;
 use crate::storage::store::Key;
 
 use super::actuate::{Cell, plant_volume};
@@ -11,7 +13,7 @@ use super::directory::instance;
 use super::observe::volume;
 use super::takeover_fence::{
     FRESH_US, TICKS, alarmed, attachments, detach_calls, fenced_cell, first_at, free_host,
-    nominated_tick, run,
+    nominated_tick, owner_step, run,
 };
 use super::takeover_set::{attach, marked_owner};
 use super::world::DetachFault;
@@ -256,6 +258,50 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
             );
             case.cell.clean();
         }
+    }
+}
+
+#[test]
+fn the_fleet_s_judge_derives_each_overdue_line_that_the_loop_adds_for_each_displaced_host() {
+    let live = LIVE.map(|wait| (false, wait));
+    let ended = ENDED.map(|wait| (true, wait));
+    for second in [false, true] {
+        let mut lines = 0;
+        for (ended, wait) in live.into_iter().chain(ended) {
+            let row = format!("{wait:?}, ended {ended}, second host {second}");
+            let mut case = Case::new(second, ended);
+            case.hold(wait, true);
+            case.cell.restart();
+            let mut judge = Deadlines::default();
+            let config = case.bounds.config();
+            let periods = (
+                config.tick_us,
+                case.bounds.fence_us(),
+                case.bounds.silent_us(),
+            );
+            let past = case.cell.now_us + periods.1 + 4 * periods.0;
+            while case.cell.now_us <= past {
+                let at = case.cell.now_us;
+                let (survey, outcomes) = nominated_tick(&mut case.cell, case.standby, FRESH_US);
+                let rows: Vec<Stepped> = (outcomes.iter())
+                    .map(|of| Stepped {
+                        round: 0,
+                        actor: 0,
+                        step: of.step,
+                        verdict: of.verdict,
+                    })
+                    .collect();
+                let planned = survey.plan().steps.len() + survey.plan().unrun().count();
+                let added: Vec<Step> = outcomes[planned..].iter().map(|of| of.step).collect();
+                let due = judge.overdue(&survey, &rows[..planned], at, periods);
+                assert_eq!(due, added, "{row}, at {at}");
+                let own = outcomes[planned..]
+                    .iter()
+                    .filter(|of| owner_step(case.host)(of));
+                lines += own.count();
+            }
+        }
+        assert!(lines > 0, "second host {second}: no added line");
     }
 }
 
