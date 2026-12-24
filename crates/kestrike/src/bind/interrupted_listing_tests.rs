@@ -17,6 +17,14 @@
 //! error, and ends with status 0. The stand-ins start ahead of the case's
 //! fixture and behind the fixture's spawn guard, since a child shares the
 //! test process's open files until it executes.
+//!
+//! The runner counts a stand-in's deadline from its start, so the case's
+//! fixture and the binder's work ahead of the listing run fall inside that
+//! deadline. Deadline expiry and a flagged listing both produce `Err`, and
+//! a bind refuses both. Each case asserts the [`Ended`] of each stand-in's
+//! run beside the binder's answer. When the runner stops a stand-in at its
+//! deadline, [`failure`] identifies the timed-out stand-in.
+//! The wait for the spawn guard ends ahead of each stand-in's start.
 
 use std::cell::RefCell;
 use std::fs::File;
@@ -31,7 +39,8 @@ use super::eni::EniError;
 use super::fixture::{ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, spawn_quiet};
 use super::host::{Fed, Kernel, Started, SysfsKernel, run_once_finished};
 use super::replay_control::lists;
-use super::tool::{DUMP_INTERRUPTED, LIMITS};
+use super::tool::{self, DUMP_INTERRUPTED, LIMITS, Stopped};
+use super::tool_tests::stop_record;
 
 /// The kernel whose runner the stand-ins run under.
 static RUNNER: SysfsKernel = SysfsKernel;
@@ -60,6 +69,42 @@ enum Read {
     Neighbors,
 }
 
+/// `Ended` classifies a stand-in run's result for the case's property.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Ended {
+    /// The run returned the listing the stand-in was fed.
+    Listed,
+    /// The run failed as `InvalidData` with an error that names
+    /// [`DUMP_INTERRUPTED`].
+    Flagged,
+    /// The run's error carries the runner's [`Stopped`] record for this
+    /// bound.
+    Stopped(tool::Bound),
+    /// `Other` carries the `Debug` form of unexpected output or an
+    /// unclassified error.
+    Other(String),
+}
+
+impl Ended {
+    /// `listing` is the input fed to the stand-in that produced `answer`.
+    /// A [`Stopped`] record decides ahead of the error's kind and text.
+    fn of(answer: &io::Result<String>, listing: &str) -> Self {
+        match answer {
+            Ok(printed) if printed == listing => Self::Listed,
+            Ok(printed) => Self::Other(format!("{printed:?}")),
+            Err(error) => match stop_record(error) {
+                Some(Stopped { bound, .. }) => Self::Stopped(bound),
+                None if error.kind() == io::ErrorKind::InvalidData
+                    && error.to_string().contains(DUMP_INTERRUPTED) =>
+                {
+                    Self::Flagged
+                }
+                None => Self::Other(format!("{error:?}")),
+            },
+        }
+    }
+}
+
 /// A [`FakeKernel`] whose listing runs go through the stand-ins started for
 /// them, each stand-in for the next run of its [`Read`], and through the
 /// fake alone where none is left for a run. A stand-in prints what the fake
@@ -70,11 +115,17 @@ struct StoodIn {
     stand_ins: RefCell<Vec<(Read, Box<dyn Started>)>>,
     /// Each listing run the binder asked for, in order.
     reads: RefCell<Vec<Read>>,
+    /// `ended` pairs each [`Read`] a stand-in ran for with its outcome, in
+    /// finish order.
+    ended: RefCell<Vec<(Read, Ended)>>,
 }
 
 /// Starts a stand-in for each of `listings`, the [`Read`] it stands in for
 /// and the text it prints on its standard error.
 fn stand_ins(listings: &[(Read, &str)]) -> Vec<(Read, Box<dyn Started>)> {
+    if listings.is_empty() {
+        return Vec::new();
+    }
     let quiet = spawn_quiet();
     let started = (listings.iter())
         .map(|&(read, text)| {
@@ -135,9 +186,32 @@ impl Started for Relisted<'_> {
             .feed(input)
             .finish();
         match (listing, self.kernel.stand_in(read)) {
-            (Ok(listing), Some(stand_in)) => stand_in.feed(&listing),
+            (Ok(listing), Some(stand_in)) => Box::new(Noted {
+                kernel: self.kernel,
+                read,
+                run: stand_in.feed(&listing),
+                listing,
+            }),
             (listing, _) => Box::new(Listed(listing)),
         }
+    }
+}
+
+/// `finish` records the run's [`Ended`] on `kernel` under `read` and
+/// returns the run's result.
+struct Noted<'k> {
+    kernel: &'k StoodIn,
+    read: Read,
+    listing: String,
+    run: Box<dyn Fed>,
+}
+
+impl Fed for Noted<'_> {
+    fn finish(self: Box<Self>) -> io::Result<String> {
+        let answer = self.run.finish();
+        let ended = Ended::of(&answer, &self.listing);
+        self.kernel.ended.borrow_mut().push((self.read, ended));
+        answer
     }
 }
 
@@ -243,6 +317,7 @@ fn stood_in(
             inner: kernel,
             stand_ins: RefCell::new(stand_ins),
             reads: RefCell::default(),
+            ended: RefCell::default(),
         },
         state_dir: fixture.state_dir(),
     }
@@ -253,6 +328,7 @@ fn stood_in(
 /// it, each command line the fake
 /// kernel ran, each listing run the release asked for and each stand-in
 /// that no listing run took.
+/// `ended` holds the [`Ended`] of each stand-in's run.
 struct Released {
     answer: Result<(), String>,
     intact: bool,
@@ -261,6 +337,7 @@ struct Released {
     runs: Vec<String>,
     reads: Vec<Read>,
     unused: Vec<Read>,
+    ended: Vec<(Read, Ended)>,
 }
 
 impl Released {
@@ -286,7 +363,6 @@ impl Released {
 /// stand-in for each of `listings`: the listing run it stands in for and
 /// the text it prints on its standard error.
 fn released_through(listings: &[(Read, &str)]) -> Released {
-    let started = Instant::now();
     let stand_ins = stand_ins(listings);
     let fixture = Fixture::new(4096);
     let Binder { kernel, .. } = {
@@ -299,7 +375,6 @@ fn released_through(listings: &[(Read, &str)]) -> Released {
     let written = std::fs::read(&record).expect("premise: the bind wrote its record");
     let binder = stood_in(&fixture, kernel, stand_ins);
     let answer = binder.release(&[]).map_err(|error| format!("{error:?}"));
-    in_time(started);
     Released {
         answer,
         intact: std::fs::read(&record).is_ok_and(|kept| kept == written),
@@ -308,6 +383,7 @@ fn released_through(listings: &[(Read, &str)]) -> Released {
         runs: binder.kernel.inner.runs.take(),
         reads: binder.kernel.reads.take(),
         unused: binder.kernel.unused(),
+        ended: binder.kernel.ended.take(),
     }
 }
 
@@ -330,12 +406,27 @@ fn a_release_whose_link_listing_ip_flags_as_interrupted_fails_before_any_command
             seen.writes(),
             seen.driver.as_deref(),
             &seen.reads[..],
-            &seen.unused[..]
+            &seen.unused[..],
+            &seen.ended[..]
         ),
-        (true, vec![], Some("ena"), &[Read::Links][..], &[][..]),
-        "(failed at the network step on `ip`'s sentence with the record as written, the commands that \
-         write, the ENI's driver, the listing runs, the stand-ins no run took) of {:?}",
-        seen.answer
+        (
+            true,
+            vec![],
+            Some("ena"),
+            &[Read::Links][..],
+            &[][..],
+            &[(Read::Links, Ended::Flagged)][..]
+        ),
+        "{}",
+        failure(
+            &seen.ended,
+            &format!(
+                "(failed at the network step on `ip`'s sentence with the record as written, the \
+                 commands that write, the ENI's driver, the listing runs, the stand-ins no run took, \
+                 each stand-in's run) of {:?}",
+                seen.answer
+            )
+        )
     );
 }
 
@@ -354,18 +445,26 @@ fn a_release_whose_route_read_ip_flags_as_interrupted_fails_ahead_of_every_route
             seen.failed_on_the_flag(),
             kinds,
             &seen.reads[..],
-            &seen.unused[..]
+            &seen.unused[..],
+            &seen.ended[..]
         ),
         (
             true,
             vec!["link", "link", "addr"],
             &[Read::Links, Read::Routes][..],
-            &[][..]
+            &[][..],
+            &[(Read::Routes, Ended::Flagged)][..]
         ),
-        "(failed at the network step on `ip`'s sentence with the record as written, the object of each \
-         command that writes, the listing runs, the stand-ins no run took) of {:?} behind {:?}",
-        seen.answer,
-        seen.runs
+        "{}",
+        failure(
+            &seen.ended,
+            &format!(
+                "(failed at the network step on `ip`'s sentence with the record as written, the \
+                 object of each command that writes, the listing runs, the stand-ins no run took, \
+                 each stand-in's run) of {:?} behind {:?}",
+                seen.answer, seen.runs
+            )
+        )
     );
 }
 
@@ -385,7 +484,8 @@ fn a_release_whose_listings_print_other_text_on_standard_error_restores_as_one_t
             noted.kept,
             &noted.runs,
             &noted.reads[..],
-            &noted.unused[..]
+            &noted.unused[..],
+            &noted.ended[..]
         ),
         (
             Ok(()),
@@ -393,10 +493,15 @@ fn a_release_whose_listings_print_other_text_on_standard_error_restores_as_one_t
             false,
             &plain.runs,
             &[Read::Links, Read::Routes][..],
-            &[][..]
+            &[][..],
+            &[(Read::Links, Ended::Listed), (Read::Routes, Ended::Listed)][..]
         ),
-        "(the answer, the record as the bind wrote it, a record standing, the command lines, the \
-         listing runs, the stand-ins no run took) of the release beside text"
+        "{}",
+        failure(
+            &noted.ended,
+            "(the answer, the record as the bind wrote it, a record standing, the command lines, the \
+             listing runs, the stand-ins no run took, each stand-in's run) of the release beside text"
+        )
     );
     assert_eq!(
         (
@@ -415,20 +520,26 @@ fn a_release_whose_listings_print_other_text_on_standard_error_restores_as_one_t
 /// What one bind showed: its answer, whether it wrote a driver attribute,
 /// whether its record stands, the ENI's driver behind it and each stand-in
 /// that no listing run took.
+/// `ended` holds the [`Ended`] of each stand-in's run.
 struct Bound {
     answer: Result<(), String>,
     wrote: bool,
     recorded: bool,
     driver: Option<String>,
     unused: Vec<Read>,
+    ended: Vec<(Read, Ended)>,
 }
 
 /// Binds the fixture's ENI over the fake kernel with a stand-in for each of
 /// `listings`: the listing run it stands in for and the text it prints on
 /// its standard error.
 fn bound_through(listings: &[(Read, &str)]) -> Bound {
-    let started = Instant::now();
-    let stand_ins = stand_ins(listings);
+    bound_with(stand_ins(listings))
+}
+
+/// Binds the fixture's ENI over the fake kernel with `stand_ins` for its
+/// listing runs.
+fn bound_with(stand_ins: Vec<(Read, Box<dyn Started>)>) -> Bound {
     let fixture = Fixture::new(4096);
     let binder = stood_in(&fixture, FakeKernel::new(&fixture.host), stand_ins);
     let manifest = Fixture::manifest_of(&binder.host);
@@ -445,31 +556,33 @@ fn bound_through(listings: &[(Read, &str)]) -> Bound {
         others: &[],
     };
     let answer = (binder.bind(&request).map(drop)).map_err(|error| format!("{error:?}"));
-    in_time(started);
     Bound {
         answer,
         wrote: !binder.kernel.inner.writes.borrow().is_empty(),
         recorded: mappings_path(&fixture.state_dir()).exists(),
         driver: observed(&fixture, ENI_BDF).0,
         unused: binder.kernel.unused(),
+        ended: binder.kernel.ended.take(),
     }
 }
 
-/// The stand-ins start ahead of the case's fixture, and the runner counts
-/// each one's deadline from its start. A stand-in that passed its deadline
-/// fails its run as a flagged listing does, so a case's answer shows the
-/// flag only where the case ended inside that deadline from `started`, the
-/// instant ahead of the first stand-in's start.
-///
-/// # Panics
-///
-/// Where the deadline of a tool run has passed since `started`.
-fn in_time(started: Instant) {
-    let took = started.elapsed();
-    assert!(
-        took < LIMITS.total,
-        "premise: the case ends inside a stand-in's deadline, and took {took:?}"
-    );
+/// A stand-in stopped at its deadline makes the case inconclusive about
+/// `property`.
+fn failure(ended: &[(Read, Ended)], property: &str) -> String {
+    let late: Vec<Read> = (ended.iter())
+        .filter(|(_, ended)| *ended == Ended::Stopped(tool::Bound::Deadline))
+        .map(|&(read, _)| read)
+        .collect();
+    if late.is_empty() {
+        return property.to_owned();
+    }
+    format!(
+        "premise: each stand-in ends inside a tool run's deadline of {:?} from its start, and the \
+         runner stopped the stand-ins for {late:?} at it. A host under heavy load can hold a case \
+         that long between a stand-in's start and its listing run, and so can a stand-in that stays \
+         open once it is fed. The case shows nothing of its property: {property}",
+        LIMITS.total
+    )
 }
 
 /// The refusal of a bind whose read of `what` failed.
@@ -488,20 +601,87 @@ fn unverifiable(what: &'static str) -> Result<(), String> {
 #[test]
 fn a_bind_whose_capture_ip_flags_as_interrupted_is_refused_before_any_driver_write() {
     for read in [Read::Capture, Read::Capture6] {
-        let seen = bound_through(&[(read, DUMP_INTERRUPTED)]);
-        assert_eq!(
-            (
-                seen.answer,
-                seen.wrote,
-                seen.recorded,
-                seen.driver.as_deref(),
-                &seen.unused[..]
-            ),
-            (unverifiable("ip"), false, false, Some("ena"), &[][..]),
-            "(the answer, a driver write, a record, the ENI's driver, the stand-ins no run took) of the \
-             bind whose {read:?} is flagged"
-        );
+        refused_on_the_flag(read, &bound_through(&[(read, DUMP_INTERRUPTED)]));
     }
+}
+
+/// The deadline control uses the flagged-capture assertion so that both
+/// tests check for [`Ended::Flagged`].
+#[track_caller]
+fn refused_on_the_flag(read: Read, seen: &Bound) {
+    assert_eq!(
+        (
+            &seen.answer,
+            seen.wrote,
+            seen.recorded,
+            seen.driver.as_deref(),
+            &seen.unused[..],
+            &seen.ended[..]
+        ),
+        (
+            &unverifiable("ip"),
+            false,
+            false,
+            Some("ena"),
+            &[][..],
+            &[(read, Ended::Flagged)][..]
+        ),
+        "{}",
+        failure(
+            &seen.ended,
+            &format!(
+                "(the answer, a driver write, a record, the ENI's driver, the stand-ins no run took, \
+                 each stand-in's run) of the bind whose {read:?} is flagged"
+            )
+        )
+    );
+}
+
+/// `finish` reproduces the runner's error for a tool stopped at its
+/// deadline: `TimedOut` carrying the [`Stopped`] record.
+struct Late;
+
+impl Started for Late {
+    fn feed<'s>(self: Box<Self>, _input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        self
+    }
+}
+
+impl Fed for Late {
+    fn finish(self: Box<Self>) -> io::Result<String> {
+        let stopped = Stopped {
+            pid: 0,
+            bound: tool::Bound::Deadline,
+            reaped: true,
+        };
+        Err(io::Error::new(io::ErrorKind::TimedOut, stopped))
+    }
+}
+
+/// A bind returns the same refusal for a capture listing whose run was
+/// stopped at its deadline as for a flagged one. The stand-in's [`Ended`]
+/// distinguishes the two outcomes, and the flagged-capture assertion fails
+/// on the deadline premise.
+#[test]
+#[should_panic(expected = "the runner stopped the stand-ins for [Capture] at it")]
+fn a_bind_whose_capture_stand_in_is_stopped_at_its_deadline_fails_the_case_on_its_premise() {
+    let seen = bound_with(vec![(Read::Capture, Box::new(Late))]);
+    assert_eq!(
+        (
+            &seen.answer,
+            seen.wrote,
+            seen.recorded,
+            seen.driver.as_deref(),
+            &seen.unused[..]
+        ),
+        (&unverifiable("ip"), false, false, Some("ena"), &[][..]),
+        "(the answer, a driver write, a record, the ENI's driver, the stand-ins no run took) of the \
+         bind whose capture was stopped"
+    );
+    refused_on_the_flag(Read::Capture, &seen);
 }
 
 /// A bind takes each peer's next hop from the ENI's neighbor entries, and
@@ -514,12 +694,26 @@ fn a_bind_whose_neighbor_listing_ip_flags_as_interrupted_is_refused_with_no_reco
     assert_eq!(
         (
             seen.answer,
+            seen.wrote,
             seen.recorded,
             seen.driver.as_deref(),
-            &seen.unused[..]
+            &seen.unused[..],
+            &seen.ended[..]
         ),
-        (unverifiable("neighbors"), false, Some("ena"), &[][..]),
-        "(the answer, a record, the ENI's driver, the stand-ins no run took)"
+        (
+            unverifiable("neighbors"),
+            false,
+            false,
+            Some("ena"),
+            &[][..],
+            &[(Read::Neighbors, Ended::Flagged)][..]
+        ),
+        "{}",
+        failure(
+            &seen.ended,
+            "(the answer, a driver write, a record, the ENI's driver, the stand-ins no run took, each \
+             stand-in's run)"
+        )
     );
 }
 
@@ -539,9 +733,24 @@ fn a_bind_whose_listings_print_other_text_on_standard_error_succeeds() {
             seen.answer,
             seen.recorded,
             seen.driver.as_deref(),
-            &seen.unused[..]
+            &seen.unused[..],
+            &seen.ended[..]
         ),
-        (Ok(()), true, Some("vfio-pci"), &[][..]),
-        "(the answer, a record, the ENI's driver, the stand-ins no run took)"
+        (
+            Ok(()),
+            true,
+            Some("vfio-pci"),
+            &[][..],
+            &[
+                (Read::Capture, Ended::Listed),
+                (Read::Capture6, Ended::Listed),
+                (Read::Neighbors, Ended::Listed)
+            ][..]
+        ),
+        "{}",
+        failure(
+            &seen.ended,
+            "(the answer, a record, the ENI's driver, the stand-ins no run took, each stand-in's run)"
+        )
     );
 }

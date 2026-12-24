@@ -44,6 +44,7 @@ thread_local! {
     static FRESH_LATCH: Cell<bool> = const { Cell::new(false) };
     static UNORDERED: Cell<bool> = const { Cell::new(false) };
     static KEPT_ORDER: Cell<bool> = const { Cell::new(false) };
+    static EARLY_CREDIT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -69,6 +70,12 @@ pub(super) fn fresh_latch() -> bool {
 /// unlisted role's alike.
 pub(super) fn kept_order() -> bool {
     KEPT_ORDER.with(Cell::get)
+}
+
+/// The plant under which the final entry of an incarnation that ended ahead of serving credits its owned role in
+/// the producer-missing gauge.
+pub(super) fn early_credit() -> bool {
+    EARLY_CREDIT.with(Cell::get)
 }
 
 pub(super) fn unbound() -> bool {
@@ -111,6 +118,7 @@ pub(crate) fn armed() -> bool {
         &FRESH_LATCH,
         &UNORDERED,
         &KEPT_ORDER,
+        &EARLY_CREDIT,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -136,6 +144,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "fresh-latch" => &FRESH_LATCH,
         "unordered" => &UNORDERED,
         "kept-order" => &KEPT_ORDER,
+        "early-credit" => &EARLY_CREDIT,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -586,6 +595,7 @@ fn a_planted_body_that_unwinds_leaves_no_plant_armed_on_the_thread() {
         "fresh-latch",
         "unordered",
         "kept-order",
+        "early-credit",
     ] {
         let seen = Cell::new(false);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3656,6 +3666,48 @@ fn a_waiting_standbys_entry_is_sealed_and_an_owner_claim_under_its_status_is_lef
     );
 }
 
+#[test]
+fn a_waiting_takeovers_entry_is_sealed_at_its_target_and_a_tenure_with_no_takeover_is_left_out() {
+    use crate::failover::report::{Recovery, RecoveryKind, RecoveryOutcome, held_tenure};
+    let records = [record(1, OWN, Some(11)), record(2, 12, Some(OWN))];
+    let waiting = waiting_status(2);
+    let target = held_tenure(waiting.target.unwrap());
+    assert!(target.is_some());
+    let sealed = |kind| {
+        let entry = VolumeEntry {
+            tenure: target,
+            recovery: Recovery {
+                kind: Some(kind),
+                outcome: Some(RecoveryOutcome::Running),
+                attempts: Some(1),
+                age_us: Some(1_000),
+                ..Recovery::UNAVAILABLE
+            },
+            ..waiting.entry.unwrap()
+        };
+        let status = Status {
+            entry: Some(entry),
+            ..waiting
+        };
+        let mut agent = synced(&records, &[reporting_status(1), status]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        let (_, beats) = beat_to(&out, 11);
+        let beaten: Vec<_> = beats.iter().map(|e| e.shard.get()).collect();
+        assert_eq!(beaten, [1], "{kind:?}");
+        let missing = report.host.producer_missing;
+        assert_eq!(missing, Members::Known { used: 0, limit: 1 }, "{kind:?}");
+        let of = |e: &VolumeEntry| (e.shard.get(), e.phase, e.tenure, e.recovery.kind);
+        report.entries[1..].iter().map(of).collect::<Vec<_>>()
+    };
+    let takeover = RecoveryKind::Takeover;
+    let taking = (2, Some(Phase::Standby), target, Some(takeover));
+    assert_eq!(sealed(takeover), [taking]);
+    assert_eq!(sealed(RecoveryKind::Restart), []);
+}
+
 /// A waiting status leaves the volume's progress baseline to the last tenure's status: an owner status at a tenure,
 /// then a `Standby` status of the same volume and incarnation, then a replay of the owner status add the owner's
 /// counts once.
@@ -4999,6 +5051,98 @@ fn the_control_whose_latch_keeps_the_freshness_rule_drops_the_held_restart_s_ent
     );
 }
 
+/// The status of shard 1's process with no tenure, in `phase` and with the exit label `ended`, whose entry names
+/// no tenure either and holds the role `Owner` alone: the shape of the final status of an incarnation that ended
+/// ahead of serving.
+fn untenured(phase: Phase, ended: Ended) -> Status {
+    let shard = Shard::new(1).unwrap();
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        ..VolumeEntry::unobserved(volume(1), shard)
+    };
+    Status {
+        entry: Some(entry),
+        ended: Some(ended),
+        ..Status::idle(shard, volume(1), run(1), phase)
+    }
+}
+
+/// The report the agent seals one report period behind its receipt of `status`, on a host that owns shard 1
+/// alone.
+fn sealed_untenured(status: Status) -> crate::failover::report::HostReport {
+    let mut agent = synced(&[record(1, OWN, Some(11))], &[status]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    Reader::default()
+        .accept(out.report.as_ref().unwrap(), reader_key)
+        .unwrap()
+}
+
+/// The phase and the exit label of each entry of `report`.
+fn labels(report: &crate::failover::report::HostReport) -> Vec<(Option<Phase>, Option<Ended>)> {
+    (report.entries.iter())
+        .map(|entry| (entry.phase, entry.ended))
+        .collect()
+}
+
+/// An owned role whose one entry is the final entry of an incarnation that ended ahead of serving reads missing
+/// in the producer-missing gauge: the agent seals an entry that names no tenure under each phase but `Standby`,
+/// and credits its owned role only under `Parked`, whose process still runs, and `Held`. A final entry of phase
+/// `Starting`, `Recovering`, `Withdrawn` or `Closing` is sealed with its phase and exit label and leaves the
+/// role missing, and so does one of phase `Serving`, which no end builds; with that rule removed each of those
+/// rows reads the role produced. The agent latches none of these statuses, where it latches a held restart's:
+/// the report sealed past the freshness bound of a row's status holds no entry, also where the status names a
+/// target the synced record supports, as a latch asks.
+#[test]
+fn an_owned_role_whose_one_entry_is_an_early_end_s_reads_missing() {
+    let rows = [
+        (Phase::Starting, Ended::Rerun, 1),
+        (Phase::Starting, Ended::Fault, 1),
+        (Phase::Recovering, Ended::Held, 1),
+        (Phase::Withdrawn, Ended::Held, 1),
+        (Phase::Closing, Ended::Held, 1),
+        (Phase::Serving, Ended::Stopped, 1),
+        (Phase::Parked, Ended::Retire, 0),
+        (Phase::Held, Ended::Held, 0),
+    ];
+    for (phase, ended, missing) in rows {
+        let report = sealed_untenured(untenured(phase, ended));
+        assert_eq!(labels(&report), [(Some(phase), Some(ended))], "{phase:?}");
+        let expected = Members::Known {
+            used: missing,
+            limit: 1,
+        };
+        assert_eq!(
+            report.host.producer_missing, expected,
+            "{phase:?} {ended:?}"
+        );
+        let listed = record(1, OWN, Some(11));
+        let aimed = Status {
+            target: Some(Target::of(&listed)),
+            ..untenured(phase, ended)
+        };
+        let mut agent = synced(&[listed], &[aimed]);
+        let late = sealed_entries(&mut agent, 10 * STALE_US, &[], None);
+        assert!(late.is_empty(), "{phase:?}: {late:?}");
+    }
+}
+
+/// The control: a gauge that credits the final entry of an incarnation that ended ahead of serving reads the
+/// owned role produced, where the agent's rule reads it missing.
+#[test]
+fn the_control_that_credits_an_early_end_s_entry_reads_its_owned_role_produced() {
+    let status = untenured(Phase::Starting, Ended::Fault);
+    let report = planted("early-credit", || sealed_untenured(status));
+    assert_eq!(
+        labels(&report),
+        [(Some(Phase::Starting), Some(Ended::Fault))]
+    );
+    assert_eq!(
+        report.host.producer_missing,
+        Members::Known { used: 0, limit: 1 },
+        "the gauge credits the final entry of an incarnation that ended ahead of serving"
+    );
+}
+
 /// A prober that reads suspect 11 declared answers DEAD declared after its observed declaring close. When a pause
 /// spans the next window, the late close reads the declaration gray, though that window admitted an unhealthy
 /// heartbeat, as a prober that ticked on time reads it after the empty window that follows.
@@ -5099,6 +5243,7 @@ pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
     let load = RefusedLoad {
         refusal: crate::storage::LoadRefusal::Unreadable,
         cause: None,
+        class: None,
         retention: None,
         served: 0,
     };
@@ -5165,11 +5310,11 @@ fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_h
     assert_eq!(taken, [], "a sync that names another owner one attempt on");
 }
 
-/// A held load's final entry that carries the load's cause encodes and decodes to itself, and the agent seals it in
-/// a report with the refusal and the cause it was handed.
+/// A held load's final entry that carries the load's cause and the clock's class encodes and decodes to itself, and
+/// the agent seals it in a report with the refusal, the cause and the class it was handed.
 #[test]
 fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
-    use crate::failover::report::{RecoveryKind, RecoveryStatus, RefusedLoad};
+    use crate::failover::report::{ClockClass, RecoveryKind, RecoveryStatus, RefusedLoad};
     use crate::storage::{LoadCause, LoadRefusal};
     let records = [record(1, OWN, None)];
     let holder = crate::failover::poll::Holder {
@@ -5185,6 +5330,7 @@ fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
     let load = RefusedLoad {
         refusal: LoadRefusal::Unrestorable,
         cause: Some(LoadCause::Clock),
+        class: Some(ClockClass::WriterOrder),
         retention: None,
         served: 0,
     };
@@ -5192,9 +5338,14 @@ fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
     let held = super::super::recover::held_load_status(place, (&exit, Some(load)), recovery, 5)
         .expect("a held load's final status");
     let entry = held.entry.expect("the final status's entry");
-    let carried = (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock));
+    let carried = (
+        Some(LoadRefusal::Unrestorable),
+        Some(LoadCause::Clock),
+        Some(ClockClass::WriterOrder),
+    );
+    let read = |entry: &VolumeEntry| (entry.load_refusal, entry.load_cause, entry.clock_class);
     assert!(entry.held_load());
-    assert_eq!((entry.load_refusal, entry.load_cause), carried);
+    assert_eq!(read(&entry), carried);
     let encoded = entry.encode().expect("the entry encodes");
     assert_eq!(VolumeEntry::decode(&encoded), Ok(entry));
     let mut agent = synced(&records, &[held]);
@@ -5204,7 +5355,173 @@ fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
         .collect();
     assert_eq!(own.len(), 1, "{own:?}");
     assert!(own[0].held_load(), "{:?}", own[0]);
-    assert_eq!((own[0].load_refusal, own[0].load_cause), carried);
+    assert_eq!(read(&own[0]), carried);
+}
+
+/// A status whose entry names the cause `clock` with no class, or a class beside another cause or none, gives the
+/// report no entry, and the report seals with the entry of the host's other volume: the agent's seal is not refused,
+/// at the first turn behind the status and again one report past the freshness bound with the other volume alone
+/// refreshed. The status is the final one of a held load and, in a second pass, a serving one with its tenure. An
+/// agent that hands such an entry to its writer has the whole report refused for it.
+#[test]
+fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s_entry_seals() {
+    use crate::failover::report::ClockClass;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let records = [record(1, OWN, None), record(2, OWN, None)];
+    let other = reporting_status(2);
+    let held = held_load_final(&records[0], run(7));
+    let serving = reporting_status(1);
+    let unpaired = |status: Status, cause, class| Status {
+        entry: status.entry.map(|entry| VolumeEntry {
+            load_refusal: Some(LoadRefusal::Unrestorable),
+            load_cause: cause,
+            clock_class: class,
+            ..entry
+        }),
+        ..status
+    };
+    let clocked = Some(LoadCause::Clock);
+    let cases = [
+        (
+            "a held load, clock with no class",
+            unpaired(held, clocked, None),
+        ),
+        (
+            "a held load, a class beside saved",
+            unpaired(held, Some(LoadCause::Saved), Some(ClockClass::Contract)),
+        ),
+        (
+            "a tenure, clock with no class",
+            unpaired(serving, clocked, None),
+        ),
+        (
+            "a tenure, a class beside no cause",
+            unpaired(serving, None, Some(ClockClass::Other)),
+        ),
+    ];
+    for (name, status) in cases {
+        let mut agent = synced(&records, &[status, other]);
+        for (now, fresh) in [
+            (REPORT_US, &[][..]),
+            (STALE_US + 2 * REPORT_US, &[other][..]),
+        ] {
+            let inputs = Inputs {
+                statuses: fresh,
+                clock: clock(now),
+                ..Inputs::NONE
+            };
+            let out = agent.turn(now, inputs);
+            assert_eq!(out.seal_refused, None, "{name} at {now}");
+            let report = out.report.expect("a report is due");
+            let sealed = Reader::default().accept(&report, reader_key).unwrap();
+            let shards: Vec<u32> = (sealed.entries.iter())
+                .map(|entry| entry.shard.get())
+                .collect();
+            assert_eq!(shards, [2], "{name} at {now}");
+        }
+    }
+}
+
+fn beside_a_sound_volume(status: Status) -> Outputs {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let mut agent = synced(&records, &[status, reporting_status(2)]);
+    at(&mut agent, REPORT_US, &[])
+}
+
+fn sealed_shards(out: &Outputs) -> (Vec<u32>, Members) {
+    assert_eq!(out.seal_refused, None);
+    let report = out.report.as_ref().expect("a report is due");
+    let report = Reader::default().accept(report, reader_key).unwrap();
+    let shards = (report.entries.iter())
+        .map(|entry| entry.shard.get())
+        .collect();
+    (shards, report.host.producer_missing)
+}
+
+/// The heartbeat takes a tenure's volume state from `Status::entry` even when the report's encoding check leaves
+/// that entry out.
+#[test]
+fn an_entry_left_out_of_the_report_still_gives_its_volume_state_to_the_heartbeat() {
+    use crate::failover::report::ReportError;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let serving = reporting_status(1);
+    let retired = Status {
+        entry: serving.entry.map(|entry| VolumeEntry {
+            volume_state: Some(Recorded::Retired),
+            load_refusal: Some(LoadRefusal::Unrestorable),
+            load_cause: Some(LoadCause::Clock),
+            ..entry
+        }),
+        ..serving
+    };
+    let stamped = VolumeEntry {
+        phase: Some(retired.phase),
+        ..retired.entry.unwrap()
+    };
+    assert_eq!(stamped.encode(), Err(ReportError::Flag));
+    let out = beside_a_sound_volume(retired);
+    let missing = Members::Known { used: 1, limit: 2 };
+    assert_eq!(sealed_shards(&out), (vec![2], missing));
+    let (_, entries) = beat_to(&out, 11);
+    let mut states: Vec<(u32, VolumeState)> = (entries.iter())
+        .map(|entry| (entry.shard.get(), entry.volume))
+        .collect();
+    states.sort_unstable_by_key(|&(shard, _)| shard);
+    assert_eq!(
+        states,
+        [(1, VolumeState::Retired), (2, VolumeState::Active)],
+        "the heartbeat reads the volume state of the entry the report leaves out"
+    );
+}
+
+#[test]
+fn an_entry_with_a_load_cause_and_no_refusal_is_left_out_and_the_other_volume_s_entry_seals() {
+    use crate::failover::report::{ClockClass, ReportError};
+    use crate::storage::LoadCause;
+    let serving = reporting_status(1);
+    let caused = Status {
+        entry: serving.entry.map(|entry| VolumeEntry {
+            load_cause: Some(LoadCause::Clock),
+            clock_class: Some(ClockClass::Contract),
+            ..entry
+        }),
+        ..serving
+    };
+    let stamped = VolumeEntry {
+        phase: Some(caused.phase),
+        ..caused.entry.unwrap()
+    };
+    assert_eq!(stamped.encode(), Err(ReportError::Field));
+    let missing = Members::Known { used: 1, limit: 2 };
+    assert_eq!(
+        sealed_shards(&beside_a_sound_volume(caused)),
+        (vec![2], missing)
+    );
+}
+
+#[test]
+fn an_entry_that_encodes_only_without_its_status_s_exit_label_is_left_out_and_the_other_volume_s_entry_seals()
+ {
+    use crate::failover::report::ReportError;
+    let held = held_final(&record(1, OWN, Some(11)), run(7));
+    let entry = held.entry.expect("the diagnostic entry");
+    assert_eq!(entry.encode().map(drop), Ok(()));
+    let stopped = Status {
+        tenure: entry.tenure,
+        ended: Some(Ended::Stopped),
+        ..held
+    };
+    let stamped = VolumeEntry {
+        phase: Some(stopped.phase),
+        ended: stopped.ended,
+        ..entry
+    };
+    assert_eq!(stamped.encode(), Err(ReportError::Field));
+    let missing = Members::Known { used: 1, limit: 2 };
+    assert_eq!(
+        sealed_shards(&beside_a_sound_volume(stopped)),
+        (vec![2], missing)
+    );
 }
 
 /// A `Held` status with no tenure seals an entry that carries one only in a closed shape. The held load's final
@@ -5302,6 +5619,7 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
     let load = RefusedLoad {
         refusal: LoadRefusal::StaleWrite,
         cause: None,
+        class: None,
         retention: None,
         served: 0,
     };
@@ -5338,6 +5656,7 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
     let clocked = RefusedLoad {
         refusal: LoadRefusal::Unrestorable,
         cause: Some(crate::storage::LoadCause::Clock),
+        class: Some(crate::failover::report::ClockClass::Contract),
         ..load
     };
     let clocked = built(&held, Some(clocked), completed)
@@ -5346,13 +5665,43 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
         .unwrap();
     assert!(clocked.held_load());
     assert_eq!(
-        (clocked.load_refusal, clocked.load_cause),
+        (
+            clocked.load_refusal,
+            clocked.load_cause,
+            clocked.clock_class
+        ),
         (
             Some(LoadRefusal::Unrestorable),
-            Some(crate::storage::LoadCause::Clock)
+            Some(crate::storage::LoadCause::Clock),
+            Some(crate::failover::report::ClockClass::Contract)
         ),
-        "the held entry carries the load's cause"
+        "the held entry carries the load's cause and the clock's class"
     );
+    let unpaired = [
+        RefusedLoad {
+            refusal: LoadRefusal::Unrestorable,
+            cause: Some(crate::storage::LoadCause::Clock),
+            class: None,
+            ..load
+        },
+        RefusedLoad {
+            cause: Some(crate::storage::LoadCause::Saved),
+            class: Some(crate::failover::report::ClockClass::Contract),
+            ..load
+        },
+        RefusedLoad {
+            cause: None,
+            class: Some(crate::failover::report::ClockClass::MissingInput),
+            ..load
+        },
+    ];
+    for load in unpaired {
+        assert_eq!(
+            built(&held, Some(load), completed),
+            None,
+            "{load:?}: a cause and a class the entry's code cannot hold"
+        );
+    }
     assert_eq!(built(&Exit::Stopped, Some(load), completed), None);
     assert_eq!(built(&Exit::Retire(target), Some(load), completed), None);
     assert_eq!(built(&held, None, completed), None);
@@ -5370,4 +5719,39 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
         },
     };
     assert_eq!(built(&unread, Some(load), completed), None);
+}
+
+#[test]
+fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_published() {
+    use crate::failover::report::{
+        RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, held_tenure,
+    };
+    let records = [record(1, 11, Some(OWN))];
+    let target = Target::of(&records[0]);
+    let waiting = Status {
+        target: Some(target),
+        entry: Some(VolumeEntry {
+            shard: Shard::new(1).unwrap(),
+            tenure: held_tenure(target),
+            recovery: Recovery {
+                kind: Some(RecoveryKind::Takeover),
+                outcome: Some(RecoveryOutcome::Refused),
+                attempts: Some(1),
+                age_us: Some(1_000),
+                ..Recovery::UNAVAILABLE
+            },
+            ..bare(volume(1).as_str(), RecordedRole::Standby)
+        }),
+        ..status(1, Phase::Standby)
+    };
+    assert!(waiting.entry.unwrap().waiting_takeover());
+    let mut agent = synced(&records, &[waiting]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    let report = Reader::default()
+        .accept(out.report.as_ref().unwrap(), reader_key)
+        .unwrap();
+    let ages: Vec<_> = (report.entries.iter())
+        .map(|entry| entry.recovery.age_us)
+        .collect();
+    assert_eq!(ages, [Some(1_000 + REPORT_US)]);
 }

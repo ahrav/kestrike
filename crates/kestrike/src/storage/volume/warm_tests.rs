@@ -163,7 +163,7 @@ pub(super) fn written(count: u8) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
     written_in(narrow, count)
 }
 
-fn written_in(
+pub(super) fn written_in(
     make: fn() -> Storage<TestPlatform>,
     count: u8,
 ) -> (Media, Vec<CaptureEntry>, (u64, u64)) {

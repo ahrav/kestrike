@@ -38,6 +38,12 @@ use crate::{file, host, hosts, signal};
 
 const ALERTS_BOUND: u64 = 16 << 20;
 
+pub(crate) const LATEST: &str = "reports/latest.json";
+
+pub(crate) fn stale_after(interval: u64, seconds: f64) -> u64 {
+    interval.saturating_mul(2).saturating_add(seconds as u64)
+}
+
 /// The free bytes cache admission requires beyond an entry's size under a
 /// cache reserve of `reserve`: `reserve` for the cycle's other writes and
 /// `reserve` of margin above the cycle-start threshold that removes every
@@ -65,6 +71,7 @@ struct Watcher {
     /// on the state filesystem, the watch's `--cache-reserve`. A cycle
     /// that starts with fewer removes every cache entry.
     reserve: u64,
+    interval: u64,
     known: Option<BTreeSet<String>>,
     /// The alert state after the last cycle that decided its writes;
     /// `None` until `alerts.json` is first read.
@@ -79,6 +86,9 @@ struct Watcher {
 #[derive(Serialize)]
 struct Latest<'a> {
     document: &'a Document,
+    /// The watch's `--interval`, from which the report derives this
+    /// record's age bound.
+    interval: u64,
     /// The whole seconds of the last cycle this watch completed before
     /// this one, `None` until one completed.
     previous_seconds: Option<f64>,
@@ -151,6 +161,7 @@ pub fn run(options: &Watch) -> u8 {
         bucket: Bucket::new(&options.bucket),
         cache: Cache::new(&state),
         reserve: options.cache_reserve,
+        interval: options.interval,
         state,
         known: None,
         alerts: None,
@@ -351,17 +362,12 @@ impl Watcher {
         let known = self.known.as_mut().expect("the identities are listed");
         let latest = Latest {
             document: &document,
+            interval: self.interval,
             previous_seconds: self.completed,
             seconds: started.elapsed().as_secs_f64(),
             written: host::now_s(),
         };
-        put(
-            &self.bucket,
-            &scratch,
-            "reports/latest.json",
-            &latest,
-            Bucket::replace,
-        )?;
+        put(&self.bucket, &scratch, LATEST, &latest, Bucket::replace)?;
         let path = alerts_path(&self.state);
         let saved = self.alerts.get_or_insert_with(|| {
             load_alerts(&path).unwrap_or_else(|error| {

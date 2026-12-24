@@ -38,8 +38,8 @@
 //!
 //! [`context`](fn@context) validates the frame, statistics, policy, revision log, manifest
 //! qualification and packages through their owning judges, and refuses a catalog that repeats a
-//! record id. The frame's check builds the source lister with Cargo and starts it, and reads each
-//! cited Python source through `python3`, so both commands need the Rust toolchain and `python3`.
+//! record id. The frame's check builds the source lister with Cargo and starts it, and refuses an
+//! anchor on a Python source, so both commands need the Rust toolchain.
 //! [`check`](fn@check) rejects the record at the first rule it breaks; its rules include:
 //!
 //! - the record holds the keys of [`KEYS`], the kind `acceptance` and an integer `version` from 1
