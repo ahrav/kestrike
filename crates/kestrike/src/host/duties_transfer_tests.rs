@@ -79,6 +79,8 @@ thread_local! {
     static SHARD_DOWN: Cell<bool> = const { Cell::new(false) };
     /// Whether the harness publishes one fresh FILL in the tenure after a resume, before it stops the tenure.
     static FILL_AFTER_RESUME: Cell<bool> = const { Cell::new(false) };
+    /// On its first served round, each harness tenure queues the reading held here once on its volume clock.
+    static CLOCK_READS: Cell<Option<crate::storage::portable::Reading>> = const { Cell::new(None) };
     /// The reclaim's end write of the target's attach, issued and not yet committed ([`Parking`]).
     static PARKED_END: std::cell::RefCell<Option<(crate::storage::store::Key, crate::storage::store::Write)>> =
         const { std::cell::RefCell::new(None) };
@@ -623,8 +625,14 @@ fn requested_with(
             let sessions = Cell::new((None::<u64>, None::<u64>));
             let filled = Cell::new(None::<bool>);
             let mut filling: super::tests::Filling<'_> = None;
+            let volume_clock = stage.clock.clone();
+            let mut clocked = false;
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
+                    if let Some(reading) = CLOCK_READS.with(Cell::get).filter(|_| !clocked) {
+                        volume_clock.queue(&[reading]);
+                    }
+                    clocked = true;
                     if super::roll_tests::resumed_reason().is_some() {
                         resumed_for.set(resumed_for.get() + 1);
                         let fills = FILL_AFTER_RESUME.with(Cell::get) && filled.get().is_none();

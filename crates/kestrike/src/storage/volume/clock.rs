@@ -81,6 +81,14 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
     }
 
+    /// Publications reuse the provider reading and its following monotonic sample when `pair_serves` measures a
+    /// sample age less than `PAIR_NS`.
+    pub(crate) fn read_clock(&mut self) {
+        let (reading, sample) = self.sample_clock();
+        self.clock.pair = Some((reading, sample));
+        self.clock.note(&reading, sample);
+    }
+
     /// Sampling before the provider reading keeps a recovered deadline's start at or before the reading's physical instant.
     pub(super) fn recovery_sample(&mut self) -> (Option<u64>, Reading) {
         let before = self.storage.platform.now_ticks();

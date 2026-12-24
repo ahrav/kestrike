@@ -2,9 +2,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::{
-    Answer, Built, Deliver, FILL_AFTER_RESUME, Request, Requested, STOP_AT, TestDuties, Turn,
-    at_open, bindings, key, probed, record_of, requested_with, restart_request, sealed,
-    transfer_request, warm, with_cell,
+    Answer, Built, CLOCK_READS, Deliver, FILL_AFTER_RESUME, Request, Requested, STOP_AT,
+    TestDuties, Turn, at_open, bindings, key, probed, record_of, requested_with, restart_request,
+    sealed, transfer_request, warm, with_cell,
 };
 use crate::failover::planned::{Binding, ExitKind, Kind, PlannedRequest, Sequence, encode};
 use crate::failover::records::ShardRecord;
@@ -756,12 +756,15 @@ fn an_admitted_restart_runs_on_through_a_bring_up_under_its_own_composition_to_h
 }
 
 #[test]
-fn a_next_clock_bound_below_the_serving_one_is_refused_where_its_own_start_holds_on_the_clock() {
+fn a_next_clock_bound_below_the_volume_clock_s_width_is_refused_where_its_own_start_holds_on_the_clock()
+ {
     use crate::host::serve::loop_tests::staged_over_on;
-    let refused = StartRefusal::Uncertainty {
-        serving: hosted().storage.volume.clock.max_uncertainty_ns,
-        next: 1_000_000,
+    let refused = StartRefusal::Clock {
+        reason: Some(ClockReason::Contract(ClockContractFailure::WidthExceeded)),
+        width_ns: 2_000_000,
+        bound_ns: 1_000_000,
     };
+    assert_eq!(refused.stage(), "load");
     refused_before_any_drain(narrow_clock(), refused);
 
     let (left, _) = composed(restart_request, vec![hosted()], &Rc::default(), |_| {});
@@ -773,4 +776,77 @@ fn a_next_clock_bound_below_the_serving_one_is_refused_where_its_own_start_holds
     let payload = held.expect_err("the start under the narrow bound reached Live");
     let text = (payload.downcast_ref::<String>()).expect("the stage's own panic text");
     assert!(text.contains("Unloadable(Unrestorable)"), "{text}");
+}
+
+use crate::storage::portable::scripted::TEST_EARLIEST;
+use crate::storage::portable::{
+    ClockContractFailure, ClockOther, ClockReason, ProviderCause, Reading, Trust, Untrusted,
+};
+
+const WIDE: Reading = Reading {
+    earliest: TEST_EARLIEST,
+    latest: TEST_EARLIEST + 5_000_000,
+    trust: Trust::Trusted,
+};
+
+const DISRUPTED: Reading = Reading::untrusted(Untrusted::Disrupted);
+
+fn clocked(reading: Reading) -> StartRefusal {
+    let reason = match reading.trust {
+        Trust::Trusted => ClockReason::Contract(ClockContractFailure::WidthExceeded),
+        Trust::Untrusted(cause) => ClockReason::Other(ClockOther::Provider(
+            ProviderCause::new(cause).expect("a provider cause"),
+        )),
+    };
+    StartRefusal::Clock {
+        reason: Some(reason),
+        width_ns: reading.latest - reading.earliest,
+        bound_ns: hosted().storage.volume.clock.max_uncertainty_ns,
+    }
+}
+
+#[test]
+fn a_requested_restart_is_refused_while_the_volume_clock_reads_what_the_next_load_refuses() {
+    use crate::host::serve::loop_tests::staged_reading_on;
+    use crate::storage::{LoadRefusal, MetadataOutcome};
+    for reading in [WIDE, DISRUPTED] {
+        with_cell(&CLOCK_READS, Some(reading), || {
+            refused_before_any_drain(hosted(), clocked(reading));
+        });
+
+        let (left, _) = composed(restart_request, vec![hosted()], &Rc::default(), |_| {});
+        assert_eq!(bindings(), [Binding::Accept]);
+        assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+        let volume = left.volume.clone();
+        let short = staged_reading_on(volume, left.registry.clone(), reading, |staged| {
+            staged.err()
+        });
+        let outcome = short.and_then(|(_, outcome)| outcome);
+        let unrestorable = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+        assert_eq!(outcome, Some(unrestorable), "{reading:?}");
+    }
+}
+
+#[test]
+fn a_bound_roll_starts_no_drain_while_the_volume_clock_reads_what_the_next_load_refuses() {
+    let due = |duties: &mut TestDuties<'_>| duties.roll_due = true;
+    for reading in [WIDE, DISRUPTED] {
+        let (left, kept) = with_cell(&CLOCK_READS, Some(reading), || {
+            with_cell(&STOP_AT, Some(600), || {
+                composed_with(
+                    (restart_request, never),
+                    vec![hosted()],
+                    &Rc::default(),
+                    due,
+                    |_| {},
+                )
+            })
+        });
+        assert_eq!(kept.refused.get(), Some(clocked(reading)), "{reading:?}");
+        assert_eq!((left.started, left.resumed), (None, None), "{reading:?}");
+        assert!(!left.drained && !kept.drained.get(), "a drain stage");
+        assert_eq!(kept.begun.get(), Some(0), "a drain begun inside a turn");
+        assert!(left.admission_open, "{reading:?}");
+        assert_eq!(left.exit, Exit::Stopped, "{reading:?}");
+    }
 }

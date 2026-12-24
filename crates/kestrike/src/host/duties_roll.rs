@@ -271,7 +271,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
 
     fn admits<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
-        owner: &Owner<'_, 'a, '_, P, D, T>,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
         record: Option<&ShardRecord>,
     ) -> bool {
         let Some(next) = self.composing.as_deref() else {
@@ -281,6 +281,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let admitted = match record {
             // `next_start` is the composition's code: an unwind inside it refuses the restart.
             Some(record) => crate::storage::contain(|| {
+                owner.read_clock();
                 let start = NextStart {
                     shaped,
                     ..next.next_start()

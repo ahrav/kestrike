@@ -4416,6 +4416,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         (self.coverage.as_ref()).is_some_and(|fencing| fencing.coverage().is_some())
     }
 
+    pub(crate) fn read_clock(&mut self) {
+        self.volume.read_clock();
+    }
+
     pub(crate) fn admit_restart(
         &self,
         next: &crate::storage::NextStart<'_>,
