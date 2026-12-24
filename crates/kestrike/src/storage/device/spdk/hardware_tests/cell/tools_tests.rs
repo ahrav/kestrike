@@ -414,12 +414,16 @@ pub(super) fn fresh(said: &Path) -> Command {
         .env_remove("EXACT_CHILD")
         .env_remove("KESTRIKE_EXACT_CHILD")
         .stderr(File::create_new(said).unwrap());
+    without_case_markers(&mut launched);
+    launched
+}
+
+pub(super) fn without_case_markers(launched: &mut Command) {
     for (name, _) in std::env::vars_os() {
         if name.as_encoded_bytes().starts_with(b"KESTRIKE_CELL_CASE_") {
             launched.env_remove(name);
         }
     }
-    launched
 }
 
 fn launcher_under_signals(id: &str, said: &Path, marker: Option<&str>) -> Command {

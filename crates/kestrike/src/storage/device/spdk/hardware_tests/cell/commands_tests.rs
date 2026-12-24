@@ -8285,16 +8285,7 @@ pub(super) fn ran_as_a_child(
     listing: bool,
     base: impl FnMut() -> Option<u64>,
 ) -> Result<(std::process::ExitStatus, String), super::units::Ran> {
-    ran_as_a_child_within(name, child, listing, (base, CHILD_LIMIT_S))
-}
-
-fn ran_as_a_child_within(
-    name: &str,
-    child: std::process::Command,
-    listing: bool,
-    (base, limit_s): (impl FnMut() -> Option<u64>, u64),
-) -> Result<(std::process::ExitStatus, String), super::units::Ran> {
-    let limit = std::time::Duration::from_secs(limit_s);
+    let limit = std::time::Duration::from_secs(CHILD_LIMIT_S);
     super::units_tests::ran_since_the_spawn(name, child, listing, (base, limit))
 }
 
@@ -8310,18 +8301,13 @@ fn child_read(
     set: impl FnOnce(&mut std::process::Command),
     listing: bool,
 ) -> (std::process::ExitStatus, String) {
-    child_read_by(
-        &std::env::current_exe().unwrap(),
-        case,
-        set,
-        listing,
-        CHILD_LIMIT_S,
-    )
+    let program = std::env::current_exe().unwrap();
+    child_read_by(&program, (case, case), set, listing, CHILD_LIMIT_S)
 }
 
 fn child_read_by(
     program: &Path,
-    case: &str,
+    (case, row): (&str, &str),
     set: impl FnOnce(&mut std::process::Command),
     listing: bool,
     limit_s: u64,
@@ -8329,9 +8315,38 @@ fn child_read_by(
     let mut child = std::process::Command::new(program);
     child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
     set(&mut child);
-    let limit = (super::measure::clock_us, limit_s);
-    let ran = ran_as_a_child_within(case, child, listing, limit);
-    ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)))
+    let limit = std::time::Duration::from_secs(limit_s);
+    let ran = super::units_tests::ran_within(row, child, listing, limit);
+    ran.unwrap_or_else(|ran| panic!("{row}: {}", String::from(ran)))
+}
+
+#[test]
+fn a_child_read_past_its_limit_fails_under_its_row_s_label() {
+    const HELD: &str = "KESTRIKE_CELL_CASE_HELD_PAST_THE_LIMIT";
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_child_read_past_its_limit_fails_under_its_row_s_label",
+    );
+    if std::env::var_os(HELD).is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(CHILD_LIMIT_S / 2));
+        return;
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let program = std::env::current_exe().unwrap();
+    let held = |child: &mut std::process::Command| {
+        child.env(HELD, "1");
+    };
+    let begun = std::time::Instant::now();
+    let read = std::panic::catch_unwind(|| {
+        child_read_by(&program, (case, "the row's label"), held, false, 1)
+    });
+    let spent = begun.elapsed();
+    let why = read.expect_err("a child that outlasts its limit of one second");
+    let why = why.downcast_ref::<String>().expect("a formatted panic");
+    assert!(why.starts_with("the row's label: "), "{why}");
+    assert!(why.contains("unfinished at the limit"), "{why}");
+    let early = spent < std::time::Duration::from_secs(CHILD_LIMIT_S / 2);
+    assert!(early, "the read took {spent:?}");
 }
 
 /// `launched_behind_a_held_guard` runs `launch` on a second thread and returns what `launch` returns. The calling thread acquires the spawn guard before starting `launch`, so the caller must hold no spawn guard and no fixture membership. `launch` must read the supplied clock once before waiting for the guard and take its second reading after acquiring the guard. The clock captures the first value before signaling the calling thread. The calling thread then advances the offset by `CHILD_LIMIT_S + 1` seconds before releasing the guard, so the readings span the child limit even when the guard wait is short.
@@ -14081,8 +14096,7 @@ fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_dire
     let executable = std::env::current_exe().unwrap();
     let beside = probed(executable.parent().unwrap());
     if beside != ByWidth::Every {
-        let home = home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
-        let home = home.map(|base| probed(&base));
+        let home = standing_home_base().map(|base| probed(&base));
         if home != Ok(ByWidth::Every) {
             let home = home.map_or_else(|why| why, |read| read.to_string());
             eprintln!("skipped: the socket cases: beside executable {beside}; under home {home}");
@@ -16371,8 +16385,14 @@ fn full_out_child(case: &str, name: &str) -> (String, String) {
     );
     let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{case}: {why}"));
     assert!(status.success(), "{case}: {status}\n{err}");
+    for root in lines_of(&out, TAKEN) {
+        println!("\n{TAKEN} {root}");
+    }
     (out, err)
 }
+
+const STOP_SKIPPED: &str = "skipped: stop's release needs a caller the guard admits";
+const TAKEN: &str = "TAKEN";
 
 /// When stop's `RELEASE` write times out on a full pipe, `stop_by` returns 1 and the lifecycle lock is free. The kind's release runs once, the mappings record is gone, and standard output contains zero `RELEASE` lines.
 #[test]
@@ -16388,6 +16408,8 @@ fn a_stop_whose_release_line_finds_standard_output_full_returns_with_the_lifecyc
         let _quiet = super::binding::spawn_quiet();
         let system = Host::system();
         let scratch = private_scratch();
+        let root = scratch.path().to_str().unwrap();
+        super::measure::tagged(&mut std::io::stdout().lock(), TAKEN, root).unwrap();
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();
         std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
@@ -16420,7 +16442,7 @@ fn a_stop_whose_release_line_finds_standard_output_full_returns_with_the_lifecyc
     }
     let (out, err) = full_out_child(case, FULL_OUT);
     if lines_of(&out, ENDED) == ["skipped"] {
-        eprintln!("skipped: stop's release needs a caller the guard admits");
+        eprintln!("{STOP_SKIPPED}");
         return;
     }
     let stopped = "1 [\"release_under whole\"] false true";
@@ -16446,6 +16468,8 @@ fn a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_
         let _quiet = super::binding::spawn_quiet();
         let (scratch, mut vars) = launchable_in(state_scratch());
         let root = scratch.path();
+        let taken = root.to_str().unwrap();
+        super::measure::tagged(&mut std::io::stdout().lock(), TAKEN, taken).unwrap();
         vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
         let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
         let (admitted, _) = Record::sample().standing(Check::Current).unwrap();
@@ -16490,148 +16514,159 @@ fn a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_
     );
 }
 
+const PANICKED: &str = "KESTRIKE_CELL_CASE_PANIC_BEHIND_A_PRIVATE_SCRATCH";
+const PLANTED_PANIC: &str = "a planted panic behind the private scratch's selection";
+const FULL_OUT_STOP: &str =
+    "a_stop_whose_release_line_finds_standard_output_full_returns_with_the_lifecycle_lock_free";
+const FULL_OUT_HAND_BACK: &str = "a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_the_lifecycle_lock";
+const FULL_OUT_CASES: [&str; 3] = [
+    "a_start_whose_open_line_finds_standard_output_full_ends_its_unit_and_hands_the_device_back",
+    FULL_OUT_STOP,
+    FULL_OUT_HAND_BACK,
+];
+const FULL_OUT_ROWS: &str =
+    "each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home";
+
+#[derive(Clone, Copy)]
+enum Home<'a> {
+    Inherited,
+    Set(&'a Path),
+    Unset,
+}
+
+#[derive(Clone, Copy)]
+struct Row<'a> {
+    label: &'a str,
+    program: &'a Path,
+    temporary: &'a Path,
+    home: Home<'a>,
+}
+
+struct LongRows {
+    scratch: Scratch,
+    long: std::path::PathBuf,
+    away: std::path::PathBuf,
+    executable: std::path::PathBuf,
+    beside: ByWidth,
+    home: Result<std::path::PathBuf, String>,
+    staged: Scratch,
+    staging: std::path::PathBuf,
+    linked: Result<std::path::PathBuf, String>,
+    eligible: Result<bool, String>,
+    runs: std::cell::Cell<u32>,
+}
+
+type Ran = (String, std::process::ExitStatus, String, String);
+
+fn standing_home_base() -> Result<std::path::PathBuf, String> {
+    let unmade = |_: &Path| Err(std::io::Error::other("the case makes no entry in HOME"));
+    home_base_by(
+        std::env::var_os("HOME").map(std::path::PathBuf::from),
+        &unmade,
+    )
+}
+
+fn directory_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+fn some_full_out_row_ran(ran: &[bool]) {
+    let some = ran.contains(&true);
+    assert!(some, "every row that runs a full-out case was skipped");
+}
+
 #[test]
-fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home() {
-    const PANICKED: &str = "KESTRIKE_CELL_CASE_PANIC_BEHIND_A_PRIVATE_SCRATCH";
-    const TAKEN: &str = "TAKEN";
-    const PLANTED_PANIC: &str = "a planted panic behind the private scratch's selection";
-    const PREFIX: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::";
-    const STOP: &str =
-        "a_stop_whose_release_line_finds_standard_output_full_returns_with_the_lifecycle_lock_free";
-    const HAND_BACK: &str = "a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_the_lifecycle_lock";
-    const CASES: [&str; 3] = [
-        "a_start_whose_open_line_finds_standard_output_full_ends_its_unit_and_hands_the_device_back",
-        STOP,
-        HAND_BACK,
-    ];
-    const THIS: &str =
-        "each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home";
-    const STOP_SKIPPED: &str = "skipped: stop's release needs a caller the guard admits";
-    if std::env::var_os(PANICKED).is_some() {
-        let scratch = private_scratch();
-        let root = scratch.path().to_str().unwrap();
-        super::measure::tagged(&mut std::io::stdout().lock(), TAKEN, root).unwrap();
-        panic!("{PLANTED_PANIC}");
-    }
-    #[derive(Clone, Copy)]
-    enum Home<'a> {
-        Inherited,
-        Set(&'a Path),
-        Unset,
-    }
-    assert_eq!(super::tools::children_awaited(), Ok(()));
-    let roomless = |base: &Path| matrix_socket_room(&rooted(base, NARROWEST)).is_err();
-    let stateless = |base: &Path| state_socket_room(&rooted(base, NARROWEST)).is_err();
-    let shortest = deep(Path::new("/"));
-    assert!(
-        roomless(&shortest) && stateless(&shortest),
-        "premise: a root under {} has no room",
-        shortest.display()
-    );
-    let scratch = Scratch::new();
-    let long = deep(scratch.path());
-    made_private(scratch.path(), &long);
-    let premise = "premise: no root under the long TMPDIR has room";
-    assert!(
-        roomless(&long) && stateless(&long),
-        "{premise}: {}",
-        long.display()
-    );
-    let away = long.join("home");
-    super::owner_tests::private(&away);
-    let executable = std::env::current_exe().unwrap();
-    let beside = executable.parent().unwrap();
-    let real = home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
-    let real = real.map(|base| {
-        let read = probed(&base);
-        (base, read)
-    });
-    let home = match &real {
-        Ok((base, ByWidth::Every)) => Ok(base),
-        Ok((_, read)) => Err(read.to_string()),
-        Err(why) => Err(why.clone()),
-    };
-    let mut rows = Vec::new();
-    let row = ("the executable", executable.as_path(), long.as_path());
-    match (probed(beside), &home) {
-        (ByWidth::Every, _) => rows.push((row, Home::Inherited, beside.to_owned())),
-        (ByWidth::Refused(_), Ok(base)) => rows.push((row, Home::Inherited, base.to_path_buf())),
-        (read, home) => {
-            let home = home
-                .as_ref()
-                .map_or_else(Clone::clone, |_| ByWidth::Every.to_string());
-            eprintln!("skipped: the long TMPDIR row: beside executable {read}; under home {home}");
+#[should_panic(expected = "every row that runs a full-out case was skipped")]
+fn a_full_out_matrix_whose_every_row_is_skipped_fails() {
+    some_full_out_row_ran(&[false, false]);
+}
+
+impl LongRows {
+    fn new() -> Self {
+        let roomless = |base: &Path| matrix_socket_room(&rooted(base, NARROWEST)).is_err();
+        let stateless = |base: &Path| state_socket_room(&rooted(base, NARROWEST)).is_err();
+        let shortest = deep(Path::new("/"));
+        assert!(
+            roomless(&shortest) && stateless(&shortest),
+            "premise: a root under {} has no room",
+            shortest.display()
+        );
+        let scratch = Scratch::new();
+        let long = deep(scratch.path());
+        made_private(&scratch.anchored(), &scratch.held_at(&long));
+        let premise = "premise: no root under the long TMPDIR has room";
+        assert!(
+            roomless(&long) && stateless(&long),
+            "{premise}: {}",
+            long.display()
+        );
+        let away = long.join("home");
+        super::owner_tests::private(&scratch.held_at(&away));
+        let executable = std::env::current_exe().unwrap();
+        let beside = executable.parent().unwrap();
+        let home = standing_home_base().and_then(|base| match probed(&base) {
+            ByWidth::Every => Ok(base),
+            read => Err(read.to_string()),
+        });
+        let beside_read = probed(beside);
+        let staged = Scratch::under(beside);
+        let staging = deep(staged.path());
+        made_private(&staged.anchored(), &staged.held_at(&staging));
+        assert!(roomless(&staging), "premise: {}", staging.display());
+        let linked = staging.join("kestrike");
+        let link = std::fs::hard_link(&executable, staged.held_at(&linked));
+        let pid = super::binding::Host::system().in_initial_pid_namespace();
+        Self {
+            long,
+            away,
+            beside: beside_read,
+            home,
+            staging,
+            linked: link.map(|()| linked).map_err(|why| why.to_string()),
+            eligible: pid.map_err(|why| why.to_string()),
+            runs: std::cell::Cell::new(0),
+            executable,
+            staged,
+            scratch,
         }
     }
-    let staged = Scratch::under(beside);
-    let staging = deep(staged.path());
-    made_private(staged.path(), &staging);
-    assert!(roomless(&staging), "premise: {}", staging.display());
-    let linked = staging.join("kestrike");
-    let linked = std::fs::hard_link(&executable, &linked).map(|()| linked);
-    let own;
-    match (&linked, &home) {
-        (Err(why), _) => eprintln!("skipped: the rows of a linked executable: {why}"),
-        (Ok(_), Err(why)) => eprintln!("skipped: the rows under HOME: {why}"),
-        (Ok(linked), Ok(base)) => {
-            let row = (
-                "a linked executable, the caller's HOME",
-                linked.as_path(),
-                long.as_path(),
-            );
-            rows.push((row, Home::Inherited, base.to_path_buf()));
-            own = super::device_tests::BuildScratch::made(base, "h");
-            let probe = home_base(Some(own.path().to_owned()));
-            match probe.map(|base| probed(&base)) {
-                Ok(ByWidth::Every) => {
-                    let row = (
-                        "a linked executable, the case's HOME",
-                        linked.as_path(),
-                        long.as_path(),
-                    );
-                    rows.push((row, Home::Set(own.path()), own.path().join(".tmp")));
-                }
-                Ok(read) => eprintln!("skipped: the row under the case's own HOME: {read}"),
-                Err(why) => eprintln!("skipped: the row under the case's own HOME: {why}"),
+
+    fn left(&self, row: Row<'_>) -> Vec<std::ffi::OsString> {
+        let rooted = |name: &std::ffi::OsString| name.as_encoded_bytes().starts_with(b"cell-");
+        let mut left = listed(&self.scratch.held_at(row.temporary));
+        left.retain(rooted);
+        if row.program.parent() == Some(self.staging.as_path()) {
+            let mut beside = listed(&self.staged.held_at(&self.staging));
+            beside.retain(|name| name != "kestrike");
+            left.extend(beside);
+        }
+        if let Home::Set(home) = row.home {
+            let mut under = listed(home);
+            if let Some(at) = under.iter().position(|name| name == ".tmp") {
+                under.remove(at);
+                under.extend(listed(&home.join(".tmp")));
             }
+            left.extend(under);
         }
+        left
     }
-    if let Ok(linked) = &linked {
-        let one = scratch.path();
-        let two = rooted(one, NARROWEST);
-        match (roomless(&two), probed(one)) {
-            (true, ByWidth::Every) => {
-                let row = (
-                    "a linked executable, TMPDIR one level",
-                    linked.as_path(),
-                    one,
-                );
-                rows.push((row, Home::Set(&away), one.to_owned()));
-            }
-            (nested, read) => eprintln!(
-                "skipped: the row one level under TMPDIR: none two levels down {nested}: {read}"
-            ),
-        }
-    }
-    let eligible = super::binding::Host::system()
-        .in_initial_pid_namespace()
-        .ok()
-        == Some(true);
-    let mut runs = 0_u32;
-    let mut run = |(label, program, temporary): (&str, &Path, &Path),
-                   home: Home<'_>,
-                   name: &str| {
-        runs += 1;
-        let planted = name == THIS;
-        let err = std::fs::File::create_new(scratch.path().join(format!("err.{runs}"))).unwrap();
+
+    fn run(&self, row: Row<'_>, name: &str) -> Ran {
+        self.runs.set(self.runs.get() + 1);
+        let planted = name == FULL_OUT_ROWS;
+        let capture = (self.scratch.path()).join(format!("err.{}", self.runs.get()));
+        let err = std::fs::File::create_new(self.scratch.held_at(&capture)).unwrap();
         let kept = err.try_clone().unwrap();
         let limit_s = match planted {
             true => CHILD_LIMIT_S,
             false => CHILD_LIMIT_S + 30,
         };
         let set = move |child: &mut std::process::Command| {
-            child.env("TMPDIR", temporary).stderr(err);
-            match home {
+            super::tools_tests::without_case_markers(child);
+            child.env("TMPDIR", row.temporary).stderr(err);
+            match row.home {
                 Home::Inherited => {}
                 Home::Set(home) => {
                     child.env("HOME", home);
@@ -16644,92 +16679,220 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                 child.env(PANICKED, "1");
             }
         };
-        let case = format!("{PREFIX}{name}");
-        let (status, out) = child_read_by(program, &case, set, true, limit_s);
-        let case = format!("{case} ({label})");
-        let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{case}: {why}"));
-        if let Home::Set(home) = home {
-            let mut left = listed(home);
-            if let Some(at) = left.iter().position(|name| name == ".tmp") {
-                left.remove(at);
-                left.extend(listed(&home.join(".tmp")));
-            }
-            let none = Vec::<std::ffi::OsString>::new();
-            assert_eq!(left, none, "{case}: roots left under HOME\n{out}\n{err}");
-        }
-        (case, status, out, err)
-    };
-    let passed = |(case, status, out, err): (String, std::process::ExitStatus, String, String)| {
+        let case = format!("storage::device::spdk::hardware_tests::cell::commands_tests::{name}");
+        let labelled = format!("{case} ({})", row.label);
+        let held = self.scratch.held_at(row.temporary);
+        let made = || {
+            let named = directory_id(row.temporary);
+            named.is_some() && named == directory_id(&held)
+        };
+        let moved = format!("{labelled}: {} left its name", row.temporary.display());
+        assert!(made(), "{moved}");
+        let (status, out) = child_read_by(row.program, (&case, &labelled), set, true, limit_s);
+        assert!(made(), "{moved}");
+        let err = read_kept_stream(&kept).unwrap_or_else(|why| panic!("{labelled}: {why}"));
+        let none = Vec::<std::ffi::OsString>::new();
+        let left = self.left(row);
+        assert_eq!(left, none, "{labelled}: roots left\n{out}\n{err}");
+        (labelled, status, out, err)
+    }
+
+    fn passes(&self, row: Row<'_>, name: &str) -> Ran {
+        let (case, status, out, err) = self.run(row, name);
         assert!(status.success(), "{case}: {status}\n{out}\n{err}");
         assert!(out.contains("test result: ok. 1 passed;"), "{case}: {out}");
-        err
-    };
-    for (row, home, base) in &rows {
-        for name in CASES {
-            let err = passed(run(*row, *home, name));
-            let skipped = name == STOP && eligible && err.contains(STOP_SKIPPED);
-            assert!(!skipped, "{name} ({}) skipped its stop: {err}", row.0);
-        }
-        let (case, status, out, err) = run(*row, *home, THIS);
-        let panicked = !status.success() && err.contains(PLANTED_PANIC);
-        assert!(panicked, "{case}: {status}\n{out}\n{err}");
-        let [root] = lines_of(&out, TAKEN)[..] else {
-            panic!("{case}: one {TAKEN} line: {out}\n{err}")
+        let none = Vec::<&str>::new();
+        assert_eq!(lines_of(&out, ENDED), none, "{case}: a worker's arm ran");
+        (case, status, out, err)
+    }
+
+    fn took(case: &str, out: &str, base: Option<&Path>) {
+        let [root] = lines_of(out, TAKEN)[..] else {
+            panic!("{case}: one {TAKEN} line: {out}")
         };
         let root = Path::new(root);
-        let on = root.parent() == Some(base.as_path());
-        assert!(
-            on,
-            "{case}: {} stands on {}",
-            root.display(),
-            base.display()
-        );
+        let on = base.is_none_or(|base| root.parent() == Some(base));
+        assert!(on, "{case}: {} stands on {base:?}", root.display());
         let gone = root.symlink_metadata().map_err(|error| error.kind());
         let gone = gone.err() == Some(std::io::ErrorKind::NotFound);
-        assert!(gone, "{case}: {} stands behind the panic", root.display());
+        assert!(gone, "{case}: {} stands behind its case", root.display());
     }
-    if let Ok(linked) = &linked {
-        let width = scratch.path().as_os_str().len() + 1;
-        match 59_usize.checked_sub(width).filter(|pad| *pad > 0) {
-            None => eprintln!("skipped: the row under a shared TMPDIR: {width} bytes"),
-            Some(_) if home.is_err() => {
-                eprintln!("skipped: the row under a shared TMPDIR: no base under HOME")
+
+    fn handed_back(&self, row: Row<'_>, base: Option<&Path>) {
+        let (case, _, out, _) = self.passes(row, FULL_OUT_HAND_BACK);
+        Self::took(&case, &out, base);
+    }
+
+    fn takes(&self, row: Row<'_>, base: &Path) {
+        for name in FULL_OUT_CASES {
+            let (case, _, out, err) = self.passes(row, name);
+            if name != FULL_OUT_CASES[0] {
+                Self::took(&case, &out, Some(base));
             }
-            Some(pad) => {
-                let shared = scratch.path().join("s".repeat(pad));
-                let held = scratch.held_at(&shared);
-                super::owner_tests::private(&held);
-                std::fs::set_permissions(&held, Permissions::from_mode(0o1777)).unwrap();
-                let refused = probed(&shared);
-                let shared_by = format!("{} is writable by another user", shared.display());
-                let refused = matches!(&refused, ByWidth::Refused(why) if why.contains(&shared_by));
-                let state = state_socket_room(&rooted(&shared, WIDEST)).is_ok();
-                let matrix = matrix_socket_room(&rooted(&shared, NARROWEST)).is_err();
-                let premise = format!("premise: {refused} {state} {matrix}");
-                assert!(
-                    refused && state && matrix,
-                    "{premise}: {}",
-                    shared.display()
-                );
-                let row = (
-                    "a linked executable, a shared TMPDIR",
-                    linked.as_path(),
-                    shared.as_path(),
-                );
-                passed(run(row, Home::Inherited, HAND_BACK));
+            if name == FULL_OUT_STOP && err.contains(STOP_SKIPPED) {
+                match &self.eligible {
+                    Ok(false) => eprintln!("{STOP_SKIPPED}: {case}"),
+                    Ok(true) => panic!("{case} skipped its stop: {err}"),
+                    Err(why) => panic!("{case} skipped its stop, the PID namespace unread: {why}"),
+                }
             }
         }
-        let row = (
-            "a linked executable, no base",
-            linked.as_path(),
-            long.as_path(),
+        let (case, status, out, err) = self.run(row, FULL_OUT_ROWS);
+        let panicked = !status.success() && err.contains(PLANTED_PANIC);
+        assert!(panicked, "{case}: {status}\n{out}\n{err}");
+        Self::took(&case, &out, Some(base));
+    }
+
+    fn home_base(&self) -> Result<&Path, String> {
+        self.home.as_deref().map_err(Clone::clone)
+    }
+
+    fn linked(&self) -> Result<&Path, String> {
+        let unlinked = |why: &String| format!("no link of the executable: {why}");
+        self.linked.as_deref().map_err(unlinked)
+    }
+
+    fn beside_or_home(&self) -> Result<&Path, String> {
+        match (&self.beside, &self.home) {
+            (ByWidth::Every, _) => Ok(self.executable.parent().unwrap()),
+            (ByWidth::Refused(_), Ok(base)) => Ok(base),
+            (read, Ok(_)) => Err(format!("beside executable {read}")),
+            (read, Err(home)) => Err(format!("beside executable {read}; under home {home}")),
+        }
+    }
+
+    fn the_executable(&self) -> Result<(), String> {
+        let row = Row {
+            label: "the executable",
+            program: &self.executable,
+            temporary: &self.long,
+            home: Home::Inherited,
+        };
+        self.takes(row, self.beside_or_home()?);
+        Ok(())
+    }
+
+    fn a_linked_executable_under_the_caller_s_home(&self) -> Result<(), String> {
+        if matches!(self.beside, ByWidth::Refused(_)) {
+            return Err("the executable's row shows the base under HOME".to_owned());
+        }
+        let row = Row {
+            label: "a linked executable, the caller's HOME",
+            program: self.linked()?,
+            temporary: &self.long,
+            home: Home::Inherited,
+        };
+        self.takes(row, self.home_base()?);
+        Ok(())
+    }
+
+    fn a_linked_executable_under_the_case_s_home(&self) -> Result<(), String> {
+        let program = self.linked()?;
+        let own = super::device_tests::BuildScratch::made(self.home_base()?, "h");
+        let base = home_base(Some(own.path().to_owned()));
+        let base = base.unwrap_or_else(|why| panic!("the case's own HOME: {why}"));
+        match probed(&base) {
+            ByWidth::Every => {}
+            read => return Err(read.to_string()),
+        }
+        let row = Row {
+            label: "a linked executable, the case's HOME",
+            program,
+            temporary: &self.long,
+            home: Home::Set(own.path()),
+        };
+        self.takes(row, &base);
+        Ok(())
+    }
+
+    fn a_linked_executable_one_level_under_tmpdir(&self) -> Result<(), String> {
+        let one = self.scratch.path();
+        let nested = matrix_socket_room(&rooted(&rooted(one, NARROWEST), NARROWEST));
+        match (nested, probed(one)) {
+            (Err(_), ByWidth::Every) => {}
+            (Ok(()), _) => return Err("a root two levels down has room".to_owned()),
+            (_, read) => return Err(read.to_string()),
+        }
+        let row = Row {
+            label: "a linked executable, TMPDIR one level",
+            program: self.linked()?,
+            temporary: one,
+            home: Home::Set(&self.away),
+        };
+        self.takes(row, one);
+        Ok(())
+    }
+
+    fn below_tmpdir(
+        &self,
+        name: &std::ffi::OsStr,
+        mode: u32,
+    ) -> Result<std::path::PathBuf, String> {
+        let below = self.scratch.path().join(name);
+        let held = self.scratch.held_at(&below);
+        let made = std::fs::create_dir(&held);
+        made.map_err(|why| format!("{}: {why}", below.display()))?;
+        std::fs::set_permissions(&held, Permissions::from_mode(mode)).unwrap();
+        Ok(below)
+    }
+
+    fn a_linked_executable_under_a_shared_tmpdir(&self) -> Result<(), String> {
+        let program = self.linked()?;
+        self.home_base()?;
+        let width = self.scratch.path().as_os_str().len() + 1;
+        let pad = 59_usize.checked_sub(width).filter(|pad| *pad > 0);
+        let pad = pad.ok_or_else(|| format!("TMPDIR and a separator hold {width} bytes"))?;
+        let shared = self.below_tmpdir("s".repeat(pad).as_ref(), 0o1777)?;
+        let text = shared.to_str().ok_or("the shared TMPDIR is not UTF-8")?;
+        let shared_by = format!("{text} is writable by another user");
+        let refused = matches!(probed(&shared), ByWidth::Refused(why) if why.contains(&shared_by));
+        assert!(refused, "premise: the path rule passes {text}");
+        let state = state_socket_room(&rooted(&shared, WIDEST));
+        assert_eq!(state, Ok(()), "premise: the state socket's room");
+        let matrix = matrix_socket_room(&rooted(&shared, NARROWEST)).is_err();
+        assert!(matrix, "premise: the matrix socket fits under {text}");
+        let row = Row {
+            label: "a linked executable, a shared TMPDIR",
+            program,
+            temporary: &shared,
+            home: Home::Inherited,
+        };
+        self.handed_back(row, None);
+        Ok(())
+    }
+
+    fn a_tmpdir_outside_utf_8(&self) -> Result<(), String> {
+        use std::os::unix::ffi::OsStrExt;
+        let base = self.beside_or_home()?;
+        let bytes = self.below_tmpdir(std::ffi::OsStr::from_bytes(b"u\xff"), 0o700)?;
+        state_socket_room(&rooted(&bytes, WIDEST))?;
+        let row = Row {
+            label: "the executable, a TMPDIR outside UTF-8",
+            program: &self.executable,
+            temporary: &bytes,
+            home: Home::Inherited,
+        };
+        self.handed_back(row, Some(base));
+        Ok(())
+    }
+
+    fn no_base(&self) -> Result<(), String> {
+        let program = self.linked()?;
+        let row = |home| Row {
+            label: "a linked executable, no base",
+            program,
+            temporary: &self.long,
+            home,
+        };
+        let temporary = format!(
+            "no usable scratch directory: temporary {}/",
+            self.long.display()
         );
-        let temporary = format!("no usable scratch directory: temporary {}/", long.display());
-        let executable = format!("; beside executable {}/", staging.display());
+        let executable = format!("; beside executable {}/", self.staging.display());
         let refusals = [
             (
-                Home::Set(&away),
-                format!("; under home {}", away.join(".tmp").display()),
+                Home::Set(&self.away),
+                format!("; under home {}", self.away.join(".tmp").display()),
             ),
             (
                 Home::Unset,
@@ -16737,13 +16900,61 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
             ),
         ];
         for (home, refused) in refusals {
-            let (case, status, out, err) = run(row, home, THIS);
+            let (case, status, out, err) = self.run(row(home), FULL_OUT_ROWS);
             let named = [temporary.as_str(), executable.as_str(), refused.as_str()];
             let refusal = !status.success() && named.iter().all(|part| err.contains(part));
             assert!(refusal, "{case}: {status}\n{out}\n{err}");
             assert_eq!(lines_of(&out, TAKEN), Vec::<&str>::new(), "{case}: {out}");
         }
+        Ok(())
     }
+}
+
+#[test]
+fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home() {
+    if std::env::var_os(PANICKED).is_some() {
+        let scratch = private_scratch();
+        let root = scratch.path().to_str().unwrap();
+        super::measure::tagged(&mut std::io::stdout().lock(), TAKEN, root).unwrap();
+        panic!("{PLANTED_PANIC}");
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let rows = LongRows::new();
+    let text = match rows.executable.to_str() {
+        Some(_) => Ok(()),
+        None => Err("the test executable's path is not UTF-8".to_owned()),
+    };
+    let run = |label: &str, row: fn(&LongRows) -> Result<(), String>| {
+        let ran = text.clone().and_then(|()| row(&rows));
+        if let Err(why) = &ran {
+            eprintln!("skipped: {label}: {why}");
+        }
+        ran.is_ok()
+    };
+    some_full_out_row_ran(&[
+        run("the executable", LongRows::the_executable),
+        run(
+            "a linked executable, the caller's HOME",
+            LongRows::a_linked_executable_under_the_caller_s_home,
+        ),
+        run(
+            "a linked executable, the case's HOME",
+            LongRows::a_linked_executable_under_the_case_s_home,
+        ),
+        run(
+            "a linked executable, TMPDIR one level",
+            LongRows::a_linked_executable_one_level_under_tmpdir,
+        ),
+        run(
+            "a linked executable, a shared TMPDIR",
+            LongRows::a_linked_executable_under_a_shared_tmpdir,
+        ),
+        run(
+            "the executable, a TMPDIR outside UTF-8",
+            LongRows::a_tmpdir_outside_utf_8,
+        ),
+    ]);
+    run("a linked executable, no base", LongRows::no_base);
 }
 
 #[test]
