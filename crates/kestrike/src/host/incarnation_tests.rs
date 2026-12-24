@@ -7547,6 +7547,7 @@ enum Began {
     Stays,
     LeavesInPark,
     LeavesInStop,
+    HeldLeavesInStop,
 }
 
 #[test]
@@ -7570,6 +7571,7 @@ fn a_park_that_began_with_its_status_for_another_shard_s_name_ends_once_the_name
         (Began::Stays, &stops, &[Some(retired); 4][..]),
         (Began::LeavesInPark, &changed, &[Some(retired); 2][..]),
         (Began::LeavesInStop, &changed, &[][..]),
+        (Began::HeldLeavesInStop, &changed, &[][..]),
     ];
     for (began, left, found) in rows {
         let world = World {
@@ -7590,8 +7592,11 @@ fn a_park_that_began_with_its_status_for_another_shard_s_name_ends_once_the_name
         let (stopped, corrected) = (Rc::clone(&stood), world.store.clone());
         let stopping = Box::new(move || {
             stopped.set(at_stop.status.take());
-            if began == Began::LeavesInStop {
+            if matches!(began, Began::LeavesInStop | Began::HeldLeavesInStop) {
                 leaves(&corrected);
+            }
+            if began == Began::HeldLeavesInStop {
+                std::mem::forget(at_stop.status.hold());
             }
         });
         let (behind, took) = (world.store.clone(), RefCell::new(Vec::new()));
@@ -7624,18 +7629,17 @@ fn a_park_that_began_with_its_status_for_another_shard_s_name_ends_once_the_name
             found,
             "{began:?}: what each call of `park` found in the cell"
         );
-        let published = (began == Began::LeavesInStop).then_some(retired);
         assert_eq!(
             (link.status.take(), ending.unpublished.map(|status| *status)),
-            (published, None),
-            "{began:?}: the status the park published as it began, where no call of `park` took it"
+            (None, None),
+            "{began:?}: the cell behind the park, and the status that comes back unpublished"
         );
         assert_eq!(
             shard_now(&world.store),
             owned,
             "{began:?}: the shard record names this host owner of the volume throughout"
         );
-        if began == Began::Stays {
+        if matches!(began, Began::Stays | Began::HeldLeavesInStop) {
             continue;
         }
         let (at_stop, again) = (Rc::clone(&link), RefCell::new(Vec::new()));

@@ -1,14 +1,28 @@
 kestrike-soak
 kestrike-soak --help
+kestrike-soak --version
 
 Runs the bound soak of the volume the state directory's mappings record, or,
 with KESTRIKE_DEVICE_ACCEPTANCE set, the device acceptance mode. The program
 reads its inputs from the environment. Its command line takes one word,
---help or -h, which prints this text. Any other word, and a second word,
-ends the program with exit status 2 and one line on standard error that
-names the first word it refuses. The program reads its command line ahead of
-either mode: ahead of the mappings, the receipt, the state directory's lock
-and any device step.
+--help or -h, which prints this text, or --version or -V at any place among
+its words, which answers ahead of the help and of every refusal. On a
+command line with neither --version nor -V, any other word, and a second
+word, ends the program with exit status 2 and one line on standard error
+that names the first word it refuses. The program reads its command line
+ahead of either mode: ahead of the mappings, the receipt, the state
+directory's lock and any device step.
+
+--version or -V prints `kestrike-soak <revision>` on standard output, then
+one line for each format the program reads or writes,
+`family=<name> reads=<low>-<high> writes=<low>-<high>`. A line holds
+`reads=` for a format the program reads and `writes=` for one it writes,
+each with the lowest and the highest version, which are equal for one
+version. `<revision>` is the commit the build recorded, with `-dirty` behind
+it where a tracked file of the built tree differed from that commit. A build
+whose command gave no revision prints `kestrike-soak unrecorded` with the
+same format lines and names the build's variable on standard error. The help
+of `kestrike-bind` gives the build command that records the revision.
 
 The soak run:
 
@@ -249,7 +263,9 @@ Exit status, each with what stands behind it:
      lines and ends `"concluded": "passed"`. In the device acceptance mode
      the driver attached and its
      record accepts every supply, and the record stands on standard
-     output. For --help or -h, this text stands on standard output.
+     output. For --help or -h, this text stands on standard output. For
+     --version or -V, the answer of a build that recorded a revision stands
+     on standard output.
   1  The soak run recorded a failure, a failed receipt write included, or
      ended inconclusive. Standard error holds three lines: the failure,
      `kestrike-soak: cause:` with the sentence that states why the run
@@ -265,7 +281,8 @@ Exit status, each with what stands behind it:
      earlier run's bytes and none of this run's lines, and a further line
      on standard error names that receipt. In the device
      acceptance mode the attach or a supply is refused, and the refusal or
-     the record stands on standard output.
+     the record stands on standard output. For --version or -V, the build
+     recorded no revision or standard output refused the answer.
   2  The program ended on an error: a word of the command line it does not
      take, a usage error, a receipt the run cannot open or create, a
      composition error, a stop, unregistration or detach error, or a
@@ -306,16 +323,17 @@ parked, send it no signal and start no release, bind, zeroing or run on
 the host: the park holds the
 custody of commands the device still owns.
 
-The program writes each `kestrike-soak:` line to standard error within a
-bound of 30 seconds, and the line of the inputs in force within one second.
-The soak run's `soak:` notices and its line `owner serving until` have one
-second as well. A bound ends the program's wait for a write, and the run
-goes on. The write itself can still complete: the stream can hold the first
-part of a text whose bound passed, and a write in flight at the bound can
-still arrive. A close that a SIGTERM asked for reads from the receipt's
-lifecycle and `concluded` lines, which name `Interrupted`, whatever
-standard error took of its notice.
+Outside the answer to --version or -V, the program writes each
+`kestrike-soak:` line to standard error within a bound of 30 seconds, and
+the line of the inputs in force within one second. The soak run's `soak:`
+notices and its line `owner serving until` have one second as well. A bound
+ends the program's wait for a write, and the run goes on. The write itself
+can still complete: the stream can hold the first part of a text whose bound
+passed, and a write in flight at the bound can still arrive. A close that a
+SIGTERM asked for reads from the receipt's lifecycle and `concluded` lines,
+which name `Interrupted`, whatever standard error took of its notice.
 A line that standard error refuses, or does not take within the bound,
-leaves the exit status as it stands. A descriptor 1 that is closed when the
-program starts is the null device while it runs: a receipt or a record sent
-to it is lost, and the exit status is as it would be.
+leaves the exit status as it stands. The answer's writes to standard output
+and standard error have no bound of their own. A descriptor 1 that is closed
+when the program starts is the null device while it runs: a receipt or a
+record sent to it is lost, and the exit status is as it would be.
