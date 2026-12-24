@@ -150,7 +150,7 @@ const RAW: usize = 64 << 20;
 const BODY_CAP: usize = 512 << 10;
 /// The engine budget of the volume attach in the owner's start.
 const ATTACH_BUDGET: usize = 1 << 24;
-/// The client's silence after its first round, during which the owner drains on transmit reclamation alone.
+/// The client's silence after its first round, during which the owner drains while no frame arrives and its payload pool takes buffers back, by the device's reclamation or by the transport's own release of a chain the device did not take.
 const QUIET: Duration = Duration::from_secs(2);
 /// How long the client keeps fetching for the owner's close to meet GETs in flight.
 const TAIL: Duration = Duration::from_secs(900);
@@ -423,7 +423,9 @@ fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
 /// it publishes every record through the volume, writes the PUT a granted
 /// client sends to the volume, and serves them until its
 /// time passes, requiring, when it serves one client, that some request
-/// drained while no frame arrived, through transmit reclamation alone. It then closes once a request is
+/// drained while no frame arrived and a buffer came back to the payload
+/// pool, by the device's reclamation or by the transport's own release of a
+/// chain the device did not take. It then closes once a request is
 /// live, meeting requests whose reads or device references are in flight,
 /// quiesces the controller to its stop, proves the
 /// controller's and the port's stops before undoing the registration,
@@ -1548,12 +1550,16 @@ fn stopped(gone: &mut [bool; 2], served: &[u32; 2], at: usize, cycle: usize, why
 }
 
 /// Counts the owner's quiet drains: runs of polls that begin at a poll that
-/// received a frame and left requests live, receive no frame after, see a
-/// device return at one of their frameless polls, and end at the first poll
-/// that leaves no request live.
+/// received a frame and left requests live, receive no frame after, read a
+/// return at one of their frameless polls, and end at the first poll
+/// that leaves no request live. A return is the flag the caller hands
+/// [`QuietDrains::observe`]. On the pair it is a rise of the payload pool's
+/// count of returns, by the device's reclamation or by the transport's own
+/// release of a chain the device did not take. In memory it is a fall of the
+/// references the link holds.
 #[derive(Default)]
 struct QuietDrains {
-    /// When the current run began, and whether a device returned a reference at one of its frameless polls.
+    /// When the current run began, and whether a return was read at one of its frameless polls.
     run: Option<(u64, bool)>,
     drains: u32,
 }
