@@ -353,16 +353,11 @@ fn jobs(workload: &Workload) -> Vec<Job> {
                 let mut options = vec![("group_reporting", "1".to_owned())];
                 let bytes = byte_rate(&[(size, percent)], cap);
                 options.extend(fixed(rw, size, "rate", bytes));
-                match at {
-                    0 => job(section, Place::First, steady, flush, options),
-                    _ => job(
-                        &format!("{section}-{size}"),
-                        Place::Joined,
-                        steady,
-                        flush,
-                        options,
-                    ),
-                }
+                let (name, place) = match at {
+                    0 => (section.to_owned(), Place::First),
+                    _ => (format!("{section}-{size}"), Place::Joined),
+                };
+                job(&name, place, steady, flush, options)
             })
             .collect()
     };
