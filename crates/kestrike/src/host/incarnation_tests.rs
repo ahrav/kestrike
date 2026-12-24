@@ -83,6 +83,9 @@ mod standby;
 #[path = "incarnation_early_end_tests.rs"]
 mod early_end;
 
+#[path = "incarnation_unheld_park_tests.rs"]
+mod unheld_park;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -3116,9 +3119,11 @@ fn a_refused_restart_is_a_refused_open_whose_first_word_is_the_restart_s_check()
         (&["told", "stop", "park", "park"][..], Some(Exit::Stopped)),
         "the stop takes the fencer's driver ahead of the park, which ends at the stop flag"
     );
-    // No tenure was served, so the park published nothing: the cell still holds the `Starting` status.
-    let last = link.status.take().expect("the Starting status");
-    assert_eq!((last.phase, last.ended), (Phase::Starting, None));
+    let last = link.status.take().expect("the parked status");
+    assert_eq!(
+        (last.phase, last.ended),
+        (Phase::Parked, Some(Label::Refused))
+    );
 }
 
 /// A restart that ends with a request to retire ahead of its tenure served no tenure, and its park publishes
@@ -3362,6 +3367,19 @@ fn unheld() -> World {
     let mut world = World::warm(false);
     let registrants = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
     world.registry = shared_table(registrants);
+    world
+}
+
+fn ended_attach() -> World {
+    let world = World::warm(false);
+    let holder = *inputs().holder();
+    let key = Key::Volume(holder.volume);
+    crate::host::duties::tests::rewrite::<VolumeRecord>(&world.store, key, |mut held| {
+        let seq = held.live(holder.host).expect("the owner's live attach");
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.expect("the live attach's entry").kind = crate::failover::records::EventKind::Ended;
+        held
+    });
     world
 }
 
@@ -6514,7 +6532,7 @@ fn agent_on(own: Host, peer: Host) -> (Agent, [(Host, Partition); 4]) {
 /// as the park lasts.
 #[test]
 fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace() {
-    let world = unheld();
+    let world = ended_attach();
     let link: &'static Link = Box::leak(Box::default());
     rewrite(&world.store, |record| ShardRecord {
         standby: Some(c_host()),
@@ -6548,7 +6566,7 @@ fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace
     };
     let ran = incarnation(&world, link, drive);
     let ending = ran.ending.expect("a restart role runs its sequence");
-    let check = restart::Check::Unheld;
+    let check = restart::Check::Local(restart::Local::Ended);
     assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
     assert_eq!(ending.left, Some(Exit::Stopped));
     let read = read.take();
@@ -7221,12 +7239,6 @@ enum First {
 /// and keeps a status it took there for its life. The caller's stop takes the `Starting` status,
 /// so the cell is empty as the park begins, and a view period takes two calls of `park`.
 ///
-/// In the row that lands the name late nobody holds the reservation, so the restart refuses `Unheld` behind its
-/// first Report and parks. The park's first role read returns the two records with no name, and that read is the
-/// park's judgment. The name lands in the first call of `park` and the read behind that period returns it: the
-/// park takes no status, each call of `park` finds nothing in the cell, and no status comes back unpublished. A
-/// park that judged each read until one returned the name would publish from the second period on.
-///
 /// After the park takes the status, its first successful read satisfying
 /// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)` triggers `Rerun::RoleChanged`.
 #[test]
@@ -7238,9 +7250,10 @@ fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_
         ended: Some(Label::Retire),
         ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
     };
+    let no_holder = unheld_park::unheld_parked(&holder, run(2));
     let (stops, changed) = (Exit::Stopped, Exit::Rerun(Rerun::RoleChanged));
     let rows = [
-        (First::Lands, &stops, &[None; 4][..], None),
+        (First::Lands, &stops, &[Some(no_holder); 4][..], None),
         (First::Held, &stops, &[None; 4][..], Some(retire)),
         (First::Stays, &stops, &[Some(retire); 4][..], None),
         (First::Moves, &stops, &[Some(retire); 4][..], None),
@@ -7374,9 +7387,7 @@ enum Late {
     /// end write does, so step 1 refuses `Local(Ended)`. The name lands in the first call of `park` and leaves
     /// the record again in the third.
     EndedThenCorrected,
-    /// Nobody holds the reservation, so the restart refuses `Unheld`. The name lands in the first call of `park`
-    /// and stays.
-    UnheldAndStays,
+    EndedAndStays,
 }
 
 /// A name that lands behind the role read a park judged publishes nothing, so the host reads silent to its agent
@@ -7407,24 +7418,21 @@ fn a_name_that_lands_behind_a_park_s_judged_role_read_publishes_nothing_and_the_
     let rows = [
         (
             Late::EndedThenCorrected,
-            ended,
+            ended.clone(),
             false,
             3,
             &[true, true, true, false, false, false][..],
         ),
         (
-            Late::UnheldAndStays,
-            restart::Check::Unheld,
+            Late::EndedAndStays,
+            ended,
             true,
             2,
             &[true, true, true, false][..],
         ),
     ];
     for (late, check, named, periods, healthy) in rows {
-        let world = match late {
-            Late::EndedThenCorrected => World::warm(false),
-            Late::UnheldAndStays => unheld(),
-        };
+        let world = World::warm(false);
         rewrite(&world.store, |record| ShardRecord {
             standby: Some(c_host()),
             ..record
@@ -7435,14 +7443,12 @@ fn a_name_that_lands_behind_a_park_s_judged_role_read_publishes_nothing_and_the_
         let (ends, carried) = (world.store.clone(), Rc::clone(&original));
         let vet: Vet = Box::new(move |_, _, read, _| {
             carried.set(read.shard);
-            if late == Late::EndedThenCorrected {
-                crate::host::duties::tests::rewrite::<VolumeRecord>(&ends, volume, |mut held| {
-                    let seq = held.live(holder.host).expect("this host's live attach");
-                    let entry = held.events.iter_mut().find(|event| event.seq == seq);
-                    entry.expect("the live entry").kind = EventKind::Ended;
-                    held
-                });
-            }
+            crate::host::duties::tests::rewrite::<VolumeRecord>(&ends, volume, |mut held| {
+                let seq = held.live(holder.host).expect("this host's live attach");
+                let entry = held.events.iter_mut().find(|event| event.seq == seq);
+                entry.expect("the live entry").kind = EventKind::Ended;
+                held
+            });
             Ok(())
         });
         let (at_stop, stood) = (Rc::clone(&link), Rc::new(Cell::new(None)));
