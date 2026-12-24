@@ -1212,13 +1212,18 @@ const UNSYNCED_SEAL: &str = "KESTRIKE_CELL_CASE_UNSYNCED_SEAL";
 
 /// Where the seal's sync of the state directory behind a replaced publication fails, the seal says so on the
 /// error stream and answers the failure with no write and no removal: the other writer's entry keeps its
-/// inode and its bytes. The seal runs in a child of this case, whose error stream the case reads.
+/// inode and its bytes. The seal runs in a child of this case, whose error stream the case reads. The child is
+/// the process whose parent's number the variable holds: it seals in a directory it makes itself and takes no
+/// path from its environment, and under any other value of the variable the case runs as the parent.
 #[test]
 fn a_seal_whose_sync_behind_a_replaced_publication_fails_says_so_and_leaves_the_entry() {
     use super::binding::{RecordStep, Scripted};
     let other = b"another writer's record\n";
-    if let Some(dir) = std::env::var_os(UNSYNCED_SEAL) {
-        let dir = Path::new(&dir);
+    let started_by = std::env::var(UNSYNCED_SEAL).ok();
+    let parent = std::os::unix::process::parent_id().to_string();
+    if started_by.as_deref() == Some(parent.as_str()) {
+        let held = Scratch::new();
+        let dir = held.path();
         let named = dir.join(RECORD);
         let (observe, planted) = replaced_at_a_sync_by(named.clone(), other.to_vec());
         // The writer's directory sync passes, and the next one, the seal's own, fails.
@@ -1246,21 +1251,26 @@ fn a_seal_whose_sync_behind_a_replaced_publication_fails_says_so_and_leaves_the_
         "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
         "a_seal_whose_sync_behind_a_replaced_publication_fails_says_so_and_leaves_the_entry",
     );
-    let held = Scratch::new();
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-    child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
-    child.env(UNSYNCED_SEAL, held.path());
-    let ran = super::binding::output_quiet(&mut child).unwrap();
-    let printed = String::from_utf8_lossy(&ran.stdout);
-    let said = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let said = scratch.path().join("stderr");
+    let mut child = super::tools_tests::launcher(case, &said);
+    child.env(UNSYNCED_SEAL, std::process::id().to_string());
+    let ran = super::commands_tests::ran_as_a_child(case, child, true, super::measure::clock_us);
+    let said = super::tools_tests::error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
     assert!(
-        ran.status.success() && printed.contains("test result: ok. 1 passed;"),
-        "the child's seal: {printed}{said}"
+        status.success() && printed.contains("test result: ok. 1 passed;"),
+        "the child's seal: {status:?}\n{printed}{said}"
     );
     let line = "measure: cell-record: the state directory's sync behind a replaced publication: ";
-    let lines = said.lines().filter(|said| said.starts_with(line));
-    assert_eq!(lines.count(), 1, "one line of the failed sync: {said}");
-    assert_eq!(std::fs::read(held.path().join(RECORD)).unwrap(), other);
+    let kind = io::Error::from_raw_os_error(libc::EIO).kind();
+    let lines: Vec<&str> = said.lines().filter(|said| said.starts_with(line)).collect();
+    assert_eq!(
+        lines,
+        [format!("{line}{kind:?}")],
+        "one line of the failed sync, with the sync's error: {said}"
+    );
 }
 
 /// Behind a first publication that failed at the directory's sync, an amended publication that another
