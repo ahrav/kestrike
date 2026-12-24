@@ -2419,3 +2419,89 @@ fn a_fill_of_load_that_ends_error_cuts_a_composition_as_it_cuts_a_run_with_none(
         );
     }
 }
+
+fn tended_loop(
+    rows: &[Row],
+    mode: Mode,
+    filling: bool,
+    refused: &[(u64, bool)],
+    call_us: u64,
+) -> (Result<(u64, Turns), String>, u64, Vec<u64>) {
+    let ops = Loading {
+        refused: refused.to_vec(),
+        flights: Vec::new(),
+        polls: 0,
+        started: Vec::new(),
+        ended_refused: Vec::new(),
+    };
+    let (now, calls) = (Cell::new(1_000u64), std::cell::RefCell::new(Vec::new()));
+    let mut clock = || {
+        now.set(now.get() + 10);
+        Some(now.get())
+    };
+    let mut tended = Tended {
+        ops,
+        spend: || {
+            calls.borrow_mut().push(now.get());
+            now.set(now.get() + call_us);
+        },
+    };
+    let bounds = Bounds {
+        filling,
+        ..bounds(1)
+    };
+    let mut samples = Vec::new();
+    let take = &mut kept(&mut samples);
+    let tape = (rows, &CLASSES[..]);
+    let ended = counted(&mut tended, &mut clock, tape, mode, bounds, take);
+    (ended.map_err(|cut| cut.what), now.get(), calls.into_inner())
+}
+
+#[test]
+fn a_composed_loop_closes_at_its_last_reading_behind_the_last_maintenance_call() {
+    let fill = [row(None, Op::Fill, 0)];
+    let (ended, last_reading, calls) = tended_loop(&fill, Mode::Closed, true, &[], 5_000);
+    let (end_us, turns) = ended.expect("the loop ends");
+    assert_eq!(calls.len(), 1, "one turn, one call");
+    assert_eq!(
+        turns.maintain_us, 5_010,
+        "the call and the reading behind it"
+    );
+    assert_eq!(end_us, last_reading, "the reading behind the last call");
+    assert_eq!(end_us, calls[0] + 5_010);
+    assert!(end_us - 1_010 >= turns.maintain_us);
+
+    let until_us = 3_000;
+    let cycle = Mode::Cycle { until_us };
+    let (ended, last_reading, calls) = tended_loop(&fill, cycle, false, &[], 5_000);
+    let (end_us, turns) = ended.expect("the cycle ends");
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0] < until_us && until_us < last_reading, "{calls:?}");
+    assert_eq!(end_us, last_reading, "the call that crossed the cutoff");
+    assert!(end_us - 1_010 >= turns.maintain_us);
+}
+
+#[test]
+fn a_composed_filling_loop_under_a_cutoff_cuts_at_a_refused_fill_and_starts_none_again() {
+    let closed: Vec<Row> = (0..4).map(|key| row(None, Op::Fill, key)).collect();
+    let open: Vec<Row> = (0..4)
+        .map(|key| row(Some(key * 5), Op::Fill, key))
+        .collect();
+    let cycle = Mode::Cycle { until_us: 900_000 };
+    let replay = Mode::Open {
+        begin_us: 1_000,
+        until_us: Some(900_000),
+    };
+    for (rows, mode) in [(&closed, cycle), (&open, replay)] {
+        for (key, at_start) in [(1, true), (2, false)] {
+            let (ended, _, _) = tended_loop(rows, mode, true, &[(key, at_start)], 0);
+            assert_eq!(
+                ended.map(|(end_us, _)| end_us),
+                Err(format!("load: fill of key {key} refused")),
+                "{mode:?} {key} {at_start}"
+            );
+        }
+    }
+    let (ended, _, _) = tended_loop(&closed, Mode::Closed, true, &[(1, true), (2, false)], 0);
+    assert!(ended.is_ok(), "a mode with no cutoff starts each again");
+}

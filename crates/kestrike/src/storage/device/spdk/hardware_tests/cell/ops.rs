@@ -125,7 +125,7 @@ pub(crate) struct Request {
 
 /// If `start` returns `None`, the same instance reports completion through `settle` with the original `id`. Implementations perform device work in `poll`.
 pub(crate) trait Ops {
-    /// When `COMPOSED` is `true`, the timed loop calls `maintain` after `settle` each turn and retries a fill refused during the filling phase after the next poll.
+    /// When `COMPOSED` is `true`, the timed loop calls `maintain` after `settle` each turn and uses the clock reading after the final `maintain` as its end time. In this mode, if a fill returns `Refused` during the filling phase and `until_us` is `None`, the loop retries that fill after the next poll and that turn's `maintain` call.
     const COMPOSED: bool = false;
 
     /// Callers can prepare a fill body before timing `start`.
