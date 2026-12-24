@@ -1,0 +1,233 @@
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt as _;
+
+use super::bound::Input;
+
+const SELECTOR: &str = "KESTRIKE_DEVICE_ACCEPTANCE";
+const NO_IOMMU: &str = "KESTRIKE_ALLOW_NO_IOMMU";
+const SECONDS: &str = "KESTRIKE_SOAK_SECONDS";
+const SEED: &str = "KESTRIKE_SOAK_SEED";
+
+const INPUT_NAMES: [&str; 14] = [
+    "KESTRIKE_MAPPINGS",
+    "KESTRIKE_SOAK_RECEIPT",
+    "KESTRIKE_N_REG",
+    "KESTRIKE_N_RESV",
+    "KESTRIKE_T_REPORT",
+    "KESTRIKE_T_PA",
+    "KESTRIKE_N_RETRY",
+    "KESTRIKE_SERVING_WINDOW_US",
+    "KESTRIKE_REPORT_PERIOD_US",
+    "KESTRIKE_CLOCK_ERROR_US",
+    SECONDS,
+    SEED,
+    NO_IOMMU,
+    SELECTOR,
+];
+
+const BOTH_MODES: [&str; 3] = ["KESTRIKE_MAPPINGS", NO_IOMMU, SELECTOR];
+
+const NEAR: usize = 2;
+
+const LONGEST: usize = {
+    let mut longest = 0;
+    let mut index = 0;
+    while index < INPUT_NAMES.len() {
+        if INPUT_NAMES[index].len() > longest {
+            longest = INPUT_NAMES[index].len();
+        }
+        index += 1;
+    }
+    longest
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Misspelled {
+    given: OsString,
+    inputs: Vec<&'static str>,
+}
+
+impl std::fmt::Display for Misspelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let encoding = match self.given.to_str() {
+            Some(_) => "",
+            None => ", a name that is not UTF-8,",
+        };
+        write!(
+            f,
+            "{}{encoding} is set and is no input of this command; the nearest input by spelling is {}",
+            self.given.as_bytes().escape_ascii(),
+            self.inputs.join(" or ")
+        )
+    }
+}
+
+fn misspelled<I, N>(names: I) -> Option<Misspelled>
+where
+    I: IntoIterator<Item = N>,
+    N: AsRef<OsStr>,
+{
+    names.into_iter().find_map(|name| {
+        let given = name.as_ref();
+        if INPUT_NAMES.iter().any(|input| given == *input) {
+            return None;
+        }
+        let near = INPUT_NAMES.map(|input| edits(given.as_bytes(), input.as_bytes()));
+        let least = near.iter().flatten().min()?;
+        let nearest = INPUT_NAMES.iter().zip(&near);
+        Some(Misspelled {
+            given: given.to_owned(),
+            inputs: nearest
+                .filter(|(_, edits)| edits.as_ref() == Some(least))
+                .map(|(input, _)| *input)
+                .collect(),
+        })
+    })
+}
+
+fn edits(given: &[u8], input: &[u8]) -> Option<usize> {
+    if given.len().abs_diff(input.len()) > NEAR {
+        return None;
+    }
+    let mut table = [[given.len() + input.len(); LONGEST + 2]; LONGEST + NEAR + 2];
+    for (row, line) in table[1..].iter_mut().take(given.len() + 1).enumerate() {
+        line[1] = row;
+    }
+    for (column, cell) in table[1][1..].iter_mut().take(input.len() + 1).enumerate() {
+        *cell = column;
+    }
+    let mut rows_of = [0; 256];
+    for (row, byte) in given.iter().map(u8::to_ascii_uppercase).enumerate() {
+        let mut column_of = 0;
+        for (column, &other) in input.iter().enumerate() {
+            let (above, left) = (rows_of[usize::from(other)], column_of);
+            let exchanged = table[above][left] + (row - above) + 1 + (column - left);
+            let replaced = table[row + 1][column + 1] + usize::from(byte != other);
+            let inserted = table[row + 1][column + 2].min(table[row + 2][column + 1]) + 1;
+            table[row + 2][column + 2] = exchanged.min(replaced).min(inserted);
+            if byte == other {
+                column_of = column + 1;
+            }
+        }
+        rows_of[usize::from(byte)] = row + 1;
+    }
+    Some(table[given.len() + 1][input.len() + 1]).filter(|&edits| edits <= NEAR)
+}
+
+pub fn environment_refusal<I, N>(names: I) -> Option<String>
+where
+    I: IntoIterator<Item = N>,
+    N: AsRef<OsStr>,
+{
+    let names: Vec<N> = names.into_iter().collect();
+    if let Some(misspelled) = misspelled(&names) {
+        return Some(misspelled.to_string());
+    }
+    let set = |input: &str| names.iter().any(|name| name.as_ref() == input);
+    if !set(SELECTOR) {
+        return None;
+    }
+    let beside = INPUT_NAMES
+        .into_iter()
+        .find(|input| !BOTH_MODES.contains(input) && set(input))?;
+    Some(format!(
+        "{SELECTOR} is set beside {beside}, an input of the soak run; the device acceptance mode takes {} and {NO_IOMMU} alone, so unset {SELECTOR} for a soak run or the soak run's inputs for the device acceptance mode",
+        BOTH_MODES[0]
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Given<T> {
+    pub value: T,
+    pub given: bool,
+}
+
+pub fn no_iommu(value: Option<&OsStr>) -> Given<bool> {
+    Given {
+        value: value.is_some_and(|value| value == "1"),
+        given: value.is_some(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InForce {
+    mode: &'static str,
+    inputs: Vec<(&'static str, Taken)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Number(Given<u64>),
+    Switch(Given<bool>),
+}
+
+impl InForce {
+    pub fn soak(
+        seconds: Given<u64>,
+        seed: Given<u64>,
+        no_iommu: Given<bool>,
+        bound: impl Fn(&'static str) -> Option<String>,
+    ) -> Self {
+        let mut inputs = vec![
+            (SECONDS, Taken::Number(seconds)),
+            (SEED, Taken::Number(seed)),
+            (NO_IOMMU, Taken::Switch(no_iommu)),
+        ];
+        inputs.extend(Input::ALL.into_iter().filter_map(|input| {
+            let value = bound(input.name())?.parse().ok()?;
+            Some((input.name(), Taken::Number(Given { value, given: true })))
+        }));
+        Self {
+            mode: "soak",
+            inputs,
+        }
+    }
+
+    pub(super) fn acceptance(no_iommu: Given<bool>) -> Self {
+        Self {
+            mode: "acceptance",
+            inputs: vec![(NO_IOMMU, Taken::Switch(no_iommu))],
+        }
+    }
+
+    pub(super) fn receipt_line(&self) -> String {
+        let inputs: Vec<String> = self
+            .inputs
+            .iter()
+            .map(|(name, taken)| {
+                let (value, given) = match taken {
+                    Taken::Number(taken) => (taken.value.to_string(), taken.given),
+                    Taken::Switch(taken) => (taken.value.to_string(), taken.given),
+                };
+                format!("\"{name}\": {{\"value\": {value}, \"given\": {given}}}")
+            })
+            .collect();
+        format!(
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"inputs\"}}, \"inputs\": {{\"mode\": \"{}\", {}}}}}\n",
+            self.mode,
+            inputs.join(", ")
+        )
+    }
+}
+
+impl std::fmt::Display for InForce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "inputs in force: mode {}", self.mode)?;
+        for (name, taken) in &self.inputs {
+            let (value, given) = match taken {
+                Taken::Number(taken) => (taken.value.to_string(), taken.given),
+                Taken::Switch(taken) => (
+                    if taken.value { "on" } else { "off" }.to_owned(),
+                    taken.given,
+                ),
+            };
+            let source = if given { "given" } else { "default" };
+            write!(f, "; {name}={value} ({source})")?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "inputs_tests.rs"]
+mod tests;

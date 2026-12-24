@@ -10,6 +10,7 @@ use super::super::device::{
     DeviceStatus, Disk, IO_UNIT, Operation, PoolKind, Refusal, RefusalReason, SubmitRefusal,
 };
 use super::super::owner::Storage;
+use super::super::readiness::State as Readiness;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::device_byte;
 use super::authority::ServingClock;
@@ -106,7 +107,7 @@ fn census<D: Disk>(volume: &Volume<'_, '_, TestPlatform, D>) -> u32 {
         .filter(|mapped| {
             matches!(
                 mapped.owner,
-                super::attach::Owner::Write(_) | super::attach::Owner::Run(_)
+                super::attach::Owner::Write { .. } | super::attach::Owner::Run(_)
             )
         })
         .count() as u32;
@@ -1256,6 +1257,58 @@ fn a_header_longer_than_the_join_is_refused_behind_its_refused_tail() {
     assert_eq!(accepted_writes(&control), []);
 }
 
+#[test]
+fn a_flush_marks_the_volume_once_for_a_saved_refusal_and_not_for_a_run_a_full_queue_sends_back() {
+    let storage = joined_storage(2 * UNIT);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[5]);
+    let (_, set) = &sets[0];
+    assert_eq!(last_unit(&mut volume, &arena, *set, 0, 4), Ok(()));
+    assert_eq!(volume.open_runs.len(), 1, "premise: the tail joins a run");
+    assert!(!volume.take_write_refused(), "a join saves no refusal");
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    });
+    assert!(
+        matches!(
+            segment(&mut volume, &arena, *set, 0, 4),
+            Err(Refusal::TableFull { .. })
+        ),
+        "premise: the header waits behind the run a full queue sent back"
+    );
+    assert_eq!(volume.open_runs.len(), 1, "premise: the run stays");
+    assert!(
+        !volume.take_write_refused(),
+        "a run a full queue sends back saves no refusal"
+    );
+    let refusal = SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    };
+    control.refuse_next(refusal);
+    assert_eq!(
+        segment(&mut volume, &arena, *set, 0, 4),
+        Err(Refusal::Device(refusal)),
+        "premise: the flush ahead of the header ends the tail's run unwritten"
+    );
+    assert!(
+        volume.take_write_refused(),
+        "the flush that write_at runs marks the refusal it saved"
+    );
+    assert!(!volume.take_write_refused(), "the take clears the mark");
+    assert_eq!(
+        segment(&mut volume, &arena, *set, 0, 4),
+        Err(Refusal::Device(refusal)),
+        "premise: a retried header takes the saved refusal"
+    );
+    assert!(
+        !volume.take_write_refused(),
+        "a segment that takes a saved refusal saves none"
+    );
+}
+
 /// A member appended behind a multi-unit run lands at the run's byte length.
 #[test]
 fn a_member_appended_behind_a_multi_unit_run_lands_at_its_byte_offset() {
@@ -2101,6 +2154,34 @@ fn a_member_whose_token_is_refused_at_the_terminal_fails_its_own_set_alone() {
     assert_eq!((report.writes_done, report.writes_failed), (1, 1));
 }
 
+/// `stale_member` makes the mapped run's reference to `planted` stale and returns a live `WriteSet` for the same record.
+fn stale_member(volume: &mut TestVolume<'_, '_>, planted: WriteSet, plant: &str) -> WriteSet {
+    if plant == "generation" {
+        let record = (volume.writes)
+            .take(planted.slot, planted.generation)
+            .expect("live");
+        let Ok((slot, generation)) = volume.writes.insert(record) else {
+            panic!("the freed slot takes the record back")
+        };
+        assert_eq!(
+            slot, planted.slot,
+            "premise: the record returns to its slot"
+        );
+        assert_ne!(
+            generation, planted.generation,
+            "premise: under a new generation"
+        );
+        return WriteSet { slot, generation };
+    }
+    let member = (volume.runs.iter_mut())
+        .filter(|run| run.state == super::write::RunState::Mapped)
+        .flat_map(|run| run.members.iter_mut())
+        .find(|member| member.set == planted)
+        .expect("premise: the planted set is a member of the mapped run");
+    member.incarnation = member.incarnation.wrapping_add(1);
+    planted
+}
+
 /// On a generation mismatch, the volume increments `stale` once. The regenerated record retains its progress and slot reference. Only the matching member contributes to `write_ends`; the bystander retains its progress.
 #[test]
 fn a_member_whose_slot_was_regenerated_is_counted_stale_and_touches_no_other_set() {
@@ -2118,31 +2199,7 @@ fn a_member_whose_slot_was_regenerated_is_counted_stale_and_touches_no_other_set
             "premise: one joined command"
         );
         let planted = sets[0].1;
-        let regenerated = if plant == "generation" {
-            let record = (volume.writes)
-                .take(planted.slot, planted.generation)
-                .expect("live");
-            let Ok((slot, generation)) = volume.writes.insert(record) else {
-                panic!("the freed slot takes the record back")
-            };
-            assert_eq!(
-                slot, planted.slot,
-                "premise: the record returns to its slot"
-            );
-            assert_ne!(
-                generation, planted.generation,
-                "premise: under a new generation"
-            );
-            WriteSet { slot, generation }
-        } else {
-            let member = (volume.runs.iter_mut())
-                .filter(|run| run.state == super::write::RunState::Mapped)
-                .flat_map(|run| run.members.iter_mut())
-                .find(|member| member.set == planted)
-                .expect("premise: the planted set is a member of the mapped run");
-            member.incarnation = member.incarnation.wrapping_add(1);
-            planted
-        };
+        let regenerated = stale_member(&mut volume, planted, plant);
         let held = volume.write_progress(regenerated).expect("live");
         let untouched = volume.write_progress(bystander).expect("live");
         let (stale, ends) = (volume.report().stale, volume.write_ends());
@@ -2359,6 +2416,11 @@ fn a_loss_query_that_unwinds_behind_a_refused_submit_leaves_the_run_for_close_to
             1,
             "premise: the two members join, direct {direct}"
         );
+        assert_eq!(
+            volume.readiness(),
+            Readiness::Live,
+            "premise: the volume is ready ahead of the unwind, direct {direct}"
+        );
         control.clear_capture();
         let queries = control.loss_queries();
         control.refuse_next(super::volume_tests::queue_full());
@@ -2382,6 +2444,11 @@ fn a_loss_query_that_unwinds_behind_a_refused_submit_leaves_the_run_for_close_to
             ),
             (1, 1),
             "premise: the query that unwound is the one behind the refused submit, direct {direct}"
+        );
+        assert_eq!(
+            volume.readiness(),
+            Readiness::Withheld,
+            "the unwound query withdraws the readiness ahead of any later loss read, direct {direct}"
         );
         assert!(
             volume.armed.get() && volume.is_lost(),
@@ -2681,7 +2748,7 @@ fn offered_behind_a_caught_unwind(longer: bool) {
 #[test]
 fn a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volume_lost_and_the_run_unsubmitted()
  {
-    for unwinds in [false, true] {
+    for (unwinds, flush_first) in [(false, false), (true, false), (true, true)] {
         let storage = joined_storage(2 * UNIT);
         let arena = arena_with(4, 8);
         let (mut volume, control) = attach(&storage, &arena, TICK);
@@ -2718,23 +2785,39 @@ fn a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volu
             "unwinds {unwinds}: the flush that returns submits the run"
         );
         let mut out = Vec::with_capacity(8);
-        poll(&mut volume, &mut out);
+        if flush_first {
+            volume.flush_writes();
+        } else {
+            poll(&mut volume, &mut out);
+        }
+        assert_eq!(
+            volume.is_lost(),
+            unwinds,
+            "unwinds {unwinds}, flush first {flush_first}: the volume stays lost behind the next call"
+        );
+        if unwinds {
+            let step = if flush_first {
+                "the flush first behind the unwound flush"
+            } else {
+                "the tick first behind the unwound flush"
+            };
+            assert_eq!(volume.open_runs.len(), 0, "{step} ends the run");
+            every_member_failed(&storage, &volume, &sets, step);
+            for (index, (_, set)) in sets.iter().enumerate() {
+                assert_eq!(
+                    volume.write_terminal_failed(*set),
+                    Some(true),
+                    "{step}: set {index} ends as a device failure"
+                );
+            }
+        }
         volume.flush_writes();
         poll(&mut volume, &mut out);
         assert_eq!(
             accepted_writes(&control).len(),
             usize::from(!unwinds),
-            "unwinds {unwinds}: no later call submits the run"
+            "unwinds {unwinds}, flush first {flush_first}: no later call submits the run"
         );
-        if unwinds {
-            assert_eq!(volume.open_runs.len(), 0, "the next tick ends the run");
-            every_member_failed(
-                &storage,
-                &volume,
-                &sets,
-                "the tick behind the unwound flush",
-            );
-        }
         control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
         let mut progress = volume.close();
         for _ in 0..4 {
@@ -4255,3 +4338,6 @@ fn a_serving_clock_that_unwinds_at_a_write_s_own_reading_leaves_the_volume_lost_
         );
     }
 }
+
+#[path = "write_mark_tests.rs"]
+mod marks;

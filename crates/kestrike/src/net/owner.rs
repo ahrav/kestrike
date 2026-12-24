@@ -314,10 +314,11 @@ pub enum DropReason {
     Body,
     /// A handler exit or the PUT core refused it. The CONFIRM token check and the PROBE queue and shard checks run
     /// before session admission, so they name this reason even when the session table would also refuse the frame;
-    /// a WHO HOLDS meets the same queue and shard checks and takes no session admission. The exits, by kind:
+    /// a WHO HOLDS meets the same queue and shard checks and takes no session admission. Among the exits, by kind:
     /// - HELLO: the session table took it and its peer has no reply slot.
     /// - CONFIRM: no serving token, or one that admits no reply; after session admission, a repeat CONFIRM under
     ///   another tenure, or a peer with no reply slot.
+    ///   Volume loss at grant ends admission for the rest of the attach.
     /// - WHO HOLDS and PROBE: an ownership answer already queued for its peer, or no serving token for its shard;
     ///   for a PROBE after session admission, a session bound to another tenure, or a named tenure at or above the
     ///   owner's.
@@ -1939,7 +1940,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.requests.census()
     }
 
-    /// The requests the owner answered over its life: the GETs whose COMPLETE or ERROR frame the transport took,
+    /// The lifetime count includes each admitted GET once when a send round retires its COMPLETE or ERROR frame,
     /// and the PUTs that reached their published or failed terminal, which queues the PUT's result or error for
     /// its peer. A request counts once, at that point, so the count holds still while requests wait on the device
     /// or on a fill, and a datagram that ends no request adds nothing.
@@ -2105,9 +2106,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             now_us,
         );
         // Runs opened during PUT progress can submit in the same turn while payload allowance remains.
-        let ended = self.volume.write_ends();
         self.volume.flush_writes();
-        if self.volume.write_ends() != ended {
+        if self.volume.take_write_refused() {
             self.put
                 .fail_refused(&mut self.requests, &mut self.serve, &self.volume, now_us);
         }
@@ -2539,10 +2539,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.poisoned || self.armed
     }
 
-    /// Whether this attach lost its device ([`Volume::is_lost`]): the command table lost its admission, on a submit
-    /// the driver refused `DeviceGone`, as it does after a controller event, or on a submit that unwound; or a
-    /// volume tick or close unwound. Admission ends for the rest of the attach, and the call that first observes
-    /// the loss withdraws the storage's readiness attempt.
+    /// Whether this attach lost its device ([`Volume::is_lost`]).
     pub fn lost(&self) -> bool {
         self.volume.is_lost()
     }
@@ -5604,6 +5601,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 }
 
+/// The send round checks loss after successful authority admission before staging and again after each successful admission recheck before `transport.send`.
 #[inline(always)]
 fn lost_at_grant<P: Platform, D: Disk>(volume: &Volume<'_, '_, P, D>) -> bool {
     volume.is_lost()
