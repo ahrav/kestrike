@@ -604,6 +604,10 @@ fn a_command_that_a_signal_ended_ends_the_tool_with_no_receipt() {
 const TRACED_AT: &str = "PROBE_FENCE_TRACED";
 /// The file of that directory that takes the stand-in's process record, which the case makes.
 const RECORD: &str = "record";
+/// The file of that directory that the traced stand-in makes once it runs on behind its stop.
+const RAN_ON: &str = "record.ran";
+/// The case's gate in that directory, on which the traced stand-in then waits.
+const GATE: &str = "record.gate";
 const NO_RECORD: &str = "the case made the file of the stand-in's record";
 
 fn traced_case() -> String {
@@ -627,9 +631,10 @@ fn traced_wrapper(place: &Path) -> String {
 
 /// A process that claimed the wrapper's token writes its `/proc` record into the file the case
 /// made, prints the row's expected text, makes its parent its tracer and replaces itself with a
-/// sleeper of ten seconds whose two streams are the null device. The `execve` of a traced
-/// process stops it with SIGTRAP, which the stand-in sets to be ignored first: the stop is
-/// reported to the tracer all the same, and the sleeper runs on once its tracer has ended. Every
+/// shell whose two streams are the null device, which makes the file [`RAN_ON`] and waits for a
+/// line of the case's gate, [`GATE`]. The `execve` of a traced process stops it with SIGTRAP,
+/// which the stand-in sets to be ignored first: the stop is reported to the tracer all the
+/// same, and the shell runs on once its tracer has ended, so its file shows that it did. Every
 /// other process returns at once.
 #[test]
 fn a_stand_in_prints_the_expected_text_and_stops_under_its_starter_s_trace() {
@@ -656,8 +661,11 @@ fn a_stand_in_prints_the_expected_text_and_stops_under_its_starter_s_trace() {
         std::io::Error::last_os_error()
     );
     try_trace_me().expect("the starter traces the stand-in");
-    let mut held = Command::new("/usr/bin/sleep");
-    held.arg("10").stdout(Stdio::null()).stderr(Stdio::null());
+    let mut held = Command::new("/bin/sh");
+    held.arg("-c")
+        .arg(r#": > "$MARK.ran"; read -r line < "$MARK.gate""#)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     panic!("the stand-in is replaced: {}", held.exec());
 }
 
@@ -671,8 +679,11 @@ fn only_a_claimed_wrapper_start_plays_the_traced_stand_in() {
 /// expected text ahead of its stop. The tool ends with status 2, one line that names the stop's
 /// signal and no receipt, with the earlier receipt gone: a tool that reads the stop's signal as
 /// a status other than 0 records a refusal with that child alive. The tool leaves the stopped
-/// child, which runs on behind the tool's end; the case holds it by a process descriptor, reads
-/// through it that it runs, and ends it.
+/// child, which runs on behind the tool's end: it makes its file and then waits on a gate the
+/// case holds. The case waits for that file, so a child that stayed stopped or was ended fails
+/// it and a loaded host does not; it holds the child by a process descriptor, reads through it
+/// that it runs, and ends it. The gate is declared ahead of the tool's start, so a case that
+/// fails ahead of the child's guard drops it and the child's read ends.
 #[test]
 fn a_command_that_stops_under_the_tool_s_trace_ends_the_tool_with_no_receipt() {
     adopting();
@@ -682,15 +693,20 @@ fn a_command_that_stops_under_the_tool_s_trace_ends_the_tool_with_no_receipt() {
     fs::write(place.join(RECORD), "").expect("the record's file is made");
     stand_in(&tree.0, "traced.sh", &traced_wrapper(&place));
     earlier(&tree.0);
+    let _gate = Gate::at(&place.join(GATE));
     let ran = probed(&tree.0, FENCE);
-    let sleeper = Judge::published(&place.join(RECORD));
+    let child = Judge::published(&place.join(RECORD));
     let row = "a probe that stops under the tool's trace";
     ended(&ran, &tree.0, 2, row);
     let cause = text(&ran.stderr);
     let named = format!("signal {} stopped ", libc::SIGTRAP);
     assert!(cause.contains(&named), "{cause}");
-    assert!(sleeper.running(), "the tool leaves the child it traced");
-    assert!(sleeper.kill(), "the case ends the child");
+    assert!(
+        waited(|| place.join(RAN_ON).exists()),
+        "the child the tool traced runs on behind the tool's end"
+    );
+    assert!(child.running(), "the child waits on the case's gate");
+    assert!(child.kill(), "the case ends the child");
 }
 
 /// A SIGTERM, SIGINT or SIGHUP that reaches the tool while its probe waits ends the tool with
