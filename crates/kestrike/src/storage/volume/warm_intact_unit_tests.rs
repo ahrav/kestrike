@@ -8,7 +8,8 @@
 //! Every run takes one shard through the same steps. Tenure A publishes objects 1..=count, captures them
 //! and writes its checkpoint (`storage::warm_sim::tenure_a_with`), and is lost without quiesce. Nothing
 //! damages the media. The named standby C takes the volume over by the production sequence
-//! (`Takeover::run` over the store double and C's reservation card), attaches A's media warm under the
+//! (`fence_owner` fences A's attach, then C runs `Takeover::run` over the store double and C's reservation
+//! card), attaches A's media warm under the
 //! authority the takeover reached, loads, replays and looks every captured key up, reading each hit back
 //! through the volume. The run then records the history the oracle judges: A's publications and captures,
 //! C's activation from the cut, one eviction row in C's tenure for each captured entry C's storage does
@@ -33,7 +34,7 @@
 //! Each test decides what it saw into plain values, lets its fixtures go, and asserts last.
 
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+    Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
 };
 use crate::oracle::{
     CutId, Hypothesis, KeyId, Label, MAX_KEYS, Obligation, Outcome, Recorder, Script, Tenure,
@@ -234,6 +235,7 @@ fn taken_over(count: u8) -> Seen {
         .collect();
 
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the named standby's takeover");
