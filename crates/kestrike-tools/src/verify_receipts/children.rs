@@ -163,8 +163,6 @@ impl Children for Started<'_> {
     }
 }
 
-/// `bound_address_space` sets the soft limit of this process's address space to the pages it
-/// maps now and [`REJUDGE_BYTES`] more, or to the hard limit where that is lower.
 fn bound_address_space() -> io::Result<()> {
     let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
     let statm = fs::read_to_string("/proc/self/statm")?;
@@ -188,7 +186,7 @@ fn bound_address_space() -> io::Result<()> {
     if unsafe { libc::getrlimit64(libc::RLIMIT_AS, &raw mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    limit.rlim_cur = wanted.min(limit.rlim_max);
+    limit.rlim_cur = wanted.min(limit.rlim_cur);
     // SAFETY: `&raw const limit` supplies one initialized `rlimit64` throughout the call.
     if unsafe { libc::setrlimit64(libc::RLIMIT_AS, &raw const limit) } != 0 {
         return Err(io::Error::last_os_error());
