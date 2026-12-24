@@ -2079,6 +2079,55 @@ fn four_threads_complete_their_gets_and_a_put_a_miss_and_an_invalidate_each_give
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
+/// The entries' buffers are resident behind the start: over the loopback, a complete get of five bytes reads them in a buffer of 26 fragments' room and more, and the kernel reports every whole page inside that buffer resident, the pages behind the object's first among them, which no call of the case wrote.
+///
+/// The case runs alone in a fresh process, where the allocator maps a buffer of this room apart and hands it over untouched. It rejects a body that asks for no page ahead of its start's word: the pages behind the buffer's first then read not resident.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_started_runtime_s_buffers_are_resident_ahead_of_its_first_request() {
+    const ID: &str = "native::hosted::runtime_tests::a_started_runtime_s_buffers_are_resident_ahead_of_its_first_request";
+    crate::exact_child::run(ID, Duration::from_secs(120), || {
+        let gate = Arc::default();
+        let config = link_config();
+        let room = config.metadata_cap as usize + config.body_cap as usize;
+        let runtime = link_up_over(config, None, &gate, Custody::Lent);
+        let handle = runtime.handle();
+        let published = put(&handle, KEY, 1, b"short", 0);
+        assert_eq!(published.outcome(), Outcome::Published);
+        drop(published);
+        let read = fetched(&handle, KEY);
+        assert_eq!(
+            (read.outcome(), read.bytes()),
+            (Outcome::Complete, &b"short"[..])
+        );
+        // SAFETY: `sysconf` reads a constant.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
+        let home = read.bytes().as_ptr();
+        let skipped = home.addr().next_multiple_of(page) - home.addr();
+        let pages = (room - skipped) / page;
+        assert!(pages >= 8, "the buffer holds whole pages behind its first");
+        let mut resident = vec![0u8; pages];
+        // SAFETY: the range is the whole pages inside the completion's buffer, which the completion keeps alive, and `resident` holds a byte for each; the call reads no byte of the range.
+        let read_back = unsafe {
+            libc::mincore(
+                home.wrapping_add(skipped).cast_mut().cast(),
+                pages * page,
+                resident.as_mut_ptr(),
+            )
+        };
+        assert_eq!(read_back, 0, "the kernel reads the pages' state");
+        assert!(
+            resident.iter().all(|state| state & 1 == 1),
+            "every whole page inside the entry's buffer is resident, which needs MADV_POPULATE_WRITE (Linux 5.14): {resident:?}"
+        );
+        drop(read);
+        assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    });
+}
+
 /// The transport stays with its owner: the same link end, which is not `Clone`, serves behind a build the driver refused early, behind one it refused once the boot nonce's draws were spent, and behind the loan that the runtime's body ran on. Each refused build returned its source slots.
 #[cfg_attr(
     miri,

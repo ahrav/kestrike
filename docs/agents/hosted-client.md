@@ -236,6 +236,8 @@ A debit that cannot be formed is refused as `Config` naming `entries`, and `entr
 
 The budget limits what the runtime charges, not the memory of the process: the debit is no bound on the heap. The block that a runtime and its handles share for each start is outside it.
 
+The buffers are resident from the start's return. The allocator hands them over as zeroed heap that the kernel backs at each page's first write, so behind the driver's build and ahead of its word to `start` the polling thread asks the kernel for every whole page inside each buffer, with one `MADV_POPULATE_WRITE` a buffer. A get's copy and a loan's write then take no page fault for a page's first use, and the pages are placed for the polling thread, which writes a get's bytes. It costs two things. The start takes the time of that pass, which grows with the table's bytes. And the process's resident memory holds the whole table from the start, every entry at both caps, whether or not a request ever fills an entry's room. A page that a buffer's first or last bytes share with other heap, and a page the kernel refuses, are left to their first write. A start refused at a stage, the driver's among them, asked for no page.
+
 **Stated ahead of its code.** Every shortage of the budget is refused as `Config` whose field is `dataplane.engine_bytes`, with the bytes needed, the limit and the first part past the limit. At this head the entries' debit alone is held against the budget at load. A budget that holds it and is short behind it is refused at the stage whose charge passes it, as `StartError::Stage`: a stage of the bring-up, `Memory` or `Driver`.
 
 ### The two byte limits
@@ -479,7 +481,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 
 ### Buffers and copies
 
-- Each entry owns one heap buffer of the metadata cap plus the body cap, allocated at the start. No request allocates, and no engine lease leaves the polling thread.
+- Each entry owns one heap buffer of the metadata cap plus the body cap, allocated at the start and resident from its return ([The table's memory](#the-tables-memory)). No request allocates, and no engine lease leaves the polling thread.
 - A buffer moves with its request: it stands in its entry, with a `Lent`, with the polling thread, or in a `Completion`. No call copies an object byte under the lock. A dropped `Lent` and a dropped `Completion` each return their entry once, in their drop.
 - A get costs one copy: the polling thread copies each fragment from its receive box into the entry's buffer, and `bytes()` reads that buffer in place, metadata then body.
 - Where a get ends without an object after it copied a fragment, the polling thread also zeros the buffer through the end of that object: the object's metadata and body, not the copied prefix alone, and no room beyond the object. A partial get still gives no byte. A replacing READY can cause several such clears in one turn, and no time budget bounds the clear.

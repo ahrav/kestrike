@@ -334,6 +334,11 @@ impl Table {
         self.entries.len() as u32
     }
 
+    /// Each buffer that stands in its entry, in the entries' order: every buffer of a table none of whose buffers has left its entry. ONE BUFFER: a pass over them moves none.
+    pub(crate) fn homes(&mut self) -> impl Iterator<Item = &mut [u8]> {
+        (self.entries.iter_mut()).filter_map(|entry| entry.buffer.as_deref_mut())
+    }
+
     /// Reserves a free entry and lends its buffer at `now_us`, the time of the caller's call.
     ///
     /// # Errors

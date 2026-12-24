@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE LOCK: every read and write of the table runs under the one mutex. A section is bounded by the table's entries, copies no object byte, since a buffer moves with its request, and makes no blocking call but a wait on a condition of this module, which releases the lock. No method takes a callback, so no driver turn and no stop runs under it.
+//! - ONE LOCK: every read and write of the table runs under the one mutex. A section is bounded by the table's entries, copies no object byte, since a buffer moves with its request, and makes no blocking call but a wait on a condition of this module, which releases the lock. No method takes a callback, so no driver turn and no stop runs under it. One section stands apart: [`Shared::populate`], which is bounded by the buffers' bytes and makes one `madvise` call a buffer. The polling thread runs it once, ahead of the first handle, so no caller waits on it.
 //! - NO LOST WAKE: a call that queues a request, hands a start back, cancels a request or closes admission signals the polling condition where the polling thread is parked, and a call that writes, takes or discards a request's terminal signals the waiters parked on its entry. Each waiter checks its condition under the lock ahead of each wait.
 //! - A SIGNAL GOES WHERE A THREAD IS PARKED: the lock counts its sleepers under the mutex: whether the polling thread is parked in its idle, and for each entry the callers parked in a wait. A sleeper marks itself with the table locked, ahead of its wait, which releases the lock, and unmarks itself with the table relocked behind it. A call that would signal a condition reads the mark inside the section that changed the table, and signals only where it read a sleeper, so a call that finds none makes no system call for a wake. NO LOST WAKE holds as before: a sleeper that marked itself ahead of a section is signalled behind it, and a thread that comes behind the section reads the changed table ahead of its wait and does not park. The marks are atomic words for the shared fields' sake alone: the mutex orders every read and write of them, and no read of one stands outside it.
 //! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 #[cfg(all(test, loom))]
 use loom::sync::{Condvar, Mutex, MutexGuard};
 
+use crate::native::mempool::prefault;
 use crate::net::driver::table::{Counters, Done, Lent, Started, Table, Taken, Ticket, Work};
 use crate::net::driver::{Refusal, Request, Submit, Terminal};
 
@@ -419,6 +420,14 @@ impl<T: Timer> Shared<T> {
     /// An owned snapshot of the table's counters.
     pub(crate) fn counters(&self) -> Counters {
         self.lock().counters()
+    }
+
+    /// Asks the kernel for the pages of every buffer that stands in its entry, as [`prefault`] populates them: each whole page inside a buffer, with the buffer's bytes kept, so a first write into such a page takes no page fault. A start's polling thread calls it once, ahead of its start's word, while every buffer stands in its entry and no handle of the table is out: the kernel places the pages for the thread that asks. This is the section that ONE LOCK sets apart, and no caller waits on it. A page the kernel refuses is left to its first write.
+    pub(crate) fn populate(&self) {
+        let mut table = self.lock();
+        for buffer in table.homes() {
+            prefault(buffer.as_mut_ptr().expose_provenance(), buffer.len());
+        }
     }
 
     /// Whether the polling thread is marked parked, and how many callers are counted parked on `entry`, read with the table locked, for a case of the marks.
