@@ -176,6 +176,20 @@ fn a_port_the_wire_refuses_is_refused_with_the_wires_keys() {
     );
 }
 
+/// A third client is refused by the endpoint's own constructor with the clients' key: the owner's table holds
+/// four request slots and a peer's share of them is two, so two clients take the whole table. The wire admits
+/// the three addresses, which share no address and no port range.
+#[test]
+fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
+    let mut crowded = configured();
+    crowded.clients.push(Client {
+        principal: 13,
+        address: "10.0.0.13:4102".parse().unwrap(),
+    });
+    let words = "endpoint config: PeerRequests".to_owned();
+    assert_eq!(refusal(&crowded), (vec!["client"], words));
+}
+
 /// A registrant bound whose report passes one 2 MiB hugepage is refused by the arena's own constructor with
 /// the key the reservation pool is sized from: a report of 32,767 registrants takes 64 * 32,769 = 2,097,216
 /// bytes, which rounds up to a 4 MiB buffer; one of 32,766 registrants takes 2 MiB to the byte and is planned.

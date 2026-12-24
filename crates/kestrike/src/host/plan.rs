@@ -1,6 +1,6 @@
 //! The values of an owner's start that need no device, store or port, each built by its own constructor from
 //! the owner's configuration: the storage's sizing with its index, the volume's metadata prefix, the arena's
-//! pools, the wire's ports and client addresses, and the owner endpoint's caps.
+//! pools, the endpoint's fixed memory, the wire's ports and client addresses, and the owner endpoint's caps.
 //!
 //! Invariants owned by this module:
 //!
@@ -12,8 +12,10 @@
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
 //!   beside the configuration keys whose values the plan handed it ([`Refused`]).
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
-//!   [`BufferConfig::validate`], [`Wire::new`] and the prefix floor of the records' layout. The plan adds the
-//!   arithmetic that joins them, each step checked, and restates no range.
+//!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`] and the prefix floor of the records'
+//!   layout. The plan adds the arithmetic that joins them, each step checked, and restates no range. What the
+//!   endpoint's start judges against the attached volume, its PUT shares among them, has no body ahead of the
+//!   attach and stays that start's.
 //! - VET-READS-ONCE: [`Plan::vet`] reads each coverage page of the shard once through the client it is given
 //!   and writes nothing. It is the last check of those pages ahead of a tenure's fence: a page that changes
 //!   behind it is the fence's to judge.
@@ -35,7 +37,7 @@ use crate::failover::records::{
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
-use crate::net::{Caps, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
+use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
 
 use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
 
@@ -44,8 +46,8 @@ use crate::storage::{
     AttachShape, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, EXTENT_PAYLOAD,
     EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask, PlacementConfig,
     Platform, PoolKind, PoolSpec, ROOT_BYTES, RecordConfig, RecoveryLimits, SpdkConfig, Storage,
-    StorageCharges, StorageConfig, TickConfig, ValidatedConfig, VolumeConfig, block_bytes,
-    block_order,
+    StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
+    block_bytes, block_order,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -55,6 +57,8 @@ const SIZING: [&str; 3] = ["volume_bytes", "keys_max", "object_bytes"];
 const RESERVATIONS: [&str; 1] = ["registrant_max"];
 /// The keys the wire's addressing is built from; `client` stands for each `client.<n>`.
 const WIRE: [&str; 2] = ["port", "client"];
+/// The key the endpoint's peers are counted from, a peer for each `client.<n>`.
+const CLIENTS: [&str; 1] = ["client"];
 
 /// The inclusive metadata length cap of an object.
 const METADATA_CAP: usize = 64;
@@ -278,8 +282,9 @@ impl Plan {
     ///
     /// In this order, each with the keys it names (KEYS-NAMED): the sizing keys for a layout, a storage
     /// configuration, an index or an engine charge its constructor refuses; the reservation pool's key for arena
-    /// pools [`BufferConfig::validate`] refuses; and the wire's keys for a port or a client address
-    /// [`Wire::new`] refuses.
+    /// pools [`BufferConfig::validate`] refuses; the clients' key for an endpoint shape
+    /// [`EndpointConfig::validate`] refuses; and the wire's keys for a port or a client address [`Wire::new`]
+    /// refuses.
     pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
         let sizing = refused(&SIZING);
         let words = |words: &str| sizing(words.to_owned());
@@ -368,12 +373,29 @@ impl Plan {
             .and_then(|charged| charged)
             .map_err(&sizing)?;
         let reservations = refused(&RESERVATIONS);
-        (planned
+        let arena = (planned
             .arena(node_zero().map_err(&reservations)?)
             .validate())
         .map_err(|error| reservations(format!("arena config: {error:?}")))?;
+        planned.endpoint(&arena).map_err(refused(&CLIENTS))?;
         planned.wired().map_err(refused(&WIRE))?;
         Ok(planned)
+    }
+
+    /// Judges the endpoint's fixed memory against `arena` by the endpoint's own constructor: a peer for each
+    /// client, the owner's request slots and a peer's share of them, and the receive pool's reserve and batch.
+    /// The request table's bytes are the endpoint's start's to charge, so the shape is judged for a table of
+    /// no request state, and the shape built is dropped.
+    fn endpoint(&self, arena: &ValidatedBufferConfig) -> Result<(), String> {
+        let shape = EndpointConfig {
+            peers: u16::try_from(self.peers.len()).unwrap_or(u16::MAX),
+            request_slots: self.owner.request_slots,
+            peer_requests: self.owner.peer_requests,
+            receive_reserve: RECEIVE.1,
+            batch: self.owner.batch,
+        };
+        let judged = shape.validate::<()>(arena);
+        (judged.map(drop)).map_err(|error| format!("endpoint config: {error:?}"))
     }
 
     /// The index's validated configuration, which `with` takes by value: [`SHARDS`] shards of one visible entry
