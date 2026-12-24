@@ -292,9 +292,18 @@ fn stale(sources: &[(String, String)]) -> Vec<String> {
 /// runs under `crate::restart::bounded` with a limit of two minutes, which that function compares
 /// with the clock once `spawn` has returned.
 fn tracked() -> Vec<(String, String)> {
+    listed(&["src"], |path| {
+        !path.ends_with("_tests.rs") && !path.ends_with("/tests.rs")
+    })
+}
+
+/// `listed` reads each Rust file Git tracks under `directories` of the package for which `kept`
+/// holds, as its path below the package and its text.
+pub(crate) fn listed(directories: &[&str], kept: impl Fn(&str) -> bool) -> Vec<(String, String)> {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut git = Command::new("git");
-    git.args(["ls-files", "-z", "--", "src"])
+    git.args(["ls-files", "-z", "--"])
+        .args(directories)
         .current_dir(package);
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
@@ -311,7 +320,7 @@ fn tracked() -> Vec<(String, String)> {
         .expect("the tracked paths are UTF-8")
         .split('\0')
         .filter(|path| path.ends_with(".rs"))
-        .filter(|path| !path.ends_with("_tests.rs") && !path.ends_with("/tests.rs"))
+        .filter(|path| kept(path))
         .map(|path| {
             let text = std::fs::read_to_string(package.join(path)).expect("the source reads");
             (path.to_owned(), text)
