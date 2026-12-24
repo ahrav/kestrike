@@ -16,7 +16,7 @@ use crate::net::session::Caps;
 use crate::net::upload::UploadOutcome;
 use crate::sim::round::Actor;
 use crate::storage::owner_fixture::{Fault, SimControl};
-use crate::storage::{DeviceStatus, Operation};
+use crate::storage::{CacheVersion, DeviceStatus, Operation};
 
 use super::{NAME, drive, fragment};
 
@@ -1021,6 +1021,55 @@ fn refusal_marks_on_every_wire_slot_cost_the_reader_one_refused_get() {
             ends,
             [&[(0, refused, false)][..], &[complete; 5][..]].concat(),
             "behind the share's release one GET meets the bound slot 0, and each later one completes on slot 1"
+        );
+    });
+}
+
+#[test]
+fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
+    scene(&PRINCIPALS, |mut scene| {
+        publish(&mut scene);
+        drive(&mut scene, 40);
+        drained(&mut scene);
+        let mut disk = Disk {
+            once: true,
+            ..Disk::stopping(&scene, 1)
+        };
+        let bound = lost_cancel(&mut scene, &mut disk, 0);
+        let mut ends = Vec::new();
+        for name in 20..23u8 {
+            let (object, now) = (payload(100, u64::from(name)), scene.turn * TURN_US);
+            let id = (scene.clients[0].put(key(name), CacheVersion(0), now, WAIT_US))
+                .expect("the writer admits");
+            let wire = scene.clients[0].put_wire(id).expect("a live PUT");
+            let (mut prepared, mut end) = (false, None);
+            for _ in 0..4_000 {
+                turn(&mut scene, &mut disk);
+                prepared = prepared || scene.clients[0].prepare(id, 0, 100, 60_000).is_ok();
+                if prepared {
+                    let _ = scene.clients[0].supply(id, 0, &object);
+                }
+                end = end.or(scene.clients[0].put_outcome(id));
+                if end.is_some() && serving(&scene, 0) == (1, 0) && scene.clients[0].retire(id) {
+                    break;
+                }
+            }
+            ends.push((RequestId::from_wire(wire).slot() == bound, end));
+        }
+        assert_eq!(
+            serving(&scene, 0),
+            (1, 0),
+            "premise: the owner served the given-up GET through every PUT"
+        );
+        let refused = UploadOutcome::Failed(Status::RequestPressure);
+        assert_eq!(
+            ends,
+            [
+                (true, Some(refused)),
+                (false, Some(UploadOutcome::Published)),
+                (false, Some(UploadOutcome::Published))
+            ],
+            "one PUT meets the bound slot, and each later one publishes on another slot"
         );
     });
 }
