@@ -462,6 +462,36 @@ fn a_new_loop_behind_one_that_stopped_inside_its_tick_takes_its_first_report_as_
     cell.clean();
 }
 
+#[test]
+fn a_medium_that_serves_each_report_three_ticks_behind_its_seal_keeps_the_gap_and_hides_the_delay()
+{
+    let (mut cell, owner, standby) = planning(TICK);
+    cell.silent.push(standby.get());
+    let mut sealed = std::collections::VecDeque::new();
+    let mut read = Vec::new();
+    let mut times = Vec::new();
+    for at in 0..8 {
+        times.push(cell.now_us);
+        let entry = nomination(&cell, Some(SILENT));
+        let entries = if at == 2 { vec![entry] } else { Vec::new() };
+        sealed.push_back(cell.fixture.sealed(standby.get(), &entries));
+        if sealed.len() > 3 {
+            let served = sealed.pop_front().unwrap();
+            cell.fixture.world.reports.insert(standby, served);
+        }
+        let (survey, _) = cell.tick();
+        read.push(reading(&survey, owner, standby));
+    }
+    let delay_us = times[5] - times[2];
+    assert_eq!(delay_us, 3 * TICK, "from the seal to the read");
+    assert!(SILENT + delay_us > SILENT + PERIOD, "the attempt's age");
+    assert_eq!(read[5], (Some(TICK), true), "the nomination's report");
+    for at in [3, 4, 6, 7] {
+        assert!(!read[at].1, "survey {at}: {:?}", read[at]);
+    }
+    cell.clean();
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Succession {
     reserved: Option<usize>,

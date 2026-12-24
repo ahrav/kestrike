@@ -27470,6 +27470,7 @@
         "failover::zone_loop::tests::over_ticks::an_end_reported_behind_the_next_call_widens_nothing",
         "failover::zone_loop::tests::over_ticks::an_end_under_its_survey_s_number_counts_behind_a_survey_repeated_inside_half_a_tick",
         "failover::zone_loop::tests::over_ticks::an_end_under_the_number_of_a_survey_that_a_repeat_followed_widens_nothing",
+        "failover::zone_loop::tests::over_ticks::a_medium_that_serves_each_report_three_ticks_behind_its_seal_keeps_the_gap_and_hides_the_delay",
         "failover::zone_loop::tests::over_ticks::a_new_loop_behind_one_that_stopped_inside_its_tick_takes_its_first_report_as_a_baseline",
         "failover::zone_loop::tests::over_ticks::the_bound_follows_the_configured_tick_and_report_period",
         "failover::reconcile_deposition_tests::two_settled_listings_that_omit_the_owners_instance_write_the_mark",
