@@ -204,11 +204,23 @@
   ready standby for every shard it owns, and a serving owner with no roll due or active for every shard it stands
   by for. So a refusal `no-standby`, `enrolling`, `headroom`, `placement`, `owner-not-serving`, `roll` or `stale`
   can stem from another shard of that host than the one step 1 proved: read the rows of the host's other shards
-  in `status.json` before a resend. `Refused` with `incompatible` on the command's own decision: a release is
-  installed, the owner host and the target each report a build whose format set that release lists, and one
-  of the two builds does not read a format version the other writes, so the target could not read what the
-  owner's volume holds (`Gate::check`; with no release installed the gate holds no format set and makes no
-  such comparison). Record the decision and leave the shard on its owner: the build mix is the wave's or the
+  in `status.json` before a resend. `Refused` with `stale`, `digest` or `incompatible` on the command's own
+  decision can name a build, and the three have separate causes. While a release is installed, the gate
+  resolves the build that the fresh report of the owner host names and the build that the fresh report of the
+  target names to the format sets that release lists (`Gate::check`; with no release installed the gate holds
+  no format set and makes none of these three checks of the two ends). `stale`: one of the two reports names no
+  build, which a host reports when it cannot read its own executable; a resend is refused the same way until
+  a fresh report of that host names its build. `digest`: the release
+  lists no format set, or two that differ, for the build one of the two names. `incompatible`: the release
+  lists a set for both builds, and one of the two builds does not read a format version the other writes, so
+  the target could not read what the owner's volume holds. `digest` and `incompatible` have a second cause,
+  which holds every handoff of the zone whatever shard it names: a fresh report of some host of the zone names
+  a build the installed release lists no set for, or one whose listed set fails against the release's target
+  (`Gate::host_halt`), under a finished release as under a running one. `incompatible` has a third cause, with
+  or without a release: the standby of a shard the owner host owns reports a build whose write range of the
+  shard record does not hold that record's stored format, the range its listed set declares or, for a build
+  with no listed set, formats 2 to 4 (`standby_ready` in the same file). In each case record the decision and
+  the build each of the two reports names, and leave the shard on its owner: the build mix is the wave's or the
   rollback's to end ([RB-wave](RB-wave.md), [RB-rollback](RB-rollback.md)). `Refused` with `halted`: a halt is latched in the gate, which refuses every
   handoff under a new id while it stands (`Gate::handoff` in `failover/rollout/gate.rs`); follow
   [RB-wave](RB-wave.md) steps 5 to 7 and send again after the `Resume`. `Refused` with `host-move`: the
