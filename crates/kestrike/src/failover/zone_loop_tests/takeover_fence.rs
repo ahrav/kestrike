@@ -2434,6 +2434,35 @@ fn an_unrecorded_instance_listed_beside_the_owner_s_alarms_foreign_ahead_of_its_
 }
 
 #[test]
+fn a_marked_predecessor_that_lists_beside_a_wide_record_alarms_fence_and_takes_no_detach() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    cell.lose(owner.get());
+    run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    assert!(marked(&cell.volume(1), owner));
+    cell.drops = false;
+    take_over(&cell, 1);
+    assert_ne!(cell.shard(1).owner, owner);
+    super::wide_record::chain_ending_at(&cell, super::wide_record::NARROW_END + 1);
+    attachments(&mut cell).push(instance(owner.get()).as_str().to_owned());
+    let calls = detach_calls(&cell, owner);
+    let (survey, outcomes) = cell.tick();
+    let detach = Step::Detach {
+        shard: cell.shard(1).shard,
+        host: owner,
+    };
+    assert!(survey.plan().steps.is_empty(), "{:?}", survey.plan().steps);
+    assert_eq!(survey.plan().relisted, [detach]);
+    let sighted = |outcome: &Outcome| {
+        outcome.step == detach && outcome.verdict == Verdict::Alarm(Reason::Fence)
+    };
+    assert!(outcomes.iter().any(sighted), "{outcomes:?}");
+    assert_eq!(detach_calls(&cell, owner), calls);
+}
+
+#[test]
 fn a_marked_predecessor_that_lists_after_the_takeover_alarms_fence_on_the_next_survey() {
     let (mut cell, owner) = fenced_cell();
     let standby = cell.shard(1).standby;
