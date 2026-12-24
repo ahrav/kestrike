@@ -1659,11 +1659,12 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
         "the volume read follows its shard record's"
     );
     assert!(!reads.contains(&Key::Shard(Shard::new(3).unwrap())));
+    tick(&mut fixture, START + 220 * S);
     for _ in 0..companion {
         fixture.store.schedule(Arm::Pass);
     }
     fixture.store.schedule(Arm::Unavailable);
-    let failed = tick(&mut fixture, START + 220 * S);
+    let failed = tick(&mut fixture, START + 230 * S);
     let row = failed.survey.status().shards[1];
     assert_eq!(
         (row.state, row.blocker),
@@ -1684,7 +1685,7 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
         (listed.budgets.generation, listed.budgets.lsn),
         "the other two budgets stay known beside it"
     );
-    let again = tick(&mut fixture, START + 230 * S).part;
+    let again = tick(&mut fixture, START + 240 * S).part;
     assert!(again.flags.store);
     assert_eq!(
         again.budgets.attempts,
@@ -1761,11 +1762,12 @@ fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_f
     assert_eq!(fired(std::slice::from_ref(&listed)), 1, "at the edge");
     let reads = super::loss::reads(&fixture.world)[before..].to_vec();
     let companion = reads.iter().position(|key| *key == Key::Volume(volume(2)));
+    tick(&mut fixture, START + 220 * S);
     for _ in 0..companion.expect("the tick read shard 2's volume record") {
         fixture.store.schedule(Arm::Pass);
     }
     fixture.store.schedule(Arm::Unavailable);
-    let failed = tick(&mut fixture, START + 220 * S).part;
+    let failed = tick(&mut fixture, START + 230 * S).part;
     assert!(!failed.flags.store, "shard 2's volume read failed");
     assert_eq!(
         failed.budgets.lsn,
@@ -1773,7 +1775,7 @@ fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_f
         "the shard whose companion read failed is left out: shard 1's end stands"
     );
     assert_eq!(fired(std::slice::from_ref(&failed)), 0, "one LSN below");
-    let again = tick(&mut fixture, START + 230 * S).part;
+    let again = tick(&mut fixture, START + 240 * S).part;
     assert!(again.flags.store);
     assert_eq!(again.budgets.lsn, known(edge), "a complete tick");
     assert_eq!(
@@ -1781,4 +1783,89 @@ fn the_lsn_budget_reads_the_highest_chain_end_of_the_listed_shards_and_its_row_f
         1,
         "the incomplete tick below the edge neither fires nor ends the run"
     );
+}
+
+#[test]
+fn a_volume_that_stays_lost_fires_volume_lost_once_through_failed_volume_listings() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::report::status::health_at;
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    fixture.world.volume(volume(1), super::observe::error());
+    let failed = [3, 6, 7, 10, 11, 12];
+    let mut parts = Vec::new();
+    for step in 0..16 {
+        fixture.world.faults.volumes = failed.contains(&step);
+        let part = tick(&mut fixture, START + (200 + step * 10) * S).part;
+        assert_eq!(part.flags.volumes, !failed.contains(&step), "step {step}");
+        parts.push(part);
+    }
+    let lost: Vec<u32> = (parts.iter())
+        .map(|part| part.volumes[health_at(Some(Health::Lost))])
+        .collect();
+    assert_eq!(lost, [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    assert_eq!(fired_on_parts("volume-lost", &parts), 1);
+}
+
+#[test]
+fn a_failed_volume_listing_reads_the_volume_flag_alone_false() {
+    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    let mut unread = Fixture::new(3, 2);
+    let mut read = Fixture::new(3, 2);
+    warm(&mut unread, 12);
+    warm(&mut read, 12);
+    unread.world.faults.volumes = true;
+    let (mut failed, mut listed) = (Vec::new(), Vec::new());
+    for at in 0..window_of("volumes-unread") as u64 {
+        let now_us = START + (200 + at * 10) * S;
+        let fault = tick(&mut unread, now_us).part;
+        let clean = tick(&mut read, now_us).part;
+        let twin = Twin {
+            fault: fault.flags.volumes,
+            clean: clean.flags.volumes,
+        };
+        assert_eq!(twin, controls::volumes_unread(), "tick {at}");
+        assert_eq!(sources(&fault), [true, true, false, true], "tick {at}");
+        failed.push(fault);
+        listed.push(clean);
+    }
+    assert_eq!(fired_on_parts("volumes-unread", &failed[1..]), 0);
+    assert_eq!(fired_on_parts("volumes-unread", &failed), 1);
+    assert_eq!(fired_on_parts("volumes-unread", &listed), 0);
+    for row in ["sources-unread", "instances-unread", "volume-lost"] {
+        assert_eq!(fired_on_parts(row, &failed), 0, "{row}");
+    }
+}
+
+#[test]
+fn a_second_volume_lost_behind_a_failed_listing_fires_volume_lost_again_once_the_first_left_state_error()
+ {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::report::status::health_at;
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let warning = super::observe::condition(ListedVolumeState::InUse, VolumeStatus::Warning);
+    let lost_counts = |recovers: bool| -> (Vec<u32>, usize) {
+        let mut fixture = Fixture::new(3, 2);
+        warm(&mut fixture, 12);
+        fixture.world.volume(volume(1), super::observe::error());
+        let mut parts = Vec::new();
+        for step in 0..6 {
+            fixture.world.faults.volumes = step == 2;
+            if step == 3 {
+                fixture.world.volume(volume(2), super::observe::error());
+                if recovers {
+                    fixture.world.volume(volume(1), warning);
+                }
+            }
+            let part = tick(&mut fixture, START + (200 + step * 10) * S).part;
+            assert!(part.flags.store, "step {step}: the store reads complete");
+            parts.push(part);
+        }
+        let lost = (parts.iter())
+            .map(|part| part.volumes[health_at(Some(Health::Lost))])
+            .collect();
+        (lost, fired_on_parts("volume-lost", &parts))
+    };
+    assert_eq!(lost_counts(true), (vec![0, 1, 1, 0, 1, 1], 2));
+    assert_eq!(lost_counts(false), (vec![0, 1, 1, 1, 2, 2], 1));
 }
