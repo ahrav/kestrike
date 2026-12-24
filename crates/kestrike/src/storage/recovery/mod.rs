@@ -94,6 +94,10 @@ pub(crate) mod checkpoint_tests;
 #[cfg(test)]
 pub(crate) mod compact_unit_tests;
 #[cfg(test)]
+mod confirm_read_tests;
+#[cfg(test)]
+mod confirm_rule_tests;
+#[cfg(test)]
 mod corruption_tests;
 #[cfg(test)]
 mod damaged_slot_tests;
@@ -149,6 +153,8 @@ mod suffix_refusal_tests;
 #[cfg(test)]
 pub(crate) mod suffix_tests;
 #[cfg(test)]
+mod tail_confirm_tests;
+#[cfg(test)]
 pub(crate) mod unwritten_tests;
 #[cfg(test)]
 pub(crate) use session_tests::{
@@ -163,8 +169,10 @@ pub(crate) use block::Undecodable;
 pub(crate) use block::VERSION as BLOCK_VERSION;
 pub(crate) use block::{field, zero};
 #[cfg(test)]
+pub(crate) use durable::LSN_SHIFT;
+#[cfg(test)]
 pub(crate) use durable::position;
-pub(crate) use durable::{LSN_LIMIT, NO_RECORD, reusable};
+pub(crate) use durable::{LSN_LIMIT, LSN_READ_LIMIT, NO_RECORD, reusable};
 #[cfg(all(test, loom))]
 pub(crate) use durable::{advance, position as journal_position};
 pub(crate) use journal::{Attachment, JournalHold, JournalWords, PARKED_EPOCH, epoch_of};

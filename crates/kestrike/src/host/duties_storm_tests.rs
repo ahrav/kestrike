@@ -1,5 +1,31 @@
+use std::sync::LazyLock;
+
+use super::super::step_tests::versioned;
 use super::*;
-use crate::storage::{Decision, FillPublishError, ReceiveError, WritableFill};
+use crate::failover::report::alarm_tests::{EntryRows, entry_rows, fired_on_entries};
+use crate::storage::page_coverage::Interval;
+use crate::storage::{CacheVersion, Decision, FillPublishError, ReceiveError, WritableFill};
+
+/// All tenures share one parse of the catalog's entry-scoped report rows.
+static ROWS: LazyLock<EntryRows> = LazyLock::new(entry_rows);
+
+/// `entries` must contain at least one entry and preserve publication order within one tenure. When
+/// `entries.store.unknown` stays constant throughout a tenure, every time window has zero gain, so
+/// `store-unknown-rate` stays silent.
+fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
+    let (counted, timed) = &*ROWS;
+    let timed: Vec<(&str, &str)> = (timed.iter())
+        .map(|(id, signal)| (id.as_str(), signal.as_str()))
+        .collect();
+    assert_eq!(timed, [("store-unknown-rate", "entries.store.unknown")]);
+    let unknown = entries[0].store.unknown;
+    let gained = entries.iter().any(|entry| entry.store.unknown != unknown);
+    (counted.iter())
+        .map(|id| (id.as_str(), fired_on_entries(id, entries)))
+        .chain([(timed[0].0, usize::from(gained))])
+        .filter(|(_, count)| *count != 0)
+        .collect()
+}
 
 const WIDE: u8 = 24;
 
