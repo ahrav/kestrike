@@ -1438,6 +1438,15 @@ impl Publisher<'_> {
         if super::standby_tests::plant() == Some(super::standby_tests::Plant::Silent) {
             return;
         }
+        let waiting = |entry: &VolumeEntry| entry.waiting_takeover();
+        let status = Status {
+            sampled_us: status
+                .entry
+                .as_ref()
+                .filter(|&entry| waiting(entry))
+                .map(|_| now),
+            ..status
+        };
         let published = self.cell.publish(status).then_some(now);
         self.last.set(Some((status, now, published)));
     }
@@ -1455,13 +1464,7 @@ impl Publisher<'_> {
         };
         let due = published.is_none_or(|at| now.saturating_sub(at) >= STATUS_US);
         if due && now.saturating_sub(read_at) < STALE_US {
-            let mut aged = status;
-            if let Some(entry) = aged.entry.as_mut() {
-                let held = now.saturating_sub(read_at);
-                let age = entry.recovery.age_us;
-                entry.recovery.age_us = age.and_then(|age| age.checked_add(held));
-            }
-            let published = self.cell.publish(aged).then_some(now).or(published);
+            let published = self.cell.publish(status).then_some(now).or(published);
             self.last.set(Some((status, read_at, published)));
         }
     }

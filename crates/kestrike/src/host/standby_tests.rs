@@ -2309,7 +2309,7 @@ fn a_refused_publication_is_retried_and_a_stale_read_is_published_no_more() {
 }
 
 #[test]
-fn a_republished_takeover_attempt_carries_its_age_grown_by_the_time_since_the_role_read() {
+fn a_republished_takeover_attempt_carries_its_age_with_the_clock_reading_of_the_role_read() {
     use super::duties::STATUS_US;
     use super::recover::Publisher;
     use crate::failover::report::{RecoveryKind, RecoveryOutcome};
@@ -2320,7 +2320,9 @@ fn a_republished_takeover_attempt_carries_its_age_grown_by_the_time_since_the_ro
         last: Cell::new(None),
     };
     let mut standing = c_standing(&store);
+    let target = Target::of(&shard_record());
     let entry = standing.entry.as_mut().unwrap();
+    entry.tenure = crate::failover::report::held_tenure(target);
     entry.recovery = Recovery {
         kind: Some(RecoveryKind::Takeover),
         outcome: Some(RecoveryOutcome::Refused),
@@ -2329,15 +2331,17 @@ fn a_republished_takeover_attempt_carries_its_age_grown_by_the_time_since_the_ro
         ..Recovery::UNAVAILABLE
     };
     publisher.publish(standing, 100);
+    let sampled = super::link::Status {
+        sampled_us: Some(100),
+        ..standing
+    };
     assert_eq!(
         link.status.take(),
-        Some(standing),
+        Some(sampled),
         "the role read's own sample"
     );
     publisher.again(100 + STATUS_US);
-    let again = link.status.take().expect("one status period later");
-    let age = again.entry.map(|entry| entry.recovery.age_us);
-    assert_eq!(age, Some(Some(1_000 + STATUS_US)));
+    assert_eq!(link.status.take(), Some(sampled), "one status period later");
 }
 
 /// A witness that arrives within a long view period ends the period: the role read and the takeover follow at the
@@ -2466,7 +2470,9 @@ fn a_role_read_samples_its_clock_once_for_the_attempt_s_age_and_its_publication(
         let status = link.status.take();
         if let (Some(status), Some(at)) = (status, before.get()) {
             let age = status.entry.and_then(|entry| entry.recovery.age_us);
-            seen.borrow_mut().push((at, age));
+            let waited = status.sampled_us.map(|sampled| at - sampled);
+            seen.borrow_mut()
+                .push((at, age.zip(waited).map(|(age, waited)| age + waited)));
         }
         let passes = call % (SLICES + 1) == SLICES;
         before.set((!passes).then(|| now.get() + bound));
