@@ -271,18 +271,21 @@ impl OwnerLock {
     ///   link on a `nosymfollow` mount.
     /// - `PermissionDenied` where the held directory's own descriptor reads a file system type that
     ///   `local_fs::local` refuses, or where that read fails, ahead of any `bind.lock` entry.
-    /// - `WouldBlock` while another holder has the lock. For an entry that stands, the error of its pin,
-    ///   which follows no final link, then the error of the pin's metadata read; then, read on the pin
-    ///   with no open for data, `ELOOP` for a symbolic link and `PermissionDenied` for every other entry
-    ///   that is no regular file, a FIFO with or without a reader among them; then the error of a regular
-    ///   file's open for writing through the pin.
-    ///   Ahead of the lock's attempt: the error of the entry's metadata read, then,
+    /// - For an entry that stands, the error of its pin, which follows no final link, then the error of the
+    ///   pin's metadata read; then, read on the pin with no open for data, `ELOOP` for a symbolic link and
+    ///   `PermissionDenied` for every other entry that is no regular file, a FIFO with or without a reader
+    ///   among them; then the error of a regular file's open for writing through the pin: `Other` where the
+    ///   pin's `/proc/thread-self/fd` path names no entry, `Interrupted` where `EINTR` ends the open and
+    ///   each of its retries, and `InvalidData` that carries the held directory's `Misplaced::Unread` where
+    ///   the opened file is another than the pin's or stands on another mount, or where a read of either's
+    ///   identity fails, or of either's mount with another error than `Unsupported`.
+    ///   Then the error of the entry's metadata read, then,
     ///   for an opened lock file, `PermissionDenied` that carries [`LockOwnerRefusal`] where its owner is
     ///   another user than the opened directory's, then the `statx` error of its mount's read or of the
     ///   directory's and `Unsupported` where the kernel reports no mount ID, then `PermissionDenied`
     ///   where it has another count of names than one or stands on another mount than the directory,
     ///   then the error of the mode's change where its mode is not `0o600` and the caller may not
-    ///   change it.
+    ///   change it. Then `WouldBlock` while another holder has the lock.
     /// - The error of the locked file's metadata read, then `PermissionDenied` where the mode it reads
     ///   holds a group or other permission bit behind that change, as on a file system that takes a
     ///   change of mode without an error and does not make it.
@@ -642,10 +645,15 @@ impl DeviceLock {
     /// - `PermissionDenied`, before any lock entry is opened or made, when the descriptor's metadata shows a
     ///   non-directory, any group or other permission bit, or an owner other than the owner of `/proc/thread-self`.
     ///   The owner refusal's message names `dir`, its owner and the expected owner.
-    /// - `WouldBlock` while another holder has the lock. For a lock entry that stands, read on a pin of the entry
-    ///   with no open for data: `ELOOP` for a symlink lock entry and `PermissionDenied` for every other entry that
-    ///   is no regular file, such as a FIFO with or without a reader. Other pin, open, create and locking errors
-    ///   propagate.
+    /// - For a lock entry that stands, read on a pin of the entry with no open for data: `ELOOP` for a symlink
+    ///   lock entry and `PermissionDenied` for every other entry that is no regular file, such as a FIFO with or
+    ///   without a reader. Then the errors of a regular file's open for writing through the pin: `Other` where
+    ///   the pin's `/proc/thread-self/fd` path names no entry, and `InvalidData` that carries the held
+    ///   directory's `Misplaced::Unread` where the opened file is another than the pin's or stands on another
+    ///   mount, or where a read of either's identity fails, or of either's mount with another error than
+    ///   `Unsupported`. `Interrupted` where `EINTR` ends a pin, the create or that open and each of its retries.
+    ///   Other pin, open and create errors propagate. Then `WouldBlock` while another holder has the lock;
+    ///   other locking errors propagate.
     pub fn acquire(dir: &Path, bdf: &str) -> io::Result<Self> {
         let owner = fs::metadata("/proc/thread-self")?.uid();
         Self::acquire_for_owner(dir, bdf, owner)

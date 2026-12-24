@@ -632,8 +632,8 @@ pub(crate) fn reopened_write_only(name: &OsStr, pinned: &File) -> io::Result<Fil
 }
 
 /// Opens the file `pinned` pins through its `/proc/thread-self/fd` path for `access`, one of `O_RDONLY`,
-/// `O_WRONLY` and `O_RDWR`, without waiting and without taking a terminal. `name` names the entry in the error
-/// of an opened file whose [`Place`] is not the pin's.
+/// `O_WRONLY` and `O_RDWR`, with `O_NONBLOCK | O_NOCTTY`. `name` names the entry in the error of an opened
+/// file whose [`Place`] is not the pin's.
 fn reopened_for(name: &OsStr, pinned: &File, access: libc::c_int) -> io::Result<File> {
     let named = CString::new(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
         .expect("a decimal descriptor path holds no NUL byte");
