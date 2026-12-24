@@ -832,6 +832,137 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
     assert_eq!(passed, []);
 }
 
+/// The host whose restart holds s3 on the lost volume in the loss scenarios of `small`, and the shards whose records
+/// name it as standby.
+const HOLDER: u64 = 1004;
+const STOOD_FOR: [u64; 2] = [1, 2];
+
+/// Counting begins at or after `HOLDER`'s third consecutive unhealthy report. Each counting status counts two
+/// `standby-silent` shards. The helper returns the first and last counting status timestamps in microseconds.
+fn standby_silent_follows_the_holders_reports(name: &str, report: &Report) -> (u64, u64) {
+    let (inputs, refused) = alarms::inputs(&report.alarm_log);
+    assert_eq!(refused, 0, "{name}: a reader refused a sealed record");
+    let s3 = hosts::FAULTED as u32 + 1;
+    let holds = |&(_, host, shard): &(u64, u64, u32)| (host, shard) == (HOLDER, s3);
+    assert!(report.hosts.held.iter().any(holds), "{name}: H3 holds s3");
+    let (mut reports, mut counting) = (Vec::new(), Vec::new());
+    for input in &inputs {
+        let Input::Record {
+            at_us,
+            source,
+            view,
+        } = input
+        else {
+            continue;
+        };
+        if *source == "status" {
+            let parts = view["zones"].as_array().expect("a status's zone parts");
+            let counts = parts
+                .iter()
+                .filter_map(|part| part["blockers"][alarms::CAUSED].as_u64());
+            let count: u64 = counts.sum();
+            counting.extend((count > 0).then_some((*at_us, count)));
+        } else if view["writer"]["host"] == HOLDER {
+            let entries = view["entries"].as_array().expect("a report's entries");
+            let waits = |entry: &&serde_json::Value| {
+                entry["phase"] == "standby" && entry["role"] == "standby" && entry["named"] == true
+            };
+            let named: Vec<u64> = (entries.iter().filter(waits))
+                .filter_map(|entry| entry["shard"].as_u64())
+                .collect();
+            reports.push((*at_us, view["health"] == "unhealthy", named));
+        }
+    }
+    let unhealthy = |run: &&[(u64, bool, Vec<u64>)]| run.iter().all(|(_, unhealthy, _)| *unhealthy);
+    let run = reports.windows(3).find(unhealthy);
+    let run = run.unwrap_or_else(|| panic!("{name}: three unhealthy reports of H3 in a row"));
+    for (at, _, named) in run {
+        assert_eq!(named, &STOOD_FOR, "{name}: H3's report at {at}");
+    }
+    let first = counting
+        .first()
+        .unwrap_or_else(|| panic!("{name}: a status counts the blocker"));
+    let last = counting.last().expect("a counting status");
+    assert!(
+        run[2].0 <= first.0 && counting.iter().all(|&(_, count)| count == 2),
+        "{name}: H3's third unhealthy report at {}, ahead of the statuses that count two shards: {counting:?}",
+        run[2].0
+    );
+    (first.0, last.0)
+}
+
+fn holders_unhealthy(inputs: &mut [Input]) -> Vec<&mut serde_json::Value> {
+    let mut views = Vec::new();
+    for input in inputs {
+        if let Input::Record { source, view, .. } = input
+            && *source == "report"
+            && view["writer"]["host"] == HOLDER
+            && view["health"] == "unhealthy"
+        {
+            views.push(view);
+        }
+    }
+    views
+}
+
+#[test]
+fn standby_silent_is_permitted_only_behind_three_unhealthy_reports_of_one_boot_of_a_named_standby()
+{
+    let config = Config::lost_alone(1);
+    let report = run_shared(&config).expect("a run that ends");
+    let (inputs, refused) = alarms::inputs(&report.alarm_log);
+    assert_eq!(refused, 0, "a reader refused a sealed record");
+    let Expected::Rows(stated) = alarms::expected(&config) else {
+        panic!("the lone loss states its set");
+    };
+    let fired = alarms::rows(&alarms::fired(&catalog(), &inputs));
+    let beside: Vec<&str> = (fired.iter().map(String::as_str))
+        .filter(|row| !stated.contains(row) && !alarms::IDLE.contains(row))
+        .collect();
+    assert_eq!(
+        beside,
+        [alarms::CAUSED],
+        "the one row fired beside the stated set"
+    );
+    assert_eq!(report.alarms(), Verdict::Pass, "{}", report.summary());
+    assert!(alarms::yielded(&inputs));
+    let mut two = inputs.clone();
+    holders_unhealthy(&mut two)[1]["health"] = "healthy".into();
+    assert!(!alarms::yielded(&two), "H3's second report reads healthy");
+    let mut rebooted = inputs.clone();
+    holders_unhealthy(&mut rebooted)[1]["writer"]["boot"] = "another".into();
+    assert!(
+        !alarms::yielded(&rebooted),
+        "H3's second report carries another boot"
+    );
+    let mut unnamed = inputs.clone();
+    for view in holders_unhealthy(&mut unnamed) {
+        let entries = view["entries"].as_array_mut().expect("a report's entries");
+        for entry in entries
+            .iter_mut()
+            .filter(|entry| entry["role"] == "standby")
+        {
+            entry["named"] = false.into();
+        }
+    }
+    assert!(
+        !alarms::yielded(&unnamed),
+        "H3's reports name it standby of no shard"
+    );
+    let mut wider = inputs.clone();
+    for input in &mut wider {
+        if let Input::Record { source, view, .. } = input
+            && *source == "status"
+        {
+            let count = &mut view["zones"][0]["blockers"][alarms::CAUSED];
+            if count.as_u64() > Some(0) {
+                *count = 3.into();
+            }
+        }
+    }
+    assert!(!alarms::yielded(&wider), "a status counts three shards");
+}
+
 /// In the lone volume loss, the zone loop judges s3's volume lost (`volume-lost`), the owner's restart over the lost
 /// device holds at a device check, which its host's reports carry (`hold-device`), and s3 reads `Cold` while its
 /// replacement is pending and `Silent` behind the flip to the replacement until its owner's cold start reports: the
@@ -856,6 +987,55 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
          Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, and s3 has no live \
          owner past six statuses"
     );
+    let report = run_shared(&config).expect("a run that ends");
+    let (_, last) = standby_silent_follows_the_holders_reports("lost-alone", &report);
+    for shard in [1, 2] {
+        let silent = |run: &&(
+            u32,
+            crate::failover::zone_loop::status::Blocker,
+            u64,
+            Option<u64>,
+        )| {
+            (run.0, run.1)
+                == (
+                    shard,
+                    crate::failover::zone_loop::status::Blocker::StandbySilent,
+                )
+        };
+        let runs: Vec<_> = report.recon.runs.iter().filter(silent).collect();
+        let named: Vec<_> = (report.recon.designations.iter())
+            .filter(|designation| designation.shard == shard)
+            .map(|designation| (designation.host, Some(designation.round)))
+            .collect();
+        let [(_, _, from, until)] = runs[..] else {
+            panic!("shard {shard}: one run of the blocker: {runs:?}");
+        };
+        let [(successor, round)] = named[..] else {
+            panic!("shard {shard}: one designation: {named:?}");
+        };
+        assert!(
+            successor != HOLDER && *until == round && Some(*from) < round,
+            "shard {shard}: the run from {from} ends at {until:?}, the round H{} is named",
+            successor - 1001
+        );
+    }
+    let (inputs, _) = alarms::inputs(&report.alarm_log);
+    let behind: Vec<u64> = (inputs.iter())
+        .filter_map(|input| match input {
+            Input::Record {
+                at_us,
+                source,
+                view,
+            } if *source == "status" && *at_us > last => {
+                view["zones"][0]["blockers"][alarms::CAUSED].as_u64()
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !behind.is_empty() && behind.iter().all(|&count| count == 0),
+        "each status sealed behind the last one that counts the blocker counts none: {behind:?}"
+    );
 }
 
 /// The correlated loss fires its stated set: s3's volume is lost while s4's reads impaired, so the zone loop holds
@@ -873,6 +1053,8 @@ fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
         listed,
         "missing [\"replacement-held\", \"volume-lost\"] extra []"
     );
+    let report = run_shared(&config).expect("a run that ends");
+    standby_silent_follows_the_holders_reports("correlated", &report);
 }
 
 #[test]
@@ -895,6 +1077,7 @@ fn the_late_correlated_loss_fires_shard_silent_and_its_control_fails_it() {
         report.summary()
     );
     fires_its_set_with(config, "shard-silent");
+    standby_silent_follows_the_holders_reports("correlated-late", &report);
     let shipped = catalog();
     let Expected::Rows(stated) = alarms::expected(&config) else {
         panic!("the late correlated loss states its set");
@@ -1420,6 +1603,17 @@ fn holds_shard_silent_to_its_ground(name: &str, config: &Config, report: &Report
         report.summary()
     );
     assert!(credited(report), "{name}: {}", report.summary());
+    let (inputs, _) = alarms::inputs(&report.alarm_log);
+    let fires = alarms::rows(&alarms::fired(&catalog(), &inputs)).contains(alarms::CAUSED);
+    let small = !matches!(config.scenario, Scenario::Replace(_));
+    assert_eq!(
+        fires, small,
+        "{name}: a loss on `small` fires standby-silent behind H3's hold of s3, and a replacement cell of `tiny` \
+         fires none"
+    );
+    if fires {
+        standby_silent_follows_the_holders_reports(name, report);
+    }
 }
 
 /// Whether the fast tier of the volume cases runs replacement cell `cell`: one ending of each boundary, the ending

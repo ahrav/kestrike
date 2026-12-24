@@ -324,3 +324,34 @@ fn a_standby_at_the_count_whose_host_stops_reporting_reads_unknown_and_yields_no
         assert_eq!(standbys(&cell), [Some(3), Some(2)], "tick {at}");
     }
 }
+
+#[test]
+fn an_owner_lost_while_the_successor_of_a_standby_at_the_count_enrolls_moves_no_role() {
+    for enrolled in [false, true] {
+        let mut cell = ring(2);
+        declare(&mut cell, &[2, 3], Health::Unhealthy);
+        let reserved = |cell: &Cell| {
+            slot_host(cell, 1).is_some_and(|slot| {
+                slot != host(3) && (!enrolled || cell.volume(1).enrolled(slot).is_some())
+            })
+        };
+        cell.run_until(20, reserved);
+        let successor = slot_host(&cell, 1);
+        assert_eq!(standbys(&cell)[0], Some(3), "enrolled {enrolled}");
+        cell.lose(2);
+        for at in 0..30 {
+            let (survey, _) = cell.tick();
+            let held = (standbys(&cell)[0], slot_host(&cell, 1), owners(&cell)[0]);
+            assert_eq!(
+                held,
+                (Some(3), successor, 2),
+                "enrolled {enrolled} tick {at}"
+            );
+            assert!(
+                steps(&survey).iter().all(|&shard| shard != 1),
+                "enrolled {enrolled} tick {at}: {:?}",
+                survey.plan().steps
+            );
+        }
+    }
+}

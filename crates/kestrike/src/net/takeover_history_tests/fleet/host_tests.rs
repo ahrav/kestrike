@@ -6343,22 +6343,56 @@ fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earn
     let report = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
-    const H2: u64 = 1003;
-    let retry = "H2, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
+    h3_is_named_on_the_replacement_ahead_of_h1_s_loss(&report);
+    let retry = "H3, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
     assert_eq!(
         (last.owner.get(), last.attempts, last.checkpoint),
-        (H2, 2, None),
+        (H3, 2, None),
         "{retry}"
     );
     let (fresh, taken) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H1, Some((0, 0))), (taken, H2, Some((0, 0)))],
+        [(fresh, H1, Some((0, 0))), (taken, H3, Some((0, 0)))],
         "{retry}"
     );
     assert_eq!(returning_restarts_of_s3(&report), []);
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+fn h3_is_named_on_the_replacement_ahead_of_h1_s_loss(report: &Report) {
+    const H2: u64 = 1003;
+    let s3 = hosts::FAULTED as u32 + 1;
+    let named = |shard: u32| -> Vec<(u64, u64)> {
+        (report.recon.designations.iter())
+            .filter(|designation| designation.shard == shard)
+            .map(|designation| (designation.host, designation.round))
+            .collect()
+    };
+    let held = (report.hosts.held.iter()).find(|&&(_, host, shard)| (host, shard) == (H3, s3));
+    let &(held, ..) = held.expect("H3's hold of s3 on the lost volume");
+    let crashed = report.hosts.fired.last().copied().flatten();
+    let crashed = crashed.expect("H1's crash fired");
+    let mut taken = (report.hosts.takeovers.iter())
+        .filter(|attempt| (attempt.shard, attempt.host) == (s3, H3) && attempt.refused.is_none());
+    let taken = taken.next().expect("H3's takeover of s3").round;
+    let (moved, replaced) = (named(1), named(s3));
+    assert!(
+        matches!(
+            (&moved[..], &replaced[..]),
+            (&[(H2, moved)], &[(H3, named), ref later @ ..])
+                if held < moved
+                    && moved < named
+                    && named < crashed
+                    && crashed < taken
+                    && later.iter().all(|&(_, round)| round > taken)
+        ),
+        "H3 holds s3 on the lost volume from round {held} and reads unhealthy, so the loop names H2 standby of \
+         shard 1 in its place; it then names H3, whose hold ended at the flip, standby of s3's replacement, \
+         ahead of H1's loss at round {crashed}, and names no other host until H3 took s3 at round {taken}: \
+         shard 1 {moved:?}, s3 {replaced:?}"
+    );
 }
 
 /// A crash that drops the rising tenure of a fresh activation leaves the replacement's cold start to the return's
@@ -6816,10 +6850,10 @@ fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_wa
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
     let (fresh, taken) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
-    const H2: u64 = 1003;
-    let retry = "H2, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
+    h3_is_named_on_the_replacement_ahead_of_h1_s_loss(&report);
+    let retry = "H3, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H2, 2), "{retry}");
+    assert_eq!((last.owner.get(), last.attempts), (H3, 2), "{retry}");
     assert_eq!(
         last.checkpoint
             .map(|named| (tenure_of(named.session), named.capture)),
@@ -6828,7 +6862,7 @@ fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_wa
     assert_eq!(restored, last.checkpoint, "the takeover's warm source");
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H1, Some((0, 0))), (taken, H2, Some((0, 0)))],
+        [(fresh, H1, Some((0, 0))), (taken, H3, Some((0, 0)))],
         "{retry}"
     );
     assert_eq!(returning_restarts_of_s3(&report), []);

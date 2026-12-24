@@ -5020,6 +5020,7 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
     let config = Config::lost_alone(1);
     let at = hosts::FAULTED;
     let mut due = None;
+    let mut beside = None;
     let ran = at_the_due_fresh_activation(&config, |fleet, _, _| {
         let record = fleet.record_now(at);
         assert_eq!(record.attempts, 0, "the flip's record");
@@ -5052,33 +5053,41 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         commit_volume(fleet, &holding(EventKind::Attach));
         fleet.hosts[member].up = hosts::Up::Down;
         fleet.hosts[member].stopped = fleet.round;
-        let unbumped = fleet.end_due();
+        let others = |fleet: &Fleet<'_>| -> Vec<usize> {
+            let cells = 0..fleet.cells.len();
+            cells
+                .filter(|&cell| cell != at && fleet.end_due_at(cell))
+                .collect()
+        };
+        let while_down = others(fleet);
+        let unbumped = fleet.end_due_at(at);
         let bumped = ShardRecord {
             attempts: 1,
             ..record
         };
         commit_shard(fleet, &bumped);
-        let down = (fleet.end_due(), fleet.unwinding());
+        let down = (fleet.end_due_at(at), fleet.unwinding());
         let crashed = fleet.round;
         fleet.hosts[member].stopped = crashed - reconcile::LOSS_ROUNDS;
-        let at_the_bound = fleet.end_due();
+        let at_the_bound = fleet.end_due_at(at);
         fleet.hosts[member].stopped = crashed - reconcile::LOSS_ROUNDS - 1;
-        let past_the_bound = fleet.end_due();
+        let past_the_bound = fleet.end_due_at(at);
         fleet.hosts[member].stopped = crashed;
         fleet.hosts[member].up = hosts::Up::Running;
-        let running = fleet.end_due();
+        let running = fleet.end_due_at(at);
+        beside = Some((while_down, others(fleet)));
         fleet.hosts[member].up = hosts::Up::Paused;
-        let paused = fleet.end_due();
+        let paused = fleet.end_due_at(at);
         fleet.hosts[member].up = hosts::Up::Down;
         let named = ShardRecord {
             standby: Some(other),
             ..bumped
         };
         commit_shard(fleet, &named);
-        let standby = fleet.end_due();
+        let standby = fleet.end_due_at(at);
         commit_shard(fleet, &bumped);
         commit_volume(fleet, &holding(EventKind::Ended));
-        let ended = (fleet.end_due(), fleet.unwinding());
+        let ended = (fleet.end_due_at(at), fleet.unwinding());
         fleet.hosts[member].up = hosts::Up::Running;
         let bound = (at_the_bound, past_the_bound);
         due = Some((unbumped, down, bound, running, paused, standby, ended));
@@ -5088,6 +5097,13 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
     let (down, bound, ended) = ((true, false), (true, false), (false, true));
     let expected = (false, down, bound, false, false, false, ended);
     assert_eq!(due, Some(expected));
+    assert_eq!(
+        beside,
+        Some((vec![0, 1], vec![])),
+        "H3 holds s3 on the lost volume and reads unhealthy, so the loop named other hosts standby of shards 1 \
+         and 2: H3's live attaches of their volumes stand outside those records' roles, and their end is due \
+         while H3 is down"
+    );
 }
 
 /// A first fresh activation that waits for a tenure slot holds the host loop open, as a held restart's rerun does.
