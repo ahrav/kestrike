@@ -3000,3 +3000,75 @@ fn an_end_whose_record_takes_a_gone_entry_of_its_instance_behind_its_survey_alar
     assert_eq!(detach_calls(&cell, owner), 0);
     cell.clean();
 }
+
+fn standby_on_a_full_record(fill: impl Fn(&mut VolumeRecord, Host)) -> (Cell, Host, Host, u32) {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(40, |cell| super::first_binding::slot(cell, 1).is_some());
+    let owner = cell.shard(1).owner;
+    let candidate = super::first_binding::slot(&cell, 1).unwrap().host;
+    assert_eq!(cell.volume(1).live(candidate), None);
+    let own = instance(owner.get());
+    let bounds = *cell.bounds.bounds();
+    plant_volume(&cell, 1, |held| {
+        held.pairs.clear();
+        (held.events[0].kind, held.events[0].instance) = (EventKind::Gone, Some(own));
+        while held.events.len() < MAX_EVENTS - 1 {
+            fill(held, candidate);
+        }
+        held.push(EventKind::Attach, owner, ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(own);
+        let pair = super::actuate::attach_pair(held, owner.get());
+        *held = held.enroll(owner, pair, &bounds).unwrap().unwrap();
+    });
+    let full = cell.volume(1);
+    assert_eq!(full.events.len(), MAX_EVENTS);
+    cell.run_until(200, enrolled);
+    assert_eq!(cell.shard(1).standby, Some(candidate));
+    cell.lose(owner.get());
+    (cell, owner, candidate, full.events[0].seq)
+}
+
+#[test]
+fn a_standby_recorded_on_a_full_record_leaves_the_fence_its_room_and_takes_over() {
+    let gone = |held: &mut VolumeRecord, candidate: Host| {
+        plant_gone(held, candidate, instance(candidate.get()));
+    };
+    let (mut cell, owner, standby, first) = standby_on_a_full_record(gone);
+    let recorded = cell.volume(1);
+    let kept = recorded.event(first).map(|entry| entry.kind);
+    assert_eq!(kept, Some(EventKind::Gone), "the owner's gone entry stays");
+    let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+    let capped = outcomes.any(alarmed(owner, Reason::EntryCap));
+    assert!(!capped, "the owner's End is capped: {seen:?}");
+    assert!(marked(&cell.volume(1), owner), "no mark in {TICKS} ticks");
+    assert_eq!(cell.volume(1).event(first), None, "the mark sheds it");
+    assert_eq!(take_over(&cell, 1), standby);
+    cell.clean();
+}
+
+#[test]
+fn a_standby_whose_record_takes_the_one_gone_entry_leaves_the_owner_s_end_at_the_entry_cap() {
+    let detached = |held: &mut VolumeRecord, _| {
+        let filler = Host::new(40).unwrap();
+        let era = crate::failover::records::ERA;
+        held.push(EventKind::Detach, filler, era).unwrap();
+    };
+    let (mut cell, owner, standby, first) = standby_on_a_full_record(detached);
+    assert_eq!(cell.volume(1).event(first), None, "the record sheds it");
+    let seen = run(&mut cell, Some(standby), 60, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+    assert!(
+        outcomes.any(end_alarmed(owner, Reason::EntryCap)),
+        "{seen:?}"
+    );
+    assert!(cell.volume(1).live(owner).is_some());
+    assert_eq!(detach_calls(&cell, owner), 0);
+    cell.clean();
+}

@@ -1154,7 +1154,10 @@ impl<'a> Zone<'a> {
         let unbound = |(seq, _): (u32, Host)| {
             (volume.event(seq)).is_some_and(|event| event.instance.is_none())
         };
-        let full = |filled: &VolumeRecord| shed_of(volume, filled, host, Some(listing)).is_err();
+        let entry = (host, row.instance);
+        let fence = (records.record.owner, &self.peers[..]);
+        let full =
+            |filled: &VolumeRecord| shed_of(volume, filled, entry, fence, Some(listing)).is_err();
         if !volume.live_attaches().any(unbound) && bindings_hold(volume) {
             return self.row_bound(volume, host) || full(volume);
         }

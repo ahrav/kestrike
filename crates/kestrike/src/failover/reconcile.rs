@@ -1416,12 +1416,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if Attach::reserving(held, tenure.value().owner, host, bounds) != Attach::Open {
             return Err(ReconcileError::Conflict);
         }
-        let next = standby_successor(held, host, era, binding)?;
+        let owner = tenure.value().owner;
+        let next = standby_successor(held, host, era, binding, owner)?;
         // BIND-AT-ATTACH: the successor rule judges each instance this write gives an entry, so the write that
         // commits walks the successor for it once. Behind the rule's refusal the step judges the whole successor
         // itself and refuses as it does for a record whose own entries share an instance.
         let twice_bound = || {
-            let again = standby_successor(held, host, era, binding).ok();
+            let again = standby_successor(held, host, era, binding, owner).ok();
             again.is_none_or(|next| !bindings_hold(&next))
         };
         let written = (self.client.replace(&read, next))
@@ -3568,6 +3569,7 @@ fn standby_successor(
     host: Host,
     era: u32,
     binding: &Binding<'_>,
+    owner: Host,
 ) -> Result<VolumeRecord, ReconcileError> {
     let listed = match binding.listing {
         Some(rows) => Some(
@@ -3583,39 +3585,61 @@ fn standby_successor(
         return Err(CONFLICT);
     }
     let filled = bind_listed(held, binding.unbound, binding.listing)?;
-    let shed = shed_of(held, &filled, host, binding.listing)?;
-    let mut next = filled;
+    let entry = (host, binding.instance);
+    let fence = (owner, binding.unbound);
+    let shed = shed_of(held, &filled, entry, fence, binding.listing)?;
+    successor(filled, shed, entry, era).ok_or(CONFLICT)
+}
+
+fn successor(
+    mut next: VolumeRecord,
+    shed: Option<usize>,
+    (host, instance): (Host, InstanceId),
+    era: u32,
+) -> Option<VolumeRecord> {
     if let Some(at) = shed {
         next.events.remove(at);
     }
-    let seq = next.push(EventKind::Attach, host, era).ok_or(CONFLICT)?;
-    let pushed = next.events.iter_mut().rfind(|event| event.seq == seq);
-    pushed.ok_or(CONFLICT)?.instance = Some(binding.instance);
-    Ok(next)
+    let seq = next.push(EventKind::Attach, host, era)?;
+    let pushed = next.events.iter_mut().rfind(|event| event.seq == seq)?;
+    pushed.instance = Some(instance);
+    Some(next)
 }
 
 pub(crate) fn shed_of(
     held: &VolumeRecord,
     filled: &VolumeRecord,
-    host: Host,
+    entry: (Host, InstanceId),
+    (owner, rows): (Host, &[Peer]),
     listing: Option<&[String]>,
 ) -> Result<Option<usize>, ReconcileError> {
     if held.events.len() < MAX_EVENTS {
         return Ok(None);
     }
-    let listing = listing.ok_or(CONFLICT)?;
+    let listed = listing.ok_or(CONFLICT)?;
     let live = |gone: InstanceId| {
         let binds = |(seq, _): (u32, Host)| {
             (filled.event(seq)).is_some_and(|event| event.instance == Some(gone))
         };
         filled.live_attaches().any(binds)
     };
-    let candidates = (held.removable_gone(host)).filter(|&at| {
-        held.events[at]
-            .instance
-            .is_some_and(|gone| listing.iter().all(|id| id != gone.as_str()) || live(gone))
-    });
-    let shed = held.preferred_shed(Some(host), candidates);
+    let sheds = |gone: InstanceId| listed.iter().all(|id| id != gone.as_str()) || live(gone);
+    let removable = held.removable_gone(entry.0);
+    let candidates: Vec<usize> = removable
+        .filter(|&at| held.events[at].instance.is_some_and(sheds))
+        .collect();
+    let latest = filled.latest_entry(owner);
+    let own = latest.and_then(|(_, event)| event.instance);
+    let own = own.or_else(|| row_of(rows, owner));
+    let mut attached = listed.to_vec();
+    attached.push(entry.1.as_str().to_owned());
+    let roomy = |record: &VolumeRecord, listing| mark_room(record, owner, own, rows, listing);
+    let keeps = |at: &usize| {
+        let next = successor(filled.clone(), Some(*at), entry, 0);
+        next.is_some_and(|next| roomy(&next, listed) && roomy(&next, &attached))
+    };
+    let kept = held.preferred_shed(Some(entry.0), candidates.iter().copied().filter(keeps));
+    let shed = kept.or_else(|| held.preferred_shed(Some(entry.0), candidates.iter().copied()));
     shed.map(Some).ok_or(CONFLICT)
 }
 

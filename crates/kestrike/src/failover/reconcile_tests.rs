@@ -10698,6 +10698,200 @@ fn a_full_record_sheds_a_gone_entry_of_the_owner_s_instance(bound: bool) {
     assert!(shed.live(host(newcomer)).is_some());
 }
 
+const STANDBY: u64 = SPARE + 40;
+
+fn full_behind_the_owner_s_gone_entry(
+    middle: &[(u64, crate::failover::attachments::InstanceId)],
+) -> VolumeRecord {
+    use crate::failover::records::MAX_EVENTS;
+    let own = owner_peer()[0].instance;
+    let mut held = stored_volume(&activated(), record().active);
+    held.pairs.clear();
+    (held.events[0].kind, held.events[0].instance) = (EventKind::Gone, Some(own));
+    for &(h, instance) in middle {
+        held.push(EventKind::Attach, host(h), ERA).unwrap();
+        let entry = held.events.last_mut().unwrap();
+        (entry.kind, entry.instance) = (EventKind::Gone, Some(instance));
+    }
+    held.push(EventKind::Attach, host(OWNER), ERA).unwrap();
+    held.events.last_mut().unwrap().instance = Some(own);
+    let pair = attach_pair(&held, OWNER);
+    let held = held.enroll(host(OWNER), pair, &wide()).unwrap().unwrap();
+    assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
+    assert_eq!(held.events.len(), MAX_EVENTS);
+    held
+}
+
+fn fence_peers() -> [crate::failover::attachments::Peer; 2] {
+    use crate::failover::attachments::Peer;
+    use crate::failover::sim::instance_of_host;
+    let standby = Peer {
+        host: host(STANDBY),
+        instance: instance_of_host(host(STANDBY)),
+    };
+    [owner_peer()[0], standby]
+}
+
+fn fence_room(held: &VolumeRecord, listing: &[String], attached: bool) -> bool {
+    use crate::failover::reconcile::mark_room;
+    let peers = fence_peers();
+    let own = Some(peers[0].instance);
+    let mut shown = listing.to_vec();
+    if attached {
+        shown.push(peers[1].instance.as_str().to_owned());
+    }
+    mark_room(held, host(OWNER), own, &peers, &shown)
+}
+
+fn fence_room_behind(recorded: &VolumeRecord, listing: &[String]) -> bool {
+    fence_room(recorded, listing, false) && fence_room(recorded, listing, true)
+}
+
+fn record_the_standby(store: &Shared, listing: &[String]) -> Result<(), ReconcileError> {
+    let recorded = reconciler(store).record_standby(
+        &StandbyGate::qualified(),
+        sid(),
+        record().active,
+        host(STANDBY),
+        ERA,
+        &wide(),
+        &binding_of(STANDBY, &owner_peer(), Some(listing)),
+    );
+    recorded.map(drop)
+}
+
+#[test]
+fn a_full_record_s_shed_leaves_the_fence_the_owner_s_gone_entry_while_another_entry_can_go() {
+    let theirs = fence_peers()[1].instance;
+    let held = full_behind_the_owner_s_gone_entry(&[(STANDBY, theirs); 14]);
+    let (first, second) = (held.events[0].seq, held.events[1].seq);
+    let listing = [OWNER_INSTANCE.to_owned()];
+    assert!(fence_room(&held, &listing, false));
+    let store = seeded_with(held);
+    assert_eq!(record_the_standby(&store, &listing), Ok(()));
+    let shed = stored_volume(&store, record().active);
+    assert!(shed.event(first).is_some(), "the owner's gone entry stays");
+    assert_eq!(
+        shed.event(second),
+        None,
+        "the standby's oldest gone entry leaves"
+    );
+    assert!(fence_room_behind(&shed, &listing));
+}
+
+#[test]
+fn a_full_record_whose_one_shed_is_the_owner_s_gone_entry_takes_it_from_the_fence() {
+    use crate::failover::sim::instance_of_host;
+    let other = |at: u64| (SPARE + at, instance_of_host(host(SPARE + at)));
+    let others: Vec<_> = (1..=14).map(other).collect();
+    let held = full_behind_the_owner_s_gone_entry(&others);
+    let first = held.events[0].seq;
+    let shown = others.iter().map(|(_, id)| id.as_str().to_owned());
+    let listing: Vec<String> = shown.chain([OWNER_INSTANCE.to_owned()]).collect();
+    assert!(fence_room(&held, &listing, false));
+    let store = seeded_with(held.clone());
+    assert_eq!(record_the_standby(&store, &listing), Ok(()));
+    let shed = stored_volume(&store, held.volume);
+    assert_eq!(shed.event(first), None, "the one entry the write may shed");
+    assert!(!fence_room(&shed, &listing, false));
+    let unlisted = &listing[1..];
+    let store = seeded_with(held.clone());
+    assert_eq!(record_the_standby(&store, unlisted), Ok(()));
+    assert!(fence_room_behind(
+        &stored_volume(&store, held.volume),
+        unlisted
+    ));
+}
+
+#[test]
+fn a_standby_s_first_record_takes_the_room_for_the_owner_s_mark_only_with_no_other_shed() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::sim::instance_of_host;
+    let own = owner_peer()[0].instance;
+    let theirs = fence_peers()[1].instance;
+    let third = instance_of_host(host(SPARE + 1));
+    let stray = InstanceId::new("i-0fffffffffffffff0").unwrap();
+    let pool = [own, theirs, third, stray];
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut draw = |bound: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % bound
+    };
+    let (mut kept, mut full, mut taken, mut filled) = (0, 0, 0, 0);
+    for _ in 0..4000 {
+        let mut held = stored_volume(&activated(), record().active);
+        held.pairs.clear();
+        let renewed = draw(2) == 0;
+        let first = match renewed {
+            true => EventKind::Gone,
+            false => EventKind::Attach,
+        };
+        (held.events[0].kind, held.events[0].instance) = (first, Some(own));
+        let len = MAX_EVENTS - draw(3) as usize;
+        while held.events.len() + usize::from(renewed) < len {
+            let of = match draw(3) {
+                0 if renewed => OWNER,
+                0 | 1 => STANDBY,
+                _ => SPARE + 1,
+            };
+            held.push(EventKind::Attach, host(of), ERA).unwrap();
+            let entry = held.events.last_mut().unwrap();
+            (entry.kind, entry.instance) = match (of, draw(4)) {
+                (OWNER, _) => (EventKind::Gone, Some(own)),
+                (_, 0) => (EventKind::Detach, None),
+                (_, at) => (EventKind::Gone, Some(pool[at as usize])),
+            };
+        }
+        if renewed {
+            held.push(EventKind::Attach, host(OWNER), ERA).unwrap();
+            held.events.last_mut().unwrap().instance = Some(own);
+        }
+        let pair = attach_pair(&held, OWNER);
+        let Ok(Some(held)) = held.enroll(host(OWNER), pair, &wide()) else {
+            continue;
+        };
+        if VolumeRecord::decode(&held.encode()) != Ok(held.clone()) {
+            continue;
+        }
+        let shown = [own, third, stray].into_iter().filter(|_| draw(2) == 0);
+        let listing: Vec<String> = shown.map(|id| id.as_str().to_owned()).collect();
+        let store = seeded_with(held.clone());
+        if !fence_room(&held, &listing, false) || record_the_standby(&store, &listing).is_err() {
+            continue;
+        }
+        let after = stored_volume(&store, held.volume);
+        if fence_room_behind(&after, &listing) {
+            kept += 1;
+            full += usize::from(held.events.len() == MAX_EVENTS);
+            continue;
+        }
+        if held.events.len() < MAX_EVENTS {
+            filled += 1;
+            continue;
+        }
+        let sheds = |at: &usize| {
+            let gone = held.events[*at].instance.unwrap();
+            gone == own || listing.iter().all(|id| id != gone.as_str())
+        };
+        for at in held.removable_gone(host(STANDBY)).filter(sheds) {
+            let mut other = held.clone();
+            other.events.remove(at);
+            other.next = after.next;
+            other.events.push(*after.events.last().unwrap());
+            assert!(
+                !fence_room_behind(&other, &listing),
+                "{held:?} {listing:?} {at}"
+            );
+        }
+        taken += 1;
+    }
+    assert!(kept > 400 && full > 100, "{kept} {full}");
+    assert!(taken > 0 && filled > 0, "{taken} {filled}");
+}
+
 /// One instance binds at most one attach or ended entry: a standby attach under the instance of another host's live
 /// or ended entry conflicts with no write, and so does one whose binding of the owner's live entry repeats the new
 /// entry's instance, or names two instances for the owner.
