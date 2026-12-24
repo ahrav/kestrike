@@ -222,7 +222,11 @@ fn every_wait_of_the_fence_alarms_fence_by_its_host_at_the_bound_and_ends_with_i
                     .all(|(at, outcomes)| rows(outcomes) == usize::from(*at >= alarm)),
                 "{row}: one Fence row a survey from the alarm on"
             );
-            let sends = [Wait::DetachLingers, Wait::WriteUnanswered, Wait::ListingLate];
+            let sends = [
+                Wait::DetachLingers,
+                Wait::WriteUnanswered,
+                Wait::ListingLate,
+            ];
             let sends = sends.contains(&wait);
             assert_eq!(
                 detach_calls(&case.cell, host) > 0,
