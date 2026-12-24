@@ -47,7 +47,8 @@ fn refused_takeovers(report: &Report) -> Vec<(u32, u64, String)> {
 /// command, its first Report, and no Register or preempt, and its own refusal names `Holder`: the fleet keeps
 /// that blocker beside its host log, while the period's row reads no refusal, since the process's next
 /// incarnation acquired the tenure. That tenure, H0's last recovery of the shard, and the record's last version
-/// stand two attempts above the transfer's.
+/// stand two attempts above the transfer's. The takeover's period is the last of H0's periods on the shard, and
+/// each period ahead of it is a wait at the fence: its row reads `Stopped` and no command.
 fn h0_takes_the_shard_back_one_attempt_above_the_transfer_and_serves_it_two_above(report: &Report) {
     let (_, versions) = &report.evidence.histories[HANDED];
     let at = (versions.iter()).position(|record| record.owner.get() == H5);
@@ -70,9 +71,13 @@ fn h0_takes_the_shard_back_one_attempt_above_the_transfer_and_serves_it_two_abov
     let periods: Vec<&hosts::Attempt> = (report.hosts.takeovers.iter())
         .filter(|attempt| (attempt.shard, attempt.host) == (S3, H0))
         .collect();
-    let [period] = periods[..] else {
-        panic!("one takeover period of H0 on shard {S3}: {periods:?}");
+    let Some((period, waits)) = periods.split_last() else {
+        panic!("no takeover period of H0 on shard {S3}");
     };
+    let waited = |wait: &&hosts::Attempt| {
+        wait.refused.as_deref() == Some("Stopped") && wait.commands.is_empty()
+    };
+    assert!(waits.iter().all(waited), "{periods:?}");
     assert_eq!(period.commands, ["report"], "{period:?}");
     assert_eq!(period.refused, None, "{period:?}");
     assert_eq!(refused_takeovers(report), [(S3, H0, "Holder".to_owned())]);

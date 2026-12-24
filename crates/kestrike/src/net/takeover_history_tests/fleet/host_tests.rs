@@ -6082,17 +6082,19 @@ pub(super) fn starts_behind_a_hold(shard: &ShardReport) -> Vec<(u64, u64, u64)> 
 
 /// Under the fleet's rerun arm the held processes of the lost-alone script rerun with no event of the script. The
 /// script is that of the case above less its `Action::Rerun`: H3's restart over the lost volume holds, H0's
-/// takeover of it is refused and its next incarnation holds, and behind the replacement H0's fresh activation
+/// takeover of it is refused and its next incarnation holds, and behind the replacement H1's fresh activation
 /// holds at a kept command. The arm queues the next incarnation of each, so the activation's retry serves s3 cold
 /// at `E = 2`, as the scripted rerun's does, and the lone loss earns its credit. Each start behind a `Held` end
 /// stands [`HELD_RERUN_ROUNDS`] rounds or more behind the round the held run ended: the queue holds the entry to
 /// that round, which is the earliest the host loop runs it. The host log's count of reruns reads those starts
-/// less one, the activation's retry, which the activation's own turn runs outside the queue of refused
-/// processes. The case prints the shard's attempts beside the count and holds the two to no equality: a
-/// hold ahead of the bump consumes no attempt.
+/// and the starts behind a `Refused` end together, less one, the activation's retry, which the activation's own
+/// turn runs outside the queue of refused processes. The case prints the shard's attempts beside the count and
+/// holds the two to no equality: a hold ahead of the bump consumes no attempt.
 #[test]
 fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_activation_s_retry_serves_cold()
  {
+    use super::supervised::Supervised;
+    use crate::failover::report::Ended;
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
@@ -6109,7 +6111,7 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 2));
     let s3 = &report.shards[hosts::FAULTED];
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
@@ -6118,15 +6120,24 @@ fn under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_act
     let early = |&&(_, held, next): &&(u64, u64, u64)| next < held + HELD_RERUN_ROUNDS;
     assert_eq!(behind.iter().find(early), None, "{behind:?}");
     let hosts: BTreeSet<u64> = behind.iter().map(|&(host, ..)| host).collect();
-    assert_eq!(hosts, BTreeSet::from([H0, H3]), "{behind:?}");
-    // H0's incarnation behind its refused takeover held and reran, and a rerun of it that held again reran,
-    // beside the activation's one retry.
+    assert_eq!(hosts, BTreeSet::from([H0, H1, H3]), "{behind:?}");
+    // H0's incarnation behind its refused takeover held and reran, and a rerun of it that held again reran.
     let successor = behind.iter().filter(|&&(host, ..)| host == H0).count();
-    assert!(successor >= 3, "{behind:?}");
+    assert!(successor >= 2, "{behind:?}");
+    // H1's fresh activation held, and its one retry started behind that hold.
+    assert!(behind.iter().any(|&(host, ..)| host == H1), "{behind:?}");
+    // The queue also runs the next incarnation of a process whose run ended under `Refused`, and the host log
+    // counts that rerun with the held ones.
+    let refused = (s3.supervised.iter())
+        .filter(|entry| {
+            matches!(entry, Supervised::Start { ended, .. } if *ended == Some(Ended::Refused))
+        })
+        .count();
     let reruns = report.hosts.refused_reruns;
-    assert_eq!(behind.len(), reruns as usize + 1, "{behind:?}");
+    assert_eq!(behind.len() + refused, reruns as usize + 1, "{behind:?}");
     println!(
-        "fleet: rerun arm: {reruns} reruns of held processes behind {} starts; shard {shard} reports attempts {}",
+        "fleet: rerun arm: {reruns} reruns, {} starts behind a held end and {refused} starts behind a refused end; \
+         shard {shard} reports attempts {}",
         behind.len(),
         s3.attempts
     );
