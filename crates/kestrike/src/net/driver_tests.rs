@@ -846,7 +846,7 @@ impl<'m> Scene<'_, 'm> {
         self.put_frames.iter().filter(named).count()
     }
 
-    /// [`end`](Self::end), with the status of each frame of `kind` the owner sent toward the driver on the way, as the wire carried it.
+    /// [`end`](Self::end), with the status of each frame of `kind` that stood on the link toward the driver behind a round on the way, as the wire carried it; a frame that stands there for several rounds gives its status once a round.
     fn end_seeing(&mut self, id: OperationId, rounds: u64, kind: Kind) -> (Terminal, Vec<u16>) {
         let mut seen = Vec::new();
         let terminal = end_noting(self, id, rounds, &mut seen);
