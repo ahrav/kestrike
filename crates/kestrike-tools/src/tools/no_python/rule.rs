@@ -722,7 +722,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// inside the list's braces. A start inside a macro's call is read as the pieces the source
 /// holds, and the reader expands no macro.
 ///
-/// The pieces of the source and the lists the reader makes of them, its constants, its renamed
+/// The pieces of the source and the lists the reader makes of them, its constants, where the
+/// search for a constant's value ends from each piece, which [`valued`] records for a source
+/// that declares one, with the `]` and `}` marks that wait for the piece that opens their
+/// group, its renamed
 /// names, the names that hold the interpreter's, the words that may end the path of a `use`
 /// with a repetition and the stack of its open repetitions, the matching of its brackets,
 /// which [`matched`] makes for a source with a start or with a `$(` in a `use` that asks
@@ -738,7 +741,7 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// open with `as`, as `$( as A )?$( as B )?`, record a number of renames that grows with
 /// the square of their count, since each renames the words that those ahead of it leave:
 /// `n` of them record `n * (n + 1) / 2`. A source that passes the room that way, with 2,048
-/// of them under [`SCRATCH`] on a 64-bit host, has no verdict.
+/// of them under `SCRATCH` on a 64-bit host, has no verdict.
 pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // The first form and its constant spell the bare name behind a literal's quote in a source
     // that names `Command`, and every other form spells the name behind a `/`, in each case

@@ -1973,8 +1973,8 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
     // `new` starts nothing. A reader that takes any type in angle brackets that ends in the
     // word for the receiver refuses them, and one that tells such a type by its first piece
     // refuses the two function pointers.
-    // With no list behind `new`, the count of `<` and `>` alone refuses such a call as it
-    // did, and a reader that reads no start behind a reference loses that line.
+    // With no list behind `new`, the count of `<` and `>` alone refuses such a call, and a
+    // reader that reads no start behind a reference loses that line.
     let borrowed = "    <&Command>::new(\"python3\");";
     assert_eq!(
         launched(&format!("fn run() {{\n{borrowed}\n}}\n")),
