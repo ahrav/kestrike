@@ -1159,31 +1159,46 @@ fn world_with_b() -> Shared {
 }
 
 #[test]
-fn an_end_whose_lookup_is_the_instance_that_another_host_s_row_names_refuses_and_writes_nothing() {
+fn an_end_whose_lookup_another_host_s_row_names_ends_nothing_where_no_row_names_the_owner() {
     let owner = shard_record().owner;
-    for (row, refused) in [
-        (instance_of(owner), Some(ReconcileError::Conflict)),
-        (instance_of(b_host()), None),
-    ] {
-        let store = world_with_b();
+    let (own, other) = (instance_of(owner), instance_of(d_host()));
+    let rows = [
+        ("no row", Vec::new(), true),
+        ("the owner's row", vec![row(owner, own)], true),
+        ("D's row alone", vec![row(d_host(), own)], false),
+        (
+            "the owner's row of another instance",
+            vec![row(owner, other)],
+            false,
+        ),
+        (
+            "two rows of the owner that disagree",
+            vec![row(owner, own), row(owner, other)],
+            false,
+        ),
+    ];
+    for (name, rows, ends) in rows {
+        let (store, mut steps, read) = first_witness();
         rewrite_volume(&store, |volume| {
-            let unbound = |event: &&mut AttachmentEvent| event.host != c_host();
-            for event in volume.events.iter_mut().filter(unbound) {
-                event.instance = None;
-            }
+            volume.push(EventKind::Attach, d_host(), ERA).unwrap();
         });
-        let mut steps = steps(&store);
-        let read = witness_of(&mut steps, &store, owner).unwrap();
         let before = volume_now(&store);
-        let rows = [Peer {
-            host: b_host(),
-            instance: row,
-        }];
+        assert!(before.live(d_host()).is_some() && before.bound_by_lookup(d_host()));
         let gate = StandbyGate::qualified();
-        let lookup = Some(instance_of(owner));
-        let ended = steps.end_deposed(&gate, &read, lookup, &rows, &shown());
-        assert_eq!(ended.err(), refused, "B's row names {row:?}");
-        assert_eq!(volume_now(&store) == before, refused.is_some(), "{row:?}");
+        let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &shown());
+        let after = volume_now(&store);
+        if ends {
+            assert_eq!(ended, Ok(()), "{name}");
+            let (_, entry) = after.latest(owner).unwrap();
+            assert_eq!(
+                (entry.kind, entry.instance),
+                (EventKind::Ended, Some(own)),
+                "{name}"
+            );
+        } else {
+            assert_eq!(ended, Err(ReconcileError::Conflict), "{name}");
+            assert_eq!(after, before, "{name}: no write");
+        }
     }
 }
 
