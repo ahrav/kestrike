@@ -123,6 +123,24 @@ impl Scene {
         };
         WORDS.split(' ').map(named).collect()
     }
+
+    /// Leaves an `end` record of bytes of the case's own in the state
+    /// directory, for a step that is to change nothing there.
+    fn seeded(&self) {
+        fs::write(self.state.join("end"), "a record of the case\n").expect("a record stands");
+    }
+
+    /// Holds the state directory to the entries `names` and to the seeded
+    /// record's bytes, behind the step `step`.
+    fn kept(&self, names: &[&str], step: &str) {
+        assert_eq!(entries(&self.state), names, "{step}");
+        let end = fs::read_to_string(self.state.join("end"));
+        assert_eq!(
+            end.ok().as_deref(),
+            Some("a record of the case\n"),
+            "{step}"
+        );
+    }
 }
 
 fn keyed(path: &Path, text: &str, mode: u32) {
@@ -274,13 +292,13 @@ mod program {
             vec!["stop", "--state", "state", "--", "true"],
         ];
         let stops = stops.map(|line| line.into_iter().map(str::to_owned).collect::<Vec<_>>());
-        fs::write(scene.state.join("end"), "").expect("a record stands");
+        scene.seeded();
         let refused = |program: &Path, name: &str, line: &Vec<String>| {
             let (status, out, err) = ran(program, line);
             let usage = format!("usage: {name} serve --state <dir> --mappings ");
             assert!(err.starts_with(&usage), "{name} {line:?}: {err}");
             assert_eq!((status, out.as_str()), (Some(2), ""), "{name} {line:?}");
-            assert_eq!(entries(&scene.state), ["end"], "{name} {line:?}");
+            scene.kept(&["end"], &format!("{name} {line:?}"));
         };
         for line in lines.iter().chain(&stops) {
             refused(client(), "c_client", line);
@@ -357,7 +375,7 @@ mod program {
         keyed(&at("wide/key"), &key, 0o600);
         fs::set_permissions(at("wide"), fs::Permissions::from_mode(0o770)).expect("its mode");
         keyed(&at("state/key"), &key, 0o600);
-        fs::write(at("state/end"), "").expect("a record stands");
+        scene.seeded();
         symlink(&scene.state, at("linked")).expect("the link above the file is made");
         symlink(&scene.key, at("link")).expect("the link at the file's name is made");
         keyed(&at("other"), &format!("8={}\n", "5a".repeat(32)), 0o600);
@@ -387,7 +405,7 @@ mod program {
                 assert_eq!(run, (Some(1), String::new(), said), "{path:?}");
             }
         }
-        assert_eq!(entries(&scene.state), ["end", "key"]);
+        scene.kept(&["end", "key"], "the key file's states");
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
