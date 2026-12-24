@@ -198,6 +198,10 @@ mod bindings {
 
 pub use bindings::*;
 
+unsafe extern "C" {
+    pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
+}
+
 /// The native build this crate links: the SPDK and bundled DPDK versions
 /// and commits, the digest of the installed headers and the digest of the
 /// generator files, each under its own label. The build checked the header
@@ -260,6 +264,9 @@ mod layout_table {
 
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod doorbell_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod kept_tests;
 
 #[cfg(test)]
 mod generated_tests;

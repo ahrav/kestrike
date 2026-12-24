@@ -13,11 +13,20 @@ use std::path::Path;
 use std::process::Command;
 use std::string::String;
 
-const WRAPPED: [&str; 3] = [
+pub(crate) const WRAPPED: [&str; 3] = [
     "spdk_vtophys",
     "spdk_pci_device_claim",
     "spdk_pci_device_unclaim",
 ];
+
+/// `device` returns C source from [`PROBE`] for the scripted PCI device and the wrappers for the
+/// symbols in [`WRAPPED`].
+pub(crate) fn device() -> String {
+    let (device, script) = PROBE.split_once("static void answer(").unwrap();
+    let (_, wrappers) = script.split_once("uint64_t __wrap_spdk_vtophys(").unwrap();
+    let (wrappers, _) = wrappers.split_once("static long allocations(").unwrap();
+    std::format!("{device}uint64_t __wrap_spdk_vtophys({wrappers}")
+}
 
 /// For both `offered` and `requested`, the scripted controller sets `OACS` bit 8 in its Identify
 /// data to advertise Doorbell Buffer Config.
