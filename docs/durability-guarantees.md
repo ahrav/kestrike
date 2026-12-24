@@ -142,7 +142,7 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   standby the owner on an instance the detach names, so the detach takes the new owner's device: inside that
   window a delayed detach does detach a new tenure, and no wall-clock bound holds for the window. The new owner's
   volume loses its device at its next refused submit and serves no byte from then on
-  (`crates/kestrike/src/net/owner.rs`, `Owner::lost`: "Admission ends for the rest of the attach"), and its rerun
+  (`crates/kestrike/src/net/owner.rs`, `grant_lost`: "A loss detected at grant ends admission for the rest of the attach."), and its rerun
   holds under DEVICE-FAILURE-HOLD (`crates/kestrike/src/failover/restart.rs`). The deposed former owner neither
   serves nor publishes, the shard record keeps the new owner's tenure, and the acknowledged invalidations stand in
   the coverage pages. One of two costs follows. While the loss evidence still reads as the fence requires it,
