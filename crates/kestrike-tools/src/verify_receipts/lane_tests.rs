@@ -959,14 +959,16 @@ fn a_declaration_the_walk_cannot_read_is_a_fault_beside_one_the_build_leaves_out
     let source = scratch.0.join("lib.rs");
     let out = " {\n    #![cfg(any())]\n}\n";
     let text = format!(
-        "#[path = \"off\\x2ers\"]\nmod cooked;\nmod cooked{out}mod gone;\nmod gone{out}mod twice;\nmod twice{out}mod twice{out}#[path = \"nowhere.rs\"]\nmod pathed;\nmod pathed{out}#[path = \"off.rs\"]\nmod n;\n#[path = \"on.rs\"]\nmod n;\n#[path = \"wide.rs\"]\nmod w;\n"
+        "#[path = \"off\\x2ers\"]\nmod cooked;\nmod cooked{out}#[allow(a[b[c]])]\nmod ahead;\nmod ahead{out}mod gone;\nmod gone{out}mod twice;\nmod twice{out}mod twice{out}#[path = \"nowhere.rs\"]\nmod pathed;\nmod pathed{out}#[path = \"off.rs\"]\nmod n;\n#[path = \"on.rs\"]\nmod n;\n#[path = \"wide.rs\"]\nmod w;\n"
     );
     let root = LaneRoot::new(&text, &scratch.0, &source);
-    let unread = "a module on the way to the test is declared with a path attribute the reader does not read: #[path = \"off\\x2ers\"]";
+    let unread = "the module cooked on the way to the test is declared with a path attribute the reader does not read: #[path = \"off\\x2ers\"]";
+    let unowned = "the module ahead on the way to the test is declared behind an attribute outside the run its header owns, a form the reader does not read";
     let absent = "a module on the way to the test is declared with no file at ";
     for arch in Arch::LANE {
         for (module, words, named) in [
             ("cooked", unread, ""),
+            ("ahead", unowned, ""),
             ("gone", absent, "/gone.rs or "),
             ("twice", absent, "/twice/mod.rs"),
             ("pathed", absent, "/nowhere.rs"),

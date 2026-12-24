@@ -388,6 +388,7 @@ fn child_path(base: &Path, child: &str) -> PathBuf {
 /// One declaration in a form that holds for every directory its scope text is read under.
 enum Child {
     Unknown,
+    Unowned,
     File(Option<String>),
     Inline(String, Option<String>),
 }
@@ -511,6 +512,7 @@ impl Declared {
             .map(|(run, at, declaration)| {
                 let child = match declaration {
                     Declaration::Unknown => Child::Unknown,
+                    Declaration::Unowned => Child::Unowned,
                     Declaration::File(path) => Child::File(path.map(str::to_owned)),
                     Declaration::Inline(text, path) => {
                         Child::Inline(text.to_owned(), path.map(str::to_owned))
@@ -815,16 +817,24 @@ fn walked(
             }
             let mut inline = false;
             let child = match decl {
+                Child::Unowned if listing => {
+                    let words = format!(
+                        "the module {name} on the way to the test is declared behind an \
+                         attribute outside the run its header owns, a form the reader does \
+                         not read"
+                    );
+                    return Err(unread(file, words));
+                }
                 Child::Unknown if listing => {
                     let shown: Vec<&str> = run.split_whitespace().collect();
                     let words = format!(
-                        "a module on the way to the test is declared with a path attribute \
-                         the reader does not read: {}",
+                        "the module {name} on the way to the test is declared with a path \
+                         attribute the reader does not read: {}",
                         shown.join(" ")
                     );
                     return Err(unread(file, words));
                 }
-                Child::Unknown => Input::Unknown,
+                Child::Unknown | Child::Unowned => Input::Unknown,
                 Child::Inline(text, path) => {
                     let dir = path.as_deref().map_or_else(
                         || child_path(&directory, place),

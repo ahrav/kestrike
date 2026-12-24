@@ -97,6 +97,8 @@ pub(super) enum Declaration<'a> {
     /// An unrecognized path override supplies an empty scope even with components left. It takes
     /// precedence over an unclosed block and gives the empty scope.
     Unknown,
+    /// An attribute stands ahead of the header, outside the run of attributes the header owns.
+    Unowned,
     File(Option<&'a str>),
     Inline(&'a str, Option<&'a str>),
 }
@@ -644,7 +646,13 @@ pub(super) fn declarations<'a>(
                 Override::Default => None,
                 Override::File(path) => Some(path),
                 Override::Unread => {
-                    result.push((run, header.start(), Declaration::Unknown));
+                    let ahead = attributed(&code[..header.start()]);
+                    let unread = if ahead {
+                        Declaration::Unowned
+                    } else {
+                        Declaration::Unknown
+                    };
+                    result.push((run, header.start(), unread));
                     continue;
                 }
             }
