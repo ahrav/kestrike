@@ -287,8 +287,8 @@
 //!   operator hold of the last admitted directory.
 //! - `Zone::fences` plans the owner's `End` only when the record's named standby reads `Live` and the report the loop
 //!   holds for it carries its nomination (`Zone::nominated`): an entry at the record's own tenure `(g, 2E)`, role
-//!   `Standby`, the shard and its active volume, whose last recovery attempt is a takeover that is running or ended
-//!   in refusal, at a known age no older than the zone's silent window. A takeover attempt nominates the record's
+//!   `Standby`, the shard and its active volume, whose last recovery attempt is a takeover refused `Unfenced`, at a
+//!   known age no older than the zone's silent window. A takeover attempt nominates the record's
 //!   predecessor only when the entry's reported tenure matches `held_tenure(Target::of(record))`, the tenure of the
 //!   `(g, owner, E)` the standby's takeover aimed at. The same nomination requirement applies to `Live`, `Conflict`,
 //!   `Unknown` and `Lost` owners. The `Detach` and the mark follow the ended entry. While the deposed host's entry on
@@ -457,6 +457,8 @@ pub struct Plan {
     /// Each `End` in `Plan::capped` yields an `Alarm(EntryCap)` verdict.
     pub capped: Vec<Step>,
     pub relisted: Vec<Step>,
+    pub unlisted: Vec<Step>,
+    pub nominated: Vec<(Shard, Host)>,
     pub shards: Vec<ShardPlan>,
     pub holds: Holds,
     pub inflight: usize,
@@ -682,7 +684,8 @@ pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
 
 fn nominates(entry: &VolumeEntry, record: &ShardRecord, bound_us: u64, elapsed_us: u64) -> bool {
     let attempt = &entry.recovery;
-    let current = attempt.outcome == Some(RecoveryOutcome::Running);
+    let current = attempt.outcome == Some(RecoveryOutcome::Refused)
+        && attempt.check == Some(RecoveryCheck::Unfenced);
     let aged = |age_us: u64| age_us.checked_add(elapsed_us);
     entry.shard == record.shard
         && entry.volume == record.active
@@ -889,6 +892,8 @@ struct Zone<'a> {
     refused: Vec<Step>,
     capped: Vec<Step>,
     relisted: Vec<Step>,
+    unlisted: Vec<Step>,
+    nominated: Vec<(Shard, Host)>,
 }
 
 impl<'a> Zone<'a> {
@@ -956,6 +961,8 @@ impl<'a> Zone<'a> {
             refused: Vec::new(),
             capped: Vec::new(),
             relisted: Vec::new(),
+            unlisted: Vec::new(),
+            nominated: Vec::new(),
         }
     }
 
@@ -1948,6 +1955,9 @@ impl<'a> Zone<'a> {
         }
         let live = self.verdict(standby) == HostEvidence::Live;
         let deposes = live && self.nominated(record, standby);
+        if deposes && event.kind == EventKind::Attach {
+            self.nominated.push((shard, owner));
+        }
         let listed = || view.directory.host(owner);
         let binds = event.instance.is_some()
             || listed().is_some_and(|row| !reconcile::bound(volume, row.instance));
@@ -1976,9 +1986,14 @@ impl<'a> Zone<'a> {
             }
             EventKind::Ended if volume.pinned(owner, seq).is_some() => {
                 let host = owner;
-                match self.shows(records, event.instance?)? {
-                    true => Some(Step::Detach { shard, host }),
-                    false => Some(Step::ReleaseAttach { shard, host }),
+                let release = Step::ReleaseAttach { shard, host };
+                match self.shows(records, event.instance?) {
+                    Some(true) => Some(Step::Detach { shard, host }),
+                    Some(false) => Some(release),
+                    None => {
+                        self.unlisted.push(release);
+                        None
+                    }
                 }
             }
             _ => None,
@@ -2886,6 +2901,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         refused: Vec::new(),
         capped: Vec::new(),
         relisted: Vec::new(),
+        unlisted: Vec::new(),
+        nominated: Vec::new(),
         shards,
         holds,
         inflight,
@@ -3179,6 +3196,8 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         },
         capped: std::mem::take(&mut zone.capped),
         relisted: std::mem::take(&mut zone.relisted),
+        unlisted: std::mem::take(&mut zone.unlisted),
+        nominated: std::mem::take(&mut zone.nominated),
         shards,
         holds,
         inflight,
