@@ -14,8 +14,10 @@
 //!   nomination only outside self-suspicion and returns the tick's repair demand during it.
 //! - HOST-HEALTH: the heartbeat's health bit is false only while the last synced record of a shard names this host
 //!   as owner and a standby on another host, and the process for the record's active volume reports a hold, remains
-//!   silent past the restart grace after a status other than parked or closing, or has no status in the agent's
+//!   silent past the restart grace, or has no status in the agent's
 //!   table for longer than the restart grace since the first sync in the role's current run of consecutive mentions.
+//!   [`Agent::healthy`] exempts `Closing` from the silence rule. It exempts `Parked` when `Agent::unheld_park`
+//!   returns false for that status.
 //!   A status of the role's volume that the table holds from before that run ends the last check, and the hold and
 //!   silence rules judge it by its phase and its receipt time.
 //!   The bit is host-wide, so every shard this host owns whose record names a standby on another host moves with it.
@@ -1055,8 +1057,9 @@ impl Agent {
 
     /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
     /// whose role the records no longer list and whose volume holds no latch while its receipt is at most the grace
-    /// old. [`Agent::healthy`] reads a process silent once the receipt of its last status, other than a parked or
-    /// closing one, is older than the grace, and counts a standby-named role with no status once the first sync in the
+    /// old. `Closing` statuses remain exempt from silence detection. `Parked` statuses remain exempt when
+    /// `unheld_park` returns false. [`Agent::healthy`] counts each remaining status as silent once its receipt is
+    /// older than the grace, and counts a standby-named role with no status once the first sync in the
     /// role's current run of consecutive mentions is that old. A smaller grace therefore counts a status or a run
     /// already older than it at the next `healthy` call, and the next accepted sync evicts a status already older than
     /// it that only the grace kept. [`STALE_US`] keeps its value, so under a grace below it a sync evicts such a status
