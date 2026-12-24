@@ -96,15 +96,16 @@ struct Row {
     kept: u32,
 }
 
-/// The four paths on which a probe that fails behind the admin queue's setup
+/// The five paths on which a probe that fails behind the admin queue's setup
 /// frees memory the device holds.
 ///
-/// `silent` completes no admin command. The command that hands over the host
-/// information runs into its timeout, the queue takes no command behind
-/// that, and the read of the device's attributes fails with `ENODEV` in
-/// `ena_device_init`. The device holds the three queues. That function
-/// clears the read response's address register ahead of its free, so the
-/// device holds nothing at the return where it took the reset.
+/// `silent` takes each admin command and completes none. The command that
+/// hands over the host information runs into its timeout, the queue takes
+/// no command behind that, and the read of the device's attributes fails
+/// with `ENODEV` in `ena_device_init`. The device holds the three queues
+/// and the host information, whose command it took. That function clears
+/// the read response's address register ahead of its free, so the device
+/// holds nothing at the return where it took the reset.
 ///
 /// `no-queues` states no I/O queue, and `eth_ena_dev_init` fails with
 /// `EFAULT` behind the host information's command: the three queues and the
@@ -116,6 +117,12 @@ struct Row {
 /// queues, the host information and the debug area, with the read response
 /// as above.
 ///
+/// `no-debug-area-answer` answers as `no-rss` until the command that hands
+/// over the debug area, which it takes and does not complete. The command
+/// runs into its timeout, and `eth_ena_dev_init` fails as under `no-rss`,
+/// at the RSS table the device's attributes do not state: the same six
+/// addresses, the debug area's by a command that got no answer.
+///
 /// `no-event-queue` holds the event queue's zone name, so that queue's
 /// reservation fails with `ENOMEM` inside `ena_com_admin_init`, behind the
 /// driver's write of the submission queue's and the completion queue's
@@ -125,12 +132,12 @@ struct Row {
 /// names or orders its zones otherwise, the name fails another reservation
 /// or none, and the probe returns another error or writes no second reset,
 /// so the row fails at its error or at its count of resets.
-const ROWS: [Row; 4] = [
+const ROWS: [Row; 5] = [
     Row {
         stand_in: "silent",
         error: -19,
         held: 0,
-        kept: 3,
+        kept: 4,
     },
     Row {
         stand_in: "no-queues",
@@ -140,6 +147,12 @@ const ROWS: [Row; 4] = [
     },
     Row {
         stand_in: "no-rss",
+        error: -95,
+        held: 1,
+        kept: 6,
+    },
+    Row {
+        stand_in: "no-debug-area-answer",
         error: -95,
         held: 1,
         kept: 6,
@@ -167,7 +180,10 @@ const ROWS: [Row; 4] = [
 /// that got no answer reads so where the reset is refused. One that resets
 /// behind the free of the read response has no buffer for the reset's
 /// register reads. One that frees nothing behind a reset the device took
-/// reads as zones still reserved at the return.
+/// reads as zones still reserved at the return. One that frees the host
+/// information or the debug area where its command ran into the timeout,
+/// ahead of the reset, reads as a freed address the device holds: the
+/// device took the command.
 #[test]
 fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
     if INSTALL_PATCHES != Some(COMMIT_PATCHES) {

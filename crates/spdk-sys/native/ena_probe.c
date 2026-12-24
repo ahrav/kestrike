@@ -84,12 +84,17 @@ enum {
 
 /* How the stand-in answers admin commands. */
 enum admin {
-	/* It reads no command and completes none. */
+	/* It takes each command and completes none. */
 	ADMIN_SILENT,
 	/* It completes each command and states no I/O queue. */
 	ADMIN_NO_QUEUES,
 	/* It completes each command and states one I/O queue and no RSS table. */
 	ADMIN_NO_RSS,
+	/*
+	 * As ADMIN_NO_RSS until the command that hands over a debug area: it
+	 * takes that command and completes neither it nor a later one.
+	 */
+	ADMIN_NO_DEBUG_AREA_ANSWER,
 };
 
 /* The count of addresses the device can hold, which `held` lists. */
@@ -108,8 +113,10 @@ struct device {
 	bool ignoring;
 	/* The last read request the device answered. */
 	uint32_t answered;
-	/* The admin commands the device has completed since its last reset. */
-	uint32_t completed;
+	/* The admin commands the device has taken since its last reset. */
+	uint32_t taken;
+	/* The device completes no command it takes from here on. */
+	bool quiet;
 	/* The two addresses of the host attributes command, zero where the device holds none. */
 	uint64_t host_info;
 	uint64_t debug_area;
@@ -263,7 +270,8 @@ static void reset(struct device *d)
 		store(d, REG_AQ_DB, 0);
 		d->host_info = 0;
 		d->debug_area = 0;
-		d->completed = 0;
+		d->taken = 0;
+		d->quiet = false;
 		d->resetting = true;
 		store(d, REG_DEV_STS, DEV_STS_READY | DEV_STS_RESET_IN_PROGRESS);
 	} else if (!asked && d->resetting) {
@@ -337,7 +345,8 @@ static void feature(const struct device *d, uint8_t feature, uint8_t *answer)
 		answer[32] = 2;
 		answer[37] = 1;
 		put32(answer, 40, 1500);
-	} else if (feature == FEATURE_MAX_QUEUES_NUM && d->admin == ADMIN_NO_RSS) {
+	} else if (feature == FEATURE_MAX_QUEUES_NUM &&
+		   (d->admin == ADMIN_NO_RSS || d->admin == ADMIN_NO_DEBUG_AREA_ANSWER)) {
 		put32(answer, 8, 1);
 		put32(answer, 12, 1024);
 		put32(answer, 16, 1);
@@ -350,12 +359,15 @@ static void feature(const struct device *d, uint8_t feature, uint8_t *answer)
 
 /*
  * The admin queue: the doorbell holds the count of commands the driver has
- * submitted, and each command gets one completion, in order, in the slot of
- * its number. A completion names its command and holds the phase in its
- * fourth byte, which starts at one and flips each time the queue wraps; the
- * driver polls that byte, so the device writes it last. The host attributes
- * command hands the device the addresses of the host information and of the
- * debug area.
+ * submitted. The device takes each command in order, and with it what the
+ * command hands over: the host attributes command hands the device the
+ * addresses of the host information and of the debug area. Unless the device
+ * is quiet, each command gets one completion, in the slot of its number. A
+ * completion names its command and holds the phase in its fourth byte, which
+ * starts at one and flips each time the queue wraps; the driver polls that
+ * byte, so the device writes it last. A quiet device takes a command and
+ * writes no completion, as a device does whose answer comes behind the
+ * driver's timeout.
  *
  * The device reads the doorbell first and the queues' addresses only behind a
  * doorbell that shows a new command. The driver writes both words of each
@@ -370,7 +382,7 @@ static void admin(struct device *d)
 	uint8_t *completion;
 	uint32_t depth;
 
-	if (d->admin == ADMIN_SILENT || d->completed == submitted) {
+	if (d->taken == submitted) {
 		return;
 	}
 	submission = (const uint8_t *)(uintptr_t)address(d, REG_AQ_BASE);
@@ -379,11 +391,11 @@ static void admin(struct device *d)
 	if (submission == NULL || completion == NULL || depth == 0) {
 		return;
 	}
-	while (d->completed != submitted) {
-		const uint8_t *command = submission + ENTRY * (d->completed % depth);
-		uint8_t *entry = completion + ENTRY * (d->completed % depth);
+	while (d->taken != submitted) {
+		const uint8_t *command = submission + ENTRY * (d->taken % depth);
+		uint8_t *entry = completion + ENTRY * (d->taken % depth);
 		uint8_t answer[ENTRY] = {0};
-		uint8_t phase = (d->completed / depth) % 2 == 0;
+		uint8_t phase = (d->taken / depth) % 2 == 0;
 		uint16_t id;
 
 		memcpy(&id, command, sizeof(id));
@@ -393,11 +405,15 @@ static void admin(struct device *d)
 		} else if (command[2] == OPCODE_SET_FEATURE && command[17] == FEATURE_HOST_ATTR_CONFIG) {
 			d->host_info = command_address(command, 20);
 			d->debug_area = command_address(command, 28);
+			d->quiet |= d->admin == ADMIN_NO_DEBUG_AREA_ANSWER && d->debug_area != 0;
 		} else {
 			answer[2] = STATUS_UNSUPPORTED_OPCODE;
 		}
-		d->completed++;
-		put16(answer, 6, (uint16_t)d->completed);
+		d->taken++;
+		if (d->admin == ADMIN_SILENT || d->quiet) {
+			continue;
+		}
+		put16(answer, 6, (uint16_t)d->taken);
 		memcpy(entry, answer, 3);
 		memcpy(entry + 4, answer + 4, ENTRY - 4);
 		__atomic_store_n(entry + 3, phase, __ATOMIC_SEQ_CST);
@@ -436,12 +452,14 @@ int main(int argc, char **argv)
 	int rc;
 
 	if (argc != 3) {
-		return refused("usage: silent|no-queues|no-rss|no-event-queue RESETS");
+		return refused("usage: silent|no-queues|no-rss|no-debug-area-answer|no-event-queue RESETS");
 	}
 	if (strcmp(argv[1], "no-queues") == 0) {
 		device.admin = ADMIN_NO_QUEUES;
 	} else if (strcmp(argv[1], "no-rss") == 0) {
 		device.admin = ADMIN_NO_RSS;
+	} else if (strcmp(argv[1], "no-debug-area-answer") == 0) {
+		device.admin = ADMIN_NO_DEBUG_AREA_ANSWER;
 	} else if (strcmp(argv[1], "silent") != 0 && strcmp(argv[1], "no-event-queue") != 0) {
 		return refused("the first word names no stand-in");
 	}
