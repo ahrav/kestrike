@@ -1197,6 +1197,37 @@ pub(super) fn release(fifo: &Path) -> Option<File> {
         .ok()
 }
 
+/// The lock requests `/proc/locks` lists on the entries of the directory
+/// `locks`: for each, the entry's name and whether the request waits.
+/// `/proc/locks` lists a waiting request behind `->`, and each request with
+/// its file's inode number as the last part of the third word from the
+/// line's end. The inode alone is compared: a file system can list its
+/// locks under another device number than its files read.
+///
+/// # Panics
+///
+/// Where `/proc/locks` cannot be read.
+#[cfg(test)]
+pub(super) fn lock_requests(locks: &Path) -> Vec<(String, bool)> {
+    let entries: Vec<(u64, String)> = (fs::read_dir(locks).into_iter().flatten())
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            Some((
+                entry.metadata().ok()?.ino(),
+                entry.file_name().into_string().ok()?,
+            ))
+        })
+        .collect();
+    let listed = fs::read_to_string("/proc/locks").expect("premise: procfs lists the locks");
+    let requests = listed.lines().filter_map(|line| {
+        let mut words = line.split_whitespace().rev();
+        let inode: u64 = words.nth(2)?.rsplit(':').next()?.parse().ok()?;
+        let (_, name) = entries.iter().find(|(entry, _)| *entry == inode)?;
+        Some((name.clone(), line.contains("->")))
+    });
+    requests.collect()
+}
+
 /// What a ring reading opens for the record at `record` where a FIFO stands
 /// at that path itself, and `None` elsewhere. The call waits for the FIFO's
 /// writer as a read that waits does, so a test's writer changes the fixture
