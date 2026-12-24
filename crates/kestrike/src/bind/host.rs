@@ -7,6 +7,7 @@ use std::io::{self, Read};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -84,11 +85,15 @@ pub trait Kernel {
         self.run(program, args, input)
     }
 
-    /// Runs `program` as [`run`](Self::run) does, for a caller that holds
-    /// the open file `held`: the route commands of a replay run through
-    /// this method with the file of the host's route-step lock. An
-    /// implementation that starts no process runs the program as `run`
-    /// does.
+    /// Runs `program` as [`run`](Self::run) does, with the open file `held`
+    /// kept open in the program for as long as the program lives, where the
+    /// implementation starts a process: a lock taken on that file then
+    /// stands until the program has exited, also where the caller's own
+    /// descriptor closes first. The route commands of a replay run through
+    /// this method with the file of the host's route-step lock, so no other
+    /// replay of the host makes its route read while one of them still
+    /// writes. An implementation that starts no process runs the program as
+    /// `run` does.
     ///
     /// # Errors
     ///
@@ -455,19 +460,37 @@ impl SysfsKernel {
         Ok(Running::new(Self::command(program, args)?.spawn()?))
     }
 
-    /// Starts `program` as [`spawn`](Self::spawn) does, for a caller that
-    /// holds the open file `held`.
+    /// Starts `program` as [`spawn`](Self::spawn) does, with the open file
+    /// `held` kept open in the program: the program's process holds a
+    /// descriptor of that file from its start to its exit, at the number
+    /// the caller's descriptor has. No other process the caller starts
+    /// takes one: the caller's own descriptor keeps its close-on-exec
+    /// flag, which the forked child clears in its own table alone.
     ///
     /// # Errors
     ///
-    /// As [`spawn`](Self::spawn).
+    /// As [`spawn`](Self::spawn); the spawn error carries the error of the
+    /// child's `fcntl` where that call fails.
     pub(super) fn spawn_holding(
         program: &str,
         args: &[&str],
         held: BorrowedFd<'_>,
     ) -> io::Result<Running> {
-        let _ = held;
-        Ok(Running::new(Self::command(program, args)?.spawn()?))
+        let mut command = Self::command(program, args)?;
+        let held = held.as_raw_fd();
+        // SAFETY: the closure runs in the forked child, between its fork and its exec, and makes one
+        // `fcntl` call, which is async-signal-safe, allocates nothing and takes no lock. `held` is a
+        // descriptor the caller's borrow keeps open for this whole call, so the fork copied it and
+        // the child's table holds it at that number; `F_SETFD` with 0 clears its close-on-exec flag
+        // in the child's table and touches no memory. `last_os_error` reads `errno` and builds its
+        // value on the stack.
+        unsafe {
+            command.pre_exec(move || match libc::fcntl(held, libc::F_SETFD, 0) {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        Ok(Running::new(command.spawn()?))
     }
 
     /// The command that starts `program`, found on [`TOOL_PATH`], with
@@ -521,7 +544,8 @@ impl Kernel for SysfsKernel {
         running.run()
     }
 
-    /// The program is started by [`spawn_holding`](Self::spawn_holding).
+    /// The program is started by [`spawn_holding`](Self::spawn_holding), so
+    /// it keeps `held` open until it exits.
     fn run_holding(
         &self,
         program: &str,

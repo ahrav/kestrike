@@ -72,6 +72,8 @@ const HELD: Duration = Duration::from_secs(60);
 /// The bound of the wait for the answer to a request on an entry of two
 /// names. The answer comes at once where the entry is refused.
 const ALIASED: Duration = Duration::from_secs(10);
+/// The bound of a wait that the case of the wait's end lets run out.
+const SHORT: Duration = Duration::from_millis(200);
 
 /// The regular files of the fixture's state directory and device lock
 /// directory that hold a lock, each as its directory and its name, sorted.
@@ -371,6 +373,36 @@ fn a_route_step_entry_that_is_a_second_name_of_a_held_device_lock_is_refused_and
         (Ok(()), Ok(()), Some(Err(io::ErrorKind::PermissionDenied))),
         "(the device lock taken, its entry linked at the route-step lock's name, the route-step lock's \
          answer inside the bound)"
+    );
+}
+
+/// A wait for the lock ends at its bound: while a first guard stands, an
+/// acquisition under a short bound answers `TimedOut`, and the first guard
+/// still holds the lock. Once the first guard is let go, a plain
+/// acquisition takes the lock: the thread that the timed-out wait left in
+/// its request holds the lock only until it closes its file, so the plain
+/// acquisition, which waits, takes it behind that.
+#[test]
+fn a_wait_for_the_route_step_lock_ends_at_its_bound_and_leaves_the_lock_to_its_holder() {
+    let fixture = Fixture::new(4096);
+    let locks = fixture.device_locks();
+    let entry = locks.join(ROUTE_STEP_LOCK);
+    let first = RouteStepLock::acquire(&locks).map_err(|error| error.kind());
+    let waited = RouteStepLock::acquire_within(&locks, SHORT)
+        .map(drop)
+        .map_err(|error| error.kind());
+    let refused = |file: fs::File| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock));
+    let still_held = fs::File::open(&entry).is_ok_and(refused);
+    let taken = first.as_ref().map(drop).map_err(|kind| *kind);
+    drop(first);
+    let behind = RouteStepLock::acquire(&locks)
+        .map(drop)
+        .map_err(|error| error.kind());
+    assert_eq!(
+        (taken, waited, still_held, behind),
+        (Ok(()), Err(io::ErrorKind::TimedOut), true, Ok(())),
+        "(the first guard's acquisition, the answer of a wait under a short bound, the lock held behind \
+         that answer, a plain acquisition once the first guard was let go)"
     );
 }
 

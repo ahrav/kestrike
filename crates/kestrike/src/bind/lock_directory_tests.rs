@@ -429,7 +429,8 @@ const ACQUIRE_FOR_OWNER: &str =
 const ENTRY: &str =
     "fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Result<File>";
 
-const ROUTE_STEP_ACQUIRE: &str = "pub(super) fn acquire(dir: &Path) -> io::Result<Self>";
+const ROUTE_STEP_ACQUIRE: &str =
+    "pub(super) fn acquire_within(dir: &Path, bound: Duration) -> io::Result<Self>";
 
 /// The device lock's one open of its entry.
 const DEVICE_OPEN: &str =
@@ -437,7 +438,7 @@ const DEVICE_OPEN: &str =
 
 /// The route-step lock's read of its owner and its one open of its entry.
 const ROUTE_STEP_OPEN: &str = r#"let owner = fs::metadata("/proc/thread-self")?.uid();
-        let file = waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?)?;"#;
+        let file = waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?, bound)?;"#;
 
 fn code_of(source: &str) -> String {
     let mut code = String::new();
@@ -551,7 +552,7 @@ fn entry_open_findings(source: &str) -> Vec<String> {
 }
 
 /// The source check requires `DeviceLock::acquire` to read the owner once from `/proc/thread-self` and pass it on,
-/// the route-step lock's `acquire` to read its owner there as well, each of the two locks to open its entry through
+/// the route-step lock's `acquire_within` to read its owner there as well, each of the two locks to open its entry through
 /// `lock_directory_entry` alone, and that function to read its metadata from the `open_directory(dir)` descriptor and
 /// open the entry once through that descriptor's `/proc/thread-self/fd` path. The source check counts `OWNER_READ`,
 /// `ENTRY_PATH` and each lock's open in the code portion of each line. The test inspects source text because a single
@@ -623,8 +624,8 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
             r#"locked(lock_entry(&dir.join(format!("{bdf}.lock")), 0o600)?)?"#.to_owned(),
         ),
         (
-            "waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?)?",
-            "waited(lock_entry(&dir.join(ROUTE_STEP_LOCK), 0o600)?)?".to_owned(),
+            "waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?, bound)?",
+            "waited(lock_entry(&dir.join(ROUTE_STEP_LOCK), 0o600)?, bound)?".to_owned(),
         ),
         (
             ROUTE_STEP_OPEN,

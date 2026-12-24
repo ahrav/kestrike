@@ -553,19 +553,21 @@ of the device lock directory `/run/kestrike-bind`, and so does the
 rollback of a failed bind: a release waits there while another owner's
 release or rollback reads and writes its routes, for one route read and
 the route commands behind it, and then reads the routes that owner
-wrote. It waits for each holder ahead of it in turn, prints nothing
-while it waits and keeps its owner lock and its device locks that long;
-a release that is stopped and has not ended keeps the lock, and every
-other owner's release waits that long. So the route commands of two
-owners released at once write over no route the other's wrote, while
-each release runs to its end and where both reach that same entry: a
+wrote. It waits for each holder ahead of it in turn, for 180 seconds at
+the most, prints nothing while it waits and keeps its owner lock and its
+device locks that long; a release that is stopped and has not ended
+keeps the lock, and every other owner's release waits that long. So the
+route commands of two owners released at once write over no route the
+other's wrote, where both reach that same entry: a
 release whose `/run/kestrike-bind` is another directory than the other
-owner's shares no lock with it. A release that is killed while it
-writes its routes frees the lock, as does one that gives up an `ip` it
-could not reap, and the `ip` it started can still write behind another
-owner's read. A release that cannot take that lock, as where the device
-lock directory no longer passes its checks or the entry has a second
-name, fails at its `network` step
+owner's shares no lock with it. The `ip` that writes a release's routes
+holds the lock as well, until it exits, also where its release is
+killed while it writes or gives that `ip` up unreaped: no other owner's
+release reads the routes while that `ip` can still write, and an `ip`
+that does not exit keeps the lock. A release that cannot take that lock,
+as where the device lock directory no longer passes its checks or the
+entry has a second name, or that has waited for it for 180 seconds,
+fails at its `network` step
 behind its addresses and before its route read, with the mappings file
 kept, and its line names `the route-step lock in <directory>` ahead of
 the error. What it can still write over, or fail on: a route

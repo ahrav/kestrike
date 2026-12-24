@@ -239,9 +239,9 @@ pub enum BindError {
     VfioGroup(&'static str),
     /// A driver step or the record's `mappings` step failed; `state` is the device's actual state afterwards.
     /// The `network` step also fails where a replay cannot take the host's
-    /// route-step lock (`RouteStepLock` in `lock.rs`), behind the addresses
-    /// and ahead of the route read: its error names the lock and its
-    /// directory.
+    /// route-step lock (`RouteStepLock` in `lock.rs`), or has waited 180
+    /// seconds for it, behind the addresses and ahead of the route read:
+    /// its error names the lock and its directory.
     Step {
         step: &'static str,
         error: Option<io::Error>,
@@ -1048,8 +1048,9 @@ impl<K: Kernel> Binder<K> {
     /// A rollback that restores the ENI waits for the host's route-step
     /// lock (`RouteStepLock` in `lock.rs`) while another owner's release or
     /// rollback holds it, so a bind that fails can wait for another owner's
-    /// route step. Where it cannot take that lock, its `network` step's
-    /// error stands in `Unrestored`.
+    /// route step, for 180 seconds at the most. Where it cannot take that
+    /// lock, or its wait reaches that bound, its `network` step's error
+    /// stands in `Unrestored`.
     pub fn bind(&self, request: &BindRequest<'_>) -> Result<Mappings, BindError> {
         self.bind_kept(request).0
     }
@@ -1645,13 +1646,16 @@ impl<K: Kernel> Binder<K> {
     /// ROUTE-STEP: behind the addresses the replay takes the host's
     /// route-step lock ([`RouteStepLock`]) in the device lock directory and
     /// holds it from ahead of the route read to its return, behind its last
-    /// route command, so no replay of another owner on the host makes its
-    /// route read or runs a route command in between, while each replay's
-    /// process runs to its return with every `ip` it started reaped. The
+    /// route command, and starts each route batch holding the lock's open
+    /// file, which that `ip` keeps to its exit. So no replay of another
+    /// owner on the host makes its route read or runs a route command until
+    /// this replay has returned and each `ip` that writes its routes has
+    /// exited. The
     /// caller holds its owner lock and the ENI's device lock by then, and
     /// the replay acquires no lock under this one. The lock waits for its
-    /// holder. An acquisition that fails, as on a lock directory that no
-    /// longer passes its checks, fails the step behind the addresses and
+    /// holder, for 180 seconds at the most. An acquisition that fails, as
+    /// on a lock directory that no longer passes its checks or behind a
+    /// wait that reached its bound, fails the step behind the addresses and
     /// ahead of the route read, with an error that names the lock and its
     /// directory.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
@@ -1726,8 +1730,9 @@ impl<K: Kernel> Binder<K> {
         };
         ahead.iter().try_for_each(run)?;
         // ROUTE-STEP: held to this function's return. A release or a rollback of another owner waits here
-        // until this replay returns or its process ends, and then reads the routes this replay wrote. Its
-        // addresses stand by then: the address batch above runs ahead of the lock.
+        // until this replay has returned and each `ip` that writes its routes has exited, and then reads
+        // the routes this replay wrote. Its addresses stand by then: the address batch above runs ahead of
+        // the lock.
         let locks = self.host.under_root(Path::new(DEVICE_LOCKS));
         let route_step = RouteStepLock::acquire(&locks).map_err(|error| {
             // The step's line names what refused: a bare kind, as of a directory open to its group, names none.
@@ -1761,7 +1766,8 @@ impl<K: Kernel> Binder<K> {
             words.extend(["dev", netdev]);
             Some(words)
         });
-        // ROUTE-STEP: each route batch is started holding the lock's open file.
+        // ROUTE-STEP: each route batch is started holding the lock's open file, which its `ip` keeps to its
+        // exit: the lock outlasts this replay's return, and its process, for as long as that `ip` lives.
         let held = route_step.as_fd();
         let hold = |input: &String| {
             self.kernel
@@ -1922,9 +1928,10 @@ impl<K: Kernel> Binder<K> {
     ///
     /// A release that restores an ENI waits for the host's route-step lock
     /// (`RouteStepLock` in `lock.rs`) while another owner's release or
-    /// rollback holds it, so it can wait for another owner's route step.
-    /// Where it cannot take that lock, it fails its `network` step with the
-    /// file kept.
+    /// rollback holds it, so it can wait for another owner's route step,
+    /// for 180 seconds at the most. Where it cannot take that lock, or its
+    /// wait reaches that bound, it fails its `network` step with the file
+    /// kept.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
         self.release_kept(others).0.map(drop)
     }

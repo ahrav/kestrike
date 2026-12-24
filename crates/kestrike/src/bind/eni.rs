@@ -3197,10 +3197,10 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// - A route another device gains between this read and a route's command:
 ///   the command can still fail on it, or write over it. A release or a
 ///   rollback of another owner makes no route read and runs no route
-///   command in that gap while each replay's process runs to its return
-///   with every `ip` it started reaped:
+///   command in that gap:
 ///   each replay holds the host's route-step lock
-///   from ahead of this read to behind its last route command
+///   from ahead of this read to behind its last route command, and each
+///   `ip` that writes its routes holds the lock's open file to its exit
 ///   (`RouteStepLock` in `lock.rs`). Its address batch runs ahead of that
 ///   lock, so a prefix route the kernel derives from one of its addresses
 ///   can be such a gained route. Where a replace writes over it and that

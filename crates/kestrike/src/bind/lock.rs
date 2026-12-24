@@ -111,19 +111,28 @@
 //!   the directory's entries are. It waits, where every other lock of
 //!   this module refuses at once: a refusal would come behind the driver
 //!   restores, and would fail all releases but one where every owner of a
-//!   host is stopped at once.
-//!   A holder keeps it for one route read and the route commands behind
-//!   it, each `ip` run inside the tool runner's deadline and reap
+//!   host is stopped at once. The wait ends at 180 seconds
+//!   ([`ROUTE_STEP_WAIT`]) with `TimedOut`, which fails the replay's
+//!   `network` step with its record kept. That bounds the wait and not
+//!   the hold. The request that waits runs on a thread of its own, so a
+//!   wait that ran out leaves one thread parked in its request until the
+//!   lock frees or the process ends.
+//!   A holder keeps the lock for one route read and the route commands
+//!   behind it, each `ip` run inside the tool runner's deadline and reap
 //!   (`LIMITS` in `tool.rs`), and, where the step fails, the read of the
 //!   device's state. A holder that is stopped and not ended keeps the
-//!   lock, and every other owner's replay waits that long. The kernel
-//!   frees the lock when the last descriptor of its open file closes, as
-//!   at its process's end, also where an `ip` that process started still
-//!   runs: that `ip` runs the route commands it has left outside the lock,
-//!   and the next holder can make its route read ahead of them. So can an
-//!   `ip` that the tool runner gave up unreaped, whether it killed that
-//!   `ip` or no signal of its stop reached it: its replay fails and
-//!   returns, which frees the lock. The acquisition holds the directory
+//!   lock, and every other owner's replay waits that long. Each `ip` that
+//!   writes a replay's routes is started holding the lock's open file
+//!   (`Kernel::run_holding`) and keeps it to its exit. So the lock stands
+//!   until the replay has returned and every such `ip` has exited, also
+//!   where the replay's process ended first or its tool runner gave the
+//!   `ip` up unreaped: no other replay makes its route read while one of
+//!   them can still write. An `ip` that does not exit keeps the lock, and
+//!   each waiter then ends at its bound. The guard ends its hold by
+//!   closing its descriptor, and no path of the lock unlocks: an unlock
+//!   through one descriptor of the open file would end the lock for the
+//!   `ip` that holds another. The kernel frees the lock when the last
+//!   descriptor of that open file closes. The acquisition holds the directory
 //!   to the device locks' checks and opens its entry through the checked
 //!   descriptor, as [`DeviceLock::acquire`] does, so two holders share
 //!   one lock only where they share the device lock directory.
@@ -134,6 +143,11 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use kept_threads::{Kept, forget_payload};
 
 use super::behind_open::Opened;
 use super::held_directory::HeldDirectory;
@@ -185,6 +199,12 @@ pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
 /// ROUTE-STEP: the route-step lock's entry in the device lock directory. A device lock's entry is a canonical PCI address and `.lock`, which this name is not.
 pub(super) const ROUTE_STEP_LOCK: &str = "route-step.lock";
 
+/// ROUTE-STEP: how long an acquisition of the route-step lock waits for the lock. It bounds the wait and not the hold: a holder keeps the lock as long as its route step and the route-writing programs it started last.
+pub(super) const ROUTE_STEP_WAIT: Duration = Duration::from_secs(180);
+
+/// ROUTE-STEP: the handles of the threads whose lock request was still waiting when its caller's bound ran out. A later wait that runs out joins the ones that have finished.
+static OUTLASTED: Kept<()> = Kept::new();
+
 const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
 
 pub(crate) const LOCK_NAME: &str = "bind.lock";
@@ -220,11 +240,17 @@ fn locked(file: File) -> io::Result<File> {
     Ok(file)
 }
 
-/// ROUTE-STEP: takes the lock on `file` as [`locked`] does, but waits while another open file holds it. A wait that a
-/// signal interrupts is taken up again. Ahead of the request it holds the entry to one name: a second name of the
-/// file can be the entry of a device lock this caller holds, and a request on that file would wait for the caller
-/// itself.
-fn waited(file: File) -> io::Result<File> {
+/// ROUTE-STEP: takes the lock on `file` as [`locked`] does, but waits for it, up to `bound`, while another open file
+/// holds it. Ahead of the request it holds the entry to one name: a second name of the file can be the entry of a
+/// device lock this caller holds, and a request on that file would wait for the caller itself.
+///
+/// A lock that is free is taken by a request that does not wait, on the calling thread. Where another open file
+/// holds it, the request that waits runs on a thread of its own, which owns `file`, and the caller waits for that
+/// thread's answer for `bound` at the most. A wait that a signal interrupts is taken up again. At the bound the
+/// caller answers `TimedOut` and leaves the thread in its request: when the lock comes to that thread later, it
+/// closes the file at once, which ends the lock, and ends. Such a thread is parked until the lock frees or the
+/// process ends; its handle is kept and joined later, never dropped.
+fn waited(file: File, bound: Duration) -> io::Result<File> {
     let file = regular(file)?;
     if file.metadata()?.nlink() != 1 {
         return Err(io::Error::new(
@@ -232,12 +258,40 @@ fn waited(file: File) -> io::Result<File> {
             format!("the entry {ROUTE_STEP_LOCK} has another count of names than one"),
         ));
     }
-    while let Err(error) = file.lock() {
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
+    match file.try_lock() {
+        Ok(()) => return Ok(file),
+        Err(fs::TryLockError::WouldBlock) => {}
+        Err(fs::TryLockError::Error(error)) => return Err(error),
+    }
+    let (answer, answered) = mpsc::sync_channel(1);
+    let request = move || {
+        let taken = loop {
+            match file.lock() {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                taken => break taken,
+            }
+        };
+        // A caller whose bound ran out hears nothing: the file is dropped with the answer, which closes it and ends
+        // the lock this request took.
+        let _ = answer.send(taken.map(|()| file));
+    };
+    let waiter = thread::Builder::new()
+        .name("route-step-lock".to_owned())
+        .spawn(request)?;
+    match answered.recv_timeout(bound) {
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            OUTLASTED.keep_and_join_finished(Some(waiter), forget_payload);
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("its holder kept it past the wait's bound of {bound:?}"),
+            ))
+        }
+        answer => {
+            forget_payload(waiter.join());
+            answer
+                .unwrap_or_else(|_| Err(io::Error::other("the lock request ended with no answer")))
         }
     }
-    Ok(file)
 }
 
 /// `OwnerLock` holds one state directory's lock for the lifetime of its open file.
@@ -753,22 +807,39 @@ pub(super) struct RouteStepLock {
 }
 
 impl RouteStepLock {
-    /// Takes the route-step lock in `dir`, the device lock directory, and waits while another holder has it.
+    /// Takes the route-step lock in `dir`, the device lock directory, and waits for it for [`ROUTE_STEP_WAIT`] at
+    /// the most while another holder has it ([`acquire_within`](Self::acquire_within)).
     ///
-    /// `acquire` opens its entry, [`ROUTE_STEP_LOCK`], as [`DeviceLock::acquire`] opens a device's: in a directory
-    /// held to that function's checks, with the owner of `/proc/thread-self` as the expected owner, made where it is
-    /// missing, and through the checked directory's `/proc/thread-self/fd` path. The caller's duties toward `dir`,
-    /// the directories above it and the lock entry are the ones `DeviceLock::acquire` states, and one more: no file
-    /// is mounted at the entry. A file mounted there can be a device lock's, and the request would wait on it.
+    /// # Errors
+    ///
+    /// As [`acquire_within`](Self::acquire_within).
+    pub(super) fn acquire(dir: &Path) -> io::Result<Self> {
+        Self::acquire_within(dir, ROUTE_STEP_WAIT)
+    }
+
+    /// Takes the route-step lock in `dir`, the device lock directory, and waits for it for `bound` at the most
+    /// while another holder has it: another replay's guard, or a program that a replay started holding the lock's
+    /// file and that has not exited.
+    ///
+    /// `acquire_within` opens its entry, [`ROUTE_STEP_LOCK`], as [`DeviceLock::acquire`] opens a device's: in a
+    /// directory held to that function's checks, with the owner of `/proc/thread-self` as the expected owner, made
+    /// where it is missing, and through the checked directory's `/proc/thread-self/fd` path. The caller's duties
+    /// toward `dir`, the directories above it and the lock entry are the ones `DeviceLock::acquire` states, and one
+    /// more: no file is mounted at the entry. A file mounted there can be a device lock's, and the request would
+    /// wait on it.
+    ///
+    /// The guard ends its hold by closing its descriptor and by no unlock: an unlock through one descriptor of the
+    /// open file would end the lock for a program that holds another.
     ///
     /// # Errors
     ///
     /// Those of [`DeviceLock::acquire`] but its `InvalidInput` and its `WouldBlock`; `PermissionDenied`, ahead of
-    /// the lock request, for an opened entry that has another count of names than one; and an error of the lock
-    /// request other than its interruption by a signal.
-    pub(super) fn acquire(dir: &Path) -> io::Result<Self> {
+    /// the lock request, for an opened entry that has another count of names than one; `TimedOut` where the lock's
+    /// holder kept it past `bound`; the error of a thread that cannot be started for the wait; and an error of the
+    /// lock request other than its interruption by a signal.
+    pub(super) fn acquire_within(dir: &Path, bound: Duration) -> io::Result<Self> {
         let owner = fs::metadata("/proc/thread-self")?.uid();
-        let file = waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?)?;
+        let file = waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?, bound)?;
         Ok(Self { _file: file })
     }
 }

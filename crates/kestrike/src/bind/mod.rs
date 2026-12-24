@@ -153,14 +153,15 @@
 //!   of the device lock directory (`RouteStepLock` in `lock.rs`), from
 //!   ahead of its read of the host's routes to behind its last route
 //!   command, so of two owners' releases at once neither's route commands
-//!   write over a route the other's wrote, while each release runs to its
-//!   end with every `ip` it started reaped and where the later one's read
+//!   write over a route the other's wrote, where the later one's read
 //!   lists the earlier one's routes (`HostRoutes` in `eni.rs` states what
-//!   a read can leave out). That lock is taken last,
+//!   a read can leave out). Each `ip` that writes a replay's routes holds
+//!   the lock's open file to its exit, so the lock stands until the replay
+//!   has returned and every such `ip` has exited. That lock is taken last,
 //!   behind the owner lock and the device locks, and nothing is acquired
-//!   under it. It waits for its holder, where every other lock of the
-//!   module refuses at once, and a holder keeps it for one route read and
-//!   the route commands behind it. A route of the recorded key that
+//!   under it. It waits for its holder, for 180 seconds at the most, where
+//!   every other lock of the module refuses at once, and a holder keeps it
+//!   for one route read and the route commands behind it. A route of the recorded key that
 //!   another program adds behind the release's read can still be written
 //!   over by the `replace`, since the kernel's replace writes over the
 //!   first route of the key whatever device holds it. The host-wide lock
