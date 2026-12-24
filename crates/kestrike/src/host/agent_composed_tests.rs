@@ -424,9 +424,20 @@ fn a_lost_owners_standby_takes_over_and_serves_the_retained_set() {
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(standby.nominations.get(), 0, "A's heartbeats kept it alive");
     fence_owner(&store);
+    let census = super::first_end_tests::counting(super::first_end_tests::Faulting::Nothing);
     let succeeded = succeed(&store, &media, &registry, &mut standby);
+    super::first_end_tests::counted();
     assert_eq!(succeeded.exit, Exit::Stopped);
     assert!(succeeded.nominations >= 1);
+    let census = census.borrow();
+    assert!(
+        census.commands > 0,
+        "{census:?}: C's tenure read the medium"
+    );
+    assert_eq!(
+        census.at_activation_unit, 0,
+        "{census:?}: no command of C's takeover and tenure covers the activation unit"
+    );
     let record = shard_now(&store);
     assert_eq!((record.owner, record.standby), (c_host(), None));
     let expected: Vec<_> = (1..=4).map(|n| (n, Some(retained(n)))).collect();
@@ -1253,4 +1264,84 @@ fn the_control_whose_held_restart_takes_every_store_class_reports_the_denied_bum
             "the planted predicate turns A unhealthy inside the restart grace: {health:?}"
         );
     }
+}
+
+type Sealed = Vec<(bool, Vec<(Option<crate::failover::serving::State>, bool)>)>;
+
+fn sealed_beside(volume: (Shared, Media), stops: bool) -> Sealed {
+    let store = volume.0.clone();
+    staged_over(volume, |mut stage| {
+        let mut owner = Owner {
+            agent: agent_of(a_host(), &store),
+            link: Box::leak(Box::default()),
+        };
+        let mut duties = linked_duties(&stage, records(), owner.link);
+        let record = shard_now(&store);
+        let tenure = crate::failover::report::held_tenure(Target::of(&record));
+        let mut reader = Reader::default();
+        let sealed = RefCell::new(Sealed::new());
+        let (mut stopped, mut behind) = (false, false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                let sealed = sealed.borrow();
+                if sealed.iter().filter(|(behind, _)| *behind == stops).count() >= 4 {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |a: &mut TestOwner<'_>, now| {
+                let exit = duties.turn(a, now);
+                let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
+                behind |= stopped && !statuses.is_empty();
+                stopped = duties.observed().spent;
+                let out = owner.agent.turn(
+                    now,
+                    Inputs {
+                        statuses: &statuses,
+                        clock: clock(now),
+                        ..Inputs::NONE
+                    },
+                );
+                if let Some(bytes) = &out.report {
+                    let report = reader.accept(bytes, reader_key);
+                    let report = report.expect("the reader accepts the sealed report");
+                    let own = (report.entries.iter())
+                        .filter(|entry| entry.shard == shard())
+                        .map(|entry| {
+                            assert_eq!(
+                                (entry.volume, entry.tenure),
+                                (record.active, tenure),
+                                "the entry names the record's active volume and the tenure's (g, 2E)"
+                            );
+                            (entry.serving, entry.spent)
+                        })
+                        .collect();
+                    sealed.borrow_mut().push((behind, own));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        sealed.into_inner()
+    })
+}
+
+#[test]
+fn a_spent_stop_reaches_the_report_the_owners_agent_seals_from_the_linked_status() {
+    use crate::failover::serving::State;
+    let serving = |spent| vec![(Some(State::Serving), spent)];
+    let spent = sealed_beside(crate::host::duties::spent_tests::spent_volume(), true);
+    let behind: Vec<_> = spent.iter().filter(|(behind, _)| *behind).collect();
+    assert!(
+        behind.len() >= 4 && behind.iter().all(|(_, own)| *own == serving(true)),
+        "each report sealed from a status built behind the stop holds the tenure's entry with the spent flag: \
+         {spent:?}"
+    );
+    let unspent = sealed_beside(warm_volume_certified(0), false);
+    assert!(
+        unspent.len() >= 4
+            && unspent
+                .iter()
+                .all(|sealed| *sealed == (false, serving(false))),
+        "a tenure whose record leaves LSNs seals the entry with no spent flag: {unspent:?}"
+    );
 }

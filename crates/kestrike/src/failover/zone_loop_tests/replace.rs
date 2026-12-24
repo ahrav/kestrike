@@ -26,6 +26,7 @@ use crate::storage::store::{Key, Tracked};
 use super::actuate::{After, Cell, Faults, Hook, plant_volume, reconciler_client, shard, stored};
 use super::observe::{S, condition, entry, error, in_use, volume};
 use super::survey::state_of;
+use super::wide_record::{NARROW_END, chain_ending_at};
 use super::world::{AttachFault, Event, Provisioner, UNITS};
 
 pub(super) fn warning() -> crate::failover::zone_loop::evidence::VolumeCondition {
@@ -7000,6 +7001,55 @@ fn a_displaced_volume_is_retired_after_the_directory_omits_its_shard() {
         };
         assert_eq!((state, kept, written), expected, "flips {flips}");
         assert_eq!(flipped(&cell, &lost), flips, "flips {flips}");
+    }
+}
+
+#[test]
+fn a_displaced_volume_s_retirement_stands_as_a_debt_while_its_shard_s_record_is_wide() {
+    for listed in [true, false] {
+        let (mut cell, lost) = lost_zone();
+        let first = lost.active;
+        fenced(&mut cell);
+        fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        cell.tick();
+        assert!(flipped(&cell, &lost), "listed {listed}");
+        let pair = (shard(1), first);
+        assert!(cell.zone.displaced.contains_key(&pair), "listed {listed}");
+        *cell.hook.borrow_mut() = None;
+        *cell.after.borrow_mut() = None;
+        cell.faults.borrow_mut().at = None;
+        list_shard_1(&mut cell, listed);
+        let mut owner = super::actuate::owner(cell.store());
+        let read = owner.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+        owner.bump(&read).unwrap();
+        chain_ending_at(&cell, NARROW_END + 1);
+        let key = Key::Volume(first);
+        let versions = cell.store().0.borrow().versions(&key).len();
+        let debt = cell.zone.displaced.get(&pair).copied();
+        for _ in 0..4 {
+            cell.tick();
+        }
+        assert_eq!(
+            cell.store().0.borrow().versions(&key).len(),
+            versions,
+            "listed {listed}"
+        );
+        assert_eq!(record_of(&cell, first).state, VolumeState::Active);
+        assert_eq!(
+            cell.zone.displaced.get(&pair).copied(),
+            debt,
+            "listed {listed}: the debt stands as it was queued"
+        );
+        chain_ending_at(&cell, NARROW_END);
+        for _ in 0..4 {
+            cell.tick();
+        }
+        assert_eq!(
+            record_of(&cell, first).state,
+            VolumeState::Retired,
+            "listed {listed}"
+        );
+        assert!(cell.zone.displaced.is_empty(), "listed {listed}");
     }
 }
 
