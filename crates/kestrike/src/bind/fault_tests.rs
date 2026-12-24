@@ -1646,13 +1646,15 @@ fn a_panicking_case_fails_with_its_own_panic() {
     );
 }
 
-/// The inventory check, [`witness_all`], run over the declared cases with
-/// the first one removed while the frozen inventory still requires it,
-/// fails at its required-case assert.
+/// `REQUIRED` includes `CASES[0].name`. The no-op bodies isolate the
+/// required-case assertion.
 #[test]
 #[should_panic(expected = "publication/fault-free is required but no case witnessed it")]
 fn negative_control_a_required_case_no_declared_case_witnesses_is_missing_evidence() {
-    witness_all(&CASES[1..], &REQUIRED);
+    let rest: Vec<Case> = (CASES[1..].iter())
+        .map(|declared| case(declared.name, || ()))
+        .collect();
+    witness_all(&rest, &REQUIRED);
 }
 
 #[test]
@@ -1682,11 +1684,23 @@ fn the_declared_cases_carry_the_required_names_and_the_bound() {
     }
 }
 
+static SLOW: Gate = Gate::new();
+
+/// The control models a 20-second return time.
 #[test]
 fn a_case_that_returns_behind_ten_seconds_is_witnessed() {
-    witness(&case("control/slow", || {
-        thread::sleep(Duration::from_secs(20))
-    }));
+    const RETURNS_AT: Duration = Duration::from_secs(20);
+    let slow = case("control/slow", || SLOW.hold());
+    let mut run = Run::start(&slow);
+    run.wait = Box::new(|returned, bound| {
+        SLOW.open();
+        let arrived = returned.recv_timeout(WATCHDOG);
+        if bound < RETURNS_AT {
+            return Err(RecvTimeoutError::Timeout);
+        }
+        arrived
+    });
+    run.judge();
 }
 
 #[test]
