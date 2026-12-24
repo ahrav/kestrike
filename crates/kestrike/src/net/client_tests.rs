@@ -127,6 +127,64 @@ fn client_with_nonce<'m, D: Datagrams<'m>>(
     .unwrap()
 }
 
+/// A client initialized over the room its caller reserved asks the allocator for none of that room's blocks. Over a request table of 70 slots and a fetch window of 8, the initialization over the room asks the allocator for exactly the bytes the standing initialization asks for, less the bytes the room's own reservations asked for, and charges its budget what the standing one charges.
+///
+/// The case rejects an initialization that takes its room and builds one of its tables anew, its wire slots, its fetch core or its upload core: the bytes it asks for then pass the standing initialization's less the room's.
+#[test]
+fn a_client_built_over_its_room_asks_the_allocator_for_none_of_it() {
+    use super::client::ClientRoom;
+    use super::fetch::FetchCore;
+    use super::memory::EndpointConfig;
+    use crate::instrument::allocated_bytes;
+    const SLOTS: u32 = 70;
+    let pool = receive_pool();
+    let mut roomy = EngineBudget::new(1 << 20);
+    let boards: [Releases; 2] =
+        std::array::from_fn(|_| Releases::new(SLOTS, &mut roomy).expect("a board"));
+    let memory = |releases| ClientMemory {
+        receive: &pool,
+        releases,
+        requests: RequestTable::new(SLOTS, 1, SLOTS),
+        sources: Box::default(),
+        routes: routes(),
+    };
+    let nonce = |filled: &mut [u8; 16]| {
+        *filled = [0xC1; 16];
+        Ok(())
+    };
+    let (standing_end, _owner_end, _net) = network(64, 8384, 3, [Faults::default(); 2]);
+    let (roomed_end, _other_end, _other_net) = network(64, 8384, 5, [Faults::default(); 2]);
+    let (standing, roomed) = (memory(&boards[0]), memory(&boards[1]));
+    let keys = keys();
+    let mut budget = EngineBudget::new(1 << 24);
+    let asked = allocated_bytes();
+    let built =
+        Client::initialize_with_nonce(CONFIG, standing, standing_end, &keys, 1, &mut budget, nonce);
+    let (standing_asked, standing_charged) = (allocated_bytes() - asked, budget.used());
+    assert!(built.is_ok(), "the standing initialization");
+    let shape = EndpointConfig {
+        peers: 1,
+        request_slots: SLOTS,
+        peer_requests: SLOTS,
+        receive_reserve: 8,
+        batch: 8,
+    };
+    let asked = allocated_bytes();
+    let room = ClientRoom::reserve(&shape).expect("the client's room");
+    let held = FetchCore::holders(&CONFIG.fetch, SLOTS).expect("the holders' room");
+    let reserved = allocated_bytes() - asked;
+    let mut budget = EngineBudget::new(1 << 24);
+    let asked = allocated_bytes();
+    let memory = (roomed, room, held);
+    let built = Client::initialize_over(CONFIG, memory, roomed_end, &keys, 1, &mut budget, nonce);
+    let (roomed_asked, roomed_charged) = (allocated_bytes() - asked, budget.used());
+    assert!(built.is_ok(), "the initialization over its room");
+    // The holders alone are 70 slots times a window of 8, each a holder of more than one byte.
+    assert!(reserved > 70 * 8, "the room holds the client's tables");
+    assert_eq!(roomed_asked + reserved, standing_asked);
+    assert_eq!(roomed_charged, standing_charged);
+}
+
 /// A test owner: its key ring, session table and transfer core, and the objects it stores; a `refusal` answers every GET with that status.
 struct Owner {
     crc: Crc32c,

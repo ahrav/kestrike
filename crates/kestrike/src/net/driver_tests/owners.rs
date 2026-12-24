@@ -36,7 +36,7 @@ use crate::storage::{CacheVersion, EngineBudget, ServingAuthority, Storage};
 
 use super::{
     Driver, ENTRIES, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request,
-    SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed, home, peer_room, plant,
+    SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed, held_room, home, peer_room, plant,
     refusal_and_table, refusal_over, sealed_holder, table_memory,
 };
 
@@ -159,6 +159,7 @@ fn owners_of(
                 releases,
                 sources: sources(&sourcing, 4, &mut budget).unwrap(),
                 room: peer_room(&endpoint),
+                held: held_room(&client_config(0).fetch, &endpoint),
             })
             .collect(),
         endpoint,

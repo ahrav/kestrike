@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - CALLER-DRIVEN: the driver reads no clock, starts no thread and touches no device. The caller passes the time to every call that needs one, the boot-nonce source and the key function at construction, and calls [`Driver::turn`] in its own loop.
-//! - BOUNDED: the table's entries, the set of its occupied entries, its waiting queue and its index of sent pending invalidates stand in room the caller reserved for them ahead of construction ([`TableMemory`]), by reservations that return the allocator's refusal; construction fills them into that room and allocates none of them. Construction charges them to the caller's budget with each client's request table, which it fills into the room of that client's [`PeerRoom`] the same way, and with what it allocates itself: the hub and its one receive batch, what the driver holds of each endpoint (its client, its policy record and its place in its slot's list), and the client's own tables; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
+//! - BOUNDED: the table's entries, the set of its occupied entries, its waiting queue and its index of sent pending invalidates stand in room the caller reserved for them ahead of construction ([`TableMemory`]), by reservations that return the allocator's refusal; construction fills them into that room and allocates none of them. Construction charges them to the caller's budget with each client's request table and the tables of the client that grow with its request slots, its wire slots, its fetch core and its upload core, which it fills into the room of that client's [`PeerRoom`] and of its fragment holders the same way, and with what it and each client's initialization allocate themselves: the hub and its one receive batch, what the driver holds of each endpoint (its client, its policy record and its place in its slot's list), and each client's key ring, session table and batch scratch; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
 //! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
 //! - A PASS READS THE OPERATIONS THE TABLE HOLDS: the driver keeps the set of the entries that hold an operation (`occupied`), one bit an entry, set where a submit takes an entry and cleared where a take or a turn's step releases one. The four passes of a turn over every operation, its step, the pass behind an activating READY, the pass behind an unsent INVALIDATE and the read of the operations' wake times, walk that set from the lowest entry up, so each reads the operations the table holds, in entry order, and no entry that holds none, however high the table's high-water mark stands. The walk takes a run of adjacent occupied entries at a time and counts through it, so over a table whose entries all hold an operation a pass counts from entry to entry as a walk of every entry does, beside one run taken from the set for each 64 entries.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
@@ -160,13 +160,13 @@ pub struct Driver<'m, D> {
 }
 
 impl<'m, D: Datagrams<'m>> Driver<'m, D> {
-    /// Builds the hub over `transport`, one engine client for each of `config.clients` over its port of the hub, each with a request table built from `memory.endpoint` in its peer's room and a boot nonce filled by `nonce`, and the table of `config.entries` operations in the room of `memory.table`, charging all of it to `budget`. `nonce` is called once for each client, in endpoint order. Each nonce it fills must differ from that of every earlier client of this principal the owner has seen, and from the other clients' of this driver; a fill of fixed values serves a simulation whose owners start with them.
+    /// Builds the hub over `transport`, one engine client for each of `config.clients` over its port of the hub, each with a request table built from `memory.endpoint` in its peer's room, its own tables filled into that room and a boot nonce filled by `nonce`, and the table of `config.entries` operations in the room of `memory.table`, charging all of it to `budget`. `nonce` is called once for each client, in endpoint order. Each nonce it fills must differ from that of every earlier client of this principal the owner has seen, and from the other clients' of this driver; a fill of fixed values serves a simulation whose owners start with them.
     ///
     /// The receive view is shared: the clients' fetch boxes are held together to its data capacity, and its control reserve once, by each client's own check, to the transport's receive ring plus that client's own batch, so to the ring plus the largest batch where the clients' batches differ. The clients add no second ring and no second batch, since the hub receives once a turn for the least batch of the clients and holds no received lease behind a turn.
     ///
     /// # Errors
     ///
-    /// `Entries` for a table of no entry and for memory whose table was reserved for another count of entries, `Clients` for no client, more clients than a peer index names, another count of boards and sources in `memory` or a client's room reserved for another endpoint than `memory.endpoint`, `Slots` as [`slots_stand`] judges the slots over the clients, `Batch` for a client batch above the 64 INVALIDATED frames the engine keeps between two turns, `BackoffCeiling` and `SilenceFloor` as the policy's two values stand against each client's timing, `Boxes` for fetch boxes that together pass the receive view's data capacity, `Routes` for a shard route table of fewer routes than [`routes_needed`], `Budget` when the table's bytes, the hub's, what the driver holds of each endpoint or a request table's do not fit, `Client` as [`Client::initialize`] refuses a client, the first in endpoint order, `Nonce` for a fill that handed two clients one nonce, and last `Routes` for a table whose vacant places do not take the declared shards that have none; `budget` and `memory.routes` are unchanged on every error, `nonce` runs only where a client's own checks reach it, a nonce drawn for a build that is then refused reached no owner, since no client polls inside the build, and a refused build drops `transport`, as the client's own does.
+    /// `Entries` for a table of no entry and for memory whose table was reserved for another count of entries, `Clients` for no client, more clients than a peer index names, another count of boards and sources in `memory` or a client's room reserved for another endpoint than `memory.endpoint` or for another fetch window than the client's, `Slots` as [`slots_stand`] judges the slots over the clients, `Batch` for a client batch above the 64 INVALIDATED frames the engine keeps between two turns, `BackoffCeiling` and `SilenceFloor` as the policy's two values stand against each client's timing, `Boxes` for fetch boxes that together pass the receive view's data capacity, `Routes` for a shard route table of fewer routes than [`routes_needed`], `Budget` when the table's bytes, the hub's, what the driver holds of each endpoint or a request table's do not fit, `Client` as [`Client::initialize`] refuses a client, the first in endpoint order, `Nonce` for a fill that handed two clients one nonce, and last `Routes` for a table whose vacant places do not take the declared shards that have none; `budget` and `memory.routes` are unchanged on every error, `nonce` runs only where a client's own checks reach it, a nonce drawn for a build that is then refused reached no owner, since no client polls inside the build, and a refused build drops `transport`, as the client's own does.
     ///
     /// The build holds a place of `memory.routes` for each slot's declared shard, all of them or none, as its last refusal, ahead of its first turn, so the frames of other shards share the spare places and a declared shard's READY finds its own. A client takes a frame only in a turn, so no frame reaches the table between a client's build and the claim. A held place holds no route and stays for the table's life, and a later build over the same table finds it held.
     pub fn new(
@@ -185,8 +185,13 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         if !config::clients_stand(endpoints, memory.peers.len()) {
             return Err(DriverError::Clients);
         }
-        // A CLIENT'S ROOM IS RESERVED AHEAD OF THE BUILD: each client's request table is filled into its room, which stands for this memory's endpoint or the build is refused.
-        if (memory.peers.iter()).any(|peer| !memory.endpoint.rooms(&peer.room.requests)) {
+        // A CLIENT'S ROOM IS RESERVED AHEAD OF THE BUILD: each client's request table and its own tables are filled into its room, which stands for this memory's endpoint and the client's fetch window or the build is refused.
+        let endpoint = &memory.endpoint;
+        let roomed = (config.clients.iter().zip(&memory.peers)).all(|(client, peer)| {
+            endpoint.rooms(&peer.room.requests)
+                && (peer.room.client).holds(client, endpoint.config(), &peer.held)
+        });
+        if !roomed {
             return Err(DriverError::Clients);
         }
         if !slots_stand(config.slots, endpoints) {
@@ -240,9 +245,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 Ok(())
             };
             let port = Port::new(&hub, PeerId(at as u16));
-            let built = Client::initialize_with_nonce(
+            let built = Client::initialize_over(
                 *client,
-                memory,
+                (memory, peer.room.client, peer.held),
                 port,
                 keys,
                 key_epoch,

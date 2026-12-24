@@ -25,7 +25,7 @@ use super::driver::{
     OperationId, Outcome, PeerMemory, PeerRoom, Refusal, Request, SessionPolicy, Slot, Standing,
     Submit, TableMemory, Taken, Terminal,
 };
-use super::fetch::{FetchCoreError, Releases};
+use super::fetch::{FetchConfig, FetchCore, FetchCoreError, HeldRoom, Releases};
 use super::frame::{Kind, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Delivery, Landed, LinkEnd, Net, TxRelease, network};
@@ -239,6 +239,15 @@ fn peer_room(endpoint: &ValidEndpointConfig<super::client_namespace::ClientReque
     PeerRoom::reserve(endpoint).expect("the allocator gives the client its room")
 }
 
+/// The room of the fragment holders of a client of `fetch` over `endpoint`, which the allocator gives.
+fn held_room(
+    fetch: &FetchConfig,
+    endpoint: &ValidEndpointConfig<super::client_namespace::ClientRequest>,
+) -> HeldRoom {
+    let held = FetchCore::holders(fetch, endpoint.config().request_slots);
+    held.expect("the allocator gives the holders their room")
+}
+
 /// A scene over a link of seed `seed` whose driver routes by `key_function` and whose owner's volume holds `published`, each a key, its metadata length and its bytes, before the owner starts. The storage hashes its keys under a pair from the seed, and the scene restarts the thread's fixture sessions and round ordinals, so every scene of a seed starts from one state and places its objects alike. The owner grants the driver's principal PUT and holds a fenced coverage, so it acknowledges an INVALIDATE. `body` runs before the first turn.
 fn scene_with(
     seed: u64,
@@ -396,6 +405,7 @@ fn scene_of(
             releases: &releases,
             sources: sources(&sourcing, sourced, &mut budget).unwrap(),
             room: peer_room(&endpoint),
+            held: held_room(&client_config(0).fetch, &endpoint),
         }],
         endpoint,
         routes: routes.clone(),
@@ -3186,11 +3196,17 @@ fn refusal_and_table(
     let endpoint = shaped(slots).validate(packets.config()).unwrap();
     let roomed = shaped(stand.roomed.unwrap_or(slots));
     let roomed = roomed.validate(packets.config()).unwrap();
-    let peers = (boards.iter())
-        .map(|releases| PeerMemory {
-            releases,
-            sources: sources(&sourcing, 4, &mut spare).unwrap(),
-            room: peer_room(&roomed),
+    let peers = (boards.iter().enumerate())
+        .map(|(at, releases)| {
+            // Each client's holders are reserved for its own fetch window; a board past the clients has the scenes' client's.
+            let fetch =
+                (config.clients.get(at)).map_or(client_config(0).fetch, |client| client.fetch);
+            PeerMemory {
+                releases,
+                sources: sources(&sourcing, 4, &mut spare).unwrap(),
+                room: peer_room(&roomed),
+                held: held_room(&fetch, &roomed),
+            }
         })
         .collect();
     let capacity = std::num::NonZeroU32::new(stand.routes).unwrap();

@@ -51,6 +51,8 @@
 //!   with device references still held, so the caller proves the device's
 //!   stop before the arena releases.
 
+use std::collections::TryReserveError;
+
 use crate::storage::{
     Buffer, CacheVersion, Crc32c, EngineBudget, SourceRange, source_frees, source_writable,
 };
@@ -64,7 +66,7 @@ use super::namespace::Operation;
 use super::requests::RequestId;
 use super::serve::header;
 use super::session::Admitted;
-use super::slot_index::{Marks, Timers};
+use super::slot_index::{Marks, MarksRoom, Timers, TimersRoom};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadConfig {
@@ -296,6 +298,26 @@ impl Upload {
     }
 }
 
+/// The room of an upload core's live list, of its timers, of its two marks and of its runnable list, reserved ahead of the core and holding none of their values: what [`UploadCore::room`] gives and [`UploadCore::over`] fills.
+pub struct UploadRoom {
+    live: Vec<u16>,
+    timers: TimersRoom,
+    marked: MarksRoom,
+    data: MarksRoom,
+    runnable: Vec<u16>,
+    /// The request slots the room was reserved for.
+    table: u32,
+}
+
+/// The blocks an upload core takes from its room or allocates: its live list, its timers, its two marks and its runnable list.
+struct Blocks {
+    live: Vec<u16>,
+    timers: Timers,
+    marked: Marks,
+    data: Marks,
+    runnable: Box<[u16]>,
+}
+
 /// [`writable`](Self::writable) returns the bytes only while the slot holds no fragment and the buffer has no device reference. A device reference keeps the slot held until the reference ends, so the bytes a device reads stay fixed.
 pub struct SourceSlot<'a> {
     buffer: Buffer<'a>,
@@ -400,16 +422,95 @@ impl<'a> UploadCore<'a> {
         self.results
     }
 
-    /// `new` charges `budget` for a live index entry, a runnable entry, a timer and two due bits per table slot, so admission fits within the initial allocation. Each [`ClientRequests`] supports at most one upload core.
+    /// `new` charges `budget` for a live index entry, a runnable entry, a timer and two due bits per table slot, so admission fits within the initial allocation. Each [`ClientRequests`] supports at most one upload core. The core allocates those blocks and ends the process where the allocator refuses one; [`room`](Self::room) and [`over`](Self::over) are the same core in two steps, for a caller that must be handed the refusal.
     ///
     /// # Errors
     ///
     /// `Paired` when `requests` already serves an upload core, `Sources` when `slots` holds more than the 65,536 source slots a staged frame's `u16` slot index names, or `Budget`; `budget` and `requests` are unchanged on every error.
     pub fn new(
         config: UploadConfig,
+        slots: Box<[SourceSlot<'a>]>,
+        requests: &mut ClientRequests<'a>,
+        budget: &mut EngineBudget,
+    ) -> Result<Self, FetchCoreError> {
+        Self::build(config, slots, requests, budget, |table| Blocks {
+            live: Vec::with_capacity(table as usize),
+            timers: Timers::new(table),
+            marked: Marks::new(table),
+            data: Marks::new(table),
+            runnable: vec![0; table as usize].into_boxed_slice(),
+        })
+    }
+
+    /// Room for the blocks of a core over a table of `table` request slots: eight reservations, each of exactly its count, which together ask the allocator for the bytes [`new`](Self::new) charges.
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of one of the eight, with nothing kept.
+    pub fn room(table: u32) -> Result<UploadRoom, TryReserveError> {
+        let (mut live, mut runnable) = (Vec::new(), Vec::new());
+        live.try_reserve_exact(table as usize)?;
+        let timers = Timers::room(table)?;
+        let (marked, data) = (Marks::room(table)?, Marks::room(table)?);
+        runnable.try_reserve_exact(table as usize)?;
+        Ok(UploadRoom {
+            live,
+            timers,
+            marked,
+            data,
+            runnable,
+            table,
+        })
+    }
+
+    /// Whether `room` was reserved for a core over a table of `table` request slots.
+    pub(super) fn roomed(table: u32, room: &UploadRoom) -> bool {
+        room.table == table
+    }
+
+    /// The core [`new`](Self::new) builds, with the same checks and the same charge, its blocks filled into `room`, so the build allocates nothing. `room` is one reserved for the slots of `requests`' table.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new), with `budget` and `requests` unchanged and the room dropped.
+    pub fn over(
+        config: UploadConfig,
+        slots: Box<[SourceSlot<'a>]>,
+        room: UploadRoom,
+        requests: &mut ClientRequests<'a>,
+        budget: &mut EngineBudget,
+    ) -> Result<Self, FetchCoreError> {
+        debug_assert!(
+            Self::roomed(requests.table().slots(), &room),
+            "the room of another core"
+        );
+        Self::build(config, slots, requests, budget, |table| {
+            let UploadRoom {
+                live,
+                timers,
+                marked,
+                data,
+                mut runnable,
+                ..
+            } = room;
+            runnable.resize(table as usize, 0);
+            Blocks {
+                live,
+                timers: Timers::filling(timers),
+                marked: Marks::filling(marked),
+                data: Marks::filling(data),
+                runnable: runnable.into_boxed_slice(),
+            }
+        })
+    }
+
+    /// The one body of both entries: the checks and the charge, then the core over the blocks `blocks` gives for its table's slots, which is called behind them alone.
+    fn build(
+        config: UploadConfig,
         mut slots: Box<[SourceSlot<'a>]>,
         requests: &mut ClientRequests<'a>,
         budget: &mut EngineBudget,
+        blocks: impl FnOnce(u32) -> Blocks,
     ) -> Result<Self, FetchCoreError> {
         if requests.serves(Operation::Put) {
             return Err(FetchCoreError::Paired);
@@ -432,6 +533,13 @@ impl<'a> UploadCore<'a> {
             slot.next = (at + 1 < count).then_some(at + 1);
         }
         let releases = requests.releases();
+        let Blocks {
+            live,
+            timers,
+            marked,
+            data,
+            runnable,
+        } = blocks(table);
         Ok(Self {
             config,
             releases,
@@ -439,13 +547,13 @@ impl<'a> UploadCore<'a> {
             crc: Crc32c::detect(),
             slots,
             free: (count > 0).then_some(0),
-            live: Vec::with_capacity(table as usize),
-            timers: Timers::new(table),
-            marked: Marks::new(table),
-            data: Marks::new(table),
+            live,
+            timers,
+            marked,
+            data,
             cursor: 0,
             data_cursor: 0,
-            runnable: vec![0; table as usize].into_boxed_slice(),
+            runnable,
             parked: false,
             #[cfg(test)]
             results: 0,

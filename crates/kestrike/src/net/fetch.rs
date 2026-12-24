@@ -30,7 +30,7 @@ use super::packet::PacketLease;
 use super::requests::{GENERATION_LIMIT, RequestId};
 use super::serve::{Manifest, header, manifest_header};
 use super::session::Admitted;
-use super::slot_index::{Marks, MarksRoom, Timers};
+use super::slot_index::{Marks, MarksRoom, Timers, TimersRoom};
 
 /// Microseconds a gap stands before the request names it in a gap ACK: long enough for fragments the network reorders to arrive, so an ACK names only holes that outlasted the reordering, and short against the retry interval.
 pub const GAP_WAIT_US: u64 = 500;
@@ -650,6 +650,30 @@ impl Fetch {
     }
 }
 
+/// The room of a fetch core's marks, of its timers and of its list of the slots a poll selected, reserved ahead of the core and holding none of their values: what [`FetchCore::room`] gives and [`FetchCore::over`] fills. The core's fragment holders have a room of their own, [`HeldRoom`].
+pub struct FetchRoom {
+    marked: MarksRoom,
+    timers: TimersRoom,
+    behind: Vec<u16>,
+    /// The request slots the room was reserved for.
+    slots: u32,
+}
+
+/// The room of a fetch core's fragment holders, one for each request slot times the fetch window, reserved ahead of the core and holding none: what [`FetchCore::holders`] gives and [`FetchCore::over`] fills. A holder borrows the receive view, so the thread that will hold the view reserves the room, and the room does not cross to another thread.
+pub struct HeldRoom {
+    held: Vec<Option<Held<'static>>>,
+    /// The holders the room was reserved for.
+    count: usize,
+}
+
+/// The blocks a fetch core takes from its room or allocates: its fragment holders, its marks, its timers and its list of the slots a poll selected.
+struct Blocks<'p> {
+    held: Box<[Option<Held<'p>>]>,
+    marked: Marks,
+    timers: Timers,
+    behind: Vec<u16>,
+}
+
 /// A held fragment: its datagram and the manifest its header named.
 /// Held indices lie in `handed..granted`, less than a window apart, so an entry's place in the window fixes its index.
 struct Held<'p> {
@@ -826,7 +850,7 @@ impl<'p> FetchCore<'p> {
             .checked_add(slots as usize * size_of::<u16>())
     }
 
-    /// Each [`ClientRequests`] supports at most one fetch core.
+    /// Each [`ClientRequests`] supports at most one fetch core. The core allocates its fragment holders, its marks, its timers and its list and ends the process where the allocator refuses one; [`room`](Self::room), [`holders`](Self::holders) and [`over`](Self::over) are the same core in two steps, for a caller that must be handed the refusal.
     ///
     /// # Errors
     ///
@@ -835,6 +859,101 @@ impl<'p> FetchCore<'p> {
         config: FetchConfig,
         requests: &mut ClientRequests<'p>,
         budget: &mut EngineBudget,
+    ) -> Result<Self, FetchCoreError> {
+        Self::build(config, requests, budget, |holders, slots| Blocks {
+            held: Self::unheld(holders).collect(),
+            marked: Marks::new(slots),
+            timers: Timers::new(slots),
+            behind: Vec::with_capacity(slots as usize),
+        })
+    }
+
+    /// Room for the marks, the timers and the list of a core over a table of `slots` request slots: six reservations, each of exactly its count, which with the core's holders ask the allocator for the bytes [`charge`](Self::charge) gives.
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of one of the six, with nothing kept.
+    pub fn room(slots: u32) -> Result<FetchRoom, TryReserveError> {
+        let marked = Marks::room(slots)?;
+        let timers = Timers::room(slots)?;
+        let mut behind = Vec::new();
+        behind.try_reserve_exact(slots as usize)?;
+        Ok(FetchRoom {
+            marked,
+            timers,
+            behind,
+            slots,
+        })
+    }
+
+    /// Room for the fragment holders of a core of `config` over a table of `slots` request slots: one reservation, of exactly a holder for each slot times the window as the core clamps it.
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal, with nothing kept; a count that cannot be formed is refused the same way.
+    pub fn holders(config: &FetchConfig, slots: u32) -> Result<HeldRoom, TryReserveError> {
+        let count = Self::holder_count(config, slots).unwrap_or(usize::MAX);
+        let mut held = Vec::new();
+        held.try_reserve_exact(count)?;
+        Ok(HeldRoom { held, count })
+    }
+
+    /// Whether `room` and `held` were reserved for a core of `config` over a table of `slots` request slots.
+    pub(super) fn roomed(
+        config: &FetchConfig,
+        slots: u32,
+        room: &FetchRoom,
+        held: &HeldRoom,
+    ) -> bool {
+        room.slots == slots && Self::holder_count(config, slots) == Some(held.count)
+    }
+
+    /// The core [`new`](Self::new) builds, with the same checks and the same charge, its blocks filled into `room` and `held`, so the build allocates nothing. The two are ones reserved for `config` and the slots of `requests`' table.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new), with `budget` unchanged and the room dropped.
+    pub fn over(
+        config: FetchConfig,
+        room: FetchRoom,
+        held: HeldRoom,
+        requests: &mut ClientRequests<'p>,
+        budget: &mut EngineBudget,
+    ) -> Result<Self, FetchCoreError> {
+        debug_assert!(
+            Self::roomed(&config, requests.table().slots(), &room, &held),
+            "the room of another core"
+        );
+        Self::build(config, requests, budget, |holders, _| {
+            let HeldRoom { held, .. } = held;
+            // A holder's lifetime is the receive view's, which did not stand where the room was reserved.
+            let mut held: Vec<Option<Held<'p>>> = held;
+            held.extend(Self::unheld(holders));
+            Blocks {
+                held: held.into_boxed_slice(),
+                marked: Marks::filling(room.marked),
+                timers: Timers::filling(room.timers),
+                behind: room.behind,
+            }
+        })
+    }
+
+    /// The fragment holders of a core of `config` over a table of `slots` request slots, one for each slot times the window as the core clamps it, or `None` when they overflow `usize`.
+    fn holder_count(config: &FetchConfig, slots: u32) -> Option<usize> {
+        (config.window.clamp(1, MAX_WINDOW) as usize).checked_mul(slots as usize)
+    }
+
+    /// The holders of a fresh core, which both entries fill with: `count` of them, none holding a fragment.
+    fn unheld(count: usize) -> impl Iterator<Item = Option<Held<'p>>> {
+        (0..count).map(|_| None)
+    }
+
+    /// The one body of both entries: the clamp of the window, the checks and the charge, then the core over the blocks `blocks` gives for the core's holders and its table's slots, which is called behind them alone.
+    fn build(
+        config: FetchConfig,
+        requests: &mut ClientRequests<'p>,
+        budget: &mut EngineBudget,
+        blocks: impl FnOnce(usize, u32) -> Blocks<'p>,
     ) -> Result<Self, FetchCoreError> {
         let config = FetchConfig {
             window: config.window.clamp(1, MAX_WINDOW),
@@ -852,18 +971,22 @@ impl<'p> FetchCore<'p> {
             .map_err(FetchCoreError::Budget)?;
         requests.serve(Operation::Get);
         let releases = requests.releases();
+        let Blocks {
+            held,
+            marked,
+            timers,
+            behind,
+        } = blocks(config.window as usize * slots as usize, slots);
         Ok(Self {
             config,
-            held: (0..config.window as usize * slots as usize)
-                .map(|_| None)
-                .collect(),
+            held,
             releases,
             board: releases.board(),
-            marked: Marks::new(slots),
+            marked,
             promised: 0,
-            timers: Timers::new(slots),
+            timers,
             cursor: 0,
-            behind: Vec::with_capacity(slots as usize),
+            behind,
             now_us: 0,
             report: FetchReport::default(),
             decided: 0,

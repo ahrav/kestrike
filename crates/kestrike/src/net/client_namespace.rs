@@ -12,6 +12,8 @@
 //! - Construction charges and allocates the wire slots and takes the board.
 //!   Destruction returns the board for a successor namespace.
 
+use std::collections::TryReserveError;
+
 use crate::storage::EngineBudget;
 
 use super::datagram::PeerId;
@@ -53,7 +55,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         Wires::charge(table.peers(), Wires::width(table))
     }
 
-    /// A namespace over the empty `table` and the board `releases`, charging [`charge`](Self::charge) bytes.
+    /// A namespace over the empty `table` and the board `releases`, charging [`charge`](Self::charge) bytes. It allocates its wire slots and ends the process where the allocator refuses them; [`room`](Self::room) and [`over`](Self::over) are the same namespace in two steps, for a caller that must be handed the refusal.
     ///
     /// # Errors
     ///
@@ -63,13 +65,55 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         releases: &'p Releases,
         budget: &mut EngineBudget,
     ) -> Result<Self, FetchCoreError> {
+        Self::build(table, releases, budget, Wires::new)
+    }
+
+    /// Room for the wire slots of a namespace over a table of `slots` slots and `peers` peers, each peer's live requests capped at `peer_cap`: two reservations, of exactly the slots' routes and of exactly the words of their busy bits, which together ask the allocator for the bytes [`charge`](Self::charge) gives for that table.
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of one of the two, with nothing kept.
+    pub fn room(slots: u32, peers: u16, peer_cap: u32) -> Result<WiresRoom, TryReserveError> {
+        Wires::room(peers, peer_cap.min(slots))
+    }
+
+    /// Whether `room` was reserved for a namespace over a table of `slots` slots and `peers` peers, each peer's live requests capped at `peer_cap`.
+    pub(super) fn roomed(slots: u32, peers: u16, peer_cap: u32, room: &WiresRoom) -> bool {
+        room.holds(peers, peer_cap.min(slots))
+    }
+
+    /// The namespace [`new`](Self::new) builds, with the same checks and the same charge, its wire slots filled into `room`, so the build allocates nothing. `room` is one reserved for `table`'s slots, peers and peer cap.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new), with `budget` unchanged and the room dropped.
+    pub fn over(
+        table: RequestTable<R>,
+        releases: &'p Releases,
+        room: WiresRoom,
+        budget: &mut EngineBudget,
+    ) -> Result<Self, FetchCoreError> {
+        debug_assert!(
+            room.holds(table.peers(), Wires::width(&table)),
+            "the wire slots' room of another table"
+        );
+        Self::build(table, releases, budget, |_, _| Wires::filling(room))
+    }
+
+    /// The one body of both entries: the board's check, the charge and the attach, then the namespace over the wire slots `wires` gives for the table's peers and width, which is called behind them alone.
+    fn build(
+        table: RequestTable<R>,
+        releases: &'p Releases,
+        budget: &mut EngineBudget,
+        wires: impl FnOnce(u16, u32) -> Wires,
+    ) -> Result<Self, FetchCoreError> {
         debug_assert_eq!(table.census().live(), 0, "a namespace starts empty");
         releases.check(table.slots())?;
         budget
             .charge(Self::charge(&table).unwrap_or(usize::MAX))
             .map_err(FetchCoreError::Budget)?;
         releases.attach();
-        let wires = Wires::new(table.peers(), Wires::width(&table));
+        let wires = wires(table.peers(), Wires::width(&table));
         Ok(Self {
             table,
             wires,
@@ -263,6 +307,22 @@ impl ClientRequests<'_> {
     }
 }
 
+/// The room of a namespace's wire slots, reserved ahead of the namespace and holding none of their values: what [`ClientNamespace::room`] gives and [`ClientNamespace::over`] fills.
+pub struct WiresRoom {
+    routes: Vec<u16>,
+    busy: Vec<u64>,
+    /// The peers and the wire slots a peer the room was reserved for.
+    peers: u16,
+    width: u32,
+}
+
+impl WiresRoom {
+    /// Whether the room was reserved for `peers` peers of `width` wire slots each.
+    fn holds(&self, peers: u16, width: u32) -> bool {
+        (self.peers, self.width) == (peers, width)
+    }
+}
+
 /// Each peer's wire slots: which live requests hold them, and the table slot each one last routed to.
 struct Wires {
     /// Wire slots per peer.
@@ -288,13 +348,55 @@ impl Wires {
     }
 
     fn new(peers: u16, width: u32) -> Self {
+        let (routes, busy) = Self::counts(peers, width);
+        Self::over(
+            width,
+            vec![0; routes].into_boxed_slice(),
+            vec![0; busy].into_boxed_slice(),
+        )
+    }
+
+    /// The routes and the words of busy bits of `peers` peers of `width` wire slots each, which both constructors build from.
+    fn counts(peers: u16, width: u32) -> (usize, usize) {
         let peers = usize::from(peers);
-        let words = width.div_ceil(64) as usize;
+        (peers * width as usize, peers * width.div_ceil(64) as usize)
+    }
+
+    /// Room for the wire slots of `peers` peers of `width` each: two reservations, of exactly the routes and of exactly the words of busy bits.
+    fn room(peers: u16, width: u32) -> Result<WiresRoom, TryReserveError> {
+        let (count, words) = Self::counts(peers, width);
+        let (mut routes, mut busy) = (Vec::new(), Vec::new());
+        routes.try_reserve_exact(count)?;
+        busy.try_reserve_exact(words)?;
+        Ok(WiresRoom {
+            routes,
+            busy,
+            peers,
+            width,
+        })
+    }
+
+    /// The wire slots [`new`](Self::new) builds, filled into `room`, where they become the boxed slices as they stand, so the fill allocates nothing.
+    fn filling(room: WiresRoom) -> Self {
+        let WiresRoom {
+            mut routes,
+            mut busy,
+            peers,
+            width,
+        } = room;
+        let (count, words) = Self::counts(peers, width);
+        routes.resize(count, 0);
+        busy.resize(words, 0);
+        Self::over(width, routes.into_boxed_slice(), busy.into_boxed_slice())
+    }
+
+    /// The wire slots over their routes and their busy bits, with no slot held, which both constructors end in.
+    fn over(width: u32, routes: Box<[u16]>, busy: Box<[u64]>) -> Self {
         Self {
             width,
-            words,
-            routes: vec![0; peers * width as usize].into_boxed_slice(),
-            busy: vec![0; peers * words].into_boxed_slice(),
+            words: width.div_ceil(64) as usize,
+            routes,
+            busy,
         }
     }
 

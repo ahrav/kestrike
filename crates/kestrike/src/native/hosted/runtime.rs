@@ -20,7 +20,7 @@
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
 //! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run.
 //! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives, its list of the entries that hold them and the two vectors a turn fills, its work and its reports, are debited to the same budget once, first of what the runtime's body charges, for the room the start reserved ahead of the bring-up. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
-//! - THE START'S STORAGE IS RESERVED AHEAD OF THE BRING-UP: the room of every block of the polling side and of the request driver's table whose size grows with the entries, and the room of the release board and of the client's request table, which grow with the client's request slots, is allocated on the start's calling thread, each block by one reservation that returns the allocator's refusal, behind the configuration's checks and the process's one reservation and ahead of the table, the polling thread and every native stage. [`Reserved`] holds that room and no value: the start's first half makes it, and the second half hands it to the polling thread with the reservation. Where a block cannot be reserved, the start is refused as its configuration's, naming `entries` or `clients.caps` as the block grows with the one or the other, with nothing of the room kept, no thread spawned and no native step taken, and its reservation is given back, so the process's start is unspent. The room of the source slots, one for each `ReadResponse` buffer, stands apart: a source slot borrows the arena, which the polling thread alone holds, so that thread reserves their room itself, behind its rig's build and ahead of its claim and of every stage, and tells a refusal as it tells a refused claim, naming `dataplane.pools`, with the reservation given back. The runtime's body and the driver's build fill each block into its room where they built it before, on the polling thread, and allocate none of them, so behind the port's start the allocator is asked for nothing that grows with the entries, for no release board, no request table and no source slot. The engine client's own tables, which grow with the client's request slots, are still allocated behind the port's start: its wire slots, its fetch core and its upload core.
+//! - THE START'S STORAGE IS RESERVED AHEAD OF THE BRING-UP: the room of every block of the polling side and of the request driver's table whose size grows with the entries, and the room of the release board, of the client's request table and of the engine client's own tables, which grow with the client's request slots, is allocated on the start's calling thread, each block by one reservation that returns the allocator's refusal, behind the configuration's checks and the process's one reservation and ahead of the table, the polling thread and every native stage. [`Reserved`] holds that room and no value: the start's first half makes it, and the second half hands it to the polling thread with the reservation. Where a block cannot be reserved, the start is refused as its configuration's, naming `entries` or `clients.caps` as the block grows with the one or the other, with nothing of the room kept, no thread spawned and no native step taken, and its reservation is given back, so the process's start is unspent. Two rooms stand apart, since their element borrows what the polling thread alone holds: a source slot borrows the arena, and a fragment holder of the fetch core the receive view. That thread reserves the two itself, behind its rig's build and ahead of its claim and of every stage, the source slots' room, one for each `ReadResponse` buffer, and then the holders', one for each request slot times the fetch window, and tells a refusal as it tells a refused claim, naming `dataplane.pools` for the first and `clients.caps` for the second, with the reservation given back. The runtime's body, the driver's build and the client's initialization fill each block into its room where they built it before, on the polling thread, and allocate none of them, so behind the port's start the allocator is asked for nothing that grows with the entries, with the request slots, with the fetch window or with the source buffers.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
 //! - THE FUNCTION IS STOPPED WHERE A START ENDS: the environment's probe turns the network function's bus mastering on and programs queues of the environment's own hugepage memory into it, and a port's stop alone turns that off. The polling thread claims the function ahead of the bring-up: the inventory is this host's, from this boot, the function stands on `vfio-pci`, and its `config` opens by the judged open. A refused claim refuses the start as the mappings', with no native step and nothing written. Where the bring-up's call returns at or behind this call's entry into the environment's native initialization with no stop of the port proven, the thread asks its stages, once, to show the function's bus mastering off, ahead of what it tells its starter and of the lock's return. Where the start is shown to control the function, by a port of its own environment at the recorded address that reports the ENA driver's name and the recorded MAC, the stages clear the function's bus mastering and read the clear back, as the port's stop does. Where it is not, they write nothing and read the function's command register once, and the function counts as stopped only where that read shows bus mastering off. The thread asks nothing for a start that did not enter that initialization, which probed nothing, and for one that proved its port's stop. Where the function's bus mastering is not shown off, the device may still reach memory the process hands back at its exit, and the start does not return: the polling thread of a start nobody watches parks there for good, so [`start`], [`Runtime::stop`] and the drop of a runtime wait on it without end and no refusal or report leaves the runtime; a start of the client program arms its starter's half of the hold there, [`StarterHold`], and the starter parks where that half drops. A stage's refusal or a stop's report that returns speaks of its own call alone: the call did not enter native initialization, or the function's bus mastering read off, by a proven stop of the port, by the start's own clear read back, or by a read where the start wrote nothing. `Ok` returns a running client. Neither the clear nor the read releases anything.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
@@ -57,18 +57,18 @@ use super::handle::{Handle, PortRead, Shell};
 use super::lock::{Ending, Report, Tell};
 use super::trust::{client_inventory, outside_proc, owned, private, trust};
 use crate::bind::{Host, MAPPINGS_NAME, Mappings, OwnerLock};
+#[cfg(test)]
+use crate::net::ClientRequests;
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{
     self, Driver, DriverConfig, DriverError, DriverMemory, OperationId, PeerMemory, PeerRoom,
     TableMemory, routes_needed,
 };
 use crate::net::{
-    ClientRequest, DatagramError, Datagrams, EntropyError, KeyEntry, Outgoing, PacketLease,
-    PacketPool, Received, Releases, ReleasesRoom, ShardRoutes, SourcesError, SourcesRoom,
-    ValidEndpointConfig, source_room, sources_over,
+    ClientRequest, DatagramError, Datagrams, EntropyError, FetchCore, HeldRoom, KeyEntry, Outgoing,
+    PacketLease, PacketPool, Received, Releases, ReleasesRoom, ShardRoutes, SourcesError,
+    SourcesRoom, ValidEndpointConfig, source_room, sources_over,
 };
-#[cfg(test)]
-use crate::net::{ClientRequests, FetchCore};
 use crate::storage::device::connect::hold;
 use crate::storage::{
     BufferArena, CpuSet, EngineBudget, EngineBudgetExceeded, LinuxPlatform, Platform, PoolKind,
@@ -529,7 +529,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 
 /// Starts one hosted client from `config` and returns once its polling thread holds the dataplane and the driver stands over it. It awaits no session: a request submitted while no owner answers ends `OwnerUnavailable`. The driver opens a session at its first turn, and again by its session policy, whose two values are the configuration's `backoff_ceiling_us` and `silence_floor_us`.
 ///
-/// The checks of `config` run first, on the calling thread, and debit the completion table's entries, their buffers, records and waiters, to the start's budget; a budget short of that debit is refused as `Config`. The start then takes its reservation of the process's one environment, where a second start reads `Started`. It then reserves, on the calling thread, the room of every block of its polling side and of its driver's table that grows with the entries, and the room of its release board and of its client's request table, which grow with the client's request slots; where it cannot reserve one, the start is refused as `Config`, naming `entries` or `clients.caps`, and gives its reservation back. The table is then allocated, the polling thread spawned, and that thread reserves the room of its source slots, whose refusal is `Config`, naming `dataplane.pools`, with the reservation given back; the bring-up's stages then run on that thread. The engine's client checks the receive view against the live transport, and its fetch boxes, inside its own construction, so those refusals come from the polling thread as the start's `Driver` stage, behind the ordered release of what the start acquired; the client's batch, its session caps' ranges and the session policy's two values are refused ahead of them, by the checks of `config`; the payload pool refuses a zero descriptor count at its own stage the same way.
+/// The checks of `config` run first, on the calling thread, and debit the completion table's entries, their buffers, records and waiters, to the start's budget; a budget short of that debit is refused as `Config`. The start then takes its reservation of the process's one environment, where a second start reads `Started`. It then reserves, on the calling thread, the room of every block of its polling side and of its driver's table that grows with the entries, and the room of its release board and of its client's request table, which grow with the client's request slots; where it cannot reserve one, the start is refused as `Config`, naming `entries` or `clients.caps`, and gives its reservation back. The table is then allocated, the polling thread spawned, and that thread reserves the room of its source slots, whose refusal is `Config`, naming `dataplane.pools`, and of its fetch core's fragment holders, whose refusal is `Config`, naming `clients.caps`, each with the reservation given back; the bring-up's stages then run on that thread. The engine's client checks the receive view against the live transport, and its fetch boxes, inside its own construction, so those refusals come from the polling thread as the start's `Driver` stage, behind the ordered release of what the start acquired; the client's batch, its session caps' ranges and the session policy's two values are refused ahead of them, by the checks of `config`; the payload pool refuses a zero descriptor count at its own stage the same way.
 ///
 /// A start that fails may be corrected and tried again in this process only where it ended ahead of the point at which the environment's initialization spends the process's one reservation: every `Config` refusal, a refused thread, and a refusal of the arena's stage or of the environment's own configuration whose release ran to its end. Behind that point, and behind a release that kept a mapping, a later start in the process reads [`StartError::Started`], so a retry needs a fresh process; the stage's name alone does not tell the two apart, since the environment's stage refuses on both sides of it.
 ///
@@ -772,7 +772,7 @@ pub(super) struct HeldStart {
     storage: Reserved,
 }
 
-/// What a start reserves on its calling thread ahead of its polling thread and of every native stage: the room of the polling side's four blocks and the memory of the request driver's table, which together are the room of every block of the two that grows with the entries; and the room of the release board and of the client's request table, which grow with the client's request slots. It holds no value: each block is filled where it is built, on the polling thread.
+/// What a start reserves on its calling thread ahead of its polling thread and of every native stage: the room of the polling side's four blocks and the memory of the request driver's table, which together are the room of every block of the two that grows with the entries; and the room of the release board and of the client's request table and own tables, which grow with the client's request slots. It holds no value: each block is filled where it is built, on the polling thread.
 ///
 /// THE START'S STORAGE IS RESERVED AHEAD OF THE BRING-UP: [`of`](Self::of) is the one place a start allocates these blocks.
 pub(crate) struct Reserved {
@@ -782,20 +782,21 @@ pub(crate) struct Reserved {
     peer: PeerRoom,
 }
 
-/// The room the runtime's body fills and keeps: what the start reserved on its calling thread for the polling side, the driver's table and the client's request table, and the room of the source slots, which the polling thread reserved behind its rig.
+/// The room the runtime's body fills and keeps: what the start reserved on its calling thread for the polling side, the driver's table and the client's request table and own tables, and the room of the source slots and of the fetch core's fragment holders, which the polling thread reserved behind its rig.
 pub(crate) struct BodyRoom {
     polling: PollingRoom,
     table: TableMemory,
     peer: PeerRoom,
     sources: SourcesRoom,
+    held: HeldRoom,
 }
 
 impl Reserved {
-    /// The room of a start from `config`, whose endpoint's validated shape is `endpoint`: its polling side's and its driver's table's, each for `config.entries` entries, and its release board's and its client's request table's, each for the client's request slots.
+    /// The room of a start from `config`, whose endpoint's validated shape is `endpoint`: its polling side's and its driver's table's, each for `config.entries` entries, and its release board's and its client's request table's and own tables', each for the client's request slots.
     ///
     /// # Errors
     ///
-    /// The kind of the configuration's refusal that names the count the refused block grows with, `EntryStorage` for the first two and `SlotStorage` for the two behind them, with every block reserved ahead of it dropped and nothing kept.
+    /// The kind of the configuration's refusal that names the count the refused block grows with, `EntryStorage` for the first two and `SlotStorage` for the two behind them, with every block reserved ahead of it dropped and nothing kept. `config` is one its checks passed, so it holds its one client.
     pub(crate) fn of(
         config: &Config,
         endpoint: &ValidEndpointConfig<ClientRequest>,
@@ -810,8 +811,8 @@ impl Reserved {
         })
     }
 
-    /// The start's room as its polling thread hands it on: the board's, for the board that stands in that thread's frame, and the body's, with the room of the source slots, `sources`, that the thread reserved.
-    pub(crate) fn split(self, sources: SourcesRoom) -> (ReleasesRoom, BodyRoom) {
+    /// The start's room as its polling thread hands it on: the board's, for the board that stands in that thread's frame, and the body's, with the room of the source slots, `sources`, and of the fragment holders, `held`, that the thread reserved.
+    pub(crate) fn split(self, sources: SourcesRoom, held: HeldRoom) -> (ReleasesRoom, BodyRoom) {
         let Self {
             polling,
             table,
@@ -823,6 +824,7 @@ impl Reserved {
             table,
             peer,
             sources,
+            held,
         };
         (board, body)
     }
@@ -874,7 +876,7 @@ pub(super) fn reserved(
     })
 }
 
-/// The second half of a start: the table, the shell and the polling thread, over the rig `rig` builds on that thread, from what `held` holds. The reservation goes to the polling thread and on to the bring-up, which takes none of its own; it is given back where the thread is refused or `rig` refuses, since nothing is mapped by then, and where the thread cannot reserve the room of its source slots. The reserved room goes to the polling thread with it, for the board that thread builds and for the runtime's body.
+/// The second half of a start: the table, the shell and the polling thread, over the rig `rig` builds on that thread, from what `held` holds. The reservation goes to the polling thread and on to the bring-up, which takes none of its own; it is given back where the thread is refused or `rig` refuses, since nothing is mapped by then, and where the thread cannot reserve the room of its source slots or of its fragment holders. The reserved room goes to the polling thread with it, for the board that thread builds and for the runtime's body.
 ///
 /// # Errors
 ///
@@ -899,7 +901,7 @@ where
     })
 }
 
-/// The polling thread: builds the rig, reserves the room of the source slots, runs the bring-up with the runtime's body under the start's `reservation`, builds the release board in its room and hands that body the rest of the room the start reserved, `storage`, with the source slots', tells the starter once, and returns the release's outcome. Behind a held release the lock of the mappings' directory stays with the process: the port may keep its device. It stays with the process as well where the bring-up, a stage, a hook or the body unwinds: the bring-up then runs no release stage and leaves the port, the pools and the arena held, and this thread's caller outlives the unwind.
+/// The polling thread: builds the rig, reserves the room of the source slots and of the fetch core's fragment holders, runs the bring-up with the runtime's body under the start's `reservation`, builds the release board in its room and hands that body the rest of the room the start reserved, `storage`, with the two it reserved itself, tells the starter once, and returns the release's outcome. Behind a held release the lock of the mappings' directory stays with the process: the port may keep its device. It stays with the process as well where the bring-up, a stage, a hook or the body unwinds: the bring-up then runs no release stage and leaves the port, the pools and the arena held, and this thread's caller outlives the unwind.
 fn polling<S, P>(
     charged: &Charged,
     storage: Reserved,
@@ -924,7 +926,13 @@ where
         tell.send(Err(StartError::Config(ConfigError::SourceStorage)));
         return Ok(ReleaseReport::default());
     };
-    let (board, room) = storage.split(sources);
+    // The fragment holders' room is this thread's as well: a holder borrows the receive view, which this thread alone holds.
+    let slots = charged.endpoint.config().request_slots;
+    let Ok(held) = FetchCore::holders(&charged.config.clients[0].fetch, slots) else {
+        tell.send(Err(StartError::Config(ConfigError::SlotStorage)));
+        return Ok(ReleaseReport::default());
+    };
+    let (board, room) = storage.split(sources, held);
     // THE FUNCTION IS CLAIMED AHEAD OF THE BRING-UP: a refused claim is the mappings' refusal, told ahead of every stage. The rig drops here with its lock, and the reservation with it, unspent.
     if let Err(error) = Stages::<P>::claim(&mut rig.stages, &rig.mappings) {
         let refusal = format!("{:?}: {error:?}", charged.config.mappings);
@@ -1380,7 +1388,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Tallied<D> {
     }
 }
 
-/// What the transport's owner gives the runtime's body beside the transport: on loan, the receive view, the release board, which stands in the owner's frame for the driver's life, and the arena whose `ReadResponse` pool gives the source slots; and, for the body to fill and keep, the room the start reserved ahead of its bring-up for the polling side, the driver's table and the client's request table, with the room the polling thread reserved for the source slots.
+/// What the transport's owner gives the runtime's body beside the transport: on loan, the receive view, the release board, which stands in the owner's frame for the driver's life, and the arena whose `ReadResponse` pool gives the source slots; and, for the body to fill and keep, the room the start reserved ahead of its bring-up for the polling side, the driver's table and the client's request table and own tables, with the room the polling thread reserved for the source slots and the fragment holders.
 pub(crate) struct Parts<'m, P: Platform> {
     pub(crate) view: &'m PacketPool<'m>,
     pub(crate) releases: &'m Releases,
@@ -1417,7 +1425,7 @@ pub(crate) fn returned(
     });
 }
 
-/// The runtime's body over a lent transport: debits and fills the polling side's storage, in the room it is handed with the room of the driver's table and of the client's request table as the start reserved them, builds the source slots in their room, the shard routes and the driver over `transport`, once, under `budget`; calls `lent`; and turns the driver until admission closes, making behind each turn the reclaim its polls asked for and calling `between` with the turn's wake time ahead of the wait. The transport stays the caller's throughout, and the driver is dropped here, with every lease it took returned inside its own turns.
+/// The runtime's body over a lent transport: debits and fills the polling side's storage, in the room it is handed with the room of the driver's table and of the client's tables as the start reserved them, builds the source slots in their room, the shard routes and the driver over `transport`, once, under `budget`; calls `lent`; and turns the driver until admission closes, making behind each turn the reclaim its polls asked for and calling `between` with the turn's wake time ahead of the wait. The transport stays the caller's throughout, and the driver is dropped here, with every lease it took returned inside its own turns.
 ///
 /// # Errors
 ///
@@ -1444,6 +1452,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         table,
         peer,
         sources,
+        held,
     } = parts.storage;
     // THE POLLING SIDE'S STORAGE IS CHARGED: its records, its list and its two vectors are debited ahead of their fill, first of what this body charges.
     let mut polling = Polling::new(room, config.idle_sleep_us, budget)
@@ -1483,6 +1492,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
                 releases: parts.releases,
                 sources,
                 room: peer,
+                held,
             }],
             routes: Arc::new(routes),
             table,

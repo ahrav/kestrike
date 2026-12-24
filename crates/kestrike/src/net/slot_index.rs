@@ -43,6 +43,41 @@ fn widths(slots: u32) -> impl Iterator<Item = usize> {
     })
 }
 
+/// The counts of a timer index over a number of slots, which both constructors build from: its groups of slots, the words of its present bits, the groups of its bound tree, and where each level of that tree starts with its top level.
+#[derive(Clone, Copy)]
+struct Shape {
+    slot_groups: usize,
+    words: usize,
+    groups: usize,
+    levels: [usize; MOST_LEVELS],
+    top: usize,
+}
+
+impl Shape {
+    fn of(slots: u32) -> Self {
+        let (mut levels, mut groups, mut top) = ([0; MOST_LEVELS], 0, 0);
+        for (level, width) in widths(slots).enumerate() {
+            (levels[level], groups, top) = (groups, groups + width, level);
+        }
+        Self {
+            slot_groups: (slots as usize).div_ceil(FANOUT).max(1),
+            words: slots.div_ceil(64) as usize,
+            groups,
+            levels,
+            top,
+        }
+    }
+}
+
+/// The room of a timer index's four blocks, reserved ahead of the index and holding none of their values: what [`Timers::room`] gives and [`Timers::filling`] fills.
+pub(super) struct TimersRoom {
+    slots: Vec<[u64; FANOUT]>,
+    present: Vec<u64>,
+    bounds: Vec<[Cell<u64>; FANOUT]>,
+    stale: Vec<Cell<u8>>,
+    shape: Shape,
+}
+
 impl Timers {
     pub(super) fn charge(slots: u32) -> usize {
         let groups: usize = widths(slots).sum();
@@ -51,23 +86,92 @@ impl Timers {
             + groups * (size_of::<[Cell<u64>; FANOUT]>() + FANOUT * size_of::<Cell<u8>>())
     }
 
+    /// The index over `slots` slots, none of which carries a timer. It allocates its four blocks and ends the process where the allocator refuses one; [`room`](Self::room) and [`filling`](Self::filling) are the same index in two steps, for a caller that must be handed the refusal, and both read one definition of what a fresh index holds.
     pub(super) fn new(slots: u32) -> Self {
-        let (mut levels, mut groups, mut top) = ([0; MOST_LEVELS], 0, 0);
-        for (level, width) in widths(slots).enumerate() {
-            (levels[level], groups, top) = (groups, groups + width, level);
-        }
+        let shape = Shape::of(slots);
+        Self::over(
+            shape,
+            vec![Self::NONE; shape.slot_groups].into_boxed_slice(),
+            vec![0; shape.words].into_boxed_slice(),
+            Self::unbound(shape.groups).collect(),
+            Self::unstale(shape.groups * FANOUT).collect(),
+        )
+    }
+
+    /// Room for the index over `slots` slots: four reservations, of exactly its groups of slots, the words of its present bits, the groups of its bound tree and their stale bits, which together ask the allocator for [`charge`](Self::charge) bytes.
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of one of the four, with nothing kept.
+    pub(super) fn room(slots: u32) -> Result<TimersRoom, TryReserveError> {
+        let shape = Shape::of(slots);
+        let (mut timers, mut present) = (Vec::new(), Vec::new());
+        let (mut bounds, mut stale) = (Vec::new(), Vec::new());
+        timers.try_reserve_exact(shape.slot_groups)?;
+        present.try_reserve_exact(shape.words)?;
+        bounds.try_reserve_exact(shape.groups)?;
+        stale.try_reserve_exact(shape.groups * FANOUT)?;
+        Ok(TimersRoom {
+            slots: timers,
+            present,
+            bounds,
+            stale,
+            shape,
+        })
+    }
+
+    /// The index [`new`](Self::new) builds, its four blocks filled into `room`, where they become the index's boxed slices as they stand, so the fill allocates nothing.
+    pub(super) fn filling(room: TimersRoom) -> Self {
+        let TimersRoom {
+            mut slots,
+            mut present,
+            mut bounds,
+            mut stale,
+            shape,
+        } = room;
+        slots.resize(shape.slot_groups, Self::NONE);
+        present.resize(shape.words, 0);
+        bounds.extend(Self::unbound(shape.groups));
+        stale.extend(Self::unstale(shape.groups * FANOUT));
+        Self::over(
+            shape,
+            slots.into_boxed_slice(),
+            present.into_boxed_slice(),
+            bounds.into_boxed_slice(),
+            stale.into_boxed_slice(),
+        )
+    }
+
+    /// A group of slots of a fresh index, which both constructors fill with: no slot carries a timer.
+    const NONE: [u64; FANOUT] = [u64::MAX; FANOUT];
+
+    /// The bound groups of a fresh index, which both constructors fill with: `groups` of them, each bound at its top.
+    fn unbound(groups: usize) -> impl Iterator<Item = [Cell<u64>; FANOUT]> {
+        (0..groups).map(|_| std::array::from_fn(|_| Cell::new(u64::MAX)))
+    }
+
+    /// The stale bits of a fresh index, which both constructors fill with: `count` bytes, no bit set.
+    fn unstale(count: usize) -> impl Iterator<Item = Cell<u8>> {
+        (0..count).map(|_| Cell::new(0))
+    }
+
+    /// The index over its four blocks, with no timer carried, which both constructors end in.
+    fn over(
+        shape: Shape,
+        slots: Box<[[u64; FANOUT]]>,
+        present: Box<[u64]>,
+        bounds: Box<[[Cell<u64>; FANOUT]]>,
+        stale: Box<[Cell<u8>]>,
+    ) -> Self {
         Self {
-            slots: vec![[u64::MAX; FANOUT]; (slots as usize).div_ceil(FANOUT).max(1)]
-                .into_boxed_slice(),
-            present: vec![0; slots.div_ceil(64) as usize].into_boxed_slice(),
-            bounds: (0..groups)
-                .map(|_| std::array::from_fn(|_| Cell::new(u64::MAX)))
-                .collect(),
-            stale: (0..groups * FANOUT).map(|_| Cell::new(0)).collect(),
+            slots,
+            present,
+            bounds,
+            stale,
             top_stale: Cell::new(0),
             fresh: Cell::new(true),
-            levels,
-            top,
+            levels: shape.levels,
+            top: shape.top,
             count: 0,
             floor: Cell::new(u64::MAX),
             exact: Cell::new(true),

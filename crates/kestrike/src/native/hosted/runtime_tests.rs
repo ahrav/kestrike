@@ -39,8 +39,8 @@ use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenar
 use crate::net::rules::Message;
 use crate::net::{
     ClientError, DatagramError, Datagrams, EndpointConfigError, EntropyError, FRAGMENT_LEN,
-    FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received, SourcesError, Status,
-    source_room,
+    FetchCore, FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received, SourcesError,
+    Status, source_room,
 };
 use crate::storage::{
     CpuSet, EngineBudget, EngineBudgetExceeded, LinuxPlatform, PoolKind, PoolSpec,
@@ -1670,7 +1670,13 @@ pub(crate) fn storage(charged: &Charged) -> BodyRoom {
     let reserved = Reserved::of(&charged.config, &charged.endpoint);
     let reserved = reserved.expect("the start reserves its room");
     let sources = source_room(source_slots(&charged.config));
-    reserved.split(sources.expect("the source slots' room")).1
+    let slots = charged.endpoint.config().request_slots;
+    let held = FetchCore::holders(&charged.config.clients[0].fetch, slots);
+    let (sources, held) = (
+        sources.expect("the source slots' room"),
+        held.expect("the fragment holders' room"),
+    );
+    reserved.split(sources, held).1
 }
 
 /// The room of a polling side of `entries` entries.

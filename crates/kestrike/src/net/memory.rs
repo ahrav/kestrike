@@ -219,6 +219,11 @@ impl<T> std::fmt::Debug for ValidEndpointConfig<T> {
 }
 
 impl<T> ValidEndpointConfig<T> {
+    /// The configuration the checks passed: its request slots, its peers and each peer's share.
+    pub fn config(&self) -> &EndpointConfig {
+        &self.config
+    }
+
     /// Bytes one request table of this configuration costs: what each [`request_table`](Self::request_table) call charges, the one inside [`initialize`](Self::initialize) included.
     pub fn charge(&self) -> usize {
         self.charge

@@ -1608,15 +1608,17 @@ fn roomed<R>(
     assert!(stands, "{name}: the build over the room stands");
 }
 
-/// The room of the release board, of a request table and of the source slots, each held to the same three properties: every reservation of it returns the allocator's refusal and keeps nothing; the room asks the allocator for exactly the bytes its build charges; and the build over the room allocates nothing, charges what the standing build charges, and gives what that build gives. The reservations are counted by hand: the board's counts and the words of its marks; the table's records, their free list and its peers' counts; the slots' one block. The scripted refusal stands in a test build with debug assertions alone.
+/// The room of the release board, of a request table, of the source slots and of the engine client's wire slots, fetch core and upload core, each held to the same three properties: every reservation of it returns the allocator's refusal and keeps nothing; the room asks the allocator for exactly the bytes its build charges; and the build over the room allocates nothing, charges what the standing build charges, and gives what that build gives. The reservations are counted by hand: the board's counts and the words of its marks; the table's records, their free list and its peers' counts; the slots' one block; the wire slots' routes and the words of their busy bits; the fetch core's marks' words, its timers' four blocks, its list and its fragment holders; the upload core's live list, its timers' four blocks, the words of its two marks and its runnable list. The scripted refusal stands in a test build with debug assertions alone.
 ///
 /// The case rejects a block of a room left to an allocation that ends the process where the allocator refuses it, a block the build over a room allocates itself, and a room of another size than its build charges: one too small, which its fill grows, and one too large, which asks the allocator for more than the charge.
 #[cfg(debug_assertions)]
 #[test]
 fn each_room_returns_the_allocator_s_refusal_asks_for_its_build_s_charge_and_is_filled_with_no_allocation()
  {
-    use super::fetch::Releases;
+    use super::client_namespace::{ClientRequest, ClientRequests};
+    use super::fetch::{FetchConfig, FetchCore, Releases};
     use super::memory::{ValidEndpointConfig, source_room, sources_over};
+    use super::upload::{UploadConfig, UploadCore};
     const SLOTS: u32 = 70;
     let charge = Releases::charge(SLOTS);
     let reserve = || Releases::room(SLOTS).ok();
@@ -1654,4 +1656,51 @@ fn each_room_returns_the_allocator_s_refusal_asks_for_its_build_s_charge_and_is_
             slots.is_ok_and(|slots| slots.len() == POOL as usize) && budget.used() == charge
         },
     );
+    // The engine client's own tables over a request table of `SLOTS` slots and one peer, each over a namespace and a board of its own, made ahead of the measure.
+    let mut roomy = EngineBudget::new(1 << 24);
+    let boards: [Releases; 4] =
+        std::array::from_fn(|_| Releases::new(SLOTS, &mut roomy).expect("a board"));
+    let table = || RequestTable::<ClientRequest>::new(SLOTS, 1, SLOTS);
+    let wired = table();
+    let charge = ClientRequests::charge(&wired).expect("a charge that forms");
+    let reserve = || ClientRequests::room(SLOTS, 1, SLOTS).ok();
+    roomed("the wire slots", 2, charge, reserve, |room| {
+        let mut budget = EngineBudget::new(charge);
+        let requests = ClientRequests::over(wired, &boards[0], room, &mut budget);
+        requests.is_ok() && budget.used() == charge
+    });
+    let fetch = FetchConfig {
+        retry_us: 1_000,
+        attempts: 3,
+        window: 3,
+        boxes: 3,
+    };
+    let mut requests = ClientRequests::new(table(), &boards[1], &mut roomy).expect("a namespace");
+    let charge = FetchCore::charge(&fetch, SLOTS).expect("a charge that forms");
+    let reserve = || {
+        let room = FetchCore::room(SLOTS).ok()?;
+        Some((room, FetchCore::holders(&fetch, SLOTS).ok()?))
+    };
+    roomed("the fetch core", 7, charge, reserve, |(room, held)| {
+        let mut budget = EngineBudget::new(charge);
+        let core = FetchCore::over(fetch, room, held, &mut requests, &mut budget);
+        core.is_ok() && budget.used() == charge
+    });
+    let upload = UploadConfig {
+        retry_us: 1_000,
+        attempts: 3,
+    };
+    // The upload core's charge is read from the standing build over a namespace of its own.
+    let mut standing = ClientRequests::new(table(), &boards[2], &mut roomy).expect("a namespace");
+    let mut charged = EngineBudget::new(1 << 24);
+    let built = UploadCore::new(upload, Box::default(), &mut standing, &mut charged);
+    assert!(built.is_ok(), "the standing upload core builds");
+    let charge = charged.used();
+    let mut requests = ClientRequests::new(table(), &boards[3], &mut roomy).expect("a namespace");
+    let reserve = || UploadCore::room(SLOTS).ok();
+    roomed("the upload core", 8, charge, reserve, |room| {
+        let mut budget = EngineBudget::new(charge);
+        let core = UploadCore::over(upload, Box::default(), room, &mut requests, &mut budget);
+        core.is_ok() && budget.used() == charge
+    });
 }

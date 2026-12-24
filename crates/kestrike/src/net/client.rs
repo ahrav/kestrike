@@ -18,7 +18,7 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
-use std::collections::VecDeque;
+use std::collections::{TryReserveError, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -27,26 +27,27 @@ use crate::storage::{CacheVersion, Crc32c, EngineBudget, EngineBudgetExceeded, S
 use super::auth::{
     Authenticated, EntropyError, KeyEntry, KeyError, KeyRing, TAG_LEN, nonce_from, os_entropy,
 };
-use super::client_namespace::{ClientRequest, ClientRequests};
+use super::client_namespace::{ClientRequest, ClientRequests, WiresRoom};
 use super::datagram::{
     DatagramError, Datagrams, HEADER_LEN, MAX_DATAGRAM, MAX_PACKED_GETS, Outgoing, Payload, PeerId,
     Received,
 };
 use super::fetch::{
     Asked, FetchConfig, FetchCore, FetchCoreError, FetchLimits, FetchPressure, FetchReport,
-    FragmentLease, Outcome, Releases, Terminal, Wanted,
+    FetchRoom, FragmentLease, HeldRoom, Outcome, Releases, Terminal, Wanted,
 };
 use super::frame::{
     Direction, Frame, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW, Status, encode, encode_with_body_crc,
     mac_input_for, parse, seal,
 };
+use super::memory::EndpointConfig;
 use super::ownership::{OwnershipBody, Shard, Tenure};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
 use super::serve::header;
 use super::session::{Admitted, Bootstrap, Caps, Role, Sessions};
 use super::upload::{
-    PrepareRefused, SourceSlot, SupplyRefused, UploadConfig, UploadCore, UploadOutcome,
+    PrepareRefused, SourceSlot, SupplyRefused, UploadConfig, UploadCore, UploadOutcome, UploadRoom,
 };
 use route::{Binder, Receiver, ShardRoutes};
 
@@ -100,6 +101,37 @@ pub struct ClientMemory<'m> {
     pub sources: Box<[SourceSlot<'m>]>,
     /// The shard routes every client of the application shares, so all their sessions raise one high-water per shard.
     pub routes: Arc<ShardRoutes>,
+}
+
+/// The room of what a client's initialization allocates for its own tables and that grows with its request slots, reserved ahead of the initialization and holding no value: the room of its wire slots, of its fetch core's marks, timers and list, and of its upload core. The fetch core's fragment holders have a room of their own, [`HeldRoom`], which the thread that holds the receive view reserves.
+pub struct ClientRoom {
+    wires: WiresRoom,
+    fetch: FetchRoom,
+    upload: UploadRoom,
+}
+
+impl ClientRoom {
+    /// The room of a client over a request table of `endpoint`'s shape: sixteen reservations, two of the wire slots, six of the fetch core and eight of the upload core.
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of one block, with every block reserved ahead of it dropped and nothing kept.
+    pub fn reserve(endpoint: &EndpointConfig) -> Result<Self, TryReserveError> {
+        let (slots, peers) = (endpoint.request_slots, endpoint.peers);
+        Ok(Self {
+            wires: ClientRequests::room(slots, peers, endpoint.peer_requests)?,
+            fetch: FetchCore::room(slots)?,
+            upload: UploadCore::room(slots)?,
+        })
+    }
+
+    /// Whether the room and `held` were reserved for a client of `config` over a request table of `endpoint`'s shape.
+    pub fn holds(&self, config: &ClientConfig, endpoint: &EndpointConfig, held: &HeldRoom) -> bool {
+        let (slots, peers) = (endpoint.request_slots, endpoint.peers);
+        ClientRequests::roomed(slots, peers, endpoint.peer_requests, &self.wires)
+            && FetchCore::roomed(&config.fetch, slots, &self.fetch, held)
+            && UploadCore::roomed(slots, &self.upload)
+    }
 }
 
 /// Why a client could not be initialized.
@@ -294,7 +326,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     /// [`initialize`](Self::initialize) with the boot nonce filled by
     /// `nonce` where `initialize` reads the operating system's entropy:
     /// `nonce` runs only after the `Batch`, `Caps` and `Pool` checks pass
-    /// and before the keys load.
+    /// and before the keys load. The client's own tables, its wire slots,
+    /// its fetch core and its upload core, are allocated here, and the
+    /// process ends where the allocator refuses one;
+    /// [`initialize_over`](Self::initialize_over) is the same
+    /// initialization over room its caller reserved.
     ///
     /// # Errors
     ///
@@ -302,6 +338,59 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     pub(super) fn initialize_with_nonce(
         config: ClientConfig,
         memory: ClientMemory<'m>,
+        transport: D,
+        keys: &[KeyEntry<'_>],
+        key_epoch: u32,
+        budget: &mut EngineBudget,
+        nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
+    ) -> Result<Self, ClientError> {
+        Self::build(
+            config,
+            (memory, None),
+            transport,
+            keys,
+            key_epoch,
+            budget,
+            nonce,
+        )
+    }
+
+    /// [`initialize_with_nonce`](Self::initialize_with_nonce) over room
+    /// its caller reserved: the client's memory with the room of its own
+    /// tables, [`ClientRoom`], and of its fetch core's fragment holders,
+    /// [`HeldRoom`], each reserved for `config` and the memory's request
+    /// table. The initialization fills the tables into that room and
+    /// allocates none of them.
+    ///
+    /// # Errors
+    ///
+    /// As [`initialize`](Self::initialize), with the room dropped.
+    pub(super) fn initialize_over(
+        config: ClientConfig,
+        (memory, room, held): (ClientMemory<'m>, ClientRoom, HeldRoom),
+        transport: D,
+        keys: &[KeyEntry<'_>],
+        key_epoch: u32,
+        budget: &mut EngineBudget,
+        nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
+    ) -> Result<Self, ClientError> {
+        Self::build(
+            config,
+            (memory, Some((room, held))),
+            transport,
+            keys,
+            key_epoch,
+            budget,
+            nonce,
+        )
+    }
+
+    /// The one body of both entries. `rooms` is the room of the client's
+    /// own tables where its caller reserved it, and `None` where the
+    /// tables are allocated here.
+    fn build(
+        config: ClientConfig,
+        (memory, rooms): (ClientMemory<'m>, Option<(ClientRoom, HeldRoom)>),
         transport: D,
         keys: &[KeyEntry<'_>],
         key_epoch: u32,
@@ -339,12 +428,36 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 + size_of::<Staged>())
             + INVALIDATED_INBOX * size_of::<Invalidated>();
         staged.charge(scratch_bytes).map_err(ClientError::Budget)?;
-        let mut requests = ClientRequests::new(memory.requests, memory.releases, &mut staged)
-            .map_err(ClientError::Fetch)?;
-        let fetch =
-            FetchCore::new(config.fetch, &mut requests, &mut staged).map_err(ClientError::Fetch)?;
-        let upload = UploadCore::new(config.upload, memory.sources, &mut requests, &mut staged)
-            .map_err(ClientError::Fetch)?;
+        let (requests, fetch, upload) = match rooms {
+            None => {
+                let mut requests =
+                    ClientRequests::new(memory.requests, memory.releases, &mut staged)
+                        .map_err(ClientError::Fetch)?;
+                let fetch = FetchCore::new(config.fetch, &mut requests, &mut staged)
+                    .map_err(ClientError::Fetch)?;
+                let upload =
+                    UploadCore::new(config.upload, memory.sources, &mut requests, &mut staged)
+                        .map_err(ClientError::Fetch)?;
+                (requests, fetch, upload)
+            }
+            Some((room, held)) => {
+                let ClientRoom {
+                    wires,
+                    fetch,
+                    upload,
+                } = room;
+                let mut requests =
+                    ClientRequests::over(memory.requests, memory.releases, wires, &mut staged)
+                        .map_err(ClientError::Fetch)?;
+                let fetch = FetchCore::over(config.fetch, fetch, held, &mut requests, &mut staged)
+                    .map_err(ClientError::Fetch)?;
+                let sources = memory.sources;
+                let upload =
+                    UploadCore::over(config.upload, sources, upload, &mut requests, &mut staged)
+                        .map_err(ClientError::Fetch)?;
+                (requests, fetch, upload)
+            }
+        };
         *budget = staged;
         Ok(Self {
             config,

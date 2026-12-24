@@ -503,11 +503,12 @@ pub use auth::{
     boot_nonce,
 };
 pub use client::{
-    ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientError, ClientMemory, GetRefused,
-    Invalidated, PollReport, PutRefused, SessionObserved, SessionState, route::ShardRoutes,
+    ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientError, ClientMemory, ClientRoom,
+    GetRefused, Invalidated, PollReport, PutRefused, SessionObserved, SessionState,
+    route::ShardRoutes,
 };
 pub use client_namespace::{
-    ClientNamespace, ClientRecord, ClientRequest, ClientRequests, IdentityPressure,
+    ClientNamespace, ClientRecord, ClientRequest, ClientRequests, IdentityPressure, WiresRoom,
 };
 pub use datagram::{
     DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, MAX_DATAGRAM, MAX_PACKED_GETS,
@@ -515,8 +516,8 @@ pub use datagram::{
 };
 pub use fetch::{
     Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError,
-    FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease, Outcome,
-    OutcomeCounts, Releases, ReleasesRoom, Terminal, Wanted,
+    FetchLadderError, FetchLimits, FetchPressure, FetchReport, FetchRoom, FragmentLease, HeldRoom,
+    Outcome, OutcomeCounts, Releases, ReleasesRoom, Terminal, Wanted,
 };
 pub use frame::{
     AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError, Header, Kind,
@@ -567,4 +568,5 @@ pub use session::{
 };
 pub use upload::{
     PrepareRefused, SourceSlot, SupplyRefused, Upload, UploadConfig, UploadCore, UploadOutcome,
+    UploadRoom,
 };
