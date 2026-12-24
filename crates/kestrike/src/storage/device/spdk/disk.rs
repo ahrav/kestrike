@@ -358,7 +358,8 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     facts: AttachFacts,
     /// The record the attach formed from `facts`.
     acceptance: DeviceAcceptance,
-    /// The device lock of `address`. A successful detach releases it; the drop of an undetached driver leaves it held.
+    /// The driver's guard of the device lock of `address`. A successful detach drops this guard; the drop of an
+    /// undetached driver leaves it held.
     device: Option<DeviceLock>,
     /// A pause the next quiesce takes after the disable started and before it reads the registers.
     #[cfg(test)]
@@ -1348,8 +1349,6 @@ struct Configured {
 }
 
 impl<'l, N: Native> SpdkDisk<'l, N> {
-    /// `hold` gives the driver the device lock of its address. A successful detach releases the lock; the drop of an
-    /// undetached driver leaves it held.
     pub(super) fn hold(&mut self, device: DeviceLock) {
         self.device = Some(device);
     }
