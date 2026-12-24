@@ -319,8 +319,8 @@ use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
-    self, Binding, ReconcileError, bind_stated, bindings_hold, bound, detach_ready, end_binds,
-    end_misstated, end_ready, end_refused, foreign, misstated, relist_ready, reservable,
+    self, Binding, ReconcileError, bind_misstated, bind_stated, bindings_hold, bound, detach_ready,
+    end_binds, end_misstated, end_ready, end_refused, foreign, misstated, relist_ready, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
@@ -1235,8 +1235,9 @@ impl<'a> Zone<'a> {
             listing: self.view.listing(volume.volume),
             stated: &self.stated(),
         };
-        let recorded = bind_stated(volume, host, &binding);
-        matches!(recorded, Err(ReconcileError::RowMismatch))
+        let recorded = || bind_stated(volume, host, &binding);
+        bind_misstated(volume, host, &binding)
+            || matches!(recorded(), Err(ReconcileError::RowMismatch))
     }
 
     /// Only the owner reaches the device of an `Instance` or `Attached` record ([`standbys::need`]). A `Shared` record

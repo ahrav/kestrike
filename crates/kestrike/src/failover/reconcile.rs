@@ -3686,14 +3686,7 @@ pub(crate) fn bind_stated(
     binding: &Binding<'_>,
 ) -> Result<VolumeRecord, ReconcileError> {
     let filled = bind_listed(held, binding.unbound, binding.listing)?;
-    let given = |(seq, live): (u32, Host)| {
-        let unbound = held
-            .event(seq)
-            .is_some_and(|event| event.instance.is_none());
-        let row = row_of(binding.unbound, live).filter(|_| unbound);
-        row.is_some_and(|row| misstated(binding.stated, live, row))
-    };
-    if misstated(binding.stated, host, binding.instance) || held.live_attaches().any(given) {
+    if bind_misstated(held, host, binding) {
         return Err(ReconcileError::RowMismatch);
     }
     let rows = uncontradicted(binding.unbound, binding.stated);
@@ -3701,6 +3694,20 @@ pub(crate) fn bind_stated(
         return Err(ReconcileError::RowMismatch);
     }
     Ok(filled)
+}
+
+/// BIND-STATED over the rows that the first standby record of `host` binds: `binding.stated` contradicts
+/// ([`misstated`]) the candidate's own row, or the row that fills a live entry of `held` that binds none. The
+/// predicate detects statement contradictions independently of the [`bind_listed`] result.
+pub(crate) fn bind_misstated(held: &VolumeRecord, host: Host, binding: &Binding<'_>) -> bool {
+    let given = |(seq, live): (u32, Host)| {
+        let unbound = held
+            .event(seq)
+            .is_some_and(|event| event.instance.is_none());
+        let row = row_of(binding.unbound, live).filter(|_| unbound);
+        row.is_some_and(|row| misstated(binding.stated, live, row))
+    };
+    misstated(binding.stated, host, binding.instance) || held.live_attaches().any(given)
 }
 
 pub(crate) fn end_misstated(

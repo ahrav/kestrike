@@ -407,3 +407,42 @@ fn a_statement_ages_while_the_reader_refuses_the_host_s_newer_reports() {
     let read = [Refusal::Tag, Refusal::Schema, Refusal::Sequence].map(aged);
     assert_eq!(read, [window.clone(), window.clone(), window]);
 }
+
+/// The volume holds `MAX_ATTACHED` live attaches, the owner's entry binds none, and the owner runs on another
+/// instance than its row names: the listing shows that instance, which no entry and no row accounts for, and
+/// the owner's report states it. The first record of a new standby is refused by the listing and, behind it, by
+/// the statement, so the plan ends no healthy attach to make room for it. A plan that holds the end only for a
+/// record the statement refuses first ends the third host's attach here, and the record is then refused.
+#[test]
+fn no_capacity_end_serves_a_first_record_that_the_listing_refuses_ahead_of_the_statement() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let (first, standby) = (cell.shard(1).owner, cell.shard(1).standby.unwrap());
+    let third = attach_third(&mut cell);
+    rebind(&cell, first, None);
+    let stray = run_stray(&mut cell);
+    cell.fixture.world.attach(volume(1), stray);
+    cell.fixture.stated.insert(first.get(), stray);
+    cell.lose(standby.get());
+    let ending =
+        |outcome: &Outcome| matches!(outcome.step, Step::End { host, .. } if host == third);
+    let mut ends = Vec::new();
+    for listed in [true, false] {
+        if !listed {
+            cell.fixture.world.detach(volume(1), stray);
+        }
+        for _ in 0..60 {
+            let at = cell.now_us;
+            let (_, outcomes) = cell.tick();
+            ends.extend(outcomes.iter().any(ending).then_some((listed, at)));
+        }
+    }
+    assert_eq!(ends, []);
+    assert!(cell.volume(1).live(third).is_some());
+
+    cell.fixture
+        .stated
+        .insert(first.get(), instance(first.get()));
+    let seen = run(&mut cell, 100, |cell| cell.volume(1).live(third).is_none());
+    assert_eq!(kinds(&reclaims_of(&seen, third))[0], Reclaim::Ended);
+}
