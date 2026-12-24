@@ -113,8 +113,9 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   directory file, its owner and mode included, and compares it by the
   loop's rule, `Directory::repeats` and then `Directory::succeeds`, with
   the file `--prior` names, or else with the file at the configuration's
-  `directory` path. It reads the configuration file for its `zone` and its
-  `directory` alone. It takes no lock, opens no state directory, writes no
+  `directory` path. The configuration file must parse whole, and `check`
+  takes its `zone` and its `directory` from it alone: it reads no status key
+  file and checks no other value. It takes no lock, opens no state directory, writes no
   file and sends no request, so it runs beside a running service. Run it
   as the service's user, as `verdict` is run: the loader takes a directory
   file only from a process of the user that owns it. Behind a whole

@@ -740,11 +740,11 @@ says; write each path parameter as one shell-quoted word:
 ```sh
 # 1. The lock. Go on only where this prints "locked".
 exec 9>>{directory_lock} && flock --nonblock 9 && echo locked
-# 2. The target proof's readings. Go on only where the proof below holds.
+# 2. The target proof's readings. Go on only where the proof below holds and both zones read the same.
 sudo -u {reconciler_user} jq '.zone, .version' -- {directory_file} &&
   stat -c '%F %Y' -- {directory_file} && stat -L -c %Y -- {directory_file} &&
   systemctl show -p InvocationID --value kestrike-reconciler &&
-  sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.tick, (.observed_at_us / 1000000 | floor, todate), .directory_version, ([.shards[] | select(.state == "Unobserved") | .source] | unique | join(" "))'
+  sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .zone, .tick, (.observed_at_us / 1000000 | floor, todate), .directory_version, ([.shards[] | select(.state == "Unobserved") | .source] | unique | join(" "))'
 # 3. The kept copy and the candidate, each a new name of mode 0600. Go on only where this prints "prepared".
 kept=$(sudo -u {reconciler_user} mktemp -- {directory_file}.kept.XXXXXXXX) &&
   new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
