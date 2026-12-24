@@ -2641,7 +2641,7 @@ standby that suspects itself reads `SelfSuspect` ahead of this blocker
 ## A host that suspects itself
 
 `self-suspect-host` (page, from the network guide): at least `self_suspect` peers held a suspicion at one tick with
-no veto, no fresh declared reading and no return from a silent suspicion (a healthy heartbeat with fewer than two empty windows behind it, or as many as the heartbeat's delivery bound spans), so the host suspects itself for the arbiter's dwell, publishes no
+no veto, no fresh declared reading and no return from a silent suspicion (a healthy heartbeat with fewer than two empty windows behind it, or as many as the heartbeat's delivery bound spans; a returned suspect counts all the same while `self_suspect` or more silent suspects have been heard healthy since their silence began with fewer than `D` empty windows behind each), so the host suspects itself for the arbiter's dwell, publishes no
 nomination, refuses revalidation and reports its repair demand (SELF-SUSPICION in `failover/detect/host.rs`). The
 shards it stands by for keep their owners; a failed owner among them gets no takeover from this host while the
 suspicion holds, and the reconciler shows the blocker `SelfSuspect` on such a shard.

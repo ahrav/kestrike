@@ -1347,6 +1347,41 @@ fn two_silent_suspects_heard_in_one_window_of_two_leave_the_self_suspicion_count
     assert!(!shards.contains(&3), "{shards:?}");
 }
 
+fn three_owners_heard_in_one_window_of(every: u64, stagger: u64) -> (Vec<u32>, Option<usize>) {
+    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)];
+    let mut w = watch(&records);
+    let (mut shards, mut last) = (Vec::new(), None);
+    for n in 1..=18 {
+        let t = n * H;
+        for (i, owner) in [11, 12, 14].into_iter().enumerate() {
+            if n == 4 || (n > 4 && (n + i as u64 * stagger).is_multiple_of(every)) {
+                w.heartbeat(&beat(owner, 7, n, &[]), key, t - 5).unwrap();
+            }
+        }
+        answer(&mut w, t - H, SILENT);
+        last = tick(&mut w, t).map(|repair| repair.suspects);
+        shards.extend(w.published().iter().map(|n| n.shard.get()));
+    }
+    (shards, last)
+}
+
+#[test]
+fn three_silent_suspects_heard_now_and_then_hold_the_observer_in_self_suspicion_past_their_return_span()
+ {
+    for (every, stagger) in [(2, 0), (3, 1)] {
+        let (shards, last) = three_owners_heard_in_one_window_of(every, stagger);
+        assert_eq!(
+            (shards, last),
+            (vec![], Some(3)),
+            "one window of {every}: each owner is first heard at 35, the return span of 50 ends at 85, and the run ends at 180"
+        );
+        let rule_off = planted("returning-reads-dead", || {
+            three_owners_heard_in_one_window_of(every, stagger)
+        });
+        assert_eq!(rule_off, (vec![], Some(3)), "one window of {every}");
+    }
+}
+
 #[test]
 fn record_read_age_admitted_and_exported() {
     let records = [record(1, 11, 2), record(2, 12, 2)];

@@ -1211,21 +1211,29 @@ impl Watch {
     /// The peers that hold a suspicion, no ALIVE veto, no fresh declared reading and no recovery from a declared
     /// hold, the count SELF-SUSPICION compares with `self_suspect`.
     fn suspected(&self) -> usize {
-        self.peers
-            .iter()
-            .filter(|p| {
-                let peer = peer_of(&self.detector, p.slot);
-                let (declares, recovers) = (peer.declares(), peer.recovers());
-                #[cfg(test)]
-                let declares = declares && !super::tests::plant("declared-counts");
-                #[cfg(test)]
-                let recovers = recovers && !super::tests::plant("recovering-counts");
-                let silent = matches!(p.liveness, Liveness::Dead(s) if s.failure == Failure::Silent)
-                    || (peer.suspicion()).is_some_and(|s| s.failure == Failure::Silent);
-                let returns = silent && self.heard_within_return(p);
-                !p.vetoed && peer.suspicion().is_some() && !declares && !recovers && !returns
-            })
-            .count()
+        let (mut counted, mut heard, mut returned) = (0, 0, 0);
+        for p in &self.peers {
+            let peer = peer_of(&self.detector, p.slot);
+            let (declares, recovers) = (peer.declares(), peer.recovers());
+            #[cfg(test)]
+            let declares = declares && !super::tests::plant("declared-counts");
+            #[cfg(test)]
+            let recovers = recovers && !super::tests::plant("recovering-counts");
+            if p.vetoed || peer.suspicion().is_none() || declares || recovers {
+                continue;
+            }
+            let silent = matches!(p.liveness, Liveness::Dead(s) if s.failure == Failure::Silent)
+                || (peer.suspicion()).is_some_and(|s| s.failure == Failure::Silent);
+            returned += usize::from(silent && p.returned_at.is_some());
+            match silent && self.heard_within_return(p) {
+                true => heard += 1,
+                false => counted += 1,
+            }
+        }
+        match returned >= self.bounds.self_suspect {
+            true => counted + heard,
+            false => counted,
+        }
     }
 
     /// The detector's census through a shared borrow; reading it changes no nomination.

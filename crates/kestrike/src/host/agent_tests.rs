@@ -2874,6 +2874,49 @@ fn a_prober_answers_unknown_once_it_hears_a_silent_suspect_again() {
     );
 }
 
+fn asked_about_one_of_three_owners_heard_in_one_window_of_two() -> (Reading, Option<usize>) {
+    let records = [
+        record(1, 11, Some(OWN)),
+        record(2, 12, Some(OWN)),
+        record(3, 51, Some(OWN)),
+    ];
+    let mut prober = probing_agent_over(50, &probing_placement(), &[], &records, &[]);
+    let mut repair = None;
+    for n in 1..=10 {
+        let mut beats = vec![sealed(&header(OWN, 1, n), &[], 50)];
+        if n >= 4 && n % 2 == 0 {
+            beats.extend([11, 12, 51].map(|owner| sealed(&header(owner, 1, n), &[], 50)));
+        }
+        let heard = prober.turn(
+            n * 10 - 5,
+            Inputs {
+                heartbeats: &slices(&beats),
+                clock: clock(n * 10 - 5),
+                ..Inputs::NONE
+            },
+        );
+        assert!(heard.refused.is_empty(), "{:?}", heard.refused);
+        repair = at(&mut prober, n * 10, &[]).repair;
+    }
+    let (reading, refused) = answered(&mut prober, 101, &[]);
+    assert!(refused.is_empty(), "{refused:?}");
+    (reading, repair.map(|repair| repair.suspects))
+}
+
+#[test]
+fn a_prober_of_three_silent_suspects_heard_now_and_then_answers_unknown_past_their_return_span() {
+    assert_eq!(
+        asked_about_one_of_three_owners_heard_in_one_window_of_two(),
+        (Reading::Unknown, Some(3)),
+        "the owners are heard at 35, 55, 75 and 95, their return span of 50 ends at 85, and the request comes at 101"
+    );
+    let rule_off = crate::failover::detect::tests::planted(
+        "returning-reads-dead",
+        asked_about_one_of_three_owners_heard_in_one_window_of_two,
+    );
+    assert_eq!(rule_off, (Reading::Unknown, Some(3)));
+}
+
 #[test]
 fn a_prober_whose_windows_trail_the_observers_answers_unknown_until_its_own_suspicion() {
     let mut observer = probing_agent(OWN);
