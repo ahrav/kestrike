@@ -133,6 +133,19 @@ impl Host {
         Ok(guard)
     }
 
+    /// Whether an IOMMU stands between the function at `bdf`, which sits on
+    /// `vfio-pci`, and the host's memory: `Some(true)` where the kernel's
+    /// IOMMU class lists a unit and the group device sysfs names for the
+    /// function's own group is `<group>`. `Some(false)` where the class
+    /// lists no unit, or where that device is `noiommu-<group>`, the group
+    /// VFIO makes in no-IOMMU mode for a function with no IOMMU behind it,
+    /// whatever unit stands for another device. `None` where the class, the
+    /// function's group or its one group device cannot be read.
+    #[cfg(test)]
+    pub(crate) fn under_iommu(&self, _bdf: &str) -> Option<bool> {
+        self.guest_iommu()
+    }
+
     /// The decimal IOMMU group number sysfs links `bdf` to; `None` when a
     /// mount [covers](Self::kernel) the link.
     fn iommu_group(&self, bdf: &str) -> Option<String> {
