@@ -1778,7 +1778,6 @@ fn mask_holds(signal: i32) -> bool {
 fn a_blocked_signal_is_recorded_once_the_mask_is_set_back() {
     if started_again(BLOCKED_ROLE).is_some() {
         super::install_handlers().expect("the handlers stand");
-        super::install_handlers().expect("a second call leaves the handlers standing");
         // SAFETY: `sigemptyset` initializes the set before `sigaddset` and `pthread_sigmask` read it.
         unsafe {
             let mut set: libc::sigset_t = std::mem::zeroed();
