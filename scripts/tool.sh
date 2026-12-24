@@ -7,12 +7,14 @@
 # `mapfile`, `printf` and `read`. The caller's shell passes `-` after `--build` when descriptor 2 of its command
 # substitution is absent or is an end of that substitution's pipe. Otherwise it passes a descriptor numbered 10
 # or higher, which `saved` holds and `2>&"$saved"` restores as the caller's standard error for build
-# diagnostics.
+# diagnostics. If `$2` names a closed descriptor, the `{ :; }` redirection fails and `saved` stays empty; in
+# posix mode the same failure of `exec` ends the shell.
 if [[ ${1-} == --build ]]; then
   POSIXLY_CORRECT=1
   \unset -f mapfile printf read
   saved=
-  [[ ${2-} != [123456789][0123456789]* || ${2-} == *[!0123456789]* ]] || { saved=$2 && \exec 2>&"$saved"; }
+  [[ ${2-} != [123456789][0123456789]* || ${2-} == *[!0123456789]* ]] ||
+    { { :; } 2>&"$2" && saved=$2 && \exec 2>&"$saved"; }
 fi
 
 # Bash parses each compound command before executing it. Keeping the release test in a separate command lets

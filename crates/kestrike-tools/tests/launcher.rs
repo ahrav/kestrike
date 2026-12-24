@@ -5223,6 +5223,53 @@ fn a_start_by_hand_runs_no_exported_function_ahead_of_its_proof() {
 }
 
 #[test]
+fn a_start_whose_word_names_a_closed_descriptor_ends_by_its_refusal() {
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    let path = format!("PATH={}", tree.default_path());
+    let closed = r#"exec 57>&-; exec "$@""#;
+    let mut by_hand = Command::new("/bin/sh");
+    by_hand.args(["-c", closed, "sh"]).arg(bash());
+    let mut formed = Command::new("/bin/sh");
+    formed
+        .args(["-c", closed, "sh", "/usr/bin/env", "-i", path.as_str()])
+        .args(["/bin/bash", "--noprofile", "--norc", "--"]);
+    let rows = [
+        (
+            "a start by hand",
+            by_hand,
+            126,
+            "tool.sh: no build outside a clean shell: /proc/self/cmdline is not the launcher's start of \
+             the build's shell",
+            "no-clean-shell",
+        ),
+        (
+            "a start in the launcher's form",
+            formed,
+            127,
+            "tool.sh: --build is the launcher's own word",
+            "failed",
+        ),
+    ];
+    for (row, mut command, status, line, word) in rows {
+        command
+            .arg(tree.launcher())
+            .args(["--build", "57"])
+            .current_dir(tree.at("caller"))
+            .env_clear()
+            .env("PATH", tree.default_path());
+        let output = finish(command, b"");
+        assert_eq!(output.status.code(), Some(status), "{row}: {output:?}");
+        let lines: Vec<&str> = text(&output.stderr).lines().collect();
+        assert!(
+            lines.len() == 2 && lines[0].ends_with(": Bad file descriptor") && lines[1] == line,
+            "{row}: bash's line for the descriptor, then the launcher's: {output:?}"
+        );
+        assert_eq!(text(&output.stdout), word, "{row}");
+        assert_eq!(tree.take_log(), Vec::<String>::new(), "{row}");
+    }
+}
+
+#[test]
 fn the_launcher_leaves_each_descriptor_of_the_caller_s_in_place() {
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let mut command = Command::new(bash());
