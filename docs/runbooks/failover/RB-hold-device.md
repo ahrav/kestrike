@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 46 |
+| Revision | 47 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would create, attach or detach a volume, or re-enable I/O, before the decision step names its command and approver. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; a read of the journal of the unit `kestrike-reconciler` on `{reconciler_host}` (step V1's reread); `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` for observations. The registrant removal (step F2) needs `{oncall}` and `{approver}`, and its issuer is a serving owner's poll, which no production binary runs: `TBD - BLOCKS EXECUTION`. The enable-I/O decision and its approver (step V4): `TBD - BLOCKS EXECUTION`, since no owner ruling names either. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED among the classified steps (step F2, the registrant removal); every other classified step READ-ONLY; the effect of step V4 reads `TBD - BLOCKS EXECUTION`; the actions of steps F0, F1, F2 and V4 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
@@ -628,9 +628,23 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   For such a volume, while the row still reads `VolumeImpaired`, neither this branch nor the two above it
   matches, and steps V2 and V3 run where no earlier branch matches.
 - **Retry or reconcile:** read again on later ticks; `loss_ticks` complete `error` observations in a row make the
-  volume lost.
+  volume lost. A row that stays `VolumeImpaired` over a volume that lists in state `error` on more ticks than
+  that: read `complete.volumes` on each document, since a failed or incomplete volume listing starts the run
+  again, and read the journal of the unit `kestrike-reconciler` on `{reconciler_host}` over the ticks on which
+  the row stayed so (`journalctl -u kestrike-reconciler --since '{since}'`, a read of the journal alone) for its
+  lines on a tick's timing ([RB-control-plane](RB-control-plane.md#a-late-status)). `tick <n> took <d> us, longer than tick_us (<t> us)`
+  is an overrun: the tick ran long, its observation counts and the run goes on across it.
+  `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)` is a slow publish, and the run goes on across it as well, unless the same tick prints the line on no progress.
+  `tick <n> made no progress for <s> us` is a standstill inside that tick: its listing counts from the tick's start, the run starts again at that listing where it answered behind the standstill, and it starts again where the next tick prints a gap line.
+  `tick started <n> us after the previous one, more than 2 tick periods (<g> us)` is a gap: the loop stood still
+  and the run started again at that tick, so a gap line on every tick keeps the volume impaired; escalate to
+  `{escalation_owner}` with the lines. Neither is the `status_schema=<n>` line, which a run prints once ahead of
+  its first status line. A row that still reads `VolumeImpaired` over the volume in state `error` at
+  `{recovery_wait}`, whatever share of the ticks printed a gap line: escalate to `{escalation_owner}` with the
+  lines and each document's `complete.volumes`; steps V2 and V3 run meanwhile.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the EC2 replies, the row.
+- **Evidence:** the EC2 replies, the row; for a run that did not grow, the journal's timing lines over those
+  ticks and each document's `complete.volumes`.
 
 ### Step V2: Confirm the owner's state
 

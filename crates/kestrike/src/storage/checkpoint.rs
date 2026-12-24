@@ -847,6 +847,12 @@ pub fn suffix_start(record: &ShardRecord) -> u64 {
         .map_or(record.cut, |last| last.end)
 }
 
+/// `suffix_spent` returns `true` when `record` leaves no LSN for a suffix of the tenure of `session`: its last suffix
+/// is absent or of another session, and its [`suffix_start`] exceeds `LSN_LIMIT`.
+pub fn suffix_spent(record: &ShardRecord, session: u64) -> bool {
+    own_last(record, session).is_none() && suffix_start(record) > super::LSN_LIMIT
+}
+
 /// The delta blocks `record`'s replay still requires, from its floor to the end of its last suffix, and the `J`
 /// blocks of `layout`'s delta region.
 pub fn required_history(record: &ShardRecord, layout: &Layout) -> (u64, u64) {
@@ -880,6 +886,11 @@ fn inherited(record: &ShardRecord, session: u64) -> bool {
         .checkpoint
         .is_some_and(|named| named.session != session)
         || (record.ancestry.as_slice().iter()).any(|suffix| suffix.session != session)
+}
+
+fn own_last(record: &ShardRecord, session: u64) -> Option<Suffix> {
+    let last = record.ancestry.as_slice().last().copied();
+    last.filter(|last| last.session == session)
 }
 
 /// The floor the store names once `committed`, an own write's result, settled `possible` to its checkpoint alone:
@@ -1056,16 +1067,15 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     // A replay reads a suffix through the `J` blocks of the delta region from its start and counts a longer one
     // overlong, which a warm load refuses, so the tenure's recorded suffix is reused only where its reserved end
     // lies within those blocks.
-    let own_last = read.value().ancestry.as_slice().last();
-    let own_last = own_last.filter(|last| last.session == session);
-    if own_last.is_some_and(|own| own.end > region_end(own, possible.layout())) {
+    let recorded = own_last(read.value(), session);
+    if recorded.is_some_and(|suffix| suffix.end > region_end(&suffix, possible.layout())) {
         return (Err(WriteRefused::Manifest), false);
     }
     // A new suffix starts at `suffix_start`, and the journal's LSNs end at `LSN_LIMIT`, so past it the open refuses
     // before placement and reservation. The decision reads the record ahead of the certification write. That write
     // raises certified ends alone and leaves every suffix's session and reserved end, so the decision stands behind
     // it, whatever the write returns.
-    let spent = own_last.is_none() && suffix_start(read.value()) > super::LSN_LIMIT;
+    let spent = suffix_spent(read.value(), session);
     #[cfg(test)]
     let spent = spent && !planted(Plant::Unspent);
     let opened = open_checked(
@@ -1089,17 +1099,13 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
     (bounds, spent): (SuffixBounds, bool),
 ) -> Result<(Read<ShardRecord>, bool), WriteRefused> {
     let (shard, session) = possible.tenure;
-    let own_last = |read: &Read<ShardRecord>| {
-        let last = read.value().ancestry.as_slice().last().copied();
-        last.filter(|last| last.session == session)
-    };
     // Certify predecessor ends before returning `WriteRefused::Spent` because replay treats a hole below a certified
     // end as damage.
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     if spent {
         return Err(WriteRefused::Spent);
     }
-    if own_last(&read).is_none() {
+    if own_last(read.value(), session).is_none() {
         let start = suffix_start(read.value());
         // `PlacedBeforeReserved`: the reservation starts where this call placed the log.
         if storage.with_suffix(|log| log.place(start)) != Ok(true) {
@@ -1113,7 +1119,7 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
         };
         read = reserve_suffix(client, possible, (&read, own), suffix)?;
     }
-    let last = own_last(&read);
+    let last = own_last(read.value(), session);
     let opened = match (settled_floor(possible, read.value()), last) {
         (Some(floor), Some(suffix)) => {
             let open = (bounds.limits, possible.layout());
@@ -1121,7 +1127,7 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
             let tenure = possible.tenure;
             let opened = storage.with_suffix(|log| {
                 // A log opened under a different tenure pair retains its inheritance flag.
-                if log.tenure().is_some_and(|pair| pair != tenure) {
+                if log.of_another(tenure) {
                     return Ok(false);
                 }
                 // A log that never opened is placed at its suffix's start, and a replay reads from the floor, so a
@@ -1205,8 +1211,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
         // step returns `read` with `None` for the signals and leaves the log as it found it.
         let (write, attached) = attachment?;
-        let logged = log.tenure().is_none_or(|pair| pair == tenure);
-        if !logged || attached != Some(tenure) {
+        if log.of_another(tenure) || attached != Some(tenure) {
             return None;
         }
         // Behind the pair test and ahead of every change of the log, the step refuses a set whose layout the
@@ -1402,6 +1407,7 @@ thread_local! {
     pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
     /// The reads [`SlotReader::completed_copy`] copied on this thread, for the tests that a late terminal copies none.
     pub(crate) static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FAILED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1743,6 +1749,8 @@ impl SlotReader {
     /// unread, and the return and the reservation follow `completed`.
     #[must_use]
     pub fn failed(&mut self, range: DeviceRange) -> Option<Work> {
+        #[cfg(test)]
+        FAILED_READS.with(|failed| failed.set(failed.get() + 1));
         self.completed(range, Vec::new())
     }
 
