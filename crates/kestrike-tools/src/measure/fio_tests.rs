@@ -1475,6 +1475,13 @@ fn a_split_whose_tail_can_force_over_1_in_100_of_a_pass_is_refused_by_both_words
     assert_eq!(fit(&trial), Ok(()));
     assert_eq!(fit(&made()), Ok(()));
 }
+fn listed(job: &super::Job) -> String {
+    let options = job.options().iter();
+    let options: Vec<String> = options
+        .map(|(key, value)| format!("        \"{key}\" : \"{value}\""))
+        .collect();
+    options.join(",\n")
+}
 
 fn output_of(workload: &Workload) -> String {
     let span = (u128::from(workload.volume_gib()) << 30).to_string();
@@ -1495,12 +1502,7 @@ fn output_of(workload: &Workload) -> String {
     let jobs = admitted(workload);
     for section in super::entries(&jobs) {
         let (first, last) = (&section[0], &section[section.len() - 1]);
-        let options: Vec<String> = last
-            .options()
-            .iter()
-            .map(|(key, value)| format!("        \"{key}\" : \"{value}\""))
-            .collect();
-        text.replace_range(options_at(&text, first.name()), &options.join(",\n"));
+        text.replace_range(options_at(&text, first.name()), &listed(last));
         let stamp = first.options().iter().find(|pair| pair.0 == "description");
         let stamp = &stamp.expect("a job holds its description").1;
         text.replace_range(desc_at(&text, first.name()), stamp);
@@ -2004,13 +2006,6 @@ fn a_recorded_fio_run_of_three_sizes_is_judged_with_each_rated_section_as_one_en
 fn a_recorded_entry_of_two_jobs_is_held_to_its_first_name_its_stamp_and_its_last_options() {
     let workload = flushed_mixed();
     let jobs = admitted(&workload);
-    let listed = |job: &super::Job| -> String {
-        let options = job.options().iter();
-        let options: Vec<String> = options
-            .map(|(key, value)| format!("        \"{key}\" : \"{value}\""))
-            .collect();
-        options.join(",\n")
-    };
     let replaced = |at: std::ops::Range<usize>, to: &str| {
         let mut output = FLUSHED.to_owned();
         output.replace_range(at, to);
@@ -2900,10 +2895,6 @@ fn a_section_of_one_job_a_size_takes_two_blocks_of_each_size_of_slack_on_both_si
     );
 }
 
-fn capped_split() -> (Workload, String) {
-    capped(false)
-}
-
 fn capped(flush: bool) -> (Workload, String) {
     let flushed = format!("\"raw_flush\": {flush}");
     let workload = workload_with(&[
@@ -2962,7 +2953,7 @@ fn capped(flush: bool) -> (Workload, String) {
 
 #[test]
 fn a_byte_paced_split_inside_its_byte_band_is_refused_for_requests_outside_their_band() {
-    let (workload, capped) = capped_split();
+    let (workload, capped) = capped(false);
     let judged = |job: &str, side: &str, requests: u128, bytes: u128| {
         let output = moved(&capped, job, side, requests, bytes);
         let judged = judge(&workload, output.as_bytes());
@@ -2997,7 +2988,7 @@ fn a_byte_paced_split_inside_its_byte_band_is_refused_for_requests_outside_their
 
 #[test]
 fn a_byte_paced_split_is_judged_at_each_bound_of_its_request_cap_and_refused_one_request_past_it() {
-    let (workload, capped) = capped_split();
+    let (workload, capped) = capped(false);
     for (job, side, bytes, low, high) in [
         ("read", "read", 411_648_000u128, 5934u128, 6066u128),
         ("write", "write", 20_582_400, 291, 309),
@@ -3128,7 +3119,7 @@ fn each_rated_section_of_the_ebs_job_file_issues_its_request_cap_in_its_size_spl
 
 #[test]
 fn a_section_of_one_job_a_size_holds_the_sum_of_its_jobs_run_times_to_each_bound() {
-    let (workload, capped) = capped_split();
+    let (workload, capped) = capped(false);
     let judged = |total: u128, runtime: u128| {
         let output = whole(&capped, "read", "job_runtime", total);
         let output = member(&output, "read", "read", "runtime", runtime);
