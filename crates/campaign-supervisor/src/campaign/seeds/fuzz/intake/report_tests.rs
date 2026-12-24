@@ -96,6 +96,7 @@ fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
         "<kestrike::i::Ninth as core::ops::drop::Drop>::drop",
         "<u8 as core::convert::From<kestrike::Local>>::from",
         "<T as U>::third",
+        "kestrike::g::pair::<u8, (u8, u8)>",
         "kestrike::arena::free",
         "malloc_usable_size",
         "kestrike::c::third::h0123",
@@ -104,6 +105,14 @@ fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
         let place = placed(&[READ, &frame, "in kestrike::a::first /src/a.rs:606:22"]);
         assert_eq!(place.as_deref(), Some(kept));
     }
+    let paired = "in kestrike::g::pair::<u8, (u8, u8)> (/worker+0x45a5620) (BuildId: dcb18639)";
+    let tuple = placed(&[READ, paired]);
+    assert_eq!(tuple.as_deref(), Some("kestrike::g::pair::<u8, (u8, u8)>"));
+    let echoed =
+        reported(OVERREAD, &overread).replace("MS: 0 ;", "the unit holds ERROR: here\nMS: 0 ;");
+    assert_eq!(place(&echoed), first);
+    let overflow = Some("AddressSanitizer: heap-buffer-overflow");
+    assert_eq!(error_type(&echoed).as_deref(), overflow);
     for runtime in [
         "in <alloc::vec::Vec<u8> as core::ops::drop::Drop>::drop /rustc/library/alloc/src/vec/mod.rs:4222:1",
         "in free (/worker+0x1b893ec) (BuildId: dcb18639)",
@@ -219,6 +228,11 @@ fn a_report_pairs_with_the_line_that_names_its_input() {
     let again = crash.replace("kestrike::a::first", "kestrike::c::third");
     assert_eq!(paired(&format!("{crash}{again}")), [first.clone()].into());
 
+    let (unanswered, _) = TIMEOUT.split_once("==160851== ERROR").unwrap();
+    assert_eq!(
+        paired(&format!("{unanswered}{crash}")),
+        [first.clone()].into()
+    );
     let unreported = format!("{TIMEOUT}artifact_prefix='./'; Test unit written to ./crash-0000\n");
     assert_eq!(paired(&unreported), [hung].into());
     let behind = crash.replace("crash-b567", "timeout-b567");
@@ -227,6 +241,8 @@ fn a_report_pairs_with_the_line_that_names_its_input() {
     assert_eq!(paired(&ahead), BTreeMap::new());
     let unit = crash.replace("MS: 0 ;", "ERROR: text of the unit\nMS: 0 ;");
     assert_eq!(paired(&unit), BTreeMap::new());
+    let echoed = crash.replace("MS: 0 ;", "the unit holds ERROR: here\nMS: 0 ;");
+    assert_eq!(paired(&echoed), [first.clone()].into());
     let (cut, _) = crash.split_once("\nBase64").unwrap();
     assert_eq!(paired(cut), BTreeMap::new());
     assert_eq!(paired(&format!("{cut}\n")), [first].into());
@@ -256,4 +272,12 @@ fn a_function_ends_at_a_relative_source_position() {
         let frame = format!("in {kept}");
         assert_eq!(placed(&[READ, &frame]).as_deref(), Some(kept));
     }
+}
+
+#[test]
+fn a_frame_of_open_brackets_is_read_in_one_pass() {
+    let brackets = "[".repeat(4 << 20);
+    assert_eq!(function(&brackets), brackets);
+    let unclosed = "kestrike[5f0d".repeat(1 << 16);
+    assert_eq!(function(&unclosed), unclosed);
 }
