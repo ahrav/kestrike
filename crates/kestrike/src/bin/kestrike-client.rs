@@ -333,6 +333,48 @@
 //! behind them the object, 48 of metadata and then the body. `--limit-ms`
 //! is the deadline of each request of the step, from the step's start.
 //!
+//! The status and the replies of `fill`, `put`, `get`, `miss` and
+//! `concurrent-gets` give each request as
+//! `<number>.<generation>:<ending>`, and a get as that with `:` and then
+//! the SHA-256 of the metadata's length and the bytes it returned, or `-`
+//! where it returned no object. `1.7` is the fill set's first object at
+//! the generation seed 7 gives, `100.10` the put of place 0 where seed and
+//! cycle sum to 10, and `255.7` the key no step of seed 7 puts. The fact of
+//! `concurrent-gets` opens `<threads>/<gets>;` and gives each distinct
+//! reading once, with `:` and the count of the gets that read so. A
+//! reply's `us` holds the microseconds each request took, in the fact's
+//! order, zero for a request with no completion, as a refused submit has
+//! none, and for `concurrent-gets` those of the whole step. The endings
+//! are the request driver's outcomes and, for a submit the table refused,
+//! `Refused` with its cause; the words make no invalidate and cancel no
+//! request, so the driver's outcomes of those stand in no reply:
+//!
+//! ```text
+//! Published         a put the owner published
+//! Complete          a get whose bytes arrived whole
+//! Missing           a get for which the owner holds no live object
+//! Expired           the request's deadline, which the step's limit sets,
+//!                   ended it ahead of any terminal; such a put may be
+//!                   published
+//! Unknown           a put that may be published and is not sent again
+//! Failed            a get that failed with no byte, or a put the owner
+//!                   settled as not published
+//! Pressure          a get the owner refused under pressure
+//! OwnerUnavailable  no send took a frame of the request, to the step's
+//!                   limit: a refusal at admission, as where the engine
+//!                   holds no session or no route for it, and no reading
+//!                   that the owner is dark
+//! NotStarted        a put of which no send was offered a frame
+//! Stopped           the request had no terminal when the runtime stopped
+//! RefusedBusy       the table held no free entry, to the step's limit
+//! RefusedInvalid    the submit was not valid when it was made. The words'
+//!                   own objects fit a start's entries, so for them that
+//!                   is a submit at or behind the step's deadline: the
+//!                   limit ran out ahead of it
+//! RefusedStopped    the runtime's stop had begun
+//! Gone              the ticket named no request
+//! ```
+//!
 //! - `fill` puts the fill set, bodies of 8,192, 15,743, 200,000 and 241,011
 //!   bytes, and passes where each put ended `Published`.
 //! - `put` publishes one further object, of 30,000 bytes of body, and
