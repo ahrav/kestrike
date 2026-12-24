@@ -642,6 +642,8 @@ struct Core {
     loss: super::disk::LossLatch,
     latch: bool,
     latch_pick: bool,
+    /// The next refused submit marks the device gone before returning the original refusal.
+    latch_refusal: bool,
     latch_read: Option<usize>,
     /// The act `at_sample` scripted, and whether a pick delivered a device completion after the script.
     at_sample: Option<(AtSample, bool)>,
@@ -942,6 +944,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         loss: super::disk::LossLatch::default(),
         latch: false,
         latch_pick: false,
+        latch_refusal: false,
         latch_read: None,
         at_sample: None,
         drained: false,
@@ -1339,6 +1342,9 @@ impl Core {
                 reason: refused.reason,
                 origin,
             });
+            if std::mem::take(&mut self.latch_refusal) {
+                self.turn_gone();
+            }
             return Err(refused);
         }
         self.pending.push(Command {
@@ -2712,6 +2718,11 @@ impl SimControl {
 
     pub(crate) fn latch_gone_at_pick(&self) {
         self.0.borrow_mut().latch_pick = true;
+    }
+
+    /// The next refused submit marks the device gone before returning the original refusal.
+    pub(crate) fn latch_gone_at_refusal(&self) {
+        self.0.borrow_mut().latch_refusal = true;
     }
 
     /// Scripts `act` for the first call to [`sampled_now`](Self::sampled_now) after a pick delivers a device completion; a call before that pick leaves it scripted.

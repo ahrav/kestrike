@@ -13,7 +13,7 @@ use super::{
     QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STATELESS,
     STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
 };
-use super::{COUNTERS, bounded};
+use super::{COUNTER_NAMES, COUNTERS, Snapshot, bounded};
 use crate::heap::{asked, limited};
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::reader::{Value, parse};
@@ -138,7 +138,17 @@ pub(crate) fn part(
         end_us,
         samples,
         lag_us: 0,
+        counters: None,
         pages: None,
+    }
+}
+
+/// [`part`] as a rate part of the wire's file holds it: with the snapshots of both ports' counters `ahead` of
+/// it and `behind` it.
+pub(crate) fn counted(part: Part, [ahead, behind]: [Snapshot; 2]) -> Part {
+    Part {
+        counters: Some([ahead, behind]),
+        ..part
     }
 }
 
@@ -2197,6 +2207,28 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
     }
 }
 
+/// The source of the native port, which declares the allowance counters its read gives and their order.
+const PORT: &str = include_str!("../../../../kestrike/src/native/ena.rs");
+
+/// The reader's names of a port's counters are the names the native port declares for its read, in the port's
+/// order, which is the order a raw wire case writes a port's counts in: the regime's rule reads the inbound
+/// bandwidth count at the first place and the outbound at the second.
+#[test]
+fn the_reader_names_a_port_s_counters_in_the_order_of_the_port_s_read() {
+    let names: String = COUNTER_NAMES
+        .iter()
+        .map(|name| format!("    c\"{name}\",\n"))
+        .collect();
+    let read = format!("pub const ALLOWANCES: [&CStr; {COUNTERS}] = [\n{names}];\n");
+    let port = "crates/kestrike/src/native/ena.rs";
+    let kept = code_text(PORT, Path::new(port)).expect("each comment closes");
+    assert_eq!(
+        kept.matches(&read).count(),
+        1,
+        "{port} declares the counters of the port's read once, in the reader's order"
+    );
+}
+
 /// The source of the raw wire case's cases, which hold the two lines of a rate part as the case writes them.
 const RAW_WIRE_CASES: &str =
     include_str!("../../../../kestrike/src/net/host_pair_tests/raw_wire_tests.rs");
@@ -2228,28 +2260,93 @@ fn the_wire_case_s_written_lines_of_a_rate_part_are_lines_the_reader_takes() {
     };
     let opened = ["part", "depth", "begin_us"];
     assert!(matches!(
-        bounded(&whole(opening), opened, true),
+        bounded(&whole(opening), "hit", opened, true),
         Ok(Some(_))
     ));
-    assert_eq!(bounded(&cut(opening), opened, true).err(), Some(lacks));
+    assert_eq!(
+        bounded(&cut(opening), "hit", opened, true).err(),
+        Some(lacks)
+    );
     let closed = ["part", "end_us"];
     assert!(matches!(
-        bounded(&whole(closing), closed, true),
+        bounded(&whole(closing), "hit", closed, true),
         Ok(Some(_))
     ));
-    assert_eq!(bounded(&cut(closing), closed, true).err(), Some(lacks));
+    assert_eq!(
+        bounded(&cut(closing), "hit", closed, true).err(),
+        Some(lacks)
+    );
+}
+
+/// A line of a rate part of the wire that names another part is no line of the part, whatever it holds behind
+/// the name: the opening line and the closing line of `hit-1`, each made to name `fill`, are refused in the
+/// part's own words, with the member, with a member out of form and in the stamps' form alone. The member's
+/// faults are for a line that
+/// names the part: the same two lines under their own name and without the member are refused for it.
+#[test]
+fn a_line_of_a_rate_part_that_names_another_part_is_refused_as_no_line_of_the_part() {
+    let text = samples(Which::Wire, 3);
+    let renamed = |line: &str| {
+        let named = line.replace("\"part\":\"hit-1\"", "\"part\":\"fill\"");
+        assert_ne!(named, line, "the line names the part hit-1");
+        named
+    };
+    let bare = |line: &str| {
+        let stamps = line.replace(bound(Which::Wire), "");
+        assert_ne!(stamps, line, "the line holds the member");
+        stamps
+    };
+    let lacks =
+        "holds no counters of the two ports, which each line of a rate part of the wire holds";
+    for (at, own, line) in [
+        (3004, "does not open the part hit-1", "opening"),
+        (
+            3255,
+            "is no row and no closing line of the part hit-1",
+            "closing",
+        ),
+    ] {
+        let other = (at, own.to_owned());
+        let with_member = changed(&text, at, |held| Some(renamed(held)));
+        assert_eq!(refusal(Which::Wire, &with_member), other, "{line}");
+        let out_of_form = changed(&text, at, |held| {
+            let four = r#","counters":{"client":[0,0,0,0],"owner":null}"#;
+            let formed = held.replace(bound(Which::Wire), four);
+            assert_ne!(formed, held, "the line holds the member");
+            Some(renamed(&formed))
+        });
+        assert_eq!(refusal(Which::Wire, &out_of_form), other, "{line}");
+        let stamps_alone = changed(&text, at, |held| Some(bare(&renamed(held))));
+        assert_eq!(refusal(Which::Wire, &stamps_alone), other, "{line}");
+        let named = changed(&text, at, |held| Some(bare(held)));
+        let fault = format!("{lacks}: the {line} line of the part hit-1");
+        assert_eq!(refusal(Which::Wire, &named), (at, fault));
+    }
 }
 
 /// Each line of a rate part of the wire's file holds both ports' counters behind its stamp, and the reader
-/// takes the part with them: each port's five counts, the greatest count whole, or `null`. It keeps none of
-/// them. The fixture's wire file holds the part `hit-1` from line 3,004 to line 3,255.
+/// keeps them: each port's five counts, the greatest count whole, or `None` for a port the line holds
+/// `null` for, also where the line holds `null` for both. `Part::counters` gives the snapshot of the opening
+/// line ahead of the closing line's, and
+/// `None` for the wire's open part and for every part of the volume's file. The fixture's wire file holds
+/// the part `hit-1` from line 3,004 to line 3,255.
 /// A rate part whose opening line or closing line lacks the member is refused at that line; so is a member
-/// of another form, a member under another name in its place, and a line of the open part or of the
-/// volume's file that holds one.
+/// of another form, under `client` or under `owner`, a member under another name in its place, and a line
+/// of the open part or of the volume's file that holds one.
 #[test]
 fn a_rate_part_of_the_wire_holds_both_ports_counters_and_is_refused_without_them() {
     let text = samples(Which::Wire, 3);
     assert_eq!(COUNTERS, 5);
+    let still = Snapshot {
+        client: Some([0; COUNTERS]),
+        owner: Some([0; COUNTERS]),
+    };
+    let raw = read(Which::Wire, &text).unwrap();
+    let held: Vec<_> = raw.parts().iter().map(Part::counters).collect();
+    let bounds = Some(&[still; 2]);
+    assert_eq!(held, [None, bounds, bounds, bounds, bounds]);
+    let volume = read(Which::Volume, &samples(Which::Volume, 3)).unwrap();
+    assert!(volume.parts().iter().all(|part| part.counters().is_none()));
     let with = |text: &str, at: usize, counters: &str| {
         changed(text, at, |line| {
             Some(line.replace(bound(Which::Wire), counters))
@@ -2257,12 +2354,31 @@ fn a_rate_part_of_the_wire_holds_both_ports_counters_and_is_refused_without_them
     };
     let ahead = r#","counters":{"client":[1,2,3,4,18446744073709551615],"owner":null}"#;
     let behind = r#","counters":{"client":null,"owner":[5,6,7,8,9]}"#;
-    let taken = read(Which::Wire, &with(&with(&text, 3004, ahead), 3255, behind)).unwrap();
-    let whole = read(Which::Wire, &text).unwrap();
+    let read_back = read(Which::Wire, &with(&with(&text, 3004, ahead), 3255, behind)).unwrap();
     assert_eq!(
-        taken.parts()[1].samples().len(),
-        whole.parts()[1].samples().len()
+        read_back.parts()[1].samples().len(),
+        raw.parts()[1].samples().len()
     );
+    let expected = [
+        Snapshot {
+            client: Some([1, 2, 3, 4, u64::MAX]),
+            owner: None,
+        },
+        Snapshot {
+            client: None,
+            owner: Some([5, 6, 7, 8, 9]),
+        },
+    ];
+    assert_eq!(read_back.parts()[1].counters(), Some(&expected));
+    assert_eq!(read_back.parts()[2].counters(), bounds);
+    // A line that holds `null` for both ports is taken: neither port gave counts at that bound.
+    let neither = r#","counters":{"client":null,"owner":null}"#;
+    let unread = read(Which::Wire, &with(&text, 3255, neither)).unwrap();
+    let none = Snapshot {
+        client: None,
+        owner: None,
+    };
+    assert_eq!(unread.parts()[1].counters(), Some(&[still, none]));
     let lacks =
         "holds no counters of the two ports, which each line of a rate part of the wire holds";
     for (at, line) in [(3004, "opening"), (3255, "closing")] {
@@ -2277,6 +2393,7 @@ fn a_rate_part_of_the_wire_holds_both_ports_counters_and_is_refused_without_them
         r#","counters":{"client":[0,0,0,0,"0"],"owner":null}"#,
         r#","counters":{"client":[0,0,0,0,-1],"owner":null}"#,
         r#","counters":{"client":0,"owner":null}"#,
+        r#","counters":{"client":null,"owner":[0,0,0,0]}"#,
         r#","counters":{"client":null}"#,
         r#","counters":{"owner":null,"client":null}"#,
         r#","counters":{"client":null,"owner":null,"missed":0}"#,
@@ -2912,6 +3029,12 @@ fn the_write_s_rate_part_of_a_file_of_three_parts_is_none() {
     assert_eq!(default.rate_part(true).map(Part::name), Some("write"));
 }
 
+/// `raw` with `part` in the place of its part `at`, for the cases of the modules that read an accepted file.
+pub(crate) fn with_part(mut raw: Raw, at: usize, part: Part) -> Raw {
+    raw.parts[at] = part;
+    raw
+}
+
 /// The three lines of a reading of the statistics page that returned a page, `at` a part's `open` or `close`,
 /// as the raw volume case writes them: the stamps and the sequence number given, ten counters that differ
 /// from each other, two bins of reads and one of writes.
@@ -3498,6 +3621,84 @@ fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
     );
 }
 
+/// A file whose failed page lines hold no `state` names no reading that set the case's latch, and the
+/// reader holds its looks to what needs no failure's text: the case looks only once the latch is set, and
+/// asks no page from there on. Each of the four broken orders of looks and pages is refused at the line
+/// that shows it, where a reader that holds no look of such a file to a latch takes all four for their rows.
+///
+/// Two of them stand in a file with one failed line, the fixture with both readings at every part and one
+/// reading as a failed line with no state. A look behind a close reading that returned a page: the first
+/// reading is the failed line, at line 2, the open part's close reading holds the lines 3,005 to 3,007 and
+/// a look stands ahead of `read-1`, at line 3,008. A page beside a look: the open part's close reading is
+/// the failed line, at line 3,007, a look stands behind it at line 3,008, and the open reading of `read-1`
+/// returned a page, at line 3,009. The two others need a second look, which stands behind failed lines
+/// alone: in the file whose every reading is one failed line, a part behind a look that holds none, `read`
+/// with its look at line 3,261 taken out, and a look that reads `not ended` behind one that read `ended`,
+/// at that line. The file whose fourth reading is its first failed line holds three pages ahead of its
+/// first look and is taken.
+#[test]
+fn a_file_whose_failed_lines_hold_no_state_holds_its_looks_to_the_case_s_order() {
+    let plain = samples(Which::Volume, 3);
+    let look = |at_us: u64, command: &str| {
+        format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}\n")
+    };
+    let status = "the page command completed with the status word 0x0004";
+    let held = paged(&plain);
+    let third = page_lines("open", (6_021_004, 6_021_005, 3));
+    let looked = held.replacen(&third, &format!("{}{third}", look(6_021_003, "ended")), 1);
+    assert_ne!(looked, held);
+    let one = |at: &str, stamps: (u64, u64, u64)| {
+        let failed = unstated(&failed_line(at, "failed", status));
+        let file = looked.replacen(&page_lines(at, stamps), &failed, 1);
+        assert_eq!(file.matches("\"failed\"").count(), 1);
+        file
+    };
+    let late = overdue();
+    let quiet = |words| unstated(&silent(&late, ("unanswered", LATE), words));
+    let older = quiet(["not ended", "ended", "ended", "ended"]);
+    assert_eq!(
+        line(&older, 3261),
+        look(8_021_017, "ended").trim_end(),
+        "the look of the part read"
+    );
+    let files = [
+        (
+            one("open", (994, 995, 1)),
+            3008,
+            "the part read-1 holds a look behind a close reading that returned a page, and the raw volume case looks only behind a reading that did not return or came out of sequence, behind which it asks no page",
+        ),
+        (
+            one("close", (6_021_001, 6_021_002, 2)),
+            3009,
+            "the open reading of the part read-1 returned a page behind a reading that did not return or came out of sequence, where the raw volume case asks no page",
+        ),
+        (
+            older.replacen(&look(8_021_017, "ended"), "", 1),
+            3261,
+            "the part read holds no look, and a reading before it did not return or came out of sequence",
+        ),
+        (
+            quiet(["ended", "not ended", "ended", "ended"]),
+            3261,
+            "the part read holds a look that reads not ended, and a look before it read ended",
+        ),
+    ];
+    // The four are judged together, so a reader that takes one of them shows which.
+    let refused = files.iter().map(|(file, ..)| admitted(file).err());
+    let expected = files
+        .iter()
+        .map(|(_, at, reason)| Some((*at, (*reason).to_owned())));
+    assert_eq!(
+        refused.collect::<Vec<_>>(),
+        expected.collect::<Vec<_>>(),
+        "a look behind a page, a page behind a look, a part with no look and a look that reads not ended"
+    );
+    let stray = "the reading came out of sequence, as number 7 behind number 5";
+    let later = ["not ended", "not ended", "ended"];
+    let middle = unstated(&silent_from(&plain, 3, ("out-of-sequence", stray), &later));
+    assert!(read(Which::Volume, &middle).unwrap().stateless());
+}
+
 /// The reader holds each page line to its form and the stamps of a part's page lines to the case's order.
 /// Each file is the fixture with both readings at every part, changed in one place: in the lines 2 to 4, the
 /// open part's open reading, asked at 994 and returned at 995 ahead of the part's begin at 1,000; in its
@@ -3729,4 +3930,122 @@ fn a_page_line_is_held_to_its_form_and_its_stamps_to_the_case_s_order() {
             "{to}"
         );
     }
+}
+
+/// A close reading that did not return was written the case's bound of a second or longer behind its
+/// request, which stands at or behind its part's end, so that part ended a second or more below the last
+/// microsecond a stamp holds. Behind the file's last part no stamp follows that a wait could be read from.
+/// The fixture with both readings at every part, its part `write` moved to end at a given microsecond and
+/// its last reading, at line 4,939, unanswered, is taken where that end stands 1,000,000 below the last
+/// microsecond, the latest end behind which the case could write that state, and refused at the reading
+/// where the end stands 999,999 below it. A reader that holds the wait at the next part alone takes both.
+#[test]
+fn an_unanswered_close_reading_stands_the_case_s_bound_below_the_last_microsecond() {
+    let plain = samples(Which::Volume, 3);
+    let opened = "{\"part\":\"write\",\"depth\":";
+    let at = plain.lines().position(|line| line.starts_with(opened));
+    let from = 1 + at.expect("the fixture holds the part write");
+    // The part `write` ends at 10,021,040 in the fixture.
+    let last = |end_us: u64| {
+        let moved = shifted(&plain, from, end_us - 10_021_040);
+        silent_from(&moved, 9, ("unanswered", LATE), &[])
+    };
+    let latest = u64::MAX - PAGE_BOUND_US;
+    assert_eq!(latest, 18_446_744_073_708_551_615);
+    let raw = read(Which::Volume, &last(latest)).unwrap();
+    assert_eq!(raw.parts()[4].end_us(), latest);
+    assert_eq!(raw.parts()[4].pages().unwrap().close, Err(LATE.to_owned()));
+    let reason = "the close reading of the part write is unanswered behind the part's end at 18446744073708551616, and the raw volume case writes that state 1000000 or longer behind the reading's request, behind the last microsecond a stamp holds";
+    assert_eq!(
+        refusal(Which::Volume, &last(latest + 1)),
+        (4939, reason.to_owned())
+    );
+}
+
+/// A stamp is held against the one before it as its line is read, so a stamp out of its order is refused at
+/// the line that holds it, also where the file ends inside its reading. The fixture with both readings at
+/// every part is cut behind the counters of its last reading, at line 4,939. Where that reading is asked at
+/// 10,021,039, ahead of its part's end at 10,021,040, the refusal names the stamp at line 4,939, the first
+/// line out of order, where a reader that holds a reading's stamps behind its two lines of bins names the
+/// missing line of bins, at line 4,940. Where the reading is asked behind the part's end, the first line the
+/// cut file lacks is that line of bins.
+///
+/// A look's stamp is held at the look's own line as well. The file whose second reading, the open part's
+/// close reading, did not return holds the look of `read-1` at line 3,008 and is cut behind that line. A
+/// look at 6,020,999, ahead of the open part's end at 6,021,000, is refused there as out of its order, and
+/// a look at 6,021,007, 7 microseconds behind that end, as too soon behind a reading that did not return,
+/// where a reader that holds a look's stamp once the part's open reading is read names the missing
+/// reading, at line 3,009, for both. A look a second behind the end stands in its order and waited out
+/// the bound, so the first line that cut file lacks is that reading.
+#[test]
+fn a_stamp_out_of_its_order_is_refused_at_its_line_where_the_file_ends_inside_its_reading() {
+    let held = paged(&samples(Which::Volume, 3));
+    let last = page_lines("close", (10_021_041, 10_021_042, 10));
+    let cut = |asked_us: u64| {
+        let reading = page_lines("close", (asked_us, 10_021_042, 10));
+        let counters = reading.lines().next().expect("a reading's counters");
+        let cut = held.replacen(&last, &format!("{counters}\n"), 1);
+        assert_eq!(cut.lines().count(), 4939);
+        refusal(Which::Volume, &cut)
+    };
+    let early = "the part write: its close reading's request stands ahead of its end";
+    assert_eq!(cut(10_021_039), (4939, early.to_owned()));
+    let bins = "is no line page_read_latency of at most 64 bins behind a reading's counters";
+    assert_eq!(cut(10_021_041), (4940, bins.to_owned()));
+    let later = ["not ended", "ended", "ended", "ended"];
+    let silent = silent_from(&samples(Which::Volume, 3), 1, ("unanswered", LATE), &later);
+    let look = line(&silent, 3008);
+    assert!(look.starts_with("{\"page_look\":{\"at_us\":6021007,"));
+    let ahead: Vec<&str> = silent.lines().take(3007).collect();
+    let looked = |at_us: u64| {
+        let look = look.replacen("6021007", &at_us.to_string(), 1);
+        refusal(Which::Volume, &format!("{}\n{look}\n", ahead.join("\n")))
+    };
+    let early =
+        "the part read-1: its look stands ahead of the part before it and its close reading";
+    assert_eq!(looked(6_020_999), (3008, early.to_owned()));
+    let soon = "the part read-1: its look stands 7 microseconds behind the stamp ahead of a reading that did not return, and the raw volume case writes that state 1000000 or longer behind the reading's request";
+    assert_eq!(looked(6_021_007), (3008, soon.to_owned()));
+    let unread = "is no open reading of the statistics page of the part read-1, and the file holds both readings of every part";
+    assert_eq!(looked(7_021_000), (3009, unread.to_owned()));
+}
+
+/// The driver numbers its readings upward, so a returned page's sequence number rises above that of the
+/// returned page before it in the file. The fixture with both readings at every part numbers them 1 to 10:
+/// its third reading, the open reading of `read-1` at line 3,010, stands behind the open part's close
+/// reading under the number 2 and is refused at its line under that number again and under the falling
+/// number 1, where a reader that holds a number to be no 0 alone takes both. A failed line holds no number
+/// of its own, and the driver numbered its reading as well: with the sixth reading as one failed line, at
+/// line 4,273, the seventh at line 4,274 is taken under its own number 7, refused under the fifth's number
+/// 5, which a reader that begins again behind a failed line takes, and refused under the number 6, the
+/// failed reading's own, which a reader that holds a page against the returned page before it alone takes.
+#[test]
+fn a_returned_page_s_sequence_number_rises_above_that_of_the_page_before_it() {
+    let held = paged(&samples(Which::Volume, 3));
+    let low = |at: &str, part: &str, sequence: u64, before: u64| {
+        format!(
+            "the {at} reading of the part {part} holds the sequence number {sequence}, which does not rise above the {before} of the returned page before it: the driver numbers its readings upward"
+        )
+    };
+    let third = |sequence: u64| page_lines("open", (6_021_004, 6_021_005, sequence));
+    for sequence in [2, 1] {
+        let numbered = held.replacen(&third(3), &third(sequence), 1);
+        assert_eq!(
+            refusal(Which::Volume, &numbered),
+            (3010, low("open", "read-1", sequence, 2))
+        );
+    }
+    let status = "the page command completed with the status word 0x0004";
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let failed = held.replacen(&sixth, &failed_line("close", "failed", status), 1);
+    assert!(read(Which::Volume, &failed).is_ok());
+    let seventh = |sequence: u64| page_lines("open", (8_021_024, 8_021_025, sequence));
+    let again = failed.replacen(&seventh(7), &seventh(5), 1);
+    assert_eq!(
+        refusal(Which::Volume, &again),
+        (4274, low("open", "write-1", 5, 5))
+    );
+    let own = failed.replacen(&seventh(7), &seventh(6), 1);
+    let counted = "the open reading of the part write-1 holds the sequence number 6, which rises above the 5 of the returned page before it by no more than the count of the failed lines between the two, 1: the driver numbers a failed reading as well";
+    assert_eq!(refusal(Which::Volume, &own), (4274, counted.to_owned()));
 }

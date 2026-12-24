@@ -37,7 +37,8 @@
 //!   its DMA stop by clearing bus mastering before the driver frees anything,
 //!   and recovers in place after a reset. The dataplane functions bring a
 //!   port up and down in registration order and report its startup settings
-//!   ([`StartupReport`]).
+//!   ([`StartupReport`]), and [`PATCHES`] states the native patch set's digest
+//!   by the linked install's record and by the build's checkout.
 //! - [`bring_up`] composes those pieces for one process from one
 //!   [`DataplaneConfig`]: the arena ahead of the environment, then the
 //!   registration, the caller's own device ([`CallerStage`]), the port, the
@@ -52,7 +53,7 @@
 //!   process starts once.
 //! - [`run_client`] is the program `kestrike-client`: a start of a hosted
 //!   client through [`hosted::start`]'s own path over that composition,
-//!   with the program's own client and a transport that sends nothing, held until the service
+//!   with the words' own client over the port's transport, answering its request words until the service
 //!   manager's stop, with the free hugepages read ahead of the start, with
 //!   everything held and behind the release, and the records a host
 //!   exercise reads.
@@ -171,12 +172,13 @@ pub use bringup::{
     ReleaseStage, Returned, Stage, StartError, bring_up,
 };
 pub use burst::{
-    Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, Prepared, TxBurst, Unproven,
+    Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, PortCounts, Prepared,
+    TxBurst, Unproven,
 };
 pub use containment::{ControllerSupervisor, EndpointError, FRAME};
 pub(crate) use dataplane::pci_address;
 pub use dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, attach_port, start_port,
+    DataplaneError, PATCHES, SOURCE_PORTS, StartupReport, allowed_devices, attach_port, start_port,
     stations, stop_port,
 };
 #[cfg(test)]

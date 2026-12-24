@@ -753,15 +753,13 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
     let placed = named(&rows, "a tail two sources share is refused");
     laid(&planted.root, placed);
     holds(placed, &entries_ran(placed, &planted.root, &mut sources));
+    // The log is cumulative, so the placement is held to the starts it adds to the first arm's:
+    // the lister's alone, since these sources keep the lister the first arm built.
     let placing = starts(&planted.tools.log);
-    for tool in ["cargo", "lister"] {
-        assert!(placing.iter().any(|start| start == tool), "{placing:?}");
-    }
+    let added = &placing[logged.len()..];
     assert!(
-        placing
-            .iter()
-            .all(|start| STAND_INS.contains(&start.as_str())),
-        "{placing:?}"
+        !added.is_empty() && added.iter().all(|start| start == "lister"),
+        "{added:?}"
     );
 }
 

@@ -24,8 +24,6 @@ use kestrike::storage::store::{FileLog, Key, Watermark, WatermarkLog};
 
 /// The watermark file's name in the state directory.
 pub const WATERMARK: &str = "watermark";
-/// The staging name `FileLog` writes a whole watermark record under before it renames it over [`WATERMARK`].
-const STAGED_WATERMARK: &str = "watermark.tmp";
 
 #[derive(Debug)]
 pub enum StateError {
@@ -40,14 +38,16 @@ pub enum StateError {
     Initialized,
     /// The watermark entry is a regular file with more than one hard link.
     Linked,
-    /// `init` found no `watermark` and an entry other than `watermark.tmp`.
-    /// If `FileLog::swept` keeps any `watermark.tmp` entries, `State::open` returns `StateError::Staging(kept)` before
-    /// `init` runs. A file of an earlier run and an entry that preceded the service, such as a file system root's
+    /// `init` found no `watermark` and a nonempty directory. A file of an earlier run and an entry that preceded the service, such as a file system root's
     /// `lost+found`, look alike, and an empty watermark could reset the one an earlier run raised.
     Used,
     /// Opening the directory fails if the staging sweep retains `watermark.tmp` or a sweep step fails.
-    Staging(Vec<kestrike::bind::KeptStaging>),
+    Staging(PathBuf, Vec<kestrike::bind::KeptStaging>),
 }
+
+const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
+                          entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
+                          store-degraded runbook states, and open the directory again";
 
 impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -68,16 +68,15 @@ impl fmt::Display for StateError {
                  only in an empty directory; restore the watermark of a directory that has run before, and give a \
                  first initialization an empty directory",
             ),
-            Self::Staging(kept) => {
-                let step = match kept.iter().any(|kept| kept.entry().is_some()) {
-                    true => {
-                        "with the service stopped, move each kept staging entry aside by hand, put no staging entry \
-                         in the place of `watermark`, restore a missing or damaged `watermark` as the \
-                         store-degraded runbook states, and open the directory again"
-                    }
-                    false => "open the directory again once the step that failed succeeds",
-                };
-                write!(f, "{}; {step}", kestrike::bind::KeptStaging::joined(kept))
+            Self::Staging(directory, kept) => {
+                let joined = kestrike::bind::KeptStaging::joined(kept, directory, MOVE_ASIDE);
+                match kept.iter().any(|kept| kept.entry().is_some()) {
+                    true => write!(f, "{joined}"),
+                    false => write!(
+                        f,
+                        "{joined}; open the directory again once the step that failed succeeds"
+                    ),
+                }
             }
         }
     }
@@ -140,7 +139,7 @@ impl State {
             .map_err(StateError::Io)?
             .swept(handle.as_fd());
         if !kept.is_empty() {
-            return Err(StateError::Staging(kept));
+            return Err(StateError::Staging(path.to_owned(), kept));
         }
         Ok(Self {
             path: path.to_owned(),
@@ -190,14 +189,12 @@ impl State {
         }
     }
 
-    /// Whether the directory lists an entry whose name differs from `watermark.tmp`.
     fn used(&self) -> Result<bool, StateError> {
-        for entry in std::fs::read_dir(self.at("")).map_err(StateError::Io)? {
-            if entry.map_err(StateError::Io)?.file_name() != STAGED_WATERMARK {
-                return Ok(true);
-            }
+        let mut entries = std::fs::read_dir(self.at("")).map_err(StateError::Io)?;
+        match entries.next() {
+            Some(entry) => entry.map(|_| true).map_err(StateError::Io),
+            None => Ok(false),
         }
-        Ok(false)
     }
 
     /// Records the empty watermark, the one record a host makes before its store client first opens.
@@ -205,7 +202,7 @@ impl State {
     /// # Errors
     ///
     /// [`StateError::Initialized`] when the directory holds a watermark entry of any kind. [`StateError::Used`] when
-    /// `watermark` is missing and the directory lists an entry other than `watermark.tmp`. [`StateError::Io`] when
+    /// `watermark` is missing and the directory is nonempty. [`StateError::Io`] when
     /// listing the directory or recording the empty watermark fails.
     pub fn init(&self) -> Result<(), StateError> {
         if self.watermark()? {

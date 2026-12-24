@@ -10,6 +10,7 @@ use std::time::Duration;
 use kestrike_tools::tools::lane_probe::USAGE;
 
 use crate::restart::bounded;
+use crate::rust_lane_workflows::workflow::read;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -17,13 +18,18 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RUN: Duration = Duration::from_secs(60);
 
 /// `probed` runs the tool with `words` behind its name, from the checkout's top as a tool's top
-/// level, and returns its ending.
+/// level, and returns its ending. The commands of these cases are `bash` programs, which take the
+/// tool's environment: the helper takes out of it the variables by which an environment gives a
+/// noninteractive `bash` a startup file or a trace, and no other.
 fn probed(words: &[&str]) -> Output {
     let mut command = Command::new(BINARY);
     command
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .arg("lane-probe")
         .args(words);
+    for name in ["BASH_ENV", "SHELLOPTS", "BASHOPTS", "BASH_XTRACEFD"] {
+        command.env_remove(name);
+    }
     bounded(command, RUN)
 }
 
@@ -190,6 +196,102 @@ fn every_other_ending_exits_1_with_one_line_that_names_each_fault() {
     }
 }
 
+/// The owner program's renderer of a pair, whole, as `crates/kestrike-aws/src/bin/kestrike-owner/lab.rs`
+/// holds it.
+const RENDERER: &str = concat!(
+    "pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {\n",
+    "    let install = install.map_or_else(|| \"null\".to_owned(), |digest| format!(\"\\\"{digest}\\\"\"));\n",
+    "    format!(\"{{\\\"install\\\":{install},\\\"commit\\\":\\\"{commit}\\\"}}\")\n",
+    "}\n",
+);
+
+/// The owner program's renderer, compiled here: the text of [`RENDERER`] behind its visibility. The case
+/// below holds the program's lab module and this file to that text, each once, so the pairs this function
+/// writes are the ones the program writes.
+fn pair((install, commit): (Option<&str>, &str)) -> String {
+    let install = install.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
+    format!("{{\"install\":{install},\"commit\":\"{commit}\"}}")
+}
+
+/// Behind the word `pair` the tool takes the line as the opening of the first line and holds, behind it to
+/// the line's end, a pair of digests to its form: a start that states the opening and a pair passes with its
+/// standard error copied, for an install's digest and for a build that handed none on, and a start that
+/// states the opening alone, as a program without the pair does, or a pair outside the form exits 1 with the
+/// fault that names the opening and the pair. The pairs that pass are the owner program's own: the program's
+/// lab module holds its renderer as [`RENDERER`] states it, this file holds the same function once, and that
+/// function writes them here, so a renderer of another text, and a form that no longer takes what that
+/// function writes for an install's digest or for none, fail this case, whatever digest the install of the
+/// lane's host gives. The case feeds one digest's value and two lines outside the form: the table of the
+/// tool's reader holds the sixteen digits, a digest's length and every other line outside the form. The
+/// program's lab cases hold the renderer's two texts. The
+/// word is read in the first place alone: without it the opening alone is the line, and behind the status
+/// the word is a prefix and a line as any other.
+#[test]
+fn behind_the_word_pair_the_first_line_is_the_given_opening_and_a_pair_of_digests() {
+    const OPENING: &str = "owner: a lab build patches=";
+    let lab = read("crates/kestrike-aws/src/bin/kestrike-owner/lab.rs");
+    assert_eq!(lab.matches(RENDERER).count(), 1, "{RENDERER}");
+    let compiled = RENDERER
+        .strip_prefix("pub(crate) ")
+        .expect("the renderer is its crate's own");
+    assert_eq!(include_str!("lane_probe.rs").matches(compiled).count(), 1);
+    let digest = "a5".repeat(32);
+    let pairs = [pair((Some(&digest), &digest)), pair((None, &digest))];
+    for stated in &pairs {
+        let program = format!("echo '{OPENING}{stated}' >&2; echo refused >&2; echo out; exit 2");
+        let ran = probed(&["pair", "2", "", OPENING, "bash", "-c", &program]);
+        let (out, err) = (text(&ran.stdout), text(&ran.stderr));
+        assert_eq!(ran.status.code(), Some(0), "{stated}: {out}{err}");
+        assert_eq!(
+            (out.as_str(), err),
+            ("", format!("{OPENING}{stated}\nrefused\n")),
+            "{stated}"
+        );
+    }
+    let fault = format!(
+        "lane-probe: the first line of its standard error is not '{OPENING}' with a pair of digests as the \
+         rest of the line, {{\"install\":H,\"commit\":H}}, each H 64 lowercase hexadecimal digits in double \
+         quotes or null in the install's place"
+    );
+    let other = [
+        ("the opening alone", OPENING.to_owned()),
+        (
+            "a digest of uppercase digits",
+            format!("{OPENING}{}", pairs[0].replace("a5", "A5")),
+        ),
+    ];
+    for (row, stated) in other {
+        let program = format!("echo '{stated}' >&2; exit 2");
+        let ran = probed(&["pair", "2", "", OPENING, "bash", "-c", &program]);
+        let (out, err) = (text(&ran.stdout), text(&ran.stderr));
+        assert_eq!(ran.status.code(), Some(1), "{row}: {out}{err}");
+        assert_eq!(
+            (out.as_str(), err),
+            ("", format!("{stated}\n{fault}\n")),
+            "{row}"
+        );
+    }
+    let program = format!("echo '{OPENING}{}' >&2; exit 2", pairs[0]);
+    let ran = probed(&["2", "", OPENING, "bash", "-c", &program]);
+    assert_eq!(
+        (ran.status.code(), text(&ran.stderr)),
+        (
+            Some(1),
+            format!(
+                "{OPENING}{}\nlane-probe: the first line of its standard error is not '{OPENING}'\n",
+                pairs[0]
+            )
+        ),
+        "without the word, the opening alone is the line"
+    );
+    let ran = probed(&["2", "pair", "pair", "bash", "-c", "echo pair >&2; exit 2"]);
+    assert_eq!(
+        (ran.status.code(), text(&ran.stderr)),
+        (Some(0), "pair\n".to_owned()),
+        "behind the status the word is a prefix and a line"
+    );
+}
+
 /// A command that does not start exits 1 with the system's reason and no other line.
 #[test]
 fn a_command_that_does_not_start_exits_1_with_the_reason() {
@@ -206,16 +308,27 @@ fn a_command_that_does_not_start_exits_1_with_the_reason() {
 }
 
 /// Words the tool cannot read exit 2 with the usage and start no command: fewer than a status, a
-/// prefix, a line and a command, and a status that is no number of 0 to 255 in decimal digits.
+/// prefix, a line and a command, behind the word `pair` as without it, and a status that is no number of 0 to
+/// 255 in decimal digits. Each row of such a status names a command that does not exist: a tool that started
+/// its command ahead of its read of the status would exit 1 with the reason of the failed start, and with no
+/// usage. The usage is stated here once by its text, and each row holds the tool's line to the constant.
 #[test]
 fn words_the_tool_cannot_read_exit_2_with_the_usage_and_start_no_command() {
-    let rows: [&[&str]; 6] = [
+    const MISSING: &str = "/nonexistent/lane-probe/command";
+    assert_eq!(
+        USAGE,
+        "usage: lane-probe [pair] STATUS PREFIX LINE COMMAND [ARGUMENT ...]"
+    );
+    let rows: [&[&str]; 9] = [
         &[],
         &["2", "", LAB],
-        &["two", "", LAB, "bash", "-c", "echo started >&2"],
-        &["256", "", LAB, "bash", "-c", "echo started >&2"],
-        &["-1", "", LAB, "bash", "-c", "echo started >&2"],
-        &["", "", LAB, "bash", "-c", "echo started >&2"],
+        &["pair"],
+        &["pair", "2", "", LAB],
+        &["pair", "two", "", LAB, MISSING],
+        &["two", "", LAB, MISSING],
+        &["256", "", LAB, MISSING],
+        &["-1", "", LAB, MISSING],
+        &["", "", LAB, MISSING],
     ];
     for words in rows {
         let ran = probed(words);
