@@ -603,21 +603,26 @@ fn staged_archives(
 /// installed file name. `None` where a copy is not made, or does not open with the magic of an
 /// archive that holds its members, as a thin archive's does not: each copy this call made is
 /// removed, so the copies' directory holds no file that no link line names, the install gives no
-/// digest, and the build goes on and links the library from the library directory. A copy whose
-/// name is taken, as by a plan's archive of the same name, gives `None` as well, and the file
-/// that stands there is left.
+/// digest, and the build goes on and links the library from the library directory. A copy
+/// joins the batch at its creation by this call and no sooner: where the archive's metadata is
+/// not read or the copy's name is taken, as by a plan's archive of the same name, the call
+/// gives `None` and the file that stands at that name is left.
 fn staged_bare(staged: &Path, bare: Vec<(String, fs::File)>) -> Option<Vec<(PathBuf, String)>> {
     let mut copies = Vec::new();
     for (name, source) in bare {
         let (file, copy) = (format!("lib{name}.a"), staged.join(copy_file(&name)));
-        let opening = copied(source, &copy);
-        let taken = |error: &io::Error| error.kind() == io::ErrorKind::AlreadyExists;
-        if !opening.as_ref().is_err_and(taken) {
-            copies.push((copy, file.clone()));
-        }
-        let archive =
+        let made = source.metadata().and_then(|archive| {
+            let written = select::created(&copy, &archive)?;
+            Ok((written, archive))
+        });
+        let Ok((written, archive)) = made else {
+            removed(&copies);
+            return None;
+        };
+        copies.push((copy, file.clone()));
+        let whole =
             |opening: [u8; 8]| metadata::check_archive_members(Path::new(&file), &opening).is_ok();
-        if !opening.is_ok_and(archive) {
+        if !filled(source, written, &archive).is_ok_and(whole) {
             removed(&copies);
             return None;
         }
@@ -634,13 +639,24 @@ fn removed(batch: &[(PathBuf, String)]) {
 }
 
 /// Copies the open archive `source` to the new file `copy`, which [`select::created`] makes
-/// exclusively and with the archive's permission bits from its creation, gives the copy the
-/// archive's modification time behind its last byte, and
+/// exclusively and with the archive's permission bits from its creation, and returns the
+/// copy's first eight bytes, as [`filled`] gives them.
+fn copied(source: fs::File, copy: &Path) -> io::Result<[u8; 8]> {
+    let archive = source.metadata()?;
+    let written = select::created(copy, &archive)?;
+    filled(source, written, &archive)
+}
+
+/// Writes the open archive `source`, whose metadata is `archive`, into its new copy `written`,
+/// gives the copy the archive's modification time behind its last byte, and
 /// returns the copy's first eight bytes. Cargo reruns the build script when a path listed by
 /// `rerun-if-changed` has a modification time later than the script's last start.
-fn copied(mut source: fs::File, copy: &Path) -> io::Result<[u8; 8]> {
-    let archive = source.metadata()?;
-    let (mut written, mut opening) = (select::created(copy, &archive)?, [0; 8]);
+fn filled(
+    mut source: fs::File,
+    mut written: fs::File,
+    archive: &fs::Metadata,
+) -> io::Result<[u8; 8]> {
+    let mut opening = [0; 8];
     source.rewind()?;
     io::copy(&mut source, &mut written)?;
     written.rewind()?;
