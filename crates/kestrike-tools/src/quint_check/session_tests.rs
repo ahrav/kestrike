@@ -81,7 +81,7 @@ fn compare(model: &[u8], say: &dyn Fn(&str)) {
         .collect();
     assert_eq!(ids.len(), 2);
     let same = blob_id::<sha1::Sha1>(model) == ids["quint/session.qnt"];
-    let replay = fs::read(source().join("replay.qnt")).unwrap();
+    let replay = crate::quint_check::sweep_tests::read_bytes(&source(), "replay.qnt").unwrap();
     assert_eq!(
         blob_id::<sha1::Sha1>(&replay),
         ids["quint/replay.qnt"],
@@ -159,7 +159,7 @@ fn compare(model: &[u8], say: &dyn Fn(&str)) {
 fn recorded_cases_argv_and_texts_skip_only_witness_rows_simulation_argv_and_model_digests_on_model_change()
  {
     compare(
-        &fs::read(source().join("session.qnt")).unwrap(),
+        &crate::quint_check::sweep_tests::read_bytes(&source(), "session.qnt").unwrap(),
         &recorded_tests::noticed,
     );
     let notices = RefCell::new(Vec::new());
@@ -278,7 +278,7 @@ fn a_setting_on_a_typecheck_or_replay_refuses() {
 #[test]
 fn the_replay_instance_binds_the_runner_constants() {
     let case = session_case("connect-replay");
-    let replay = fs::read_to_string(source().join("replay.qnt")).unwrap();
+    let replay = crate::quint_check::sweep_tests::source_text(&source(), "replay.qnt");
     let inputs = DISPATCH.inputs(&case, &source()).unwrap();
     assert_eq!(
         inputs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
@@ -287,7 +287,7 @@ fn the_replay_instance_binds_the_runner_constants() {
     assert_eq!(inputs[1].1, newlines(replay.clone()));
     assert_eq!(replay.matches("FAULTS = 2").count(), 1);
     let copy = Scratch::new("session-bindings");
-    fs::copy(source().join("session.qnt"), copy.0.join("session.qnt")).unwrap();
+    crate::quint_check::sweep_tests::staged(&source(), "session.qnt", &copy.0).unwrap();
     let mut changed_faults_refused = false;
     for row in selected("bindings", 9) {
         fs::write(
@@ -317,7 +317,10 @@ fn the_replay_instance_binds_the_runner_constants() {
 #[test]
 fn each_mutation_names_one_unique_text_of_the_model() {
     let src = source();
-    let model = newlines(fs::read_to_string(src.join("session.qnt")).unwrap());
+    let model = newlines(crate::quint_check::sweep_tests::source_text(
+        &src,
+        "session.qnt",
+    ));
     let cases = DISPATCH.cases(&src).unwrap();
     let mut n = 0;
     for case in cases
@@ -425,7 +428,10 @@ fn tlc_config_argument_uses_the_lexical_directory() {
 #[test]
 fn a_different_recorded_row_fails_the_comparison() {
     let mut expected = rows("cases");
-    let model = newlines(fs::read_to_string(source().join("session.qnt")).unwrap());
+    let model = newlines(crate::quint_check::sweep_tests::source_text(
+        &source(),
+        "session.qnt",
+    ));
     let cases = DISPATCH
         .family_cases(&session_case("typecheck"), Some(&model))
         .unwrap();
@@ -538,6 +544,7 @@ fn missing_and_invalid_model_or_replay_text_names_the_unreadable_file() {
     for row in selected("read", 4) {
         let dir = Scratch::new("session-unreadable");
         let name = text(get(&row, "name"));
+        assert!(crate::paths::single(name.as_ref()), "{row:?}");
         let state = text(get(&row, "state"));
         let path = dir.0.join(name);
         assert_eq!(text(get(&row, "difference")), "file read error");
@@ -545,7 +552,7 @@ fn missing_and_invalid_model_or_replay_text_names_the_unreadable_file() {
             .into_iter()
             .filter(|&s| s != name)
         {
-            fs::copy(source().join(other), dir.0.join(other)).unwrap();
+            crate::quint_check::sweep_tests::staged(&source(), other, &dir.0).unwrap();
         }
         match (state, text(get(&row, "result"))) {
             ("missing", "FileNotFoundError") => (),
@@ -569,7 +576,7 @@ fn missing_and_invalid_model_or_replay_text_names_the_unreadable_file() {
                     .starts_with(&prefix)
             );
         }
-        fs::copy(source().join(name), path).unwrap();
+        crate::quint_check::sweep_tests::restaged(&source(), name, &dir.0).unwrap();
         assert_eq!(DISPATCH.inputs(&c, &dir.0).unwrap().len(), 2);
         seen.push((name.to_owned(), state.to_owned()));
     }

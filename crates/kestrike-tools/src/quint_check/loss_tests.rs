@@ -104,18 +104,7 @@ fn a_changed_text_list_a_dropped_row_or_the_bound_replay_without_its_traces_fail
     ];
     recorded_tests::held(RECORDING, "loss", 159, &planted);
     let bare = Scratch::new("loss-bare-top");
-    let quint = bare.0.join("quint");
-    std::fs::create_dir(&quint).unwrap();
-    let witnessed = DISPATCH
-        .0
-        .iter()
-        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
-    let mut models: Vec<&str> = witnessed.chain(["loss.qnt"]).collect();
-    models.sort_unstable();
-    models.dedup();
-    for file in models {
-        std::fs::copy(source().join(file), quint.join(file)).unwrap();
-    }
+    recorded_tests::modelled(&bare.0, &["loss.qnt".to_owned()]);
     let error = recorded_tests::compare(RECORDING, "loss", &bare.0).unwrap_err();
     assert!(
         error.starts_with("loss-replay: the dispatch refuses the bound replay: ")
@@ -504,7 +493,10 @@ fn the_instance_imports_the_cases_bound_or_nine_and_each_mutation_needs_one_targ
 }
 
 fn model() -> String {
-    newlines(std::fs::read_to_string(source().join("loss.qnt")).unwrap())
+    newlines(crate::quint_check::sweep_tests::source_text(
+        &source(),
+        "loss.qnt",
+    ))
 }
 
 static PINNED: LazyLock<Regex> = LazyLock::new(|| {
@@ -1011,7 +1003,7 @@ fn a_changed_loss_recipe_refuses_dispatch_binding() {
     let root = Scratch::new("loss-replay-drift");
     let quint = root.0.join("quint");
     fs::create_dir(&quint).unwrap();
-    fs::copy(source().join("loss.qnt"), quint.join("loss.qnt")).unwrap();
+    crate::quint_check::sweep_tests::staged(&source(), "loss.qnt", &quint).unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(declaration.directory());
@@ -1019,7 +1011,7 @@ fn a_changed_loss_recipe_refuses_dispatch_binding() {
     fs::create_dir_all(&copied).unwrap();
     for trace in declaration.traces() {
         let file = format!("{}.itf.json", trace.name());
-        fs::copy(fixtures.join(&file), copied.join(file)).unwrap();
+        crate::quint_check::sweep_tests::staged(&fixtures, &file, &copied).unwrap();
     }
     DISPATCH.inputs(&case, &quint).unwrap();
     let target = copied.join("run_host_loss.itf.json");

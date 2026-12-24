@@ -164,6 +164,27 @@ fn count(root: &Path, key: &str) -> Option<u64> {
     read(root).unwrap().unwrap().keys.get(key).copied()
 }
 
+pub(super) fn reported(error: &str, frames: &[&str]) -> String {
+    let trace = |frames: &[&str]| -> String {
+        let lines = frames.iter().enumerate();
+        lines
+            .map(|(number, frame)| format!("    #{number} 0xaaaae43c{number:04x} {frame}\n"))
+            .collect()
+    };
+    let allocated = [
+        "in malloc (/worker+0x1b89658) (BuildId: dcb18639)",
+        "in kestrike::elsewhere::allocated /src/elsewhere.rs:604:21",
+    ];
+    format!(
+        "INFO: Seed: 3093582233\n==160606==ERROR: {error}\nREAD of size 1 at 0xfc1f86414499 \
+         thread T0\n{}\n0xfc1f86414499 is located 1 bytes after 8-byte region\nallocated by \
+         thread T0 here:\n{}\nSUMMARY: AddressSanitizer\n==160606==ABORTING\nMS: 0 ; base unit: \
+         adc83b19\nartifact_prefix='./'; Test unit written to ./crash-b567\nBase64: UEw=\n",
+        trace(frames),
+        trace(&allocated),
+    )
+}
+
 /// Claims a root and starts a run with a passing worker. `session!`
 /// acquires the [`processes`] guard before creating the root because the
 /// seed writer inherits the test process's descriptors until exec.
@@ -5487,6 +5508,215 @@ fn a_repair_reads_the_list_it_admitted_whatever_list_takes_its_name() {
     assert!(matches!(&held, Err(Error::Held(_))), "{held:?}");
     assert_eq!(std::fs::read(&aside).unwrap(), b"");
     assert_eq!(std::fs::read(&list).unwrap(), line);
+}
+
+const OVERREAD: &str = "AddressSanitizer: heap-buffer-overflow on address 0xfc1f86414499 at pc \
+                        0xaaaae43c5624 bp 0xffffffe970d0 sp 0xffffffe970c8";
+const USED: &str = "AddressSanitizer: heap-use-after-free on address 0xfc1f8aa14490 at pc \
+                    0xaaaabee554a0 bp 0xffffdf196590 sp 0xffffdf196588";
+const FIRST: [&str; 3] = [
+    "in core::ptr::read_volatile::<u8> /rustc/library/core/src/ptr/mod.rs:2141:9",
+    "in kestrike::a::first /src/a.rs:606:22",
+    "in kestrike::sim::fuzz::one_input /src/sim/fuzz.rs:313:19",
+];
+const SECOND: [&str; 7] = [
+    "in __sanitizer_print_stack_trace (/worker+0x1b91100) (BuildId: dcb18639)",
+    "in fuzzer::PrintStackTrace() /cargo/libfuzzer/FuzzerUtil.cpp:210:38",
+    "in fuzzer::Fuzzer::CrashCallback() /cargo/libfuzzer/FuzzerLoop.cpp:231:18",
+    " (/lib64/libc.so.6+0x8d7b0) (BuildId: c5e64e73)",
+    "in abort (/lib64/libc.so.6+0x30260) (BuildId: c5e64e73)",
+    "in std::process::abort /rustc/library/std/src/process.rs:2638:5",
+    "in kestrike::b::second /src/b.rs:655:13",
+];
+const AT_FIRST: &str =
+    "libfuzzer: crash in kestrike::a::first: AddressSanitizer: heap-buffer-overflow";
+const AT_SECOND: &str = "libfuzzer: crash in kestrike::b::second: libFuzzer: deadly signal";
+
+fn crashed(session: &Session<'_>, name: &str, file: &str, output: Option<&str>) -> Filed {
+    let artifacts = left(session, name, &[(file, name)]);
+    if let Some(output) = output {
+        std::fs::write(session.directory.join(format!("{name}.stderr")), output).unwrap();
+    }
+    let filed = filed(session, &artifacts).unwrap();
+    assert!(names(&artifacts).is_empty(), "{name} keeps a file");
+    filed
+}
+
+fn input(root: &Path, key: &str) -> String {
+    let stored = root.join("failures").join(id(key));
+    std::fs::read_to_string(stored.join("input")).unwrap()
+}
+
+fn keys(root: &Path) -> Vec<String> {
+    let keys = findings(root).into_iter();
+    keys.map(|line| line["key"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn crashes_at_two_places_are_two_keys_each_with_its_input() {
+    session!(case, plan, worker, session);
+    let other = OVERREAD.replace("0xfc1f86414499", "0xfc1fa3614499");
+    let workers = [
+        ("w0", reported(OVERREAD, &FIRST), AT_FIRST, Some("not run")),
+        (
+            "w1",
+            reported("libFuzzer: deadly signal", &SECOND),
+            AT_SECOND,
+            Some("not run"),
+        ),
+        ("w2", reported(&other, &FIRST), AT_FIRST, None),
+    ];
+    for (number, (name, output, key, rerun)) in workers.iter().enumerate() {
+        let filed = crashed(
+            &session,
+            name,
+            &format!("crash-{}", number + 1),
+            Some(output),
+        );
+        assert_eq!((filed.key.as_str(), filed.rerun), (*key, *rerun), "{name}");
+    }
+    assert_eq!(keys(&plan.root), [AT_FIRST, AT_SECOND]);
+    let mut stored = [id(AT_FIRST), id(AT_SECOND)];
+    stored.sort();
+    assert_eq!(names(&plan.root.join("failures")), stored);
+    assert_eq!(input(&plan.root, AT_FIRST), "w0");
+    assert_eq!(input(&plan.root, AT_SECOND), "w1");
+    assert_eq!(count(&plan.root, AT_FIRST), Some(2));
+    assert_eq!(count(&plan.root, AT_SECOND), Some(1));
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), None);
+}
+
+#[test]
+fn two_error_types_in_one_function_are_two_keys() {
+    session!(case, plan, worker, session);
+    let used = "libfuzzer: crash in kestrike::a::first: AddressSanitizer: heap-use-after-free";
+    let over = crashed(&session, "w0", "crash-1", Some(&reported(OVERREAD, &FIRST)));
+    let after = crashed(&session, "w1", "crash-2", Some(&reported(USED, &FIRST)));
+    assert_eq!((over.key.as_str(), after.key.as_str()), (AT_FIRST, used));
+    assert_eq!(keys(&plan.root), [AT_FIRST, used]);
+    assert_eq!(input(&plan.root, AT_FIRST), "w0");
+    assert_eq!(input(&plan.root, used), "w1");
+    assert_eq!(count(&plan.root, AT_FIRST), Some(1));
+    assert_eq!(count(&plan.root, used), Some(1));
+}
+
+#[test]
+fn a_double_free_from_two_callers_is_two_keys_each_with_its_input() {
+    session!(case, plan, worker, session);
+    let freed = "AddressSanitizer: attempting double-free on 0xfc2f8ba078b0 in thread T0:";
+    let from = |caller: &str| {
+        let caller = format!("in {caller} /src/caller.rs:598:18");
+        let frames = [
+            "in free (/worker+0x1b893ec) (BuildId: dcb18639)",
+            "in <kestrike::instrument::CountingAlloc as core::alloc::global::GlobalAlloc>::dealloc \
+             /src/instrument.rs:240:25",
+            "in __rustc::__rust_dealloc /src/instrument.rs:182:16",
+            "in alloc::alloc::dealloc /rustc/library/alloc/src/alloc.rs:162:14",
+            &caller,
+        ];
+        reported(freed, &frames)
+    };
+    let key = |caller: &str| {
+        format!("libfuzzer: crash in {caller}: AddressSanitizer: attempting double-free")
+    };
+    let callers = ["kestrike::a::first", "kestrike::b::second"];
+    for (name, caller) in ["w0", "w1"].into_iter().zip(callers) {
+        let filed = crashed(&session, name, "crash-1", Some(&from(caller)));
+        assert_eq!((filed.key, filed.rerun), (key(caller), Some("not run")));
+        assert_eq!(input(&plan.root, &key(caller)), name);
+    }
+    assert_eq!(keys(&plan.root), callers.map(key));
+}
+
+#[test]
+fn a_merge_directory_with_two_inputs_keeps_the_kind_key() {
+    session!(case, plan, worker, session);
+    let output = reported(OVERREAD, &FIRST);
+    let shared = left(&session, "w0", &[("crash-1", "a"), ("crash-2", "b")]);
+    std::fs::write(session.directory.join("w0.stderr"), &output).unwrap();
+    assert_eq!(filed(&session, &shared).unwrap().key, "libfuzzer: crash");
+    assert_eq!(names(&shared), ["crash-2"]);
+
+    left(&session, "merge", &[("crash-3", "c"), ("crash-4", "d")]);
+    std::fs::write(session.directory.join("merge.stderr"), &output).unwrap();
+    let run = session.held_run().unwrap();
+    let failure = Failure::new("campaign", &[], &run, OsStr::new("merge")).unwrap();
+    let first = session.drained(&session.origin(), &failure, None).unwrap();
+    assert_eq!(first.unwrap().key, "libfuzzer: crash");
+    assert!(names(&session.directory.join("merge")).is_empty());
+    assert_eq!(keys(&plan.root), ["libfuzzer: crash"]);
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(3));
+    assert_eq!(input(&plan.root, "libfuzzer: crash"), "a");
+}
+
+#[test]
+fn an_oom_file_keeps_the_kind_key() {
+    session!(case, plan, worker, session);
+    let profile = [
+        "in malloc (/worker+0x1b89658) (BuildId: dcb18639)",
+        "in kestrike::b::grown /src/b.rs:681:27",
+    ];
+    let output = reported(
+        "libFuzzer: out-of-memory (used: 4087Mb; limit: 256Mb)",
+        &profile,
+    );
+    let filed = crashed(&session, "w0", "oom-1", Some(&output));
+    assert_eq!(
+        (filed.key.as_str(), filed.rerun),
+        ("libfuzzer: oom", Some("not run"))
+    );
+    assert_eq!(keys(&plan.root), ["libfuzzer: oom"]);
+}
+
+#[test]
+fn a_crash_with_no_frame_in_its_output_keeps_libfuzzer_crash() {
+    session!(case, plan, worker, session);
+    let unnamed = [" (/worker+0x45a5620)", " (/lib64/libc.so.6+0x8d7b0)"];
+    let runtimes = [SECOND[0], SECOND[1], SECOND[4], SECOND[5]];
+    let outputs = [
+        None,
+        Some("INFO: Seed: 3093582233\n".to_owned()),
+        Some(reported(OVERREAD, &unnamed)),
+        Some(reported("libFuzzer: deadly signal", &runtimes)),
+        Some(reported("0xfc1f86414499 is its first word", &FIRST)),
+    ];
+    for (number, output) in outputs.iter().enumerate() {
+        let name = format!("w{number}");
+        let filed = crashed(&session, &name, "crash-1", output.as_deref());
+        assert_eq!(filed.key, "libfuzzer: crash", "{name}");
+    }
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(5));
+    assert_eq!(input(&plan.root, "libfuzzer: crash"), "w0");
+
+    let placed = crashed(&session, "w5", "crash-1", Some(&reported(OVERREAD, &FIRST)));
+    assert_eq!(
+        (placed.key.as_str(), placed.rerun),
+        (AT_FIRST, Some("not run"))
+    );
+    let timeout = reported("libFuzzer: timeout after 61 seconds", &SECOND);
+    let late = crashed(&session, "w6", "timeout-1", Some(&timeout));
+    let timed = "libfuzzer: timeout in kestrike::b::second: libFuzzer: timeout";
+    assert_eq!(late.key, timed);
+    assert_eq!(keys(&plan.root), ["libfuzzer: crash", AT_FIRST, timed]);
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(5));
+    assert_eq!(input(&plan.root, "libfuzzer: crash"), "w0");
+}
+
+#[test]
+fn a_place_key_is_cut_at_the_key_bound() {
+    session!(case, plan, worker, session);
+    let long = format!("in kestrike::{}::first /src/a.rs:606:22", "a".repeat(300));
+    let filed = crashed(
+        &session,
+        "w0",
+        "crash-1",
+        Some(&reported(OVERREAD, &[&long])),
+    );
+    let cut = format!("libfuzzer: crash in kestrike::{}", "a".repeat(226));
+    assert_eq!(filed.key, cut);
+    assert_eq!(count(&plan.root, &cut), Some(1));
+    assert_eq!(keys(&plan.root), [cut]);
 }
 
 #[test]

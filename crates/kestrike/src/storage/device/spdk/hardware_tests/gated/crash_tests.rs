@@ -3832,6 +3832,143 @@ fn a_check_behind_a_later_start_whose_open_was_refused_judges_no_start_and_voids
     );
 }
 
+/// The accepted open alone counts toward the session of the check's reply, also where a refused open names the same generation and session. The check therefore voids the report of start 2 and cites start 3 as the later start.
+#[test]
+fn a_later_refused_open_that_states_the_judged_start_s_generation_and_session_is_no_second_open_of_that_session()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let reports =
+        || [2, 3].map(|ordinal| state::read(dir, &record_name("check", ordinal)).unwrap());
+    let stated = |ordinal: u64| {
+        let open = state::read(dir, &record_name("open", ordinal)).unwrap();
+        let open: Value = serde_json::from_str(open.expect("the open record").trim_end()).unwrap();
+        let word = open["open"].as_str().map(str::to_owned);
+        (word, open["generation"].as_u64(), open["session"].as_u64())
+    };
+    let ((exit, out), opens, before, after) = behind_a_kill(&cycle, || {
+        let session = second_session(dir);
+        let stood = RefCell::new(None);
+        let checked = check_behind(exercise, || {
+            let planted = later(exercise, (3, session), false);
+            let name = record_name("open", 3);
+            let open = state::read(dir, &name).unwrap().expect("the open record");
+            let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+            let waits = super::super::cell::binding::WAITS;
+            (open["open"], open["reason_code"]) = ("refused".into(), waits.into());
+            state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+            *stood.borrow_mut() = Some((planted, [stated(2), stated(3)], reports()));
+        });
+        let (planted, opens, before) = stood.into_inner().expect("the standing check connected");
+        let after = reports();
+        for name in &planted {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        (checked, opens, before, after)
+    });
+    let [(accepted, generation, session), refused] = opens;
+    assert!(
+        generation.is_some() && session.is_some() && accepted.as_deref() != Some("refused"),
+        "premise: the open of start 2 is accepted under a generation and a session"
+    );
+    assert_eq!(
+        refused,
+        (Some("refused".to_owned()), generation, session),
+        "premise: the refused open of start 3 states the generation and the session of start 2"
+    );
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "start 3 is another start than the one the standing check read: no RESULT"
+    );
+    assert_eq!(before[0], None, "premise: the handed report of start 2");
+    let report = after[0].as_deref().expect("the report of start 2");
+    let void: Value = serde_json::from_str(report.trim_end()).unwrap();
+    let why = void["no_result"].as_str().unwrap_or("");
+    assert_eq!(*result_of(&void), Value::Null, "{void}");
+    assert!(
+        why.contains("start 3 is another start than start 2"),
+        "the accepted open of start 2 is the one open of the reply's session: {why}"
+    );
+    assert_eq!(
+        (&before[1], &after[1]),
+        (&None, &None),
+        "no report is written under the later start"
+    );
+}
+
+/// `read_start` counts both cold and warm opens when identifying the start for the reply's session.
+#[test]
+fn a_cold_open_under_the_reply_s_session_is_the_one_open_of_that_session_behind_a_later_start() {
+    use super::super::cell::rules::{OPENED_COLD, OPENED_WARM};
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let reports =
+        || [2, 3].map(|ordinal| state::read(dir, &record_name("check", ordinal)).unwrap());
+    let second = record_name("open", 2);
+    let ((exit, out), words, before, after) = behind_a_kill(&cycle, || {
+        let session = second_session(dir);
+        let kept = state::read(dir, &second)
+            .unwrap()
+            .expect("the open of start 2");
+        let stood = RefCell::new(None);
+        let checked = check_behind(exercise, || {
+            let planted = later(exercise, (3, session + 2), false);
+            let mut open: Value = serde_json::from_str(kept.trim_end()).unwrap();
+            let written = (open["open"].clone(), open["reason_code"].clone());
+            (open["open"], open["reason_code"]) = ("cold".into(), OPENED_COLD.into());
+            if open.get("warm_reads_peak").is_some() {
+                open["warm_reads_peak"] = Value::Null;
+            }
+            state::publish(dir, &second, format!("{open}\n").as_bytes()).unwrap();
+            let read = stated_open(dir, 2);
+            *stood.borrow_mut() = Some((planted, (written, read), reports()));
+        });
+        let (planted, words, before) = stood.into_inner().expect("the standing check connected");
+        let after = reports();
+        for name in &planted {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        state::publish(dir, &second, kept.as_bytes()).unwrap();
+        (checked, words, before, after)
+    });
+    let (written, read) = words;
+    assert_eq!(
+        written,
+        (Value::from("warm"), Value::from(OPENED_WARM)),
+        "premise: the owner wrote the open of start 2 as a warm one"
+    );
+    assert_eq!(
+        read,
+        Some(Opened::Cold),
+        "premise: the rewritten open of start 2 reads as a cold open record"
+    );
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "start 3 is another start than the one the standing check read: no RESULT"
+    );
+    assert_eq!(before[0], None, "premise: the handed report of start 2");
+    let report = after[0].as_deref().expect("the report of start 2");
+    let void: Value = serde_json::from_str(report.trim_end()).unwrap();
+    let why = void["no_result"].as_str().unwrap_or("");
+    assert_eq!(*result_of(&void), Value::Null, "{void}");
+    assert!(
+        why.contains("start 3 is another start than start 2"),
+        "the cold open of start 2 is the one open of the reply's session: {why}"
+    );
+    assert_eq!(
+        (&before[1], &after[1]),
+        (&None, &None),
+        "no report is written under the later start"
+    );
+}
+
+fn stated_open(dir: &Path, ordinal: u64) -> Option<Opened> {
+    let text = state::read(dir, &record_name("open", ordinal)).unwrap()?;
+    Opening::parse(&text).map(|opening| opening.open)
+}
+
 #[test]
 fn a_check_refused_behind_a_later_start_voids_the_report_of_the_start_it_judged_and_of_no_other() {
     // A walk over every ordinal up to the later start would not end inside the child's 120 seconds.
@@ -5407,7 +5544,7 @@ fn returned(planted: impl FnOnce(&Exercise, u64) -> String) -> Returned {
     let name = record_name("open", 2);
     let open = state::read(dir, &name).unwrap().expect("the open record");
     let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
-    let superseded = super::super::cell::rules::superseded();
+    let superseded = super::super::cell::binding::WAITS.to_owned();
     (open["open"], open["reason_code"]) = ("refused".into(), superseded.as_str().into());
     (open["generation"], open["session"]) = (Value::Null, Value::Null);
     state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();

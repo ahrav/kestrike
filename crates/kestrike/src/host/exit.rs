@@ -65,6 +65,7 @@ impl Exit {
     /// [`Exit::Retire`], [`Exit::Refused`] and [`Exit::Retired`] ask for one; every other kind ends the process.
     /// An incarnation parks behind such an exit only behind a stop that is proven and with its store client, and
     /// its result says whether a park ran (`incarnation::Ending::left`).
+    /// After a park takes a parked status for another shard's name, `Err(VolumeMismatch::ForeignShard)` keeps it parked, and any other `volume_state(record, volume)` result on a successful role read ends it with [`Rerun::RoleChanged`].
     pub fn parks(&self) -> bool {
         match self {
             Self::Retire(_) | Self::Refused(_) | Self::Retired => true,
@@ -116,6 +117,7 @@ pub enum Rerun {
     /// version.
     Takeover,
     /// A waiting or parked process read a restart or fresh role other than the one it waited in.
+    /// Once a park holds its parked status for another shard's name, a successful role read keeps it waiting while `volume_state(record, volume)` returns `Err(VolumeMismatch::ForeignShard)`, and every other `volume_state` result ends it with `RoleChanged`.
     RoleChanged,
     /// An incarnation whose role read fails ends with `Records`: `role` returns the store error before any sequence
     /// starts, and that read issued no store write and touched no device. A restart or a fresh first acquisition

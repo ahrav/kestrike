@@ -53,6 +53,8 @@ use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
 use crate::store::{Found, HeldDir, Identity, ListFile, Name, NewDir, Opened, Unreadable};
 
+mod report;
+
 /// How long a rerun, and the control worker, may run.
 pub(super) const RERUN: Duration = Duration::from_secs(600);
 
@@ -314,9 +316,29 @@ struct Evidence {
     /// The identity each name gave at its capture, or `None` for a name
     /// found vacant.
     read: Vec<(OsString, Option<Identity>)>,
+    /// The count of [`KINDS`] files in the directory.
+    kinds: usize,
 }
 
+/// Crash and timeout reports can identify the stack location and error
+/// type for the failure key.
+const PLACED: [&str; 2] = ["libfuzzer: crash", "libfuzzer: timeout"];
+
 impl Evidence {
+    /// `placed` attributes the output tail to one input when a non-merge
+    /// directory contains exactly one [`KINDS`] file.
+    fn placed(&mut self, failure: &Failure<'_>) {
+        let alone = self.kinds == 1 && failure.name != OsStr::new("merge");
+        if !alone || !PLACED.contains(&self.key.as_str()) {
+            return;
+        }
+        let tail = failure.tail();
+        let output = String::from_utf8_lossy(&tail);
+        if let (Some(place), Some(error)) = (report::place(&output), report::error_type(&output)) {
+            self.key = key(&format!("{} in {place}: {error}", self.key)).to_owned();
+        }
+    }
+
     fn capture(&mut self, name: &OsStr, identity: Option<Identity>) {
         match self.read.iter_mut().find(|(read, _)| read == name) {
             Some((_, captured)) => *captured = identity,
@@ -494,6 +516,8 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
     let input = kept.or(ending
         .filter(|_| claim.is_none())
         .map(|(_, name)| name.clone()));
+    let kinds = written.iter().filter(|(rank, _)| *rank < KINDS.len());
+    let kinds = kinds.count();
     let names = written.iter().rev().map(|(_, name)| name.clone());
     Ok(Evidence {
         key,
@@ -504,6 +528,7 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
         claim,
         bytes: None,
         read,
+        kinds,
     })
 }
 
@@ -516,7 +541,7 @@ pub(super) fn failing(artifacts: &HeldDir) -> Result<bool, Error> {
 
 /// Prints `line`; a closed standard output leaves the finding stored.
 fn printed(line: &str) {
-    let _ = io::Write::write_all(&mut io::stdout(), line.as_bytes());
+    crate::output::print(|out| out.write_all(line.as_bytes()));
 }
 
 /// The digest two runs of one input share: the SHA-256 of the records
@@ -1501,6 +1526,7 @@ impl Session<'_> {
         pen: Option<(&Arc<Pen>, &Slot)>,
     ) -> Result<Filed, Error> {
         let mut found = evidence(&failure.artifacts, failure.killed, failure.memory)?;
+        found.placed(failure);
         if let Some(input) = found.input.clone() {
             let vanished = || held(io::ErrorKind::NotFound.into());
             let (bytes, identity) = artifact(&failure.artifacts, &input)?.ok_or_else(vanished)?;

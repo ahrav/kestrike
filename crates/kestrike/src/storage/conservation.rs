@@ -17,8 +17,7 @@
 //!
 //! - every slot word is well formed and names a state from `Free` through
 //!   `Quarantined`;
-//! - every held unit lies below the volume's payload units and is held by
-//!   exactly one slot;
+//! - every held unit lies below the volume's payload units;
 //! - the allocator's free runs are exactly the maximal runs of unheld
 //!   units;
 //! - the slot ledger counts each state's words, the free-slot set holds
@@ -122,7 +121,6 @@ pub(crate) struct Holdings {
     pub(super) unreadable: Option<&'static str>,
     pub(super) payload_units: u64,
     pub(super) words: Vec<u64>,
-    /// Every extent a `Filling`, `Resident` or `Retired` slot holds.
     pub(super) extents: Vec<Extent>,
     /// Whether the free-slot set holds each slot, in slot order, through
     /// the last bit of the set's last level-0 word.
@@ -151,6 +149,8 @@ impl Default for Holdings {
 }
 
 const UNTAKEN: &str = "no snapshot filled the buffers";
+
+pub(crate) const HOLD_SET: u32 = u32::MAX;
 
 const fn level0_words(slots: usize) -> usize {
     let words = slots.div_ceil(u64::BITS as usize);
@@ -242,6 +242,12 @@ impl<P: Platform> Storage<P> {
         let extents = tables.extents();
         out.raw = extents.ledger();
         extents.free_runs_into(&mut out.free_runs);
+        out.extents
+            .extend(extents.holds().iter().map(|held| Extent {
+                start: held.start,
+                len: held.len,
+                slot: HOLD_SET,
+            }));
         let free = tables.free_slots();
         let records = pool.records();
         // Level 0 holds whole words, at least one, so the copy reaches the

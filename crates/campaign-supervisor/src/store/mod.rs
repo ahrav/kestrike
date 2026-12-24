@@ -125,6 +125,7 @@ use std::ffi::CStr;
 use std::path::PathBuf;
 
 pub use self::dir::Dir;
+pub(crate) use self::error::Plain;
 pub use self::error::{Error, Refusal, Unreadable};
 pub(crate) use self::evidence::retained_entries;
 pub(crate) use self::file::Pinned;
@@ -139,9 +140,9 @@ pub(crate) use self::host::{
     open_evidence, vacant_evidence,
 };
 pub use self::host::{
-    append_host, canonical_host, create_dir, create_dirs, create_host, lexical, list_host,
-    open_host, present_host, private_dir, read_host, regular_files, remove_host, remove_tree,
-    replace_host, subdirectories, sync_parent, trim_host, vacant_entry,
+    append_host, canonical_host, create_dir, create_dirs, create_host, directory_host, lexical,
+    list_host, open_host, present_host, private_dir, read_host, regular_files, remove_host,
+    remove_tree, replace_host, subdirectories, sync_parent, trim_host, vacant_entry,
 };
 pub use self::name::Name;
 #[cfg(test)]
