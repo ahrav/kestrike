@@ -240,6 +240,8 @@ fn a_step_ends_at_a_section_or_a_step_and_its_items_open_with_a_hyphen_and_one_b
         " - sign.",
         "+\tsign.",
         "10) sign.",
+        "1. sign.",
+        "1) sign.",
     ] {
         assert_eq!(
             refused(cut_all(&planted(line), &[field("7", "Target proof")])),
@@ -377,6 +379,11 @@ fn a_field_ends_at_a_line_left_of_its_item_that_opens_a_block_of_its_own() {
         "---",
         "```",
         " ~~~text",
+        "-",
+        " *",
+        "+",
+        "1.",
+        " 7)",
     ] {
         assert_eq!(
             action(&page(line)),
@@ -402,6 +409,45 @@ fn a_field_ends_at_a_line_left_of_its_item_that_opens_a_block_of_its_own() {
             "the line {line:?} continues the item"
         );
     }
+}
+
+#[test]
+fn a_field_ends_at_text_left_of_its_item_behind_a_nested_block_that_closed() {
+    let tree = Tree::new();
+    let region = r#"[{"step": "3", "field": "Action"}]"#;
+    let order = "The order stands here.";
+    let blocks = [
+        ("fence", "  ```\n  gate\n  ```"),
+        ("heading", "  #### Order"),
+        ("break", "  * * *"),
+        ("marker", "  -"),
+    ];
+    for (name, block) in blocks {
+        for (lead, kept) in [("", false), ("  ", true)] {
+            let page = format!(
+                "### Step 3: Watch\n- **Action:** read the gate\n  each tick.\n{block}\n{lead}{order}\n- \
+                 **Evidence:** the tick.\n"
+            );
+            let document = format!("{name}-{}.md", lead.len());
+            tree.write(&document, page.as_bytes());
+            let lines = tree.row(&row_on(&document, region, &within(order)));
+            match kept {
+                true => assert_eq!(lines, NONE, "{name}: the indented text stays in the item"),
+                false => failed_on(
+                    &document,
+                    lines,
+                    &["key in \"The order stands here.\": absent from the region"],
+                ),
+            }
+        }
+    }
+    let open = "### Step 3: Watch\n- **Action:** read the gate\n  > each tick.\nThe order stands \
+                here.\n";
+    assert_eq!(
+        text(cut_all(open, &[field("3", "Action")])),
+        "read the gate > each tick. The order stands here.",
+        "text left of the item continues a paragraph that a nested quote left open"
+    );
 }
 
 #[test]
