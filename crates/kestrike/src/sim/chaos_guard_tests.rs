@@ -40,7 +40,8 @@
 //! file whose first line opens with `#!` and opens no inner attribute is a
 //! finding, as in that guard's walk: the compiler drops the line, and the
 //! tokens can read it as the opening of a comment over the file's code. A
-//! declaration that a build without `test` leaves out is not walked for
+//! declaration that a build with `test` off and the `measure` feature off
+//! leaves out is not walked for
 //! attempts, outside `src` as inside it. In a file outside `src` the file
 //! that such a declaration names is held as each file reached outside `src`
 //! is, to no mention of `chaos`, with no attempt counted in it and with its
@@ -761,8 +762,8 @@ fn parent(file: &str) -> &str {
 
 /// One file of the crate's product source and its token ranges
 /// that a build with `test` off and the `measure` feature off treats as inactive;
-/// or a file outside `src` that a test build alone compiles, with the whole
-/// of it as one such range.
+/// or a file outside `src` that a declaration inside such a range names,
+/// with the whole of it as one such range.
 struct Compiled<'a> {
     file: &'a str,
     source: &'a str,
@@ -1018,8 +1019,8 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
 /// names, and each file that a declaration of such a file names in turn.
 /// Such a file is read whole as a skipped range is, so no attempt is
 /// counted in it, and it is held as each reached file outside `src` is; a
-/// file that a build without `test` compiles as well is given once, by
-/// that build's reading.
+/// file that a build with `test` off and the `measure` feature off compiles
+/// as well is given once, by that build's reading.
 ///
 /// The walk follows each declaration outside the skipped ranges as Cargo
 /// does ([`declarations`]), once for each pair of a file and the directory
@@ -1133,7 +1134,8 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
             }
         }
     }
-    // A file that a build without `test` compiles is judged by that reading.
+    // A file that a build with `test` off and the `measure` feature off
+    // compiles is judged by that reading.
     tests.retain(|file, _| !units.contains_key(file));
     let units = units.into_values().chain(tests.into_values());
     (units.collect(), found)
@@ -2001,7 +2003,8 @@ type Gated<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
 
 /// Each fixture breaks one rule of the attempt guard over a small crate,
 /// and the guard reports that rule's finding alone. A call under a `cfg`
-/// that no build without `test` compiles, or in a file only such a
+/// that a build with `test` off and the `measure` feature off does not
+/// compile, or in a file only such a
 /// declaration reaches, lies outside the guarded source, and the skipped
 /// range ends where its item, statement, arm, field, argument or parameter
 /// ends; a target root and a declaration resolve as Cargo resolves them.
@@ -2486,10 +2489,12 @@ fn each_attempt_fixture_fails_its_own_rule() {
     // form the walk does not read, a `path` it does not follow, an `include!`
     // with no string literal, and a name with no file. A walk that passed
     // such a declaration by passes each tree from the third on; one that
-    // walked the child as a build without `test` compiles it fails the
+    // walked the child as a build with `test` off and the `measure` feature
+    // off compiles it fails the
     // first two; and one that held the first child alone passes the fifth.
     // In the last tree a plain declaration names the child as well, so a
-    // build without `test` compiles it: its attempt is counted and its
+    // build with `test` off and the `measure` feature off compiles it: its
+    // attempt is counted and its
     // mention of `chaos` is one finding. A walk that let the test-only
     // reading stand for the file counts no attempt there, and one that
     // judged the file by both readings records the mention twice.
