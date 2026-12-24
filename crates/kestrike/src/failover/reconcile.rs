@@ -1698,6 +1698,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     let standby = fenced.witness.standby;
                     let lookup = fenced.lookup;
                     let own = event.instance.or(lookup);
+                    let taken = |own| of_another(held, fenced.peers, fenced.listing, host, own);
+                    if event.instance.is_none() && lookup.is_some_and(taken) {
+                        return Err(ReconcileError::Conflict);
+                    }
                     if held.enrolled(standby).is_none()
                         || !standby_listed(held, standby, own, fenced.peers, fenced.listing)
                     {
@@ -4046,7 +4050,7 @@ pub(crate) fn end_refused(
     listing.iter().any(stray) || shared()
 }
 
-fn of_another(
+pub(crate) fn of_another(
     held: &VolumeRecord,
     rows: &[Peer],
     listing: &[String],
