@@ -2491,7 +2491,15 @@ The cuts, each a JSON object:
   with `- **`, or the step's end, joined the same way. The item ends sooner at a separator line, one
   that is empty or holds blanks and tabs alone, where the next line with text is indented by neither
   a tab nor two blanks; a line indented by a tab or by two blanks behind a separator line stays in
-  the item. The activation-record checker
+  the item. With no separator line ahead of it, the item ends at a line indented by neither in two
+  cases. One: the line opens a block of its own on a page: a heading, a thematic break, a quote, a
+  fenced block, a list marker alone, or an item that opens with `- ` and its text; a step that
+  holds any other list marker ahead of a blank at that margin fails the cut. Two: no paragraph of
+  the item stands open for the line to continue, as behind a nested fenced block that closed, a
+  nested heading, a nested thematic break or a nested marker alone. A line left of the item that
+  follows text of the item, a nested item's or a nested quote's included, continues that
+  paragraph and stays in the item. The cut reads each such lead where it holds, so a lead inside a
+  literal of a `.rs` document changes nothing. The activation-record checker
   (`crates/kestrike-tools/src/tools/activation_records/runbook.rs`) still cuts a field at the next
   line that opens with `- **`.
 - `{"section": "## A heading"}`: from the line that is the heading, a line feed behind it, to the
