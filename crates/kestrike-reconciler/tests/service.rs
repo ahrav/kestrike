@@ -1721,11 +1721,14 @@ mod long_ticks {
     use std::cell::Cell;
 
     use kestrike::failover::records::{CreationSource, Layout, Lineage, VolumeRecord, VolumeState};
-    use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
+    use kestrike::failover::zone_loop::evidence::{
+        ListedVolumeState, VolumeCondition, VolumeStatus,
+    };
 
     use super::*;
 
     const READ_US: u64 = 400_000;
+    const PUBLISH: &str = "KESTRIKE_RECONCILER_PUBLISH_US";
     /// The child raises SIGTERM during volume listing on this tick.
     const LAST_TICK: usize = 4;
 
@@ -1846,18 +1849,20 @@ mod long_ticks {
             listings: 0,
         };
         let instances = FakeInstances(Log::default());
-        let clock = || Ok(reads.get() * READ_US);
+        let publish_us: u64 = std::env::var(PUBLISH).map_or(0, |us| us.parse().unwrap());
+        let published = || {
+            let document = fs::read(scratch.join("state").join("status.json")).ok()?;
+            serde_json::from_slice::<Value>(&document).ok()?["tick"].as_u64()
+        };
+        let clock = || Ok(reads.get() * READ_US + published().unwrap_or(0) * publish_us);
         let exit = run::serve(&service, || Ok(table), instances, volumes, clock);
         std::process::exit(i32::from(exit.code()));
     }
 
-    #[test]
-    fn ticks_longer_than_two_tick_periods_read_an_error_volume_lost_on_its_second_listing() {
-        let scratch = Scratch::new("long-ticks");
-        let config = scratch.config(|config| config["tick_us"] = json!(1_000_000));
-        let init = command("init", &config);
-        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
-        let output = Command::new("/proc/self/exe")
+    fn run(scratch: &Scratch, publish_us: Option<u64>) -> (Option<i32>, String) {
+        let stderr = fs::File::create(scratch.path().join("stderr")).unwrap();
+        let mut command = Command::new("/proc/self/exe");
+        command
             .args([
                 "long_ticks::child",
                 "--exact",
@@ -1866,36 +1871,64 @@ mod long_ticks {
                 "1",
             ])
             .env(CHILD, scratch.path())
-            .output()
-            .unwrap();
-        let log = stderr(&output);
-        assert_eq!(output.status.code(), Some(0), "{log}");
-        let state = scratch.path().join("state");
-        for tick in 1..=LAST_TICK {
-            let document = match tick {
-                LAST_TICK => read_json(&state.join("status.json")),
-                _ => read_json(&scratch.path().join(format!("status-{tick}.json"))),
-            };
-            assert_eq!(document["tick"], json!(tick), "{document}");
-            let took = |field: &str| document[field].as_u64().unwrap();
-            let seven = "the census and three reads a shard";
-            assert_eq!(
-                took("ended_us") - took("observed_us"),
-                7 * READ_US,
-                "{seven}"
-            );
-            assert_eq!(document["overran"], json!(true), "{document}");
-            assert_eq!(document["complete"]["volumes"], json!(true), "{document}");
-            assert_eq!(document["complete"]["store"], json!(true), "{document}");
-            let row = &document["shards"][0];
-            let state = match tick {
-                1 => "VolumeImpaired",
-                _ => "Replacing",
-            };
-            assert_eq!((&row["shard"], &row["state"]), (&json!(1), &json!(state)));
-            let overrun = format!("tick {tick} took 2800000 us, longer than tick_us (1000000 us)");
-            assert!(log.contains(&overrun), "{log}");
+            .env_remove(PUBLISH)
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(stderr));
+        if let Some(publish_us) = publish_us {
+            command.env(PUBLISH, publish_us.to_string());
         }
-        assert!(!log.contains("tick started"), "{log}");
+        let mut child = ServiceChild(command.spawn().unwrap());
+        let code = exit_code(&mut child);
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        (code, log)
+    }
+
+    #[test]
+    fn ticks_longer_than_two_tick_periods_read_an_error_volume_lost_on_its_second_listing() {
+        for (name, publish_us) in [
+            ("long-ticks", None),
+            ("long-ticks-publish", Some(1_500_000)),
+        ] {
+            let scratch = Scratch::new(name);
+            let config = scratch.config(|config| config["tick_us"] = json!(1_000_000));
+            let init = command("init", &config);
+            assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+            let (code, log) = run(&scratch, publish_us);
+            assert_eq!(code, Some(0), "{name}: {log}");
+            let state = scratch.path().join("state");
+            for tick in 1..=LAST_TICK {
+                let document = match tick {
+                    LAST_TICK => read_json(&state.join("status.json")),
+                    _ => read_json(&scratch.path().join(format!("status-{tick}.json"))),
+                };
+                assert_eq!(document["tick"], json!(tick), "{name}: {document}");
+                let took = |field: &str| document[field].as_u64().unwrap();
+                let seven = "the census and three reads a shard";
+                assert_eq!(
+                    took("ended_us") - took("observed_us"),
+                    7 * READ_US,
+                    "{seven}"
+                );
+                assert_eq!(document["overran"], json!(true), "{name}: {document}");
+                let complete = &document["complete"];
+                assert_eq!(complete["volumes"], json!(true), "{name}: {document}");
+                assert_eq!(complete["store"], json!(true), "{name}: {document}");
+                let row = &document["shards"][0];
+                let state = match tick {
+                    1 => "VolumeImpaired",
+                    _ => "Replacing",
+                };
+                let read = (&row["shard"], &row["state"]);
+                assert_eq!(read, (&json!(1), &json!(state)), "{name}: tick {tick}");
+                let overrun =
+                    format!("tick {tick} took 2800000 us, longer than tick_us (1000000 us)");
+                assert!(log.contains(&overrun), "{name}: {log}");
+            }
+            assert!(!log.contains("tick started"), "{name}: {log}");
+            let slow = "published and printed its status for 1500000 us, longer than tick_us";
+            let printed = log.matches(slow).count();
+            let expected = publish_us.map_or(0, |_| LAST_TICK);
+            assert_eq!(printed, expected, "{name}: {log}");
+        }
     }
 }

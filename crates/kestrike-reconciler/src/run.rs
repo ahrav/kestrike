@@ -245,8 +245,6 @@ where
                 return Exit::Withdrawn(tick.part.store.alarm);
             }
         };
-        zone_loop.ended(ended_us);
-        previous = Some(gap_origin(now_us, ended_us, tick_us));
         let context = status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us);
         let status = tick.survey.status();
         let document = status::document(status, &context);
@@ -280,6 +278,19 @@ where
                 context.duration_us()
             ));
         }
+        let done_us = match loop_us(&mut clock, origin) {
+            Ok(done_us) => done_us,
+            Err(exit) => return exit,
+        };
+        if done_us.saturating_sub(ended_us) > tick_us {
+            cli::report(format_args!(
+                "tick {} published and printed its status for {} us, longer than tick_us ({tick_us} us)",
+                tick.survey.status().tick,
+                done_us.saturating_sub(ended_us)
+            ));
+        }
+        zone_loop.ended(done_us);
+        previous = Some(gap_origin(now_us, done_us, tick_us));
         let deadline = zone_loop
             .deadline()
             .unwrap_or(now_us.saturating_add(tick_us));
