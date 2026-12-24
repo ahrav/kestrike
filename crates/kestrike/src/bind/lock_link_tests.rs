@@ -24,7 +24,7 @@ use super::fixture::{BDF, Fixture, data_opened, make_fifo, not_run, release};
 use super::fixture_tests::readable_within;
 use super::held_directory::{CALLS, opened_path};
 use super::lock::{DeviceLock, OwnerLock, overflow_uid};
-use super::replay_control::ahead_of;
+use super::replay_control::{address, ahead_of};
 
 /// What one `acquire` did at a lock path that holds a link to `target`.
 #[derive(Debug, PartialEq, Eq)]
@@ -244,6 +244,8 @@ fn a_fifo_at_a_lock_path_is_refused_with_permission_denied_with_and_without_a_re
 /// A directory and a Unix socket at either lock path are refused as entries that are no regular file, with
 /// `PermissionDenied` and no OS error behind it: the refusal is the lock's own, read on the pin, where an open
 /// for writing answers `EISDIR` for the directory and `ENXIO` for the socket. Each entry stays what it was.
+/// A socket's address holds a path shorter than 108 bytes, and the fixture's tree lies under the scratch base,
+/// whose path alone can be longer: each socket binds by its entry's name under a descriptor of its directory.
 #[test]
 fn a_directory_and_a_socket_at_a_lock_path_are_refused_with_permission_denied() {
     let fixture = Fixture::new(4096);
@@ -265,7 +267,9 @@ fn a_directory_and_a_socket_at_a_lock_path_are_refused_with_permission_denied() 
     let still_directories = kinds().map(|meta| meta.is_some_and(|meta| meta.is_dir()));
     for path in &paths {
         fs::remove_dir(path).unwrap();
-        drop(UnixListener::bind(path).unwrap());
+        let above = fs::File::open(path.parent().unwrap()).unwrap();
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap();
+        drop(UnixListener::bind(address(&above, name)).unwrap());
     }
     let sockets = acquire();
     let still_sockets = kinds().map(|meta| meta.is_some_and(|meta| meta.file_type().is_socket()));
