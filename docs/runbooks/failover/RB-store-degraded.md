@@ -14,7 +14,7 @@
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
 | Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record, or its raw item and `ver` where it cannot be read or decoded, reads as step L1 read it; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and that is no failed verification. On each branch the escalation is acknowledged. |
-| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a restore (steps R2 and R3), and for a denial, an expired token or a failed credential read of the role the service signs as, and for a start that could begin no helper thread for its name lookup (step 1); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 1). |
+| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a restore (steps R2 and R3), and for a denial, an expired token, a refused signature or a failed credential read of the role the service signs as, and for a start that could begin no helper thread for its name lookup (step 1); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 1). |
 | Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
 | Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record or its raw item and its `ver` (step L1), and the escalation record (step L2). |
 
@@ -67,7 +67,8 @@
   ([the reconciler guide](../../agents/reconciler.md#failed-reads)); a row's `error` reads
   `Unavailable(<fault>)` where every failed read of its tick returned that fault. Tell the faults apart by
   the line. A code, such as `AccessDeniedException`, `ThrottlingException`,
-  `ProvisionedThroughputExceededException`, `ResourceNotFoundException` or `ExpiredTokenException`, is the
+  `ProvisionedThroughputExceededException`, `ResourceNotFoundException`, `ExpiredTokenException`,
+  `InvalidSignatureException` or `UnrecognizedClientException`, is the
   store's own answer. `Unsent` is a call that ended before its first request byte, at the read of the
   instance role's credentials or at the connect. `Transport` is a call that may have reached the store, and
   the tick's duration is the separating read under it,
@@ -104,7 +105,9 @@
     escalate to `{escalation_store}` at once with the line and the provider's check of this step, go on to
     step 2, and enter [the restore section](#store-restore) only on its own entry conditions. A throttling
     code, and every code this list does not name: escalate to `{escalation_store}` with the line and its
-    count, and go on to step 2. `ExpiredTokenException`: the store read the service's credentials as expired;
+    count, and go on to step 2. `ExpiredTokenException`: the store read the service's credentials as expired.
+    `InvalidSignatureException` or `UnrecognizedClientException`: the store refused the request's signature,
+    its date or its key, which the host's clock or its credentials give. For each of the three
     escalate to `{escalation_owner}` with the line and the time `date -u` prints on `{reconciler_host}`
     beside a reference clock's. `Unsent`: read the tick's `instances:` and `volumes:` lines. Where one reads `failed at Credentials`
     ([the reconciler guide](../../agents/reconciler.md#credential-read)), escalate to `{escalation_owner}`
@@ -176,7 +179,8 @@
       service answered with an error code, or with a table that fails the open checks. A code that ends in
       `AccessDeniedException` is a denial for the role the service signs as and goes to the role's owner:
       escalate to `{escalation_owner}` with the line, as RB-control-plane step 2 sends an EC2 denial. A code
-      that ends in `ExpiredTokenException` goes to `{escalation_owner}` as well, with the line and the time
+      that ends in `ExpiredTokenException`, `InvalidSignatureException` or `UnrecognizedClientException` goes
+      to `{escalation_owner}` as well, with the line and the time
       `date -u` prints on `{reconciler_host}` beside a reference clock's. For
       every other code escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
@@ -192,10 +196,11 @@
     lookup has answered for 30 s. An issuer that is no public authority, or an `openssl` read that does not
     connect, names the host's network path. Under a run each tick prints one line for the store's failed
     reads on standard error, `tick N: store: GetItem of <key> returned <fault>`
-    ([Failed reads](../../agents/reconciler.md#failed-reads)); a read that ended at its lookup, its connect or
-    its handshake reads `Unsent` there, and the line names no step of the connection's setup. Escalate to
-    `{escalation_network}` with the readings, that line of a tick from the journal
-    (`journalctl -u kestrike-reconciler -n 50`) and the status lines, tell `{escalation_owner}`, and go on to
+    ([Failed reads](../../agents/reconciler.md#failed-reads)); it gives the fault of the tick's first failed
+    read, `Unsent` where that read ended before its first request byte, and names no step of the connection's
+    setup. Escalate to `{escalation_network}` with the readings and the status lines, and with that line of a
+    tick of the running invocation where the journal (`journalctl -u kestrike-reconciler -n 50`) holds one;
+    record a line that was not found as not found. Tell `{escalation_owner}`, and go on to
     step 2 for the hosts. Change no resolver file and no trust store under this runbook. Where the readings
     are clean, go on to step 2. Clean readings name no fault of the host's network path, and none of its
     name service where the host holds an IPv6 address beyond its loopback's: `getent` asks for the address
@@ -203,8 +208,8 @@
     address the lookup can answer at once while the run waits for an IPv6 query that the name server drops.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the unit's state, the documents and entries, the two readings on `{reconciler_host}`, and a
-  tick's line for the store's failed reads where the unit runs.
+- **Evidence:** the unit's state, the documents and entries, the two readings on `{reconciler_host}`, and,
+  where the unit runs, a tick's line for the store's failed reads or the record that none was found.
 
 ### Step 2: Wait and observe
 

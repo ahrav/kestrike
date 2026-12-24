@@ -614,7 +614,11 @@
   and leaves the unit in none of those states at the read, and a start that lands behind the read, are caught
   by no read of this step ahead of that start and by no read of that run's Action. For every
   unit not under the hold, by exit status:
-  - The exit status is read by the unit's state (`systemctl status kestrike-reconciler`):
+  - The exit status is read by the unit's state (`systemctl status kestrike-reconciler`). Record with it, for
+    the read ahead of a start, the ended run's `InvocationID`, `ExecMainCode` and `ExecMainStatus`, in one reply
+    (`systemctl show -p ActiveState -p SubState -p InvocationID -p ExecMainCode -p ExecMainStatus kestrike-reconciler`),
+    or, where that reply holds no `InvocationID`, the journal's last `Started` line with its time and the
+    ending behind it. By the state:
     - `Unit kestrike-reconciler.service could not be found`: no unit is installed on this host, and this step
       starts nothing. Confirm the host is `{reconciler_host}`; the unit is installed and enabled as
       [the reconciler guide](../../agents/reconciler.md#deployment) states before this procedure applies.
@@ -654,13 +658,29 @@
     `{escalation_owner}`, and issue no start while either is named: a start ends the same way while the fault
     stands. Change no resolver file and no trust store under this runbook. In every other case read the unit
     again directly ahead of the start, in one reply:
-    `systemctl show -p ActiveState -p SubState -p InvocationID -p ExecMainStatus kestrike-reconciler`. The
-    unit restarts by itself after 75 s, so a run that started behind the first read can have ended by another
-    exit status. Where the reply reads `activating` with `auto-restart`, issue no start: the unit waits for
-    its own restart, and the run that then starts is read from the journal. Where it reads `active`, issue no
-    start: the unit runs. Where its `InvocationID` or its exit status differs from the ended run's, take the
-    branch of the exit status that it then reads. Where the unit reads stopped behind the same run:
-    `sudo systemctl start kestrike-reconciler` (the unit restarts by itself after 75 s).
+    `systemctl show -p ActiveState -p SubState -p InvocationID -p ExecMainCode -p ExecMainStatus kestrike-reconciler`.
+    The unit restarts by itself after 75 s, so a run that started behind this step's first read can have ended
+    by another exit status. `ExecMainCode` reads 1 for an exit, whose status `ExecMainStatus` holds, 2 or 3 for
+    a death by a signal, whose number `ExecMainStatus` then holds, and 0 where the service manager holds no
+    ended run. The reply shows the unit at its own time and holds nothing that follows it. Take the first case
+    that fits the reply:
+    - `active`, or `activating` with `auto-restart`: issue no start. The unit runs, or it waits for its own
+      restart, and the run that then starts is read from the journal.
+    - Another `ActiveState` than `inactive` or `failed`: issue no start. The unit is between two states; make
+      this read again once it settles.
+    - `inactive` or `failed`, with an `InvocationID` that is not empty and equals the one this step's first
+      read recorded for the ended run, and with that run's `ExecMainCode` and `ExecMainStatus`: the unit reads
+      stopped behind the same run: `sudo systemctl start kestrike-reconciler` (the unit restarts by itself
+      after 75 s).
+    - `inactive` with an empty `InvocationID`, where the first read held none either: the service manager
+      kept nothing of the last run. Read the journal's last `Started` line and the ending behind it again
+      (`journalctl -u kestrike-reconciler -n 50`). Where they are the lines that the first read recorded, the
+      unit takes the start of the case above. Where a later run's lines stand there, take the branch of that
+      run's ending. Where the journal shows neither, start nothing and escalate to `{escalation_owner}`.
+    - Every other reply: another run ended since the first read. Issue no start on this reply. Read that run's
+      ending by this step's state list: an ending by exit 2, 3 or 4 takes that exit's branch, and an ending by
+      exit 1, by another status outside 2 to 4 or by a signal is the second run in a row, which this step's
+      Deviation stops and escalates.
   - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
     line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
     This step repairs no unit file; keep the unit stopped and escalate to `{escalation_owner}` with the line.
@@ -985,8 +1005,9 @@
   - Any other exit status, or a death by a signal (`systemctl status kestrike-reconciler` reads `code=killed`
     or `code=dumped`; a Rust panic exits 101): record the status and the journal's last lines
     (`journalctl -u kestrike-reconciler -n 50`). The unit restarts by itself after 75 s; when it is stopped,
-    start it once. Read that directly ahead of the start, by the one reply of the branch for exit 1 or a stop,
-    and give no start to a unit that waits for its restart. When the next run also ends by exit 1, by another
+    start it once. Decide that start by the read that the branch for exit 1 or a stop makes directly ahead of
+    its start, and by that branch's cases: the start goes to a unit that reads stopped behind the same run
+    alone, and a run that ended since takes the branch of its own ending. When the next run also ends by exit 1, by another
     status of this branch or by a signal, the
     same one or another (a panic after a kill, say), stop the unit (`sudo systemctl stop kestrike-reconciler`) so that it does not
     restart every 75 s, and escalate to `{escalation_owner}` with both runs' journal lines.

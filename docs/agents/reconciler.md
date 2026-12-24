@@ -262,8 +262,10 @@ unread, the loop starts that volume's debt: the host of that attach event
 owes one attachment slot until the debt's evidence or its bound ends it,
 or until a later read of the shard's records shows no pending receipt that
 names the volume. A tick that takes longer
-than `tick_us`, and behind which the run goes on, is named on standard
-error with its duration, the same
+than `tick_us` is named on standard
+error with its duration, unless the run ends in that tick ahead of the
+line, at a withdrawn store client, a failed publish or a failed clock
+read for the tick's end. That duration is the same
 duration its `status.json` reads as `ended_us - observed_us` with
 `overran` true. A tick that starts outside the listing gap of the
 previous one is named on standard error
@@ -1301,8 +1303,10 @@ in it. A tick whose reads all answered prints no such line.
   `AccessDeniedException` for a role without `dynamodb:GetItem`,
   `ProvisionedThroughputExceededException` or `ThrottlingException` for a
   throttle, `ResourceNotFoundException` for a name under which the store
-  found no table at that read and `ExpiredTokenException` for credentials
-  the store read as expired; or `Unsent`, a
+  found no table at that read, `ExpiredTokenException` for credentials
+  the store read as expired, and `InvalidSignatureException` or
+  `UnrecognizedClientException` for a request whose signature, date or
+  key the store refused; or `Unsent`, a
   call that ended before its first request byte, at the credential read or
   at the connect; or `Transport`, a call that may have reached the store
   and ended at its 1 s deadline, in transport, or with a 5xx or another
@@ -1792,15 +1796,16 @@ What a failure of the name service or of the path reads as:
   `elapsed` for how long the call ran; the steps ahead of it drew on the
   same deadline.
 - Under a run each tick names on standard error each source whose reads
-  failed in it ([Failed reads](#failed-reads)). A store read that ended
-  at its lookup, its connect or its handshake reads
+  failed in it ([Failed reads](#failed-reads)). The store's line gives
+  the fault of the tick's first failed store read: where that read ended
+  at its lookup, its connect or its handshake it reads
   `tick N: store: GetItem of <key> returned Unsent`, and the line names
   no step of the setup. The status line
   leaves the source out of `complete=`, the shards whose reads failed
   read `Unobserved` with the blocker `StoreUnavailable`. A tick that
   lasts longer than `tick_us`, by a lookup wait or by any other cause,
-  prints `tick N took ... us, longer than tick_us` where the run goes on
-  behind it; a tick in which the run ends prints no such line.
+  prints `tick N took ... us, longer than tick_us`, unless the run ends in
+  that tick ahead of the line ([Tick timing](#tick-timing)).
 
 Two reads on the reconciler's host tell these apart from a store that
 fails. Make each a few times, since one answer in many can be the slow
