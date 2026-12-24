@@ -471,15 +471,27 @@ pub fn install_patches(opened: fs::File) -> Option<Recorded> {
     })
 }
 
-/// The digests that `rows`, a record's [`Recorded::archives`], state for the archive of the
-/// installed file name `name`, one for each line that is `Archive: `, a digest, two spaces and
-/// the name, as `native/install.sh measure` writes one for each archive of a library directory.
-/// The rows are split at line feeds alone, so a row whose name ends in a carriage return is no
-/// row of the name without it.
-fn stated<'r>(rows: &'r str, name: &'r str) -> impl Iterator<Item = &'r str> {
+/// The digest and the file name of each row of `rows`, a record's [`Recorded::archives`]: of each
+/// line that is `Archive: `, a digest, two spaces and a name, as `native/install.sh measure`
+/// writes one for each archive of a library directory. The rows are split at line feeds alone,
+/// so a row whose name ends in a carriage return is no row of the name without it.
+fn described(rows: &str) -> impl Iterator<Item = (&str, &str)> {
     let rows = rows.split('\n');
-    let rows = rows.filter_map(|line| line.strip_prefix(MEASUREMENT[3])?.split_once("  "));
-    rows.filter_map(move |(digest, file)| (file == name).then_some(digest))
+    rows.filter_map(|line| line.strip_prefix(MEASUREMENT[3])?.split_once("  "))
+}
+
+/// The digests that `rows` state for the archive of the installed file name `name`, one for each
+/// row of that name.
+fn stated<'r>(rows: &'r str, name: &'r str) -> impl Iterator<Item = &'r str> {
+    described(rows).filter_map(move |(digest, file)| (file == name).then_some(digest))
+}
+
+/// Whether `rows` hold two rows of one file name, whatever digests the two state and whatever
+/// archive the name is, one that the link does not take among them: such a record gives no
+/// digest, as the reader of the receipts refuses it.
+pub fn repeats(rows: &str) -> bool {
+    let mut names = std::collections::BTreeSet::new();
+    !described(rows).all(|(_, file)| names.insert(file))
 }
 
 /// Whether `rows` state the SHA-256 `digest` for the archive of the installed file name `name`

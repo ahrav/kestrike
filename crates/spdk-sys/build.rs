@@ -61,8 +61,8 @@
 //! `Archive: ` lines, under a stated measure and with none, the
 //! digest is handed on only where besides the SHA-256 of each copy, the
 //! plan's and the bare names', stands in the record's one line of
-//! the archive's name, and no such line names a bare name's archive that
-//! does not stand. The build names the install's library directory as a
+//! the archive's name, no such line names a bare name's archive that
+//! does not stand, and no name stands on two of the lines. The build names the install's library directory as a
 //! rerun input, with the variable set and unset, so an entry made, removed
 //! or exchanged in that directory reruns the script at the next build; a
 //! file rewritten in place under its old time reruns nothing. With the
@@ -363,7 +363,8 @@ fn main() {
     // bare names', is held to the record's one row of its archive by the SHA-256 of the copy, whatever
     // the lane states, and a bare name whose archive the record states a row for has a copy. A
     // bare name's copy that fails, a copy that the record states no such row for or that is not
-    // read, and such a row with no copy give no digest and fail no build, and the copies of the
+    // read, such a row with no copy, and two rows of one name, whatever archive the name is, give
+    // no digest and fail no build, and the copies of the
     // bare names' archives are then removed: no link line names them. The digest comes with
     // the bare names whose copies the link then takes.
     let (staged, copies) = staged_archives(&libdir, &plan, sources, &out);
@@ -376,7 +377,9 @@ fn main() {
         };
         let mut absent = plan.system.iter().filter(|name| !names.contains(name));
         let gone = absent.any(|name| select::names(&rows, &format!("lib{name}.a")));
-        let held = rows.is_empty() || (copies.iter().chain(&batch).all(described) && !gone);
+        let once = !select::repeats(&rows);
+        let held = once && copies.iter().chain(&batch).all(described) && !gone;
+        let held = rows.is_empty() || held;
         if !held {
             removed(&batch);
         }

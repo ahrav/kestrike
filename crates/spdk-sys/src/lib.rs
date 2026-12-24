@@ -238,10 +238,10 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// lookup fails other than as not found; an entry `lib<name>.so` of such a
 /// library in that directory; a record that holds `Archive: ` lines and
 /// states, for a linked archive or such an archive, no line of the
-/// archive's name with the SHA-256 of the build's copy, or more than one
-/// line of that name, whatever the lane
+/// archive's name with the SHA-256 of the build's copy, whatever the lane
 /// states, or whose copy the build could not read, or that holds such a
-/// line for a bare name's archive that does not stand;
+/// line for a bare name's archive that does not stand, or two such lines
+/// of one name, whatever archive the name is;
 /// and a bindings-only
 /// build, which reads no install. A record states the build that wrote it:
 /// a manual install over a prefix that a controlled build made keeps that

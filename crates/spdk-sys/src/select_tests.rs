@@ -8,8 +8,8 @@ use std::vec::Vec;
 use crate::select::{
     Held, INCLUDE_ROOT, Install, LOCK, LOCK_WAIT, OUTPUTS, agreed, bindings_only, created,
     digest_words, flags_line, include_root, install_patches, matching, names, normalized, opened,
-    prefixes, record_directory, record_file, recorded, recorded_sanitizer, sanitizer, shared,
-    states,
+    prefixes, record_directory, record_file, recorded, recorded_sanitizer, repeats, sanitizer,
+    shared, states,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -752,6 +752,15 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         assert!(!states(&twice, "libspdk_nvme.a", digest), "{digest}");
     }
     assert!(names(&twice, "libspdk_nvme.a"));
+    // A name on two rows is a repeated name, whatever the two rows state and whichever archive
+    // it is; two names that differ by a carriage return at the end are two names.
+    assert!(repeats(&twice) && !repeats(&lines));
+    let unlinked = "Archive: x  libunlinked.a\n";
+    assert!(repeats(&[lines.as_str(), unlinked, unlinked].concat()));
+    assert!(!repeats(&[lines.as_str(), unlinked].concat()));
+    assert!(!repeats(
+        &[archive.as_str(), archive.replace('\n', "\r\n").as_str()].concat()
+    ));
     let returned = std::format!("Archive: {INPUTS}  libspdk_nvme.a\r\n");
     for (name, held) in [("libspdk_nvme.a", false), ("libspdk_nvme.a\r", true)] {
         assert_eq!(states(&returned, name, INPUTS), held, "{name:?}");
@@ -5447,7 +5456,9 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
 /// rows that the record holds, whatever the lane states, and no copy of the first library's
 /// archive stays in the copies' directory behind such a build. A record that holds two rows of
 /// the first library's archive, an older digest ahead of the copy's own, gives no digest either,
-/// with no measure stated. Under the rows of the copy's archives as
+/// with no measure stated. So does a record that holds the right row of every copy and two rows
+/// of an archive that the link does not take, with the lane's measure of its rows and with
+/// none. Under the rows of the copy's archives as
 /// they stand and the lane's measure of them the build hands on the record's digest and names two
 /// paths, the copies' directory and its output directory, and the first library's archive stands
 /// in the copies' directory byte for byte, as a file of its own and no link to the archive, with
@@ -5541,6 +5552,14 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
         searched(&script, true),
         "two rows of one name"
     );
+    // The right row for every copy, and two rows of an archive that the link does not take, with
+    // the lane's measure of those rows and with none.
+    let other = std::format!("{rows}{0}{0}", "Archive: x  libkestrike_unlinked.a\n");
+    for measured in [true, false] {
+        let (digest, script) = built(&other, measured);
+        assert_eq!(digest.as_deref(), Some(""), "an unlinked name twice");
+        assert_eq!(script.paths, searched(&script, true), "{measured}");
+    }
     let (digest, script) = built(&rows, true);
     assert_eq!(digest.as_deref(), Some(APPLIED), "the copy's own rows");
     assert_eq!(script.paths, searched(&script, false));
