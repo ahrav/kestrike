@@ -1326,13 +1326,15 @@ fn a_second_read_shares_the_aggregates_time_and_a_scan_it_answers_is_no_document
 }
 
 /// A read's reply is a scan only where its `scan` member is true, and tells of an artifact
-/// with no receipt only where its `unread` member is true. A `scan` member of false or of null
-/// makes the reply no artifact document whatever else it holds, ahead of the reply's `refused`
-/// member and of its receipt. An `unread` member of false or of null does so ahead of the
-/// receipt, in a reply that holds neither member that decides ahead of it. Each artifact is
-/// refused after its one read, and no read is asked to judge. A `scan` member of true earns
-/// the one read asked to judge, and that read's covering receipt with an empty list completes
-/// the selected barrier lane.
+/// with no receipt only where its `unread` member is true. A `scan` member of false, of null,
+/// of 1 or of the text `true` makes the reply no artifact document whatever else it holds,
+/// ahead of the reply's `refused` member and of its receipt. An `unread` member of each of
+/// those values does so ahead of the receipt, in a reply that holds neither member that
+/// decides ahead of it. Each artifact is refused after its one read, and no read is asked to
+/// judge. A `refused` member decides ahead of an `unread` member that is not true: the
+/// artifact is refused for the reply's own reason. A `scan` member of true earns the one read
+/// asked to judge, and that read's covering receipt with an empty list completes the selected
+/// barrier lane.
 #[test]
 fn a_scan_or_unread_member_other_than_true_is_no_artifact_document() {
     let selected = domains(&[("barriers", None, Some(NAMES), None)]);
@@ -1346,11 +1348,20 @@ fn a_scan_or_unread_member_other_than_true_is_no_artifact_document() {
         selected: true,
         judge: true,
     };
-    for reply in [
-        r#""scan": false, "refused": "another reason""#,
-        r#""scan": null, "refused": "another reason""#,
-        r#""unread": false"#,
-        r#""unread": null"#,
+    let unshaped = "reading evidence-barriers-77-2 returned no artifact document";
+    for (reply, refusal) in [
+        (r#""scan": false, "refused": "another reason""#, unshaped),
+        (r#""scan": null, "refused": "another reason""#, unshaped),
+        (r#""scan": 1, "refused": "another reason""#, unshaped),
+        (r#""scan": "true", "refused": "another reason""#, unshaped),
+        (r#""unread": false"#, unshaped),
+        (r#""unread": null"#, unshaped),
+        (r#""unread": 1"#, unshaped),
+        (r#""unread": "true""#, unshaped),
+        (
+            r#""unread": false, "refused": "another reason""#,
+            "another reason",
+        ),
     ] {
         let scratch = Scratch::new("aggregate");
         let lanes = &scratch.0;
@@ -1361,7 +1372,7 @@ fn a_scan_or_unread_member_other_than_true_is_no_artifact_document() {
         assert_eq!(children.readings, [(name.clone(), classified)], "{reply}");
         assert_eq!(
             reason(&verdict, "barriers"),
-            "the lane's artifact evidence-barriers-77-2 is left unread: reading evidence-barriers-77-2 returned no artifact document",
+            format!("the lane's artifact evidence-barriers-77-2 is left unread: {refusal}"),
             "{reply}"
         );
         assert!(children.judged.is_empty(), "{reply}");
