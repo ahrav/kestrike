@@ -261,15 +261,18 @@ const UNKEYED: &str = "a line of a form the reader cannot place";
 
 const BEHIND_COMMENT: &str = "the run value continues behind a comment line";
 
+const NAMED: &str = "a step name of another form than a plain or a quoted value on one line";
+
 /// [`lane_commands`] rejects the entire text for any `UNPLACED` reason, regardless of lane,
 /// because the set of `run` keys is uncertain.
-const UNPLACED: [&str; 6] = [
+const UNPLACED: [&str; 7] = [
     FLOW_STEP,
     OTHER_STEPS,
     STEPS_BELOW,
     OTHER_JOBS,
     UNKEYED,
     BEHIND_COMMENT,
+    NAMED,
 ];
 
 const CONTINUED: &str = "the run value continues on a deeper line";
@@ -337,6 +340,33 @@ fn key(rest: &str) -> Option<(&str, &str)> {
     let behind = behind.trim_start_matches([' ', '\t']).strip_prefix(':')?;
     let tail = behind.trim_start_matches([' ', '\t']);
     (tail.len() < behind.len() || behind.is_empty()).then_some((name, tail))
+}
+
+fn named(tail: &str) -> Option<String> {
+    let behind = |rest: &str| open(rest.trim_start_matches([' ', '\t']));
+    match tail.chars().next() {
+        Some('"') => {
+            let (name, rest) = tail[1..].split_once('"')?;
+            (!name.contains('\\') && behind(rest)).then(|| name.to_owned())
+        }
+        Some('\'') => {
+            let mut name = String::new();
+            let mut rest = tail[1..].chars();
+            loop {
+                match rest.next()? {
+                    '\'' if rest.clone().next() == Some('\'') => {
+                        rest.next();
+                        name.push('\'');
+                    }
+                    '\'' => break,
+                    c => name.push(c),
+                }
+            }
+            behind(rest.as_str()).then_some(name)
+        }
+        Some(mark) if INDICATORS.contains(&mark) || "|>".contains(mark) => None,
+        _ => Some(uncommented(tail).trim_end_matches([' ', '\t']).to_owned()),
+    }
 }
 
 fn first(lines: &[&str], from: usize, end: usize) -> Option<(usize, usize)> {
@@ -526,12 +556,13 @@ fn step(
     if stop < end {
         return Err((split(lines[stop]).1.to_owned(), UNKEYED));
     }
-    let name = keys
-        .iter()
-        .find(|entry| entry.name == "name")
-        .map_or("", |entry| {
-            uncommented(entry.tail).trim_end_matches([' ', '\t'])
-        });
+    let name = match keys.iter().find(|entry| entry.name == "name") {
+        None => String::new(),
+        Some(entry) => named(entry.tail)
+            .filter(|_| first(lines, entry.line + 1, entry.end).is_none())
+            .ok_or_else(|| (format!("name: {}", entry.tail), NAMED))?,
+    };
+    let name = name.as_str();
     walk.steps.push((job.to_owned(), name.to_owned()));
     for run in keys.iter().filter(|entry| entry.name == "run") {
         walk.values.push(run_value(
@@ -669,6 +700,20 @@ pub(crate) fn credit(text: &str, job: &str) -> String {
         .filter(|(stands, name)| stands == job && name == CREDIT)
         .count();
     assert_eq!(named, 1, "{job} has one credit step");
+    let other = |value: &&RunValue| value.job == job && value.step != CREDIT;
+    if let Some(unread) = walk.values.iter().filter(other).find(|value| value.hides()) {
+        panic!(
+            "{job} holds a run value the reader cannot read in the step {:?}: {}",
+            unread.step, unread.text
+        );
+    }
+    let verifier = |value: &&RunValue| value.text.contains("verify-receipts");
+    if let Some(beside) = walk.values.iter().filter(other).find(verifier) {
+        panic!(
+            "{job} names the verifier in the step {:?}, which is no credit step",
+            beside.step
+        );
+    }
     let [value]: [&RunValue; 1] = walk
         .values
         .iter()

@@ -780,3 +780,56 @@ fn the_unknown_call_scan_refuses_a_value_whose_lane_it_cannot_read() {
     }
     assert!(super::unknown_calls(super::CALLS).is_empty());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_credit_step_is_counted_by_the_name_a_runner_reads_and_no_other_step_names_the_verifier() {
+    let refused = |text: &str| {
+        std::panic::catch_unwind(|| workflow::credit(text, "miri"))
+            .expect_err("the credit step is refused")
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let run = "        run: bash scripts/tool.sh verify-receipts credit --job miri\n";
+    let credit = format!(
+        "name: x\njobs:\n  miri:\n    steps:\n      - name: Obligation receipt and credit\n{run}"
+    );
+    assert_eq!(
+        workflow::credit(&credit, "miri"),
+        "bash scripts/tool.sh verify-receipts credit --job miri"
+    );
+    for name in [
+        "\"Obligation receipt and credit\"",
+        "'Obligation receipt and credit'",
+        "'Obligation receipt and credit' # again",
+    ] {
+        let message = refused(&format!("{credit}      - name: {name}\n{run}"));
+        assert!(
+            message.contains("miri has one credit step"),
+            "{name}: {message}"
+        );
+    }
+    assert_eq!(
+        refused(&format!("{credit}      - name: Tail\n{run}")),
+        "miri names the verifier in the step \"Tail\", which is no credit step"
+    );
+    for (name, line) in [
+        ("\"a\\x20b\"", "name: \"a\\x20b\""),
+        (">-\n          folded", "name: >-"),
+        ("&anchor a", "name: &anchor a"),
+        ("one\n          two", "name: one"),
+    ] {
+        assert_eq!(
+            refused(&format!(
+                "{credit}      - name: {name}\n        run: true\n"
+            )),
+            format!(
+                "{}: Some(\"a step name of another form than a plain or a quoted value on one \
+                 line\"): {line}",
+                workflow::WORKFLOW
+            ),
+            "{name}"
+        );
+    }
+}
