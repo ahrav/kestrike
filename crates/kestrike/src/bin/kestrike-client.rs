@@ -55,7 +55,10 @@
 //! `mappings` entry: a client's inventory, which records that ENI and no
 //! storage controller. A start refuses mappings that record a controller,
 //! as the inventory of an owner's bind does, and mappings that record no
-//! ENI, with exit 1 and ahead of its first count. Only root and the process's user may own or be able to
+//! ENI, with exit 1 and ahead of its first count. A start whose recorded
+//! interface does not stand on `vfio-pci`, or whose function's `config`
+//! does not open, is refused ahead of its environment, as mappings that
+//! are not this boot's are. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step
 //! refuses a directory another user could change, and a start refuses a
 //! mappings file that another user owns or can write. An owner that reads
@@ -480,15 +483,17 @@
 //! settings nor the process's exit shows a contained device; a
 //! `start-fail`, which runs under no unit, parks until it is killed.
 //!
-//! A start that ends behind its environment's native initialization with
-//! no stop of its port proven has its network function's bus mastering
-//! cleared through the function's own configuration space and read back,
-//! once, on its polling thread. Where the clear reads back the start ends
-//! at 1, with `held` naming the stage where its release held: the hold
-//! stands, and the record reads no release that ran to its end. Where the
-//! clear is not shown the start makes its attempt at the `end` record
-//! first, with `failed` and `held` naming its stages, and then parks the
-//! same way in place of exiting at 1, whether or not that record's
+//! A start that ends at or behind its environment's native initialization
+//! with no stop of its port proven has its network function's bus
+//! mastering shown off, once, on its polling thread: cleared and read
+//! back where the start is shown to control that function, by a port of
+//! its environment at the recorded address, and read, with nothing
+//! written, where it is not. Where that shows bus mastering off, nothing
+//! of the record changes: `failed` names the stage that refused, or
+//! `none`, and `held` the stage where the release held, or `none`. Where
+//! it does not, the start makes its attempt at the same `end` record
+//! first and then parks the
+//! same way in place of exiting, whether or not that record's
 //! publication succeeded: the device may still reach memory the process
 //! hands back at its exit. That holds for a `serve`'s stop and for a
 //! refused start, a `start-fail` among them, which parks until it is
@@ -501,7 +506,8 @@
 //! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
-//! The parking thread skips its attempt where it cannot block SIGXFSZ, and
+//! The parking thread skips its attempt where it cannot block SIGXFSZ and
+//! SIGPIPE, and
 //! a line the error stream refuses is dropped, so a park can stand with
 //! no line, and a `start-fail` run in the foreground has no unit journal.
 //! The runbook of the bind reads either line as a reason to keep custody
@@ -514,9 +520,11 @@
 //! `check:running` while another holder has the lock, `check:record`
 //! where no whole `end` record stands, as behind a park that published
 //! none, and `check:release` only where no reason ahead of it is the
-//! answer. A start that proved its port's stop, and one known to have
-//! ended ahead of its environment's native initialization, clear nothing
-//! and end at 1 with `held` naming the stage where their release held.
+//! answer. A start that proved its port's stop, and one that did not
+//! enter its environment's native initialization, ask nothing of the
+//! function. Where the release of such a start held, it ends at 1 and
+//! `held` names the stage; else its word's own criterion and the record's
+//! publication decide its status.
 //!
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's

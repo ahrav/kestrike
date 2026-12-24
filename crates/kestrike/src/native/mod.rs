@@ -105,11 +105,12 @@
 //!   into it that the device writes: the admin completion queue, the event
 //!   queue and the register-read response buffer. None is of the arena. The
 //!   bring-up's release clears that bus mastering through a port's stop
-//!   alone, and the environment's finish reaches no network function. The
-//!   driver's orderly cleanup, which the environment's exit handler runs at
-//!   an exit through the C library's exit alone, frees those queues and
-//!   zeroes the response buffer's address; it neither unprograms the two
-//!   queues, resets the function nor clears its bus mastering. What stops
+//!   alone, and the environment's finish reaches no network function. For
+//!   a port that a refused attach left open, the driver's close, where the
+//!   environment's exit handler runs it at an exit through the C library's
+//!   exit, frees those queues. It is no verified clear of bus mastering,
+//!   and an orderly exit promises neither a reset nor a stop of the
+//!   device's writes. What stops
 //!   the device's writes is a clear of bus mastering: a port's stop, or
 //!   VFIO's close of the device at the process's end. Process exit is not a
 //!   proof that DMA stopped: in no-IOMMU mode an exit can release that
@@ -118,10 +119,14 @@
 //!   later reset does not undo that exposure. Hosts running in that mode
 //!   accept this limitation explicitly. The order at an exit is read in the
 //!   pinned native sources and in the kernel's stable tree at v6.12.120; the
-//!   distribution's kernel is not read. A hosted start or stop that ends
-//!   with no stop of its port proven clears the function's bus mastering
-//!   itself and does not return where that clear is not shown ([`hosted`]);
-//!   a caller of [`bring_up`] gets no such clear.
+//!   distribution's kernel is not read. Where a hosted start's bring-up
+//!   returns at or behind its call's entry into native initialization with
+//!   no stop of its port proven, the start has the function's bus mastering
+//!   shown off, once: it clears it and reads the clear back where a port of
+//!   its environment shows it to control the function, and it reads the
+//!   function's command register, writing nothing, where none does. Where
+//!   that does not show bus mastering off, the start does not return
+//!   ([`hosted`]). A caller of [`bring_up`] gets no such clear.
 
 #[cfg(test)]
 mod arena_pool_charge_tests;
