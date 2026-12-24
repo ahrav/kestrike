@@ -21,7 +21,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::temp_dir::make_temp_dir;
-use kestrike_tools::{json, python};
+use kestrike_tools::{git, json, python};
 
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
