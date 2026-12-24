@@ -2737,7 +2737,8 @@ fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unrea
     let ended = (PACE.load(Ordering::SeqCst), STAGE.load(Ordering::SeqCst));
     PACE.store(micros(BOTH), Ordering::SeqCst);
     let released = Instant::now();
-    while STAGE.load(Ordering::SeqCst) != 3 && released.elapsed() < HANG {
+    let reachable = || !STOOD.load(Ordering::SeqCst) && released.elapsed() < HANG;
+    while STAGE.load(Ordering::SeqCst) != 3 && reachable() {
         thread::sleep(Duration::from_millis(1));
     }
     let closed = STAGE.load(Ordering::SeqCst) == 3;
