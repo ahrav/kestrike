@@ -273,6 +273,50 @@ fn a_start_that_waits_for_its_lock_refuses_a_directory_replaced_between_two_trie
     }
 }
 
+#[test]
+fn a_start_reads_its_key_file_in_the_directory_its_walk_judged() {
+    let root = private_scratch("key-judged");
+    let keyed = |directory: &Path, digits: &str| {
+        private_dir(directory);
+        key_file(directory, &format!("3089={}\n", digits.repeat(32)))
+    };
+    let key = |path: &Path| {
+        let changed = [("--key-file", path.to_str().unwrap())];
+        let start = start_with("serve", &root.join("state"), ROUTED, &changed).1;
+        let loaded = credential_of(&start).map(|loaded| *loaded.key.bytes());
+        WALKED.set(None);
+        loaded
+    };
+
+    let (keys, other) = (root.join("keys"), root.join("other"));
+    let path = keyed(&keys, "6b");
+    keyed(&other, "6c");
+    assert_eq!(key(&path), Ok([0x6B; 32]), "the ordinary read");
+    let (from, to, aside) = (other.clone(), keys.clone(), root.join("aside"));
+    behind_the_walk_of(&keys, move || {
+        std::fs::rename(&to, &aside).unwrap();
+        std::fs::rename(&from, &to).unwrap();
+    });
+    assert_eq!(key(&path), Ok([0x6B; 32]), "replaced behind the walk");
+    assert_eq!(key(&path), Ok([0x6C; 32]), "the path's own key");
+
+    let (link, first, second) = (root.join("link"), root.join("first"), root.join("second"));
+    keyed(&first, "6b");
+    keyed(&second, "6c");
+    symlink(&first, &link).unwrap();
+    let path = link.join("principal.key");
+    assert_eq!(
+        key(&path),
+        Ok([0x6B; 32]),
+        "the ordinary read through a link"
+    );
+    let (named, target) = (link.clone(), second.clone());
+    behind_the_walk_of(&link, move || retargeted(&named, &target));
+    assert_eq!(key(&path), Ok([0x6B; 32]), "retargeted behind the walk");
+    assert_eq!(key(&path), Ok([0x6C; 32]), "the link's own key");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn heard_by<T>(step: impl FnOnce() -> T) -> (T, Vec<String>) {
     let heard = Rc::new(RefCell::new(Vec::new()));
     let listener = Rc::clone(&heard);

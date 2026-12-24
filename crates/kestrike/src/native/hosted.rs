@@ -683,9 +683,14 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let refused = |refused: &dyn Display| format!("--key-file: {refused}");
     let directory = words.key_file.parent();
     let directory = directory.ok_or_else(|| refused(&"the path names no directory"))?;
-    private(&Host::system(), directory, trust()?).map_err(|error| refused(&error))?;
-    let keys = PrincipalKeys::load(&words.key_file, &[words.principal], &[])
-        .map_err(|error| refused(&format_args!("{error:?}")))?;
+    let admitted =
+        private(&Host::system(), directory, trust()?).map_err(|error| refused(&error))?;
+    let principals = [words.principal];
+    let keys = match (admitted.held, HeldDirectory::split(&words.key_file)) {
+        (Ok(held), Ok((_, name))) => PrincipalKeys::load_in(&held, name, &principals, &[]),
+        _ => PrincipalKeys::load(&words.key_file, &principals, &[]),
+    };
+    let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
     keys.with_view(|view| {
         let key = view.entries.first();
         let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());
