@@ -864,7 +864,9 @@ fn another_zone_s_rows_without_a_recorded_volume_are_no_listing() {
 /// One row of another zone among the zone's own rows leaves the zone
 /// unlisted, and the read sends no page after the one that holds the row.
 /// The adapter holds the row by its place in reply order: it opens the
-/// second volume page, behind the two rows of the first.
+/// second volume page, behind the two rows of the first. The held refusal
+/// prints as the line of a refused row, which names the action and the
+/// place.
 #[test]
 fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_zone_unlisted() {
     let bodies = one_row_of_another_zone(1);
@@ -875,6 +877,11 @@ fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_zone_unlisted() {
         action: "DescribeVolumes",
         item: 3,
     };
+    assert_eq!(
+        third.to_string(),
+        "item 3 of DescribeVolumes is a row the listing cannot read, or one that differs from an \
+         earlier row of its volume or instance"
+    );
     assert_eq!(refused(answers(&bodies), 3), Some(third));
 }
 

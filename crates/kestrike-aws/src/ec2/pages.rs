@@ -226,7 +226,7 @@ impl ZoneListing {
     /// holds an `availabilityZone` field whose text is not exactly this
     /// listing's name. A row without the field passes: `read` filters each
     /// request by the name, and an omitted field shows nothing against the
-    /// filter. `read` holds a row its caller refuses so as [`Refusal::Row`].
+    /// filter. `read` holds a row this check refuses as [`Refusal::Row`].
     pub(crate) fn check_row(&self, row: &Element) -> Result<(), Unlisted> {
         let mut zones = (row.children.iter()).filter(|field| field.name == "availabilityZone");
         let named = zones.all(|zone| zone.leaf_text() == Some(self.name.as_str()));
