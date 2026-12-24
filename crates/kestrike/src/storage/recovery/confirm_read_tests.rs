@@ -78,6 +78,11 @@ fn unit_2_opened_by_its_second_read_alone() -> Result<(), String> {
     let (entries, units) = hundred();
     let load = unit_2_read_twice(&units, chunk_torn(&units[2]), &units[2..3]);
     if load.installable() {
+        assert_eq!(
+            whole(load),
+            GuardedLoad::Warm(canonical(entries)),
+            "the installable load holds every entry, those of unit 2 among them"
+        );
         return Err(
             "the load installs unit 2, which failed its first read and opened on its second"
                 .to_string(),

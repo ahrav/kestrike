@@ -2867,7 +2867,6 @@
             "host::incarnation::tests::standby::a_nomination_of_another_target_is_refused_and_the_standby_s_wait_goes_on_to_its_stop",
             "host::incarnation::tests::standby::a_nomination_read_at_its_expiry_on_the_caller_s_witness_clock_starts_no_takeover",
             "host::incarnation::tests::standby::a_park_that_ends_at_once_and_stores_the_stop_ends_a_standby_s_wait_at_its_first_view_period",
-            "host::incarnation::tests::standby::a_read_that_fails_or_lies_once_in_a_takeover_s_own_load_holds_it_named_and_c_s_restart_opens_warm",
             "host::incarnation::tests::standby::a_role_change_while_a_standby_waits_ends_its_begin_with_no_sequence_of_the_new_role",
             "host::incarnation::tests::standby::a_role_change_while_a_standby_waits_through_the_driver_ends_with_its_transport_and_no_stop",
             "host::incarnation::tests::standby::a_standby_s_begin_waits_out_its_view_periods_and_takes_over_at_a_nomination_of_its_target",

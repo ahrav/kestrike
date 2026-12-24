@@ -1066,7 +1066,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
             ));
         }
         let read_lsns = (chain.iter())
-            .flat_map(|suffix| super::delta_replay::lsns(suffix, cut, &layout(blocks)))
+            .flat_map(|suffix| suffix.start.max(cut)..suffix.end.min(suffix.start + blocks))
             .filter(|_| PLANT.with(std::cell::Cell::get).is_none());
         for withheld in read_lsns {
             let unread = replay(

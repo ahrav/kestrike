@@ -937,8 +937,10 @@ Step K1 tells the last from the others. For the first three the bring-up holds w
 `load-refused` fires, and the fallback drops nothing: its verdict reads `Hold(Cause)`, or `Hold(Unread)` beside a
 refusal of cause `Saved` or `Limit` (`decide`, module `host::fallback`). Each next start of the owner or of the
 standby behind a takeover reads everything anew. It opens warm by itself where each read returns and passes its
-checks. Where a check fails and the second read returns the same bytes, the two equal reads confirm the failure:
-the load counts the unit or block as damage, and the cold fallback can drop the checkpoint
+checks. Where a check fails and the second read returns the same bytes, the two equal reads confirm the first
+read's judgment, whatever it is: a first hole that reads as the unflushed tail stays the tail and the load can
+open warm, a failed slot unit that leaves whole entries installs the rest with a loss record, and a failure that
+refuses the load stands confirmed, so the cold fallback can drop the checkpoint where its other conditions hold
 ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). The start holds the same way while the
 device fails the read, and a unit or block that returns other bytes at
 each read holds every start, warm and cold alike.
@@ -966,11 +968,14 @@ The cost of the hold is the shard's warmth and its service together, for the len
 was one read. `entries.retention` counts the units and blocks in `unread_units` and `suffix_unread`, and no report
 field tells a failed read from two reads that differ. The open line of the held incarnation does: behind the
 refusal's code it prints `unread_units`, `first_unread_unit`, `unread_blocks`, `first_unread_lsn`,
-`disputed_units`, `disputed_blocks` and `second_reads` (`Unread` in `storage/volume/open.rs`). `first_unread_unit`
+`disputed_units`, `disputed_blocks` and `second_reads` (the type `Unread` of the storage's open reason). The line
+carries these fields only where the load counted a unit or a block unread. `unread_blocks` counts the blocks a
+read left unread, where `suffix_unread` also counts the region end of each suffix recorded past its region and
+the first LSN of a replay that refused its limits. `first_unread_unit`
 is the lowest unread unit of the named slot and `first_unread_lsn` the lowest unread LSN that a read of the load
 covered, each `-` where none is unread. `disputed_units` and `disputed_blocks` count the unread units and blocks
 whose two reads returned other bytes; each other unread unit or block had a read that failed or came back short.
-`second_reads` counts the reads the load issued a second time.
+`second_reads` counts the second reads the load's decode asked for, one a slot window or suffix read.
 
 ### Step K1: Read the hold and escalate
 
@@ -982,7 +987,7 @@ whose two reads returned other bytes; each other unread unit or block had a read
   [reading a store record](README.md#reading-a-store-record) under the key `shard#<shard>` and note the
   named checkpoint, the cut and each suffix's `start`, `certified` and `end`, which `kestrike-record` prints on
   its `checkpoint`, `cut` and `suffix` lines. Read `entries.retention`: `unread_units` counts the slot's unread
-  units and `suffix_unread` the unread suffix blocks. The account names neither the unit nor the LSN; the open
+  units and `suffix_unread` the unread suffix blocks and the replay's unread markers. The account names neither the unit nor the LSN; the open
   line of the held incarnation names the lowest of each and tells a failed read from two reads that differ, and
   the command that shows an incarnation's open line reads `TBD - BLOCKS EXECUTION`, so until it exists those
   facts are unread. The read of the device's error for a

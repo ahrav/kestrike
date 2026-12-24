@@ -2808,7 +2808,7 @@ fn each_suffix_certifies_to_its_own_first_hole_or_its_end() {
 
 #[test]
 fn the_lowest_missed_lsn_is_one_a_replay_reads_and_the_end_of_an_overlong_suffix_s_region_is_none()
- {
+{
     use super::super::super::recovery::delta_replay::SuffixReport;
     let layout = layout(2);
     let region = super::super::super::recovery::delta::blocks(&layout);
@@ -6859,7 +6859,21 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
                 Some(cause) => format!("LoadRefusal::{refusal:?} cause={cause:?}"),
                 None => format!("LoadRefusal::{refusal:?}"),
             };
-            assert_eq!(volume.open_reason().to_string(), printed, "case {case}");
+            let lowest = (0..blocks).find(|&lsn| faults.iter().any(|(start, _)| *start == at(lsn)));
+            let again = usize::from(faults.iter().all(|(start, _)| *start != at(0)));
+            let account = match lowest {
+                Some(lsn) => format!(
+                    " unread_units=0 first_unread_unit=- unread_blocks={} first_unread_lsn={lsn} \
+                     disputed_units=0 disputed_blocks=0 second_reads={again}",
+                    faults.len()
+                ),
+                None => String::new(),
+            };
+            assert_eq!(
+                volume.open_reason().to_string(),
+                format!("{printed}{account}"),
+                "case {case}: the account of the planted failed and short reads"
+            );
             assert_eq!(volume.readiness(), State::Withheld, "case {case}");
             assert_eq!(writes(control), 0, "case {case}");
             assert_eq!(resident(storage), 0, "case {case}: nothing installed");

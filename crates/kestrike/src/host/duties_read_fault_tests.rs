@@ -891,7 +891,7 @@ fn built(seed: u64, plan: Plan) -> Base {
     let ever = ran.ever.clone();
     let closed = ran.last;
     let tail_keys: BTreeSet<u8> = (ran.placed.iter())
-        .filter(|(_, block)| *block + 1 == head)
+        .filter(|(_, block)| Some(*block) == head.checked_sub(1))
         .map(|(n, _)| *n)
         .collect();
     let mut control = world.fork();
