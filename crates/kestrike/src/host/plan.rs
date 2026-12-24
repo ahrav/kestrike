@@ -1,6 +1,8 @@
 //! The values of an owner's start that need no device, store or port, each built by its own constructor from
 //! the owner's configuration: the storage's sizing with its index, the volume's metadata prefix, the arena's
-//! pools, the endpoint's fixed memory, the wire's ports and client addresses, and the owner endpoint's caps.
+//! pools, the endpoint's fixed memory, and the wire's ports and client addresses. The owner endpoint's caps
+//! stand here as constants: the endpoint's constructor judges their request shares, and the endpoint's start
+//! judges the rest against the attached volume.
 //!
 //! Invariants owned by this module:
 //!
@@ -10,15 +12,19 @@
 //!   addresses and the hugepage directory it was built from, and [`Plan::dataplane`] reads those and takes no
 //!   configuration again, so the bring-up starts on no port the plan did not judge.
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
-//!   beside the configuration keys whose values the plan handed it ([`Refused`]).
+//!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan's own joining
+//!   arithmetic refuses, the words are the plan's: a value that passes its type, a prefix that leaves the volume
+//!   no payload unit for the allocator's bound, and a warm load's guard above the plan's own limit.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`] and the prefix floor of the records'
-//!   layout. The plan adds the arithmetic that joins them, each step checked, and restates no range. What the
-//!   endpoint's start judges against the attached volume, its PUT shares among them, has no body ahead of the
-//!   attach and stays that start's.
+//!   layout. The plan adds the arithmetic that joins them, each step checked, and restates no range. What has no
+//!   body ahead of the attach stays where it is judged: the endpoint's start judges its PUT shares against the
+//!   attached volume's write share, and the attach refuses an empty recovery CPU set, which [`recovery_cpus`]
+//!   never returns.
 //! - VET-READS-ONCE: [`Plan::vet`] reads each coverage page of the shard once through the client it is given
-//!   and writes nothing. It is the last check of those pages ahead of a tenure's fence: a page that changes
-//!   behind it is the fence's to judge.
+//!   and writes nothing to the store. It is the last check of those pages ahead of a tenure's fence: a page that
+//!   changes behind it is the fence's to judge. A read that raises the client's watermark is made durable in
+//!   the client's own log before it returns, as every read of that client is.
 //!
 //! The constants are this module's: the configuration names the volume's bytes, its keys and its largest
 //! object, and every other value of the sizing stands here; the members a host gate compares are the attach
@@ -31,6 +37,11 @@
 //! fill of two extents or more at its reservation. A refusal of such a configuration ahead of any access would
 //! be the storage configuration's own constructor's, which holds an object to its ceiling and to no extent
 //! count.
+//!
+//! The plan sets no maintenance watermarks and the owner's caps fund no maintenance work, so nothing services
+//! a fill's record behind its fill: an owner started from these caps takes four PUT BEGINs a tenure, one for
+//! each fill record of its shard, and answers the next with storage pressure. The maintenance terms are the
+//! composition's to set.
 
 use std::fmt;
 use std::net::Ipv4Addr;
@@ -218,7 +229,8 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
 }
 
 /// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
-/// two and PUTs hold two, with one slot of each share kept for GETs.
+/// two and PUTs hold two, with one slot of each share kept for GETs. Two peers take the whole table, and
+/// [`Plan::of`] hands the shares to the endpoint's constructor beside the client count.
 fn owner(endpoint: u32) -> OwnerConfig {
     OwnerConfig {
         endpoint,
