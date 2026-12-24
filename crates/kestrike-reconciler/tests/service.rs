@@ -51,7 +51,7 @@ use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
 use kestrike_reconciler::sources::Refused;
-use kestrike_reconciler::{config, process, run, signal};
+use kestrike_reconciler::{config, part, process, run, signal};
 use serde_json::{Value, json};
 
 /// Names the scratch directory of the case that runs this binary as its child.
@@ -758,7 +758,8 @@ mod runs {
     /// a tick, and the code behind its namespace; under one whose shard reads end before a request byte it holds
     /// the first shard's key, the fault and the count of both shards' reads; and under zone listings that fail it
     /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
-    /// census read, then one record read a shard.
+    /// census read, then one record read a shard, which tick `n` starts at the shard of index `(n - 1) % 2`
+    /// (READ-ROTATION), so the first failed shard read alternates between the two shards.
     ///
     /// The last document's rows that read `Unavailable` name the fault where every failed store read of the tick
     /// returned one, and read `Unavailable` alone where the two shards' reads returned two faults; failed
@@ -767,17 +768,38 @@ mod runs {
     fn a_tick_names_each_source_whose_reads_failed_on_one_line_with_its_first_failure() {
         let instances = format!("instances: {}", UNLISTED[0]);
         let volumes = format!("volumes: {}", UNLISTED[1]);
-        let both =
-            "store: GetItem of shard#1 returned Unsent; 2 reads of this source failed in the tick";
-        let cases: [(&str, &[&str], &[&str]); 4] = [
+        let both = |faults: [&str; 2]| {
+            [1, 2].map(|shard| {
+                let fault = faults[shard - 1];
+                format!(
+                    "store: GetItem of shard#{shard} returned {fault}; 2 reads of this source failed in the tick"
+                )
+            })
+        };
+        let denied = "store: GetItem of standbys#1 returned AccessDeniedException".to_owned();
+        /// A scenario, its lines of an odd tick and of an even one, and the errors of its `Unavailable` rows.
+        type Case = (&'static str, [Vec<String>; 2], &'static [&'static str]);
+        let cases: [Case; 4] = [
             (
                 "denied",
-                &["store: GetItem of standbys#1 returned AccessDeniedException"],
+                [vec![denied.clone()], vec![denied]],
                 &["Unavailable(AccessDeniedException)"],
             ),
-            ("unsent-shards", &[both], &["Unavailable(Unsent)"]),
-            ("mixed-shards", &[both], &["Unavailable"]),
-            ("unlisted", &[&instances, &volumes], &[]),
+            (
+                "unsent-shards",
+                both(["Unsent", "Unsent"]).map(|line| vec![line]),
+                &["Unavailable(Unsent)"],
+            ),
+            (
+                "mixed-shards",
+                both(["Unsent", "Transport"]).map(|line| vec![line]),
+                &["Unavailable"],
+            ),
+            (
+                "unlisted",
+                [0, 1].map(|_| vec![instances.clone(), volumes.clone()]),
+                &[],
+            ),
         ];
         for (scenario, named, errors) in cases {
             let scratch = Scratch::new(scenario);
@@ -790,7 +812,7 @@ mod runs {
             assert!(ticks >= 2, "{scenario}: {ticks} ticks");
             let expected: Vec<String> = (1..=ticks)
                 .flat_map(|tick| {
-                    (named.iter())
+                    (named[(tick - 1) % 2].iter())
                         .map(move |line| format!("kestrike-reconciler: tick {tick}: {line}"))
                 })
                 .collect();
@@ -973,7 +995,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(4));
+            assert_eq!(document["format"], json!(5));
             assert_eq!(document["gate"], Value::Null);
             assert_eq!(document["tick"], json!(tick));
             assert_eq!(document["client"], json!("Admitted"));
@@ -1012,6 +1034,8 @@ mod runs {
                 ),
                 "{document}"
             );
+            assert_eq!(shards[0]["ticks"], json!(tick), "{document}");
+            assert_eq!(shards[1].get("ticks"), None, "{document}");
             assert_eq!(shards[1]["state"], json!("Initial"), "{document}");
             assert_eq!(
                 (&shards[0]["class"], &shards[1]["class"]),
@@ -1025,6 +1049,7 @@ mod runs {
             assert_eq!(part.zone, Zone(1));
             assert_eq!(part.tick, tick as u64);
             assert_eq!(part.classes.iter().sum::<u32>() as usize, shards.len());
+            assert_eq!(document["part"], part::view(part), "{document}");
             for (class, counted) in CLASSES.iter().zip(part.classes) {
                 let named = json!(format!("{class:?}"));
                 let rows = shards.iter().filter(|shard| shard["class"] == named);

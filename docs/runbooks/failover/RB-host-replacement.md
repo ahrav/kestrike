@@ -339,7 +339,8 @@ For the shard of each role, the named host:
    such a host on its kept attach, and the shard then reads `Protected` behind a standby with no waiting
    process. Behind a takeover, read the named standby's last accepted report for the entry its waiting process
    seals: an entry for the shard and its active volume whose `entries.phase` reads `standby`, with no
-   `entries.tenure` and no `entries.serving`, in a report sealed since the takeover. The role alone does not
+   `entries.serving`, in a report sealed since the takeover. Its `entries.tenure` reads null, or, where
+   `entries.recovery.kind` reads `takeover`, the tenure which that takeover aimed at. The role alone does not
    tell a waiting process from a deposed owner's last entry, which can carry the role `standby` too;
 3. holds no stuck attach of the shard's active volume. A live attach there with no enrolled pair enters the
    planner's stuck set once its last attach request is `attach_stuck_us` old (900 s), or once the provider's

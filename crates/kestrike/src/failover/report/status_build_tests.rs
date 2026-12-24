@@ -58,6 +58,7 @@ pub(crate) fn zone_status(shards: Vec<ShardStatus>) -> ZoneStatus {
         },
         unnamed: Some(0),
         gate: None,
+        owed: 0,
         tick: 1,
         started_us: 0,
     }
@@ -84,6 +85,8 @@ fn host_view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> 
         advanced_us: None,
         preceded_us: None,
         down: verdict == HostEvidence::Lost,
+        held_us: 0,
+        gap_us: None,
     }
 }
 
@@ -1052,7 +1055,12 @@ fn a_serving_owner_entry_that_carries_a_refusal_reads_recovering_and_takes_a_row
         (class, vec![row])
     };
     type Shape = fn(&mut VolumeEntry);
-    let shapes: [Shape; 3] = [|_| {}, |e| e.phase = None, |e| e.serving = None];
+    let shapes: [Shape; 4] = [
+        |_| {},
+        |e| e.phase = None,
+        |e| e.serving = None,
+        |e| e.withheld = true,
+    ];
     for (at, shape) in shapes.into_iter().enumerate() {
         assert_eq!(read(&shape), (Class::Served, vec![]), "shape {at}");
     }
@@ -1068,16 +1076,29 @@ fn a_serving_owner_entry_that_carries_a_refusal_reads_recovering_and_takes_a_row
                 "{refusal:?}, shape {at}"
             );
         }
-        let held = read(&|e| {
-            e.phase = Some(Phase::Held);
-            e.refusal = Some(refusal);
-        });
-        assert_eq!(held, excepted(Class::Blocked), "{refusal:?}");
-        let withdrawn = read(&|e| {
-            e.serving = Some(State::Withdrawn);
-            e.refusal = Some(refusal);
-        });
-        assert_eq!(withdrawn, excepted(Class::Withdrawn), "{refusal:?}");
+        let beside: [(Shape, Class); 8] = [
+            (|e| e.phase = Some(Phase::Held), Class::Blocked),
+            (|e| e.phase = Some(Phase::Parked), Class::Blocked),
+            (|e| e.hold = Some(Hold::Held), Class::Blocked),
+            (|e| e.metadata = Some(Metadata::Unloadable), Class::Blocked),
+            (|e| e.serving = Some(State::Withdrawn), Class::Withdrawn),
+            (|e| e.serving = Some(State::Closed), Class::Withdrawn),
+            (
+                |e| (e.serving, e.phase) = (None, Some(Phase::Withdrawn)),
+                Class::Withdrawn,
+            ),
+            (
+                |e| (e.serving, e.phase) = (None, Some(Phase::Closing)),
+                Class::Withdrawn,
+            ),
+        ];
+        for (at, (reading, class)) in beside.into_iter().enumerate() {
+            let read = read(&|e| {
+                reading(e);
+                e.refusal = Some(refusal);
+            });
+            assert_eq!(read, excepted(class), "{refusal:?}, reading {at}");
+        }
     }
 }
 
@@ -1756,6 +1777,14 @@ fn every_step_variant_counts_under_the_label_of_its_name() {
     for &outcome in RECLAIMS {
         let events = fed(&|e| e.reclaimed(outcome));
         assert_eq!(counted(RECLAIMS, &events.reclaims), variant(&outcome));
+    }
+    for &reason in crate::failover::report::status::ALARMS {
+        let events = fed(&|e| e.alarmed(reason));
+        let counts = &events.alarms;
+        assert_eq!(
+            counted(crate::failover::report::status::ALARMS, counts),
+            variant(&reason)
+        );
     }
     for (events, quiet) in [
         (fed(&|e| e.refused(ReportError::Duplicate)), "a duplicate"),
@@ -2460,5 +2489,120 @@ fn a_named_standby_s_unknown_host_reads_unknown_in_every_survey_state() {
         }
         let enrolled = read(state, (11, lost), unknown, 12);
         assert_eq!(enrolled, Standby::Unknown, "{state:?}: an enrolled pair");
+    }
+}
+
+#[test]
+fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_the_first_whole_one_behind() {
+    use crate::failover::records::VolumeId;
+    type Step = (
+        (bool, bool),
+        Option<Option<Health>>,
+        Option<&'static str>,
+        u32,
+    );
+    let lost = Some(Some(Health::Lost));
+    let impaired = Some(Some(Health::Impaired));
+    let available = Some(Some(Health::Available));
+    let unjudged = Some(None);
+    let (failed, error, other) = ((false, false), (true, true), (true, false));
+    let histories: [&[Step]; 9] = [
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (failed, unjudged, None, 1),
+            (error, impaired, None, 1),
+            (error, impaired, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (error, impaired, None, 0),
+            (failed, unjudged, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (other, available, None, 0),
+            (failed, unjudged, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (error, unjudged, None, 1),
+            (error, unjudged, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (failed, None, None, 0),
+            (failed, unjudged, None, 1),
+            (error, lost, None, 1),
+            (error, unjudged, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, Some("vol-0b"), 0),
+            (failed, unjudged, None, 0),
+        ],
+        &[(failed, unjudged, None, 0), (error, impaired, None, 0)],
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (other, impaired, None, 0),
+        ],
+        &[
+            (error, lost, None, 1),
+            (failed, unjudged, None, 1),
+            (other, unjudged, None, 0),
+        ],
+    ];
+    let tally = Tally::default();
+    let bounds = wide();
+    for (history, steps) in histories.into_iter().enumerate() {
+        let mut memory = Memory::default();
+        for (step, &((listed, errored), read, active, expected)) in steps.iter().enumerate() {
+            let fed = read.map(|health| {
+                let mut fed = records(1, v3(), Vec::new());
+                fed.judgement.health = health;
+                if let Some(other) = active {
+                    fed.record.active = VolumeId::new(other).unwrap();
+                }
+                fed
+            });
+            let state = match fed {
+                Some(_) => ShardState::Protected,
+                None => ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+            };
+            let mut status = zone_status(vec![row(1, state, None)]);
+            status.complete.volumes = listed;
+            let clock = Clock {
+                now_us: 1_000,
+                fresh_us: FRESH_US,
+                stuck_us: STUCK_US,
+            };
+            let store = (Alarm::Clear, &tally);
+            let hosts: [(&HostView, bool); 0] = [];
+            let mut builder = Builder::new(
+                (Zone(1), &status),
+                hosts,
+                &mut memory,
+                &bounds,
+                store,
+                clock,
+            );
+            let named = fed.as_ref().map(|fed| fed.record.active);
+            builder.errored(named.filter(|_| errored));
+            builder.shard(&status.shards[0], fed.as_ref(), false);
+            let part = builder.finish();
+            assert_eq!(
+                part.volumes[health_at(Some(Health::Lost))],
+                expected,
+                "history {history} step {step}"
+            );
+            assert_eq!(
+                part.volumes.iter().sum::<u32>(),
+                u32::from(fed.is_some()),
+                "history {history} step {step}: a read shard's volume counts once"
+            );
+        }
     }
 }

@@ -7,7 +7,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::metadata::{Imds, ImdsStatus, LIMITS, Limits, Metadata};
+use super::metadata::{Imds, LIMITS, Limits, Metadata};
 
 /// How the loopback server answers one request.
 #[derive(Clone)]
@@ -282,20 +282,6 @@ fn a_silent_server_refuses_after_one_wait() {
     );
 }
 
-/// A response of a status other than 200 and 404 carries its status as the error's cause and reads as the kind
-/// `InvalidData` alone reads; a 404 and a response outside the framing carry no status.
-#[test]
-fn a_response_of_another_status_carries_its_status_and_reads_as_invalid_data() {
-    let refused = super::metadata::body("HTTP/1.1 403 Forbidden\r\n\r\n".to_owned()).unwrap_err();
-    assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
-    assert_eq!(ImdsStatus::of(&refused), Some(403));
-    assert_eq!(refused.to_string(), "invalid data");
-    for response in ["HTTP/1.1 404 Not Found\r\n\r\n", "garbage"] {
-        let error = super::metadata::body(response.to_owned()).unwrap_err();
-        assert_eq!(ImdsStatus::of(&error), None, "{response}");
-    }
-}
-
 /// Each framing case: the response bytes and the body or error kind the
 /// admitted grammar gives them.
 #[test]
@@ -393,6 +379,30 @@ fn ib_http_framing_admits_only_complete_supported_responses() {
         let decoded = decoded.as_deref().map_err(io::Error::kind);
         assert_eq!(decoded, expected, "{response:?}");
     }
+}
+
+#[test]
+fn an_answer_of_a_status_other_than_200_carries_its_status_and_every_other_refusal_none() {
+    for (response, status) in [
+        ("HTTP/1.1 401 Unauthorized\r\n\r\n", Some(401)),
+        ("HTTP/1.1 403 Forbidden\r\n\r\n", Some(403)),
+        ("HTTP/1.1 500 Internal\r\n\r\nx", Some(500)),
+        ("HTTP/1.1 404 Not Found\r\n\r\n", Some(404)),
+        ("garbage", None),
+        ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nab", None),
+    ] {
+        let error = super::metadata::body(response.to_owned()).unwrap_err();
+        assert_eq!(super::Answered::of(&error), status, "{response:?}");
+    }
+    let refused =
+        super::metadata::body("HTTP/1.1 401 Unauthorized\r\n\r\n".to_owned()).unwrap_err();
+    assert_eq!(
+        (refused.kind(), refused.to_string()),
+        (
+            io::ErrorKind::InvalidData,
+            "the instance metadata service answered status 401".to_owned()
+        )
+    );
 }
 
 /// The admitted grammar written over bytes alone, for the generated cases:

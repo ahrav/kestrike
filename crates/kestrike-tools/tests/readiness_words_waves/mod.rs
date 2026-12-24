@@ -41,7 +41,7 @@ const SCHEMA: &str = "a_committed_activation_blocks_on_the_rollout_of_a_report_s
 const STORE: &str =
     "a_committed_store_hold_names_a_source_outside_the_report_for_a_denied_write_alone";
 const FAMILIES: &str =
-    "a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed_status";
+    "a_committed_runbook_names_every_format_family_and_reads_a_sealed_field_in_status_json";
 const CLOCK: &str = "a_committed_rollback_proves_the_authorization_past_the_actuation_clock_of_the_tick_that_takes_it";
 const DOCS: &str = "a_committed_wave_and_the_gates_docs_end_a_halt_by_a_rollback_the_gate_installs";
 const ROLL: &str =
@@ -795,7 +795,7 @@ fn family_differences(variants: &[&str], listed: &str, separator: &str) -> Vec<S
 }
 
 #[test]
-fn a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed_status() {
+fn a_committed_runbook_names_every_format_family_and_reads_a_sealed_field_in_status_json() {
     let row = words("RB-rollback", FAMILIES, "families");
     let source = string(at(&row, "source"));
     let code = read(source);

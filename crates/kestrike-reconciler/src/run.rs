@@ -226,6 +226,7 @@ where
         Err(exit) => return exit,
     };
     let mut previous: Option<u64> = None;
+    let mut unread = status::Unread::default();
     loop {
         if signal::stopping() {
             return Exit::Stopped;
@@ -270,12 +271,13 @@ where
                 return Exit::Withdrawn(tick.part.store.alarm);
             }
         };
+        let status = tick.survey.status();
+        let runs = unread.count(status);
         let context = status::Context {
             fault,
-            ..status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us)
+            ..status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us, runs)
         };
-        let status = tick.survey.status();
-        let document = status::document(status, &context);
+        let document = status::document(status, &tick.part, &context);
         let alarm = context.alarm;
         let published = status::publish(state, &document, sealed.as_deref().ok());
         report_failed();

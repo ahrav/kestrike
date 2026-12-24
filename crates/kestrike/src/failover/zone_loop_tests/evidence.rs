@@ -431,8 +431,14 @@ fn a_delayed_report_of_another_boot_stamps_once_and_the_live_boot_stamps_again()
         reports.silence(host(1), START + 20 * S),
         silence(true, 10 * S)
     );
+    assert_eq!(
+        reports.gap_us(host(1)),
+        Some(9 * S),
+        "the live boot's advance"
+    );
     intake(&mut reader, &mut reports, &old, START + 20 * S);
     assert_eq!(reports.silence(host(1), START + 20 * S), silence(true, 0));
+    assert_eq!(reports.gap_us(host(1)), None, "the stale boot's report");
     intake(&mut reader, &mut reports, &live.seal(2_002), START + 30 * S);
     assert_eq!(
         reports.silence(host(1), START + 30 * S),

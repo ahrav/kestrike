@@ -134,6 +134,12 @@ pub(crate) fn pools_on<P: super::os::Platform>(
 }
 
 #[cfg(test)]
+thread_local! {
+    pub(crate) static MAINTENANCE_LEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static RECOVERY_ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
+}
+
+#[cfg(test)]
 pub(crate) fn pools_with<P: super::os::Platform>(
     platform: P,
     read: (u32, u32),
@@ -141,6 +147,7 @@ pub(crate) fn pools_with<P: super::os::Platform>(
     maintenance_len: u32,
     reservation: u32,
 ) -> BufferArena<P> {
+    let maintenance_len = maintenance_len.max(MAINTENANCE_LEN.with(std::cell::Cell::get));
     pools_maintained(platform, read, receive, (1, maintenance_len), reservation)
 }
 

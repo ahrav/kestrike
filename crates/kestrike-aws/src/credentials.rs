@@ -31,7 +31,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime};
 
 use kept_threads::Workers;
-use kestrike::bind::{ENDPOINT, Imds, ImdsStatus, LIMITS, Limits, Metadata};
+use kestrike::bind::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 
 use crate::clock::{Clock, parse_utc};
 use crate::sign::Keys;
@@ -249,7 +249,7 @@ fn collect(
 /// outside the HTTP framing, `TimedOut` for a request with no answer inside
 /// its wait, and the connect's or the write's kind.
 fn kind(error: io::Error) -> io::ErrorKind {
-    match ImdsStatus::of(&error) {
+    match Answered::of(&error) {
         Some(403) => io::ErrorKind::PermissionDenied,
         Some(401) => io::ErrorKind::InvalidInput,
         Some(429 | 503) => io::ErrorKind::ResourceBusy,
