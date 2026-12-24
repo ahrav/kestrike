@@ -155,9 +155,10 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   objects the new owner wrote to the displaced volume since its takeover go with that volume, as the cache
   contents every loss flip drops, which the origin serves again; the new owner's next rerun reads the later tenure
   and ends. Where the loss no longer reads, the fence waits under `Alarm(Fence)` behind its own detach, the new
-  owner holds, and the shard stays unavailable until the loss reads again or an operator, by the decision step of
-  `docs/runbooks/failover/RB-hold-device.md`, attaches the volume to the new owner's host again, whose rerun then
-  restarts warm from the volume. The gate that actuates the loss route stays closed outside tests and the lab until
+  owner holds, and the shard stays unavailable until the loss reads again or an operator
+  attaches the volume to the new owner's host again, whose rerun then
+  restarts warm from the volume. No runbook holds a procedure for that attach, and no production command sends
+  it. The gate that actuates the loss route stays closed outside tests and the lab until
   a takeover refuses while a loss attempt's barrier stands on its shard.
   An operator's hold on a created replacement counts from the commit of the shard record's write-back that the
   reconciler makes behind the receipt's hold (HOLD-BARRIER, `Reconciler::latch` in the same file). A flip that

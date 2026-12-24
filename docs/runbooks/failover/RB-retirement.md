@@ -877,6 +877,10 @@ status whose count rose.
   - `fence-overdue`, a flip short of its fence: a receipt is pending and unheld at `Created`, and the replacement has
     waited past the same bound for its volume, its attaching host or its naming as spare (FENCE-STAGE in
     `failover/zone_loop/replace.rs`).
+  - `fence-overdue`, a loss path that a takeover closed: a receipt is pending at `Created` with its volume named
+    spare, the owner holds a standing mark, and the listing shows the named standby's instance and not the owner's.
+    That attachment is the standby's own, which its takeover needs, and no loop asks its detach
+    (`closed_by_takeover` in `failover/zone_loop/plan.rs`).
   - `fence-overdue`, a marked predecessor: a host with a standing mark whose ended entry's instance the listing shows
     again. The loop counts it on each tick that lists it, with no bound.
 - **Expected invariant:** the shard record names the same owner, standby and active volume, and the receipt the same
@@ -909,8 +913,11 @@ status whose count rose.
   [RB-correlated-hold step A1](RB-correlated-hold.md#step-a1-watch-the-replacement). Where that receipt reads
   `held: true` neither comes by itself: go to
   [RB-correlated-hold step 1](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes), whose release
-  lets the flip or the abandon go on. `fence-overdue` with
-  an instance still listed: the loop has requested its detach and the listing keeps it;
+  lets the flip or the abandon go on. `fence-overdue` over
+  a loss path that a takeover closed: leave the standby's attachment; the count rises on every tick until that
+  takeover commits, and where the standby's reports stop nominating, escalate to `{escalation_owner}` with the shard
+  record, the volume record and the receipt. `fence-overdue` with
+  another instance still listed: the loop has requested its detach and the listing keeps it;
   escalate to `{escalation_provider}` with the listing and the volume record, and leave the instance to the loop's own
   detach. `fence-overdue` with the listing unread: go to
   [RB-route-control-plane](RB-route-control-plane.md) for `volumes-unread`; the fence goes on once the listing
