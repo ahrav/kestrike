@@ -346,11 +346,11 @@ pub(crate) fn own_unit(
     let Some(entries) = entries(environment) else {
         return false;
     };
-    let held = |name: &str| -> Vec<&str> {
-        let values = entries.iter().filter_map(|entry| entry.strip_prefix(name));
+    let held = |name: &str| -> Vec<&[u8]> {
+        let values = (entries.iter()).filter_map(|entry| entry.strip_prefix(name.as_bytes()));
         values.collect()
     };
-    let one = |name: &str, value: &str| held(name) == [value];
+    let one = |name: &str, value: &str| held(name) == [value.as_bytes()];
     let stated = (state.to_str()).is_some_and(|state| one("KESTRIKE_CELL_STATE=", state));
     let launched = match launch {
         Some(launch) => {
@@ -375,20 +375,22 @@ pub(crate) fn stated_over(environment: &str, (device, inode): (u64, u64)) -> Res
         "its environment holds a quote that never closes or an escape systemctl does not write";
     let entries = entries(environment).ok_or(unread)?;
     let assigned = format!("{name}=");
-    let stated: Vec<&str> = (entries.iter())
-        .filter_map(|entry| entry.strip_prefix(assigned.as_str()))
+    let stated: Vec<&[u8]> = (entries.iter())
+        .filter_map(|entry| entry.strip_prefix(assigned.as_bytes()))
         .collect();
     match stated.as_slice() {
         [] => Err(format!("it states no {name}")),
-        [one] if *one == format!("{device}:{inode}") => Ok(()),
-        [one] => Err(format!("its {name} names another state directory, {one:?}")),
+        [one] if *one == format!("{device}:{inode}").as_bytes() => Ok(()),
+        [one] => {
+            let one = String::from_utf8_lossy(one);
+            Err(format!("its {name} names another state directory, {one:?}"))
+        }
         several => Err(format!("it states {name} {} times", several.len())),
     }
 }
 
-fn entries(environment: &str) -> Option<Vec<String>> {
+fn entries(environment: &str) -> Option<Vec<Vec<u8>>> {
     let (mut entries, mut entry, mut begun, mut quoted) = (Vec::new(), Vec::new(), false, false);
-    let text = |entry: Vec<u8>| String::from_utf8_lossy(&entry).into_owned();
     let mut bytes = environment.bytes();
     while let Some(next) = bytes.next() {
         match next {
@@ -396,7 +398,7 @@ fn entries(environment: &str) -> Option<Vec<String>> {
             b'\\' if quoted => entry.push(escaped(&mut bytes)?),
             b' ' | b'\t' | b'\n' | b'\r' if !quoted => {
                 if std::mem::take(&mut begun) {
-                    entries.push(text(std::mem::take(&mut entry)));
+                    entries.push(std::mem::take(&mut entry));
                 }
             }
             other => {
@@ -406,15 +408,15 @@ fn entries(environment: &str) -> Option<Vec<String>> {
         }
     }
     if begun {
-        entries.push(text(entry));
+        entries.push(entry);
     }
     (!quoted).then_some(entries)
 }
 
 /// `escaped` decodes the bytes after a backslash inside double quotes as `systemctl show` writes them: `\\`, `\"`,
-/// `` \` `` and `\$` for those bytes; `a`, `b`, `t`, `n`, `v`, `f` and `r` for bytes 7 through 13 respectively and
-/// `e` for byte 27; and three octal digits for any other byte below 32 or at or above 127. It returns `None` for any
-/// other escape.
+/// `` \` `` and `\$` for those bytes; `a`, `b`, `t`, `n`, `v`, `f` and `r` for bytes 7 through 13 respectively; and
+/// three octal digits for a byte below 7, from 14 through 31, or at or above 127. It returns `None` for each other
+/// input.
 fn escaped(bytes: &mut std::str::Bytes<'_>) -> Option<u8> {
     let first = bytes.next()?;
     let lettered = [7, 8, b'\t', b'\n', 11, 12, b'\r'];
@@ -424,7 +426,6 @@ fn escaped(bytes: &mut std::str::Bytes<'_>) -> Option<u8> {
             let at = b"abtnvfr".iter().position(|letter| *letter == first)?;
             Some(lettered[at])
         }
-        b'e' => Some(27),
         b'0'..=b'3' => {
             let mut digit = || bytes.next().filter(|digit| (b'0'..=b'7').contains(digit));
             let (second, third) = (digit()?, digit()?);

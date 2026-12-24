@@ -354,6 +354,12 @@ fn a_unit_is_a_start_s_own_only_with_its_state_directory_and_ordinal_in_its_envi
         "no state"
     );
     assert!(!own_unit("", state, 3, None), "a unit with no environment");
+    let replaced = Path::new("/var/lib/cell\u{fffd}");
+    let shown = |state: &str| format!("\"KESTRIKE_CELL_STATE={state}\" KESTRIKE_CELL_ORDINAL=3\n");
+    let outside = own_unit(&shown("/var/lib/cell\\377"), replaced, 3, None);
+    assert!(!outside, "a byte outside UTF-8 is no replacement character");
+    let literal = own_unit(&shown("/var/lib/cell\u{fffd}"), replaced, 3, None);
+    assert!(literal, "a shown replacement character is the path's own");
     let quoted = "KESTRIKE_CELL_STATE=/var/lib/other \
                   \"KESTRIKE_CELL_WORKLOAD=/w/a KESTRIKE_CELL_STATE=/var/lib/cell KESTRIKE_CELL_ORDINAL=3 b\" \
                   KESTRIKE_CELL_ORDINAL=4\n";
@@ -3184,13 +3190,18 @@ fn a_unit_is_launched_over_a_state_directory_only_where_one_entry_states_its_dev
         ),
         (
             "each lettered escape",
-            format!("\"{name}=\\a\\b\\t\\n\\v\\f\\r\\e\""),
-            "directory, \"\\u{7}\\u{8}\\t\\n\\u{b}\\u{c}\\r\\u{1b}\"",
+            format!("\"{name}=\\a\\b\\t\\n\\v\\f\\r\""),
+            "directory, \"\\u{7}\\u{8}\\t\\n\\u{b}\\u{c}\\r\"",
         ),
         (
             "each escaped printable byte",
             format!("\"{name}=\\\\\\\"\\`\\$\""),
             "directory, \"\\\\\\\"`$\"",
+        ),
+        (
+            "the octal escapes at their bounds",
+            format!("\"{name}=\\033\\037\\177\""),
+            "directory, \"\\u{1b}\\u{1f}\\u{7f}\"",
         ),
         (
             "an octal escape of a byte outside UTF-8",
@@ -3209,7 +3220,8 @@ fn a_unit_is_launched_over_a_state_directory_only_where_one_entry_states_its_dev
         assert!(refused.contains(why), "{what}: {refused}");
     }
     let unwritten = [
-        "\\q", "\\'", "\\x01", "\\8", "\\04", "\\048", "\\400", "\\067", "\\012", "\\",
+        "\\q", "\\'", "\\x01", "\\8", "\\04", "\\048", "\\400", "\\067", "\\012", "\\", "\\e",
+        "\\040", "\\176",
     ];
     for escape in unwritten {
         let environment = format!("\"{name}=64768:7{escape}7\"");

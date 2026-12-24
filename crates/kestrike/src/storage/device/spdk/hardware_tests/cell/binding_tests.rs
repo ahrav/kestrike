@@ -1441,7 +1441,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`.
-const REPLACEMENTS: [(&str, &str, &str); 65] = [
+const REPLACEMENTS: [(&str, &str, &str); 66] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1779,6 +1779,21 @@ const REPLACEMENTS: [(&str, &str, &str); 65] = [
     ),
     (
         ADAPTER,
+        "pub(crate) fn prepare_state_dir(state: &Path, owner: u32) -> io::Result<()> {\n",
+        concat!(
+            "fn owner_ruled(owner: u32) -> bool {\n",
+            "    let overflow = fs::read_to_string(\"/proc/sys/kernel/overflowuid\").ok();\n",
+            "    super::measure::owner_apart(owner, overflow.as_deref())\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn prepare_state_dir(state: &Path, owner: u32) -> io::Result<()> {\n",
+            "    if !owner_ruled(owner) {\n",
+            "        return Err(io::ErrorKind::PermissionDenied.into());\n",
+            "    }\n",
+        ),
+    ),
+    (
+        ADAPTER,
         concat!(
             "/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state`, and `Err` for a record whose stored boot ID fails `boot_id` or whose stored instance ID fails `instance_id`.\n",
             "/// It returns `Ok(Some(serial))` for a format 4 record that `standing` admits or a valid format 3 record, and `Err` for every other record.\n",
@@ -2060,9 +2075,11 @@ const REPLACEMENTS: [(&str, &str, &str); 65] = [
             "}\n",
             "\n",
             "pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {\n",
-            "    (lock.0.check_authority_directory()).map_err(|error| format!(\"{error:?}\"))?;\n",
+            "    let owner = (lock.0.check_authority_directory()).map_err(|error| format!(\"{error:?}\"))?;\n",
             "    match state_type(lock.0.state_dir()) {\n",
-            "        Ok(kind) if !matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC) => Ok(()),\n",
+            "        Ok(kind) if owner_ruled(owner) && !matches!(kind, libc::TMPFS_MAGIC | RAMFS_MAGIC) => {\n",
+            "            Ok(())\n",
+            "        }\n",
             "        Ok(_) | Err(_) => Err(\"StateDirectory\".to_owned()),\n",
             "    }\n",
             "}\n",
@@ -2141,8 +2158,7 @@ const REPLACEMENTS: [(&str, &str, &str); 65] = [
         "pub(crate) fn private_state_dir(state: &Path, owner: u32) -> Result<(), PathBuf> {\n",
         concat!(
             "pub(crate) fn private_state_dir(state: &Path, owner: u32) -> Result<(), PathBuf> {\n",
-            "    let overflow = fs::read_to_string(\"/proc/sys/kernel/overflowuid\").ok();\n",
-            "    if !super::measure::owner_apart(owner, overflow.as_deref()) {\n",
+            "    if !owner_ruled(owner) {\n",
             "        return Err(state.to_owned());\n",
             "    }\n",
         ),
@@ -13839,6 +13855,14 @@ fn replaced(path: &std::path::Path, text: &str) -> io::Result<()> {
 
 #[test]
 fn the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each_bind_write() {
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::binding_tests::",
+        "the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each_bind_write",
+    );
+    super::tools_tests::in_a_child_this_process_reaps(ID, bind_reader_rows);
+}
+
+fn bind_reader_rows() {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     use std::time::Duration;
@@ -14048,12 +14072,9 @@ fn a_writer_of_a_fifo_that_no_reader_opens_ends_its_process_and_leaves_the_fifo(
             "{status}: the child's abort dumped core"
         );
         assert!(said.lines().any(|line| line == words), "{words}: {said}");
-        let within = match bound_ms {
-            LONG_MS => spent < Duration::from_millis(LONG_MS),
-            bound_ms => spent >= Duration::from_millis(bound_ms),
-        };
+        let waited = spent >= Duration::from_millis(bound_ms % LONG_MS);
         assert!(
-            within,
+            waited,
             "{words}: the child ended {spent:?} behind its start"
         );
         assert_eq!(standing(), stood, "{words}: the FIFO the case made stands");

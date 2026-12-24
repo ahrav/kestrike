@@ -537,11 +537,13 @@ impl Watched for Child {
 /// `exited_within` returns the child's exit status, or `Ok(None)` after `checks` exit checks, one `POLL` apart, each
 /// find it running.
 pub(crate) fn exited_within(child: &mut Child, checks: u32) -> io::Result<Option<ExitStatus>> {
-    for _ in 0..checks {
+    for check in 0..checks {
+        if check > 0 {
+            std::thread::sleep(POLL);
+        }
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
         }
-        std::thread::sleep(POLL);
     }
     Ok(None)
 }

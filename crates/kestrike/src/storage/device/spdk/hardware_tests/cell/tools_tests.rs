@@ -696,7 +696,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (FILTERED_MERGE, 1),
         (OUTLIVED, 3),
         (STARTED_MERGE, 2),
-        (UNREAD_WRITER, 1),
+        (UNREAD_WRITER, 4),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let other_kinds = [
@@ -1859,6 +1859,7 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
     let late = "cell-out: unfinished at the limit; it still runs behind its kill";
     assert_eq!(ended, Err(late.to_owned()));
     assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
+    assert_eq!(children_awaited(), Ok(()));
     let mut quiet = super::binding::spawn_quiet();
     let sleeper = super::binding::spawned(
         &mut quiet,
