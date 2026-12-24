@@ -842,11 +842,20 @@ fn a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair() {
 
 #[test]
 fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own_tenure() {
-    for (second, rebound) in [(false, false), (true, false), (false, true), (true, true)] {
-        let at = format!("second: {second}, rebound: {rebound}");
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Moved {
+        Unmarked,
+        AnotherInstance,
+        LaterAttach,
+    }
+    let moves = [Moved::Unmarked, Moved::AnotherInstance, Moved::LaterAttach];
+    let rows = moves.map(|moved| [(false, moved), (true, moved)]);
+    for (second, moved) in rows.into_iter().flatten() {
+        let at = format!("second: {second}, {moved:?}");
         let store = restart_tests::store(shard_record(), with_c());
         fence_owner(&store);
-        let (seq, read) = volume_now(&store).deposed(owner_host()).unwrap();
+        let fenced = volume_now(&store);
+        let (seq, read) = fenced.deposed(owner_host()).unwrap();
         let other = instance_of(b_host());
         assert_ne!(read, other, "{at}");
         let reservation = a_holds_c_registered();
@@ -854,16 +863,26 @@ fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own
         let st = store.clone();
         let hook: Box<dyn FnOnce()> = Box::new(move || {
             rewrite_volume(&st, |volume| {
-                if rebound {
+                let entry = |volume: &mut VolumeRecord, seq: u32, kind, instance| {
                     let mut entries = volume.events.iter_mut();
-                    let ended = entries.find(|event| event.seq == seq).unwrap();
-                    ended.instance = Some(other);
-                    return;
-                }
-                let unmarked = |event: &crate::failover::records::AttachmentEvent| {
-                    !(event.host == owner_host() && event.kind == EventKind::Detach)
+                    let entry = entries.find(|event| event.seq == seq).unwrap();
+                    (entry.kind, entry.instance) = (kind, Some(instance));
                 };
-                volume.events.retain(unmarked);
+                match moved {
+                    Moved::Unmarked => volume.events.retain(|event| {
+                        !(event.host == owner_host() && event.kind == EventKind::Detach)
+                    }),
+                    Moved::AnotherInstance => entry(volume, seq, EventKind::Ended, other),
+                    Moved::LaterAttach => {
+                        entry(volume, seq, EventKind::Gone, read);
+                        let later = volume.push(EventKind::Attach, owner_host(), ERA).unwrap();
+                        entry(volume, later, EventKind::Ended, read);
+                        volume.push(EventKind::Detach, owner_host(), ERA).unwrap();
+                        let mut pairs = volume.pairs.iter_mut();
+                        let own = pairs.find(|recorded| recorded.host == owner_host());
+                        own.unwrap().attach = later;
+                    }
+                }
             });
         });
         if second {
@@ -887,15 +906,18 @@ fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own
         };
         assert_eq!(card.log, log, "{at}");
         assert!(matches!(path.next(&refused), Next::Restart(_)));
-        let moved = volume_now(&store);
-        let (_, latest) = moved.latest(owner_host()).unwrap();
-        if rebound {
-            assert_eq!(moved.deposed(owner_host()), Some((seq, other)), "{at}");
-            assert_eq!(latest.kind, EventKind::Detach, "{at}");
-        } else {
-            assert_eq!(moved.deposed(owner_host()), None, "{at}");
-            assert_eq!(latest.kind, EventKind::Ended, "{at}");
-        }
+        let after = volume_now(&store);
+        let (_, latest) = after.latest(owner_host()).unwrap();
+        let (deposed, kind) = match moved {
+            Moved::Unmarked => (None, EventKind::Ended),
+            Moved::AnotherInstance => (Some((seq, other)), EventKind::Detach),
+            Moved::LaterAttach => (Some((fenced.next, read)), EventKind::Detach),
+        };
+        assert_eq!(
+            (after.deposed(owner_host()), latest.kind),
+            (deposed, kind),
+            "{at}"
+        );
     }
 }
 
