@@ -2346,3 +2346,25 @@ fn a_start_with_a_limit_runs_its_program_from_a_writer_whose_descriptor_1_is_clo
     assert!(close_on_exec, "the permit stays open across `execve`");
     assert!(free, "the permit left a descriptor at 1");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_pools_read_refuses_a_kernel_file_whose_read_differs_from_its_size() {
+    let stat = Path::new("/proc/self/stat");
+    assert_eq!(
+        bounded_file(stat),
+        Err("the file grew while it was read".to_owned())
+    );
+    let online = Path::new("/sys/devices/system/cpu/online");
+    let reported = fs::metadata(online).map(|status| status.len());
+    let held = fs::read(online).map(|bytes| bytes.len() as u64);
+    assert!(
+        matches!((&reported, &held), (Ok(reported), Ok(held)) if reported > held),
+        "this host's sysfs reports {reported:?} bytes for {} and holds {held:?}",
+        online.display()
+    );
+    assert_eq!(
+        bounded_file(online),
+        Err("the file shrank while it was read".to_owned())
+    );
+}
