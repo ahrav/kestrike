@@ -14,7 +14,7 @@ use ureq::unversioned::transport::{ConnectionDetails, Connector, NextTimeout, Tr
 
 use super::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Step, Wire, lost};
 use crate::config::MAX_DEADLINE;
-use crate::dial::{Dial, KEPT, LOOKUPS, Lookup};
+use crate::dial::{Dial, KEPT, LOOKUPS, Lookup, RENEW};
 use crate::loopback::{
     Answer, CAP, Hand, Resend, accept_one, refused, reply, reset, serve, silent,
 };
@@ -808,6 +808,78 @@ fn a_named_host_resolves_through_the_system_resolver() {
     let (outcome, _) = send_to(&Https::plain(), &host, Duration::from_secs(2));
     assert_eq!(outcome.unwrap().status, 200);
     assert_eq!(server.served.requests(), 1);
+}
+
+fn loopback_at(target: &str) -> io::Result<Vec<SocketAddr>> {
+    let port = target
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse::<u16>().ok())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+}
+
+fn kept_open() -> crate::loopback::Server {
+    serve(|_| Answer::Keep(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec()))
+}
+
+const TICK_READS: usize = 129;
+
+#[test]
+fn the_reads_of_a_tick_make_one_lookup_and_the_reads_from_the_renewing_age_one_more() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    fn resolve(target: &str) -> io::Result<Vec<SocketAddr>> {
+        RAN.fetch_add(1, Ordering::SeqCst);
+        loopback_at(target)
+    }
+    let server = kept_open();
+    let host = format!("store.invalid:{}", server.address.port());
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let wire = Https::build(false, lookup, RootCerts::WebPki);
+    let tick = || {
+        for _ in 0..TICK_READS {
+            let (outcome, _) = send_to(&wire, &host, Duration::from_secs(1));
+            assert_eq!(outcome.unwrap().status, 200);
+        }
+    };
+    tick();
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    CLOCK.set(RENEW);
+    tick();
+    assert!(eventually(|| RAN.load(Ordering::SeqCst) == 2));
+    tick();
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+    assert_eq!(server.served.requests(), 3 * TICK_READS);
+}
+
+static NAMED_LOOKUPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn named_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
+    NAMED_LOOKUPS.lock().unwrap().push(target.to_owned());
+    loopback_at(target)
+}
+
+#[test]
+fn a_kept_answer_serves_the_host_and_port_it_was_resolved_for() {
+    let (first, second) = (kept_open(), kept_open());
+    let target = |host: &str, server: &crate::loopback::Server| {
+        format!("{host}.invalid:{}", server.address.port())
+    };
+    let targets = [
+        target("first", &first),
+        target("second", &first),
+        target("second", &second),
+    ];
+    let wire = Https::resolving(named_lookup);
+    for host in &targets {
+        for _ in 0..2 {
+            let (outcome, _) = send_to(&wire, host, Duration::from_secs(1));
+            assert_eq!(outcome.unwrap().status, 200);
+        }
+    }
+    assert_eq!(*NAMED_LOOKUPS.lock().unwrap(), targets);
+    assert_eq!(first.served.requests(), 4);
+    assert_eq!(second.served.requests(), 2);
 }
 
 fn failed_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
