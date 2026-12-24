@@ -995,7 +995,13 @@ fn a_detached_head_and_a_switch_of_branch_on_one_commit_change_the_status_alone(
     passes(&["symbolic-ref", "HEAD", "refs/heads/first"]);
     fs::write(repo.path.join("tracked.txt"), "tracked\n").expect("the file is written");
     passes(&["add", "--", "tracked.txt"]);
-    passes(&["commit", "-q", "-m", "base"]);
+    passes(
+        &[
+            &crate::git_support::UNMAINTAINED[..],
+            &["commit", "-q", "-m", "base"],
+        ]
+        .concat(),
+    );
     passes(&["branch", "other"]);
     let snapshot = || index_and_worktree(&repo.path, &git);
     let head_of = |state: &State| {
@@ -1102,7 +1108,13 @@ fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
         fs::write(repo.path.join(name), text).expect("the file is written");
         passes(&["add", "--", name]);
     }
-    passes(&["commit", "-q", "-m", "base"]);
+    passes(
+        &[
+            &crate::git_support::UNMAINTAINED[..],
+            &["commit", "-q", "-m", "base"],
+        ]
+        .concat(),
+    );
     for text in ["flagged\nfirst stash\n", "flagged\nsecond stash\n"] {
         fs::write(repo.path.join("flagged.txt"), text).expect("the file is written");
         passes(&["stash", "-q"]);

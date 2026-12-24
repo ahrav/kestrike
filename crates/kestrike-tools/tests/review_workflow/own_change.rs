@@ -155,9 +155,9 @@ fn reviewed(root: &Path, history: &History, head: &str) -> Review {
     // The step writes `info/attributes`, and a repository made from no template holds no `info`.
     directory(&checkout.join(".git/info"));
     repository.run(&checkout, &remote, &[&repository.top]);
+    crate::pre_push_checks::push::unpacked(&checkout);
     let fetch = ["fetch", "-q", "--depth=1", "origin", head];
-    let unmaintained = [&crate::git_support::UNMAINTAINED[..], &fetch[..]].concat();
-    repository.run(&checkout, &unmaintained, &[]);
+    repository.run(&checkout, &fetch, &[]);
     let detach = ["checkout", "-q", "--detach", "FETCH_HEAD"];
     repository.run(&checkout, &detach, &[]);
     write(&checkout.join(&history.landed), "");
