@@ -501,6 +501,46 @@ fn two_attach_requests_on_every_tick_leave_a_replacement_s_create_a_call() {
     assert!(cell.volume(1).enrolled(standby).is_none());
 }
 
+#[test]
+fn two_attach_requests_on_every_tick_leave_a_confirming_settling_read_its_call() {
+    let (mut cell, before, _) = two_attaches_requesting();
+    let layout = cell.bounds.config().replacement;
+    cell.fixture.world.volume(before.active, error());
+    let issued = issued_at(&mut cell, &before, layout, true);
+    cell.fixture.world.provider.volume_units = Some(layout.units + 1);
+    let settle_ticks = cell.bounds.config().create_settle_us / cell.bounds.config().tick_us;
+    let (mut reads, mut waits) = (Vec::new(), 0);
+    let mut turns = [0_usize; 2];
+    for tick in 1..=settle_ticks + 6 {
+        let (_, outcomes) = cell.tick();
+        for number in [1, 2] {
+            turns[number as usize - 1] += sent(&outcomes, number);
+        }
+        let step = replace_of(&outcomes, 3);
+        let verdict = step.map(|step| step.verdict);
+        waits += usize::from(verdict == Some(Verdict::Wait(Reason::Budget)));
+        if let Some(Replaced::Settled(answer)) = step.and_then(|step| step.replaced) {
+            reads.push((tick, answer));
+        }
+    }
+    assert_eq!(waits, 0, "{reads:?} {turns:?}");
+    let ticks: Vec<u64> = reads.iter().map(|(tick, _)| *tick).collect();
+    assert_eq!(ticks.len(), 2, "{reads:?}");
+    assert!(
+        reads.iter().all(|(_, answer)| *answer == Ok(None)),
+        "{reads:?}"
+    );
+    assert!(ticks[1] - ticks[0] <= settle_ticks + 1, "{reads:?}");
+    assert_eq!(cell.fixture.world.provider.reads, 2);
+    let reopened = Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        ..issued
+    };
+    assert_eq!(receipt(&cell, 3), Some(reopened));
+    assert!(turns[0] >= 4 && turns[1] >= 4, "{turns:?}");
+}
+
 /// A ranked `Replace` step that cannot send a call keeps none. Shard 3 holds a released open receipt while its
 /// active volume reads in use, so its step waits `Unconfirmed` on every tick, and both attach steps of the
 /// fixture send their requests on each of six ticks.

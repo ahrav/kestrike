@@ -1605,6 +1605,24 @@ fn a_restarted_loop_confirms_an_empty_read_by_two_reads_of_its_own() {
     assert_eq!((calls(&cell), settling_reads(&cell)), (0, 3));
 }
 
+/// Rebuilding the loop after an empty settling read preserves the issued receipt at attempt 1. Each run's status
+/// counts that receipt as issued.
+#[test]
+fn a_loop_rebuilt_after_each_empty_read_keeps_the_receipt_issued_and_counts_it_in_each_status() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let issued = issued_with(&mut cell, &lost, held);
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let waits = (Verdict::Wait(Reason::Settling), Ok(None));
+    for run in 1..=5 {
+        assert_eq!(next_settling_read(&mut cell), waits, "run {run}");
+        assert_eq!(receipt(&cell, 1), Some(issued.clone()), "run {run}");
+        assert_eq!(part_of(&mut cell).receipts, [0, 1, 0, 0], "run {run}");
+        cell.restart();
+    }
+    assert_eq!((calls(&cell), settling_reads(&cell)), (0, 5));
+}
+
 /// The confirming read's raise write leaves the receipt unchanged. The next settling read commits the raise. The
 /// provider then admits the layout, and attempt 2's create follows that read by `create_backoff_us`, the wait
 /// after one failure.
@@ -6806,6 +6824,40 @@ fn a_foreign_attachment_in_the_survey_s_listing_rejects_the_replacement() {
         assert_eq!(cell.shard(1).spare, None, "{case}");
         assert_eq!(cell.shard(1).generation, lost.generation, "{case}");
     }
+}
+
+#[test]
+fn a_foreign_attachment_retires_a_replacement_whose_attaching_host_reads_lost() {
+    let foreign = crate::failover::attachments::InstanceId::new("i-0000beef").unwrap();
+    let (mut cell, lost) = lost_zone();
+    let replacement = attached(&mut cell);
+    let attacher = record_of(&cell, replacement).events[0].host;
+    cell.lose(attacher.get());
+    let mut verdicts = Vec::new();
+    for _ in 0..12 {
+        let rows = cell.fixture.world.volumes.iter_mut();
+        for row in rows.filter(|row| row.volume == replacement) {
+            if !row.attachments.iter().any(|id| id == foreign.as_str()) {
+                row.attachments.push(foreign.as_str().to_owned());
+            }
+        }
+        let (_, outcomes) = cell.tick();
+        verdicts.push(replace_verdict(&outcomes));
+        if record_of(&cell, replacement).state == VolumeState::Retired {
+            break;
+        }
+    }
+    assert_eq!(
+        record_of(&cell, replacement).state,
+        VolumeState::Retired,
+        "{verdicts:?}"
+    );
+    assert_eq!(
+        verdicts.last(),
+        Some(&Some(Verdict::Alarm(Reason::Foreign))),
+        "{verdicts:?}"
+    );
+    assert_eq!(cell.shard(1).generation, lost.generation, "{verdicts:?}");
 }
 
 /// FLIP-ENTRY reports a flip only when this step committed it: the loop surveys its named, verified spare, another
