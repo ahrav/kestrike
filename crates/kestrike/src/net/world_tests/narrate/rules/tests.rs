@@ -9115,3 +9115,30 @@ fn a_name_handed_to_a_statement_macro_is_no_forwarded_rule() {
     assert!(report.failures.is_empty(), "{report:?}");
     assert_eq!(report.forwarded.len(), 1);
 }
+
+#[test]
+fn a_macro_whose_input_parses_as_items_can_call_a_helper_it_names() {
+    let helper = "fn send(rule: &'static str) { Violation { rule }; }";
+    let closure = "let send = |rule: &'static str| { Violation { rule }; };";
+    for source in [
+        format!("{helper} fn run() {{ send(\"cataloged\"); invoke!(mod send {{}}); }}"),
+        format!("{helper} fn run() {{ send(\"cataloged\"); let _ = invoke!(mod send {{}}); }}"),
+        format!("{helper} fn run() {{ send(\"cataloged\"); }} invoke!(mod send {{}});"),
+        format!("fn run() {{ {closure} send(\"cataloged\"); let _ = invoke!(mod send {{}}); }}"),
+        format!(
+            "fn run() {{ {helper} send(\"cataloged\"); let _ = invoke!(struct Marker {{ send: u8 }}); }}"
+        ),
+    ] {
+        let report = ast_scan(&source);
+        assert!(
+            matches!(&report.failures[..], [failure] if failure.ends_with("opaque invoke can call helper send")),
+            "{source}: {report:?}"
+        );
+    }
+    for source in [
+        format!("{helper} wrap! {{ fn run() {{ send(\"cataloged\"); }} }}"),
+        format!("wrap! {{ {helper} }} fn run() {{ send(\"cataloged\"); }}"),
+    ] {
+        assert_ast_rules(ast_scan(&source), &["cataloged"]);
+    }
+}

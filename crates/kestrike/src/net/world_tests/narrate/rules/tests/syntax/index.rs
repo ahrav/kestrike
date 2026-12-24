@@ -1815,10 +1815,12 @@ impl<'ast> Visit<'ast> for Index {
                 for span in declared.sinks {
                     self.error(span, format!("opaque {path_name} can hide a rule sink"));
                 }
+                let (events, functions) = (self.file.found.len(), self.file.functions.len());
                 for member in &members {
                     self.visit_impl_item(member);
                 }
                 self.macro_names.pop();
+                self.uncalled(&item.mac, &path_name, events, functions);
             }
             _ => self.macro_tokens(&item.mac, !self.macro_names.is_empty(), None, false),
         }
@@ -2476,11 +2478,13 @@ impl Index {
                     })
                 });
             }
+            let (events, functions) = (self.file.found.len(), self.file.functions.len());
             self.macro_names.push(path);
             for item in &items {
                 self.visit_item(item);
             }
-            self.macro_names.pop();
+            let origin = self.macro_names.pop().unwrap_or_default();
+            self.uncalled(mac, &origin, events, functions);
         } else {
             self.opaque_at(
                 mac.path.span(),
@@ -2492,6 +2496,55 @@ impl Index {
                 },
             );
         }
+    }
+
+    fn uncalled(&mut self, mac: &syn::Macro, origin: &str, events: usize, functions: usize) {
+        let mut uses = BTreeMap::<String, usize>::new();
+        for word in token_names(&mac.tokens) {
+            let count = uses.entry(word).or_default();
+            *count = count.saturating_add(1);
+        }
+        for (_, event) in &self.file.found[events..] {
+            let read = match event {
+                Event::Call(call) => call.path.last(),
+                Event::Reference(path, ..) => path.last(),
+                Event::Opaque {
+                    words, constants, ..
+                } => {
+                    for word in words.iter().chain(constants) {
+                        uses.remove(word);
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(count) = read.and_then(|name| uses.get_mut(name)) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        for function in &self.file.functions[functions..] {
+            if let Some(count) = uses.get_mut(&function.name) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        uses.retain(|word, count| *count > 0 && !rule_name(word));
+        if uses.is_empty() {
+            return;
+        }
+        let words: BTreeSet<String> = uses.into_keys().collect();
+        self.push_quoted(mac.path.span(), |block| {
+            Some(Event::Opaque {
+                name: origin.to_owned(),
+                words: words.clone(),
+                constants: BTreeSet::new(),
+                sink: false,
+                module: false,
+                item: false,
+                block,
+                wide: false,
+                definition: false,
+            })
+        });
     }
 
     fn failure_path(&self, path: &syn::Path, qself: Option<&syn::QSelf>) -> bool {
