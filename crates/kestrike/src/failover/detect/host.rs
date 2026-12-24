@@ -271,7 +271,7 @@ struct Watched {
     opening: Option<Opening>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Opening {
     Kept,
     Anew,
@@ -553,10 +553,8 @@ impl Watch {
         self.scratch.clear();
         for r in records.iter().filter(|r| r.standby == Some(own)) {
             let target = Target::of(r);
-            let kept = self
-                .targets
-                .iter()
-                .find(|t| t.shard == r.shard && t.target == target);
+            let prior = self.targets.iter().find(|t| t.shard == r.shard);
+            let kept = prior.filter(|t| t.target == target);
             self.scratch.push(StandbyTarget {
                 shard: r.shard,
                 target,
@@ -565,17 +563,12 @@ impl Watch {
             if kept.is_none()
                 && let Some(p) = self.peers.iter_mut().find(|p| p.host == r.owner)
             {
-                let rose = self.targets.iter().any(|t| {
-                    t.shard == r.shard
-                        && (t.target.generation, t.target.owner)
-                            == (target.generation, target.owner)
+                let rose = prior.is_some_and(|t| {
+                    (t.target.generation, t.target.owner) == (target.generation, target.owner)
                         && t.target.attempts < target.attempts
                 });
-                let opening = match rose {
-                    true => Opening::Kept,
-                    false => Opening::Anew,
-                };
-                p.opening = p.opening.max(Some(opening));
+                let anew = !rose || p.opening == Some(Opening::Anew);
+                p.opening = Some(if anew { Opening::Anew } else { Opening::Kept });
             }
         }
         std::mem::swap(&mut self.targets, &mut self.scratch);
