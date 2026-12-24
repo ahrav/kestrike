@@ -325,7 +325,13 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   the same volume and generation and a higher attempt counter, is judged here as a possible takeover: the record does not show
   which write changed the owner or when the host returned. With each report read for this check, including
   later reads of a pending entry and the further read for no advance, sample and record the hold by step 1.
-  On a false sample pause for step 1 and a fresh step 2. To accept and record a takeover, require the starts
+  On a false sample pause for step 1 and a fresh step 2.
+  Pause the same way on any other admitted sample that sends the run back to step 1; on a document with
+  `directory_version` null take step 2's directory refusal route first, with either displayed value; where a
+  fresh document cannot be read, stay paused as step 1 states.
+  After any of these interruptions, once a fresh admitted sample reads true without calling for another read
+  under the lock, repeat step 2 and this check's report reads before accepting or recording a takeover.
+  To accept and record a takeover, require the starts
   and ownership reads to place the new host's return and the change before the former owner's return. Identify
   the write by `takeover` in `entries.recovery.kind` on the completed matching entry, or by separate evidence
   of this change by that host's takeover. A `restart` or `lineage` kind does not identify the write.
