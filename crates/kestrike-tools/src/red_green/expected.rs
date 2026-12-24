@@ -62,7 +62,7 @@ use regex::bytes::Regex;
 use super::evidence::{Readings, STREAMS};
 use super::options::Options;
 use crate::classes;
-use crate::text::{Text, is_line_break, is_space};
+use crate::text::{Text, is_line_break, is_space, no_memory};
 
 /// `FRAMING` identifies run-level framing lines on either stream. `unframed` retains libtest's
 /// `running N tests (shuffle seed: S)` header under `--shuffle`.
@@ -194,12 +194,12 @@ fn compiled(shapes: &[&str]) -> Regex {
     classes::compiled_bytes(&format!("(?s-u)^(?:{})$", shapes.join("|")))
 }
 
+/// `UNNAMED` matches a line when a [`FRAMING`] entry spans the entire line.
 static UNNAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&FRAMING));
 
 /// `FAILING` matches a failing outcome on its own line, including any `--report-time` suffix. With
 /// one test thread, libtest prints the outcome on its own line when test output behind the result
 /// line's opening ends in a line break.
-/// `UNNAMED` matches a line when a [`FRAMING`] entry spans the entire line.
 static FAILING: LazyLock<Regex> = LazyLock::new(|| compiled(&[&reported(&colored(FAILED))]));
 
 /// `RECORDED` matches a complete libtest outcome, including any `--report-time` suffix.
@@ -373,9 +373,14 @@ pub fn unframed(output: &[u8], test: &Text, stream: &str) -> Text {
         kept.push(if framing {
             nul.clone()
         } else if opened.is_some() {
-            let mut rest = nul.clone();
+            let ended = appended < text.len();
+            let end = line.as_bytes().len() - text.len();
+            let mut rest = Text::new();
+            rest.try_reserve(1 + appended + usize::from(ended) + end)
+                .unwrap_or_else(no_memory);
+            rest.push_text(&nul);
             rest.push_range(&line, 0..appended);
-            if appended < text.len() {
+            if ended {
                 rest.push_text(&nul);
             }
             rest.push_range(&line, text.len()..line.as_bytes().len());

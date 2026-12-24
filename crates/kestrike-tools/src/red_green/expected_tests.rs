@@ -1462,3 +1462,21 @@ fn a_quoted_prefix_and_an_outcome_behind_an_opening_keep_the_print_and_open_the_
         "the lines of a child whose ID is an outcome's word are read for that ID"
     );
 }
+
+#[test]
+fn a_line_behind_an_opening_is_copied_into_one_buffer_of_its_final_size() {
+    const LONG: usize = 8 << 20;
+    let test = Text::from(TEST);
+    let warm = format!("test {TEST} ... xFAILED");
+    assert_eq!(
+        unframed(warm.as_bytes(), &test, STREAMS[0]),
+        Text::from("\0x\0")
+    );
+    let output = format!("test {TEST} ... {}FAILED", "x".repeat(LONG));
+    let (kept, asked) = crate::heap::asked(|| unframed(output.as_bytes(), &test, STREAMS[0]));
+    assert_eq!(kept.len(), LONG + 2);
+    assert!(
+        asked < 9 * LONG / 2,
+        "{asked} bytes asked for a kept line of {LONG} bytes"
+    );
+}
