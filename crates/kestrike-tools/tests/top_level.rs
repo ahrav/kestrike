@@ -12,6 +12,8 @@ const NOTE: &str = "docs/note.md";
 
 const RECORD: &str = include_str!("activation_records/fixtures/full.json");
 
+const RECORD_PATH: &str = "{record}";
+
 fn reference() -> String {
     ["The plan stands in ", "#", "12.\n"].concat()
 }
@@ -46,74 +48,32 @@ const LEGS: [&str; 14] = [
     "HEAD",
 ];
 
-#[test]
-fn each_tool_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
-    let repo = Repo::new("top-level-copy");
+fn refused_in_a_copy(label: &str, lead: &str, starts: &[(&str, &[&str])]) {
+    let repo = Repo::new(label);
     repo.commit(&[("docs/a.md", "one\n")]);
     repo.commit(&[("docs/a.md", "two\n")]);
     let copy = repo.repo.join("copy");
     fs::create_dir_all(copy.join("docs")).expect("the copy is made");
     fs::write(copy.join(NOTE), reference()).expect("the note is written");
-    let level = repo.repo.canonicalize().expect("the repository resolves");
-    let refusal = format!(
-        "{} is not the top level of its repository, {}\n",
-        copy.display(),
-        level.display()
-    );
     let record = repo.temp.join("record.json");
     fs::write(&record, RECORD).expect("the record is written");
     let record = record.to_str().expect("a UTF-8 scratch path");
-    let judged = [
-        "judge",
-        "--score=score.json",
-        "--work=work",
-        "--runner-exit=0",
-        "--workers=1",
-    ];
-    let starts: [(&str, &[&str], &str); 12] = [
-        (
-            "tracker-references",
-            &["--commit", "HEAD"],
-            "tracker-references: ",
-        ),
-        ("tracker-references", &["--staged"], "tracker-references: "),
-        ("no-python", &["--commit", "HEAD"], "no-python: "),
-        ("no-python", &["--staged"], "no-python: "),
-        (
-            "scan-research-artifacts",
-            &["--head", "HEAD"],
-            "scan-research-artifacts: ",
-        ),
-        (
-            "scan-weakened-tests",
-            &["--base", "HEAD~2"],
-            "scan-weakened-tests: ",
-        ),
-        (
-            "mutants-diff",
-            &["--base", "HEAD", "--head", "HEAD"],
-            "mutants rejected: ",
-        ),
-        ("red-green", &LEGS, "red-green rejected: "),
-        ("plant-runner", &[], "plant-runner rejected: "),
-        ("plant-runner", &judged, "plant-runner judge: "),
-        (
-            "activation-records",
-            &["check", "--record", record, "--commit", "HEAD"],
-            "activation-records: the runbook is unread: ",
-        ),
-        (
-            "activation-records",
-            &["check", "--record", record, "--commit", "HEAD", "--partial"],
-            "activation-records: the runbook is unread: ",
-        ),
-    ];
+    let level = repo.repo.canonicalize().expect("the repository resolves");
+    let refusal = format!(
+        "{lead}{} is not the top level of its repository, {}\n",
+        copy.display(),
+        level.display()
+    );
     let mut passed = Vec::new();
-    for (tool, args, lead) in starts {
+    for (tool, args) in starts {
         for cwd in [copy.clone(), copy.join("docs")] {
-            let run = started(&repo, &copy, &cwd, tool, args);
+            let args: Vec<&str> = args
+                .iter()
+                .map(|word| if *word == RECORD_PATH { record } else { word })
+                .collect();
+            let run = started(&repo, &copy, &cwd, tool, &args);
             let found = (run.code, run.stdout, run.stderr);
-            if found != (Some(2), String::new(), format!("{lead}{refusal}")) {
+            if found != (Some(2), String::new(), refusal.clone()) {
                 passed.push(format!("{tool} {args:?} in {}: {found:?}", cwd.display()));
             }
         }
@@ -122,6 +82,73 @@ fn each_tool_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
     for written in [repo.repo.join("target"), copy.join("target")] {
         assert!(!written.exists(), "{}", written.display());
     }
+}
+
+#[test]
+fn tracker_references_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
+    let tool = "tracker-references";
+    let starts: [(&str, &[&str]); 2] = [(tool, &["--commit", "HEAD"]), (tool, &["--staged"])];
+    refused_in_a_copy("top-level-tracker", "tracker-references: ", &starts);
+}
+
+#[test]
+fn no_python_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
+    let tool = "no-python";
+    let starts: [(&str, &[&str]); 2] = [(tool, &["--commit", "HEAD"]), (tool, &["--staged"])];
+    refused_in_a_copy("top-level-no-python", "no-python: ", &starts);
+}
+
+#[test]
+fn scan_research_artifacts_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
+    let starts: [(&str, &[&str]); 1] = [("scan-research-artifacts", &["--head", "HEAD"])];
+    refused_in_a_copy("top-level-artifacts", "scan-research-artifacts: ", &starts);
+}
+
+#[test]
+fn scan_weakened_tests_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
+    let starts: [(&str, &[&str]); 1] = [("scan-weakened-tests", &["--base", "HEAD~2"])];
+    refused_in_a_copy("top-level-weakened", "scan-weakened-tests: ", &starts);
+}
+
+#[test]
+fn mutants_diff_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
+    let starts: [(&str, &[&str]); 1] = [("mutants-diff", &["--base", "HEAD", "--head", "HEAD"])];
+    refused_in_a_copy("top-level-mutants", "mutants rejected: ", &starts);
+}
+
+#[test]
+fn red_green_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
+    let starts: [(&str, &[&str]); 1] = [("red-green", &LEGS)];
+    refused_in_a_copy("top-level-red-green", "red-green rejected: ", &starts);
+}
+
+#[test]
+fn plant_runner_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
+    let run: [(&str, &[&str]); 1] = [("plant-runner", &[])];
+    refused_in_a_copy("top-level-plants", "plant-runner rejected: ", &run);
+}
+
+#[test]
+fn plant_runner_judge_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
+    let judged = [
+        "judge",
+        "--score=score.json",
+        "--work=work",
+        "--runner-exit=0",
+        "--workers=1",
+    ];
+    let judge: [(&str, &[&str]); 1] = [("plant-runner", &judged)];
+    refused_in_a_copy("top-level-plants-judge", "plant-runner judge: ", &judge);
+}
+
+#[test]
+fn activation_records_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
+    let tool = "activation-records";
+    let strict = ["check", "--record", RECORD_PATH, "--commit", "HEAD"];
+    let partial = [&strict[..], &["--partial"]].concat();
+    let lead = "activation-records: the runbook is unread: ";
+    let from_the_copy: [(&str, &[&str]); 2] = [(tool, &strict), (tool, &partial)];
+    refused_in_a_copy("top-level-activation", lead, &from_the_copy);
 }
 
 #[test]

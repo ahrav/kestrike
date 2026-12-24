@@ -515,7 +515,7 @@ pub(super) fn tool(scratch: &Stage, wrapper: &[&str], words: &[&str]) -> Command
         path.push(":");
         path.push(host);
     }
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut command = match wrapper.split_first() {
         Some((program, words)) => {
             let mut command = Command::new(program);
