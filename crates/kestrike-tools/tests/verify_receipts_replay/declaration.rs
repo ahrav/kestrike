@@ -434,16 +434,14 @@ fn an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_
     let absent = format!(
         "{UNREADABLE}[Errno 2] No such file or directory: '<top>/verification/quint/expected.json'"
     );
+    let asks = "a Quint record stands in the catalog of a checkout that holds no declaration";
     for place in [Place::NoFile, Place::NoDirectory] {
         for listed in [true, false] {
             let admitted = placed(place, listed, false);
             assert_eq!(admitted, (0, Vec::new()), "{place:?}, listed {listed}");
             let crash = (2, vec![absent.clone()]);
-            assert_eq!(
-                placed(place, listed, true),
-                crash,
-                "{place:?}, listed {listed}"
-            );
+            let ended = placed(place, listed, true);
+            assert_eq!(ended, crash, "{asks}: {place:?}, listed {listed}");
         }
     }
 }
@@ -453,20 +451,31 @@ fn an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_
 /// its directory. The glob keeps its answer: the admission expands no glob, so the list names
 /// no shards directory, and over the fixture's one Quint record, which the emptied `blocked`
 /// mapping of a declaration that stands does not withhold, the same list ends at the same exit
-/// status with the one `saved-join-only` notice. An admission that read the declaration under
-/// such a list whatever the count of Quint records would end the first two runs in the crash
-/// of an absent file, and one that took the glob for the directory would print no notice in
-/// the third.
+/// status with the one `saved-join-only` notice. A declaration that stands is still held to
+/// the lane's validation where no Quint record asks for it: an empty gate ends the run over
+/// no record in that validation's crash. An admission that read the declaration under such a
+/// list whatever the count of Quint records would end the first two runs in the crash of an
+/// absent file, one that took the glob for the directory would print no notice in the third,
+/// and one that passed over the declaration wherever no record stands would admit the fourth.
 #[test]
 fn a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling() {
     for place in [Place::NoFile, Place::NoDirectory] {
         let admitted = placed_under(place, Some(&GLOB), false);
         assert_eq!(admitted, (0, Vec::new()), "{place:?}");
     }
-    let (scratch, _removed) = CommandLine.scratch();
-    let top = checkout(&scratch, Some(&GLOB));
-    pointer::write(&top, EXPECTED, &declaration(&[("blocked", "{}")]));
-    let environ = [("PATH".into(), "/usr/bin:/bin".into())];
-    let (code, _, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
-    assert_eq!((code, said(&top, stderr)), (0, vec![super::noticed()]));
+    let declared = |text: &str, record: bool| {
+        let (scratch, _removed) = CommandLine.scratch();
+        let top = checkout(&scratch, Some(&GLOB));
+        if !record {
+            unrecorded(&top);
+        }
+        pointer::write(&top, EXPECTED, text);
+        let environ = [("PATH".into(), "/usr/bin:/bin".into())];
+        let (code, _, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
+        (code, said(&top, stderr))
+    };
+    let unblocked = declaration(&[("blocked", "{}")]);
+    assert_eq!(declared(&unblocked, true), (0, vec![super::noticed()]));
+    let gate = (2, vec![format!("{CRASH}{EMPTY_GATE}")]);
+    assert_eq!(declared(&refused(), false), gate);
 }
