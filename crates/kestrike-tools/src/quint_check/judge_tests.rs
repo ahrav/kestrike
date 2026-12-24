@@ -3963,3 +3963,79 @@ fn a_report_behind_libtest_s_start_of_its_test_is_the_replay_s_one_report() {
     let moved = log.replace(opener, &format!("{started}{opener}"));
     assert_eq!(rejudged(connect, &moved), rejudged(connect, log));
 }
+
+const MANY_THREADS: &str = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s\n     \
+                            Running unittests src/lib.rs \
+                            (target/debug/deps/kestrike-05fa69ea44a95a61)\n\nrunning 1 test\ncore \
+                            replay: traces=22 actions=226 agreement=all\ntest \
+                            failover::tenure_replay_tests::generated_tenure_traces_replay ... \
+                            ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5464 \
+                            filtered out; finished in 15.80s\n\n";
+
+#[test]
+fn a_replay_s_credit_holds_each_line_of_libtest_to_the_case_s_test() {
+    let session = recorded_session();
+    let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let judged =
+        |row: &Value, log: &str| judge(&DISPATCH, &case(row), log, get(row, "status"), &session);
+    let foreign = |name: &str, other: &str, own: &str| {
+        Err(Refused::Mismatch(format!(
+            "{name}: the log holds the line of the test {other}, and the case's test is {own}"
+        )))
+    };
+    let recorded = rejudged(core, text(get(core, "log")));
+    assert!(recorded.is_ok(), "{recorded:?}");
+    for written in [text(get(core, "log")), ONE_THREAD, MANY_THREADS] {
+        assert_eq!(judged(core, written), recorded, "{written}");
+    }
+    let own = "failover::tenure_replay_tests::generated_tenure_traces_replay";
+    let long = format!("{own}{}", "_".repeat(200));
+    let cut = format!(
+        "'{}' and {} more characters",
+        &long[..200],
+        long.len() - 200
+    );
+    for (other, shown) in [
+        (
+            "failover::reconcile_tests::creation_replay::generated_creation_traces_replay",
+            "'failover::reconcile_tests::creation_replay::generated_creation_traces_replay'",
+        ),
+        (
+            "failover::tenure_replay_tests::generated_tenure_traces_replay_twice",
+            "'failover::tenure_replay_tests::generated_tenure_traces_replay_twice'",
+        ),
+        (
+            "tenure_replay_tests::generated_tenure_traces_replay",
+            "'tenure_replay_tests::generated_tenure_traces_replay'",
+        ),
+        (long.as_str(), cut.as_str()),
+    ] {
+        let refused = foreign("tenure-replay", shown, own);
+        for written in [ONE_THREAD, MANY_THREADS] {
+            assert_eq!(written.matches(own).count(), 1);
+            let renamed = written.replace(own, other);
+            assert_eq!(judged(core, &renamed), refused, "{renamed}");
+            let beside = format!("{written}test {other} ... ok\n");
+            assert_eq!(judged(core, &beside), refused, "{beside}");
+        }
+    }
+
+    let log = text(get(connect, "log"));
+    let recorded = rejudged(connect, log);
+    assert!(recorded.is_ok(), "{recorded:?}");
+    assert_eq!(judged(connect, log), recorded);
+    let own = "net::q1_replay_tests::connect_replays_generated_q1_traces";
+    let named = format!("{log}\ntest {own} ... ok\n");
+    assert_eq!(judged(connect, &named), recorded);
+    let other = "net::q1_replay_tests::committed_q1_traces_replay";
+    let renamed = format!("{log}\ntest {other} ... ok\n");
+    let shown = format!("'{other}'");
+    assert_eq!(
+        judged(connect, &renamed),
+        foreign("connect-replay", &shown, own)
+    );
+}

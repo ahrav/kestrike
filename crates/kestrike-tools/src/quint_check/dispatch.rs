@@ -282,6 +282,17 @@ impl Dispatch {
         checked_argv(case, argv)
     }
 
+    /// A replay's command depends on its case alone, so `replay_test` passes empty tool arguments.
+    pub(super) fn replay_test(&self, case: &Case) -> Option<String> {
+        if case.fields().command != Command::Replay {
+            return None;
+        }
+        let argv = self.command(case, OsStr::new(""), Path::new(""), None, None);
+        let argv = argv.ok()?;
+        let exact = argv.iter().position(|argument| argument == "--exact")?;
+        argv.get(exact + 1)?.to_str().map(str::to_owned)
+    }
+
     /// Lists the named family's cases from its own module using caller-supplied normalized text,
     /// or `None` for a model-free generator. The bulk listing also includes cases from other modules.
     pub fn family_cases(&self, case: &Case, model: Option<&str>) -> Result<Vec<Case>, Refusal> {
