@@ -3432,6 +3432,8 @@
    "in": ["write!(f, \"record at {}\", self.offset)?;",
           "\"failed chunk {index} bytes [{start}, {end}) stored-crc {stored:08x} computed-crc {computed:08x}\"",
           "f.write_str(\"failed header \")?;",
+          "(found != expected).then_some(HeaderMismatch::Offset { expected, found })",
+          "H::Offset { expected, found } => write!(f, \"offset expected {expected} found {found}\"),",
           "a record the cache freed keeps its bytes until its units are written \\\nagain, so it can fail behind a fill that ended early; the scan cannot tell it from a damaged record in \\\nservice",
           "self.candidates > 0 && self.verified() && self.roots.is_none_or(|roots| roots.whole())"]},
   {"case": "the_committed_device_guide_reads_a_volume_s_records_by_the_inspector_s_report_lines_and_exits",

@@ -9,8 +9,9 @@
 //! - The scan reads through [`Image`], whose only operation is a read, so it
 //!   leaves the image's bytes unchanged.
 //! - A candidate is a unit-aligned offset whose bytes start with the record
-//!   magic. The scan verifies its header against the header's own lengths, the
-//!   identity it names and the extent index and offset it records, then
+//!   magic. The scan verifies its header against the header's own lengths,
+//!   recorded identity and extent index, compares the stored payload offset
+//!   with the start `extent_span` gives that index, then
 //!   verifies each chunk against the header's table. The read predicate
 //!   compares a header against an index entry and a reader's session and runs
 //!   on a volume read alone, so a volume read can refuse a record the scan
@@ -30,10 +31,11 @@
 use std::io;
 use std::os::unix::fs::FileExt;
 
+use super::super::geometry::extent_span;
 use super::super::layout::IO_UNIT;
 use super::super::recovery::{ROOT_AREA, Roots, checkpoint, delta, roots};
 use super::crc32c::Crc32c;
-use super::header::CHUNK_LEN;
+use super::header::{CHUNK_LEN, EXTENT_INDEX, OFFSET};
 use super::header::{HEADER_MAGIC, HeaderMismatch, RecordIdentity, claim_header, claimed_lengths};
 use super::layout::{CHUNK_TABLE, RecordConfig, ValidRecordConfig};
 use crate::bind::RELEASE_SCOPE;
@@ -296,6 +298,10 @@ fn candidate<I: Image + ?Sized>(
     finding.identity = Some(claimed.identity);
     finding.header_crc = Some(claimed.header_crc);
     finding.record_len = Some(layout.record_len());
+    if let Some(mismatch) = misplaced(&header) {
+        finding.verdict = Verdict::Header(mismatch);
+        return Ok(finding);
+    }
     if layout.record_len() > room {
         finding.verdict = Verdict::Truncated {
             end: offset.saturating_add(layout.record_len()),
@@ -324,6 +330,18 @@ fn candidate<I: Image + ?Sized>(
         }
     }
     Ok(finding)
+}
+
+/// `misplaced` returns `Offset` when the stored payload offset differs from the `extent_span` start for the
+/// recorded extent index. `header` has passed `claim_header`, which bounds the index by the lengths' extent
+/// count.
+fn misplaced(header: &[u8]) -> Option<HeaderMismatch> {
+    let (metadata_len, body_len) = claimed_lengths(header)?;
+    let index = u32::from_le_bytes(*header[EXTENT_INDEX..].first_chunk()?);
+    let found = u64::from_le_bytes(*header[OFFSET..].first_chunk()?);
+    let len = u64::from(metadata_len) + u64::from(body_len);
+    let (expected, _) = extent_span(len, u64::from(index));
+    (found != expected).then_some(HeaderMismatch::Offset { expected, found })
 }
 
 /// The authority the report's findings carry, printed with every report.
