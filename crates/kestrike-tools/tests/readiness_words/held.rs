@@ -298,6 +298,8 @@ fn words(region: Result<Found, String>, keys: &Keys) -> Vec<String> {
                 json::line(asked),
                 shortened(&json::line(&found))
             ));
+        } else if text.is_some_and(|reading| !reading.shown()) {
+            failures.push(format!("key equals {}: {VEILED_WHOLE}", json::line(asked)));
         }
     }
     let mut last: Option<(usize, &str)> = None;
@@ -347,6 +349,9 @@ fn shortened(text: &str) -> String {
 /// literal's content, a link's destination or a fence's info string.
 const VEILED: &str = "stands in the region only inside a literal's content, a link's destination or a \
                       fence's info string";
+
+const VEILED_WHOLE: &str = "the region stands inside a literal's content, a link's destination or a fence's \
+                            info string alone";
 
 /// `contains` is `true` where a place of `mark` in a text region holds, and where a list holds an
 /// element equal to `mark` or an object holds it as a key.

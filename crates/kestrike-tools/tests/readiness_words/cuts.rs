@@ -231,6 +231,10 @@ impl Reading {
         self.text.ends_with(mark) && self.holds(self.text.len() - mark.len(), mark)
     }
 
+    pub(super) fn shown(&self) -> bool {
+        self.holds(0, &self.text)
+    }
+
     fn slice(&self, range: Range<usize>) -> Self {
         Self {
             text: self.text[range.clone()].to_owned(),

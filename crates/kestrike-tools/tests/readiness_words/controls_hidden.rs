@@ -1,7 +1,7 @@
 //! The Markdown reader reports the offending line and form when a visibility or delimiter check
 //! fails.
 
-use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
+use super::controls::{NONE, Tree, VEILED, VEILED_WHOLE, failed_on, row_on, within, without};
 use super::cuts::Cut;
 use super::markdown::{
     ADDRESS, BEHIND, BOM, CARRIED, CELLS, DEEP, DEFINITION, DIAGRAM, DIVIDED, HTML, IMAGE, INDENT,
@@ -965,4 +965,51 @@ fn a_member_cut_refuses_a_region_that_holds_a_link_s_destination() {
         tree.row(&entries),
         &[&format!("each cut member [\"list\"]: {MASKED}")],
     );
+}
+
+#[test]
+fn an_equals_key_fails_on_a_text_region_that_stands_veiled_whole() {
+    let tree = Tree::new();
+    tree.write("link.md", b"See [x](the-gate-holds).\n");
+    tree.write("literal.rs", b"const A: &str = \"The gate holds.\";\n");
+    let equals = |equal: &str| format!(r#", "equals": "{equal}""#);
+    for (name, region, equal) in [
+        (
+            "link.md",
+            r#"[{"after": "]("}, {"before": ")"}]"#,
+            "the-gate-holds",
+        ),
+        (
+            "literal.rs",
+            r#"[{"after": "= \""}, {"before": "\";"}]"#,
+            "The gate holds.",
+        ),
+    ] {
+        failed_on(
+            name,
+            tree.row(&row_on(name, region, &equals(equal))),
+            &[&format!("key equals \"{equal}\": {VEILED_WHOLE}")],
+        );
+    }
+    for (name, region, equal) in [
+        (
+            "link.md",
+            r#"[{"after": "See "}, {"before": "."}]"#,
+            "[x](the-gate-holds)",
+        ),
+        (
+            "literal.rs",
+            r#"[{"after": "= "}, {"before": ";"}]"#,
+            r#"\"The gate holds.\""#,
+        ),
+        (
+            "literal.rs",
+            r#"[{"written": true}, {"after": "= \""}, {"before": "\";"}]"#,
+            "The gate holds.",
+        ),
+        ("link.md", r#"[{"after": "See"}, {"before": "["}]"#, " "),
+    ] {
+        let read = tree.row(&row_on(name, region, &equals(equal)));
+        assert_eq!(read, NONE, "{name} {region}");
+    }
 }

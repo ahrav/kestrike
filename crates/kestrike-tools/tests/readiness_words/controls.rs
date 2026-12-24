@@ -133,6 +133,9 @@ pub(super) const NONE: [String; 0] = [];
 pub(super) const VEILED: &str = "stands in the region only inside a literal's content, a link's destination or a \
                                  fence's info string";
 
+pub(super) const VEILED_WHOLE: &str = "the region stands inside a literal's content, a link's destination or a \
+                                       fence's info string alone";
+
 /// `keyed` writes the key `key` over the one mark `mark`, in the form that follows a row's region.
 pub(super) fn keyed(key: &str, mark: &str) -> String {
     format!(

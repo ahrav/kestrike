@@ -4,7 +4,7 @@
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::text::Text;
 
-use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
+use super::controls::{NONE, Tree, VEILED, VEILED_WHOLE, failed_on, row_on, within, without};
 use super::read::read_text;
 use super::source::FRONTMATTER;
 use super::{cut, document, written};
@@ -439,13 +439,16 @@ fn a_mark_that_holds_a_character_of_code_beside_a_literal_s_content_holds_its_pl
         tree.row(&row_on("held.rs", behind, r#", "starts": "é if""#)),
         &["key starts \"é if\": the region is \"é if !unsettled.retires {\\\"\""],
     );
-    assert_eq!(
+    failed_on(
+        "held.rs",
         tree.row(&row_on(
             "held.rs",
             behind,
-            r#", "equals": "é if !unsettled.retires {\"""#
+            r#", "equals": "é if !unsettled.retires {\"""#,
         )),
-        NONE
+        &[&format!(
+            "key equals \"\\u00e9 if !unsettled.retires {{\\\"\": {VEILED_WHOLE}"
+        )],
     );
 }
 
