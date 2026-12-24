@@ -211,7 +211,7 @@ pub fn fit(workload: &Workload) -> Result<(), Refusal> {
     let writes = write_cap(workload);
     for &(size, percent) in kept.iter().filter(|share| span % share.0 != 0) {
         let whole = span / size * size;
-        let rate = share_rate(writes, percent, size);
+        let rate = byte_rate(&[(size, percent)], writes);
         let reach = most(2 * size, rate, seconds * 1000 + 1);
         if crosses(reach, size, span) {
             return Err(Refusal::Unfit(format!(
@@ -258,12 +258,6 @@ fn weighted(split: &[(u128, u128)]) -> u128 {
 
 fn byte_rate(split: &[(u128, u128)], requests: u128) -> u128 {
     (requests * weighted(split)).div_ceil(PERCENT)
-}
-
-/// `share_rate` returns the byte rate of one size's job in a split: `cap` requests a second at
-/// the size's `percent`, rounded up.
-fn share_rate(cap: u128, percent: u128, size: u128) -> u128 {
-    (cap * percent * size).div_ceil(PERCENT)
 }
 
 /// `request_rate` returns the request rate that `byte_rate` turned into `bytes` over `split`.
@@ -357,7 +351,7 @@ fn jobs(workload: &Workload) -> Vec<Job> {
         sizes
             .map(|(at, &(size, percent))| {
                 let mut options = vec![("group_reporting", "1".to_owned())];
-                let bytes = share_rate(cap, percent, size);
+                let bytes = byte_rate(&[(size, percent)], cap);
                 options.extend(fixed(rw, size, "rate", bytes));
                 match at {
                     0 => job(section, Place::First, steady, flush, options),
