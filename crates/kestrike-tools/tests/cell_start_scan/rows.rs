@@ -926,7 +926,7 @@ pub const START_READS: (&str, &str) = (
 
 /// Each plant holds the text it replaces in [`START_FORM`], its replacement and the starts of the
 /// planted source read as a binding form.
-pub const START_PLANTS: [(&str, &str, &str); 42] = [
+pub const START_PLANTS: [(&str, &str, &str); 43] = [
     (
         "spawned(quiet: &mut Quiet,",
         "spawned(quiet: &mut Held,",
@@ -1136,6 +1136,11 @@ pub const START_PLANTS: [(&str, &str, &str); 42] = [
         "pub(crate) fn spawn_quiet() -> Quiet {",
         "pub(crate) fn spawn_quiet() -> Held {",
         "4|spawn_quiet, 6|_spawn_guard, 10|.spawn(), 14|unshare",
+    ),
+    (
+        "        _spawn_guard: bind::fixture::spawn_quiet(),",
+        "        _guard: bind::fixture::spawn_quiet(),",
+        "4|spawn_quiet, 10|.spawn(), 14|unshare",
     ),
 ];
 
