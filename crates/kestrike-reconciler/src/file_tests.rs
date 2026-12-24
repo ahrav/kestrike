@@ -58,6 +58,30 @@ fn a_fifo_without_a_writer_is_refused_at_once() {
 }
 
 #[test]
+fn a_fifo_is_refused_with_no_data_open_so_a_waiting_writer_stays_blocked() {
+    let scratch = Scratch::new("fifo-writer");
+    let path = scratch.path().join("fifo");
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (send, receive) = mpsc::channel();
+    let writer = path.clone();
+    let waiting = std::thread::spawn(move || {
+        let opened = fs::OpenOptions::new().write(true).open(&writer);
+        let _ = send.send(());
+        opened
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let result = read(&path, 4, Access::Readable);
+    assert!(matches!(result, Err(FileError::NotRegular)), "{result:?}");
+    let released = receive.recv_timeout(Duration::from_millis(300));
+    assert!(released.is_err(), "the read opened the FIFO for data");
+    let reader = fs::OpenOptions::new().read(true).open(&path).unwrap();
+    waiting.join().unwrap().unwrap();
+    drop(reader);
+}
+
+#[test]
 fn an_input_others_may_write_is_refused_and_a_key_file_must_be_private() {
     let scratch = Scratch::new("modes");
     let path = scratch.write("input", "abcd");

@@ -21,7 +21,7 @@ use std::marker::PhantomData;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -160,13 +160,13 @@ impl Control {
 /// supervisor and its child therefore each name the tree through a
 /// descriptor of their own, and the address's length follows from the
 /// descriptor's digits and `socket` wherever the tree lies.
-pub(super) fn address(tree: &File, socket: &str) -> String {
-    format!("/proc/self/fd/{}/{socket}", tree.as_raw_fd())
+pub(super) fn address(tree: &File, socket: &Path) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", tree.as_raw_fd())).join(socket)
 }
 
 /// Connects this thread to the supervisor listening at the entry `socket`
 /// of the fixture tree `root`. `mode` is the binder call the thread runs.
-pub(super) fn connect(root: PathBuf, socket: &str, mode: &str) {
+pub(super) fn connect(root: PathBuf, socket: &Path, mode: &str) {
     let tree = File::open(&root).unwrap();
     let stream = UnixStream::connect(address(&tree, socket)).unwrap();
     CONTROL.set(Some(Control {

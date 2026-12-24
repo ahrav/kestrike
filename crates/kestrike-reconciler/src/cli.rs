@@ -27,7 +27,7 @@ pub const EXIT_STATE: u8 = 4;
 /// `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms.
 pub const EXIT_INCOMPLETE: u8 = 5;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler schema\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n       kestrike-reconciler schema\n";
 
 /// `report` ignores stderr write errors so the caller retains control of the exit code.
 pub fn report(message: fmt::Arguments<'_>) {
@@ -45,10 +45,39 @@ pub enum Command {
     /// Reads the zone's volume listing once and prints the zone loop's verdict for each listed volume. It opens
     /// neither the state directory nor the store table.
     Verdict { config: PathBuf },
+    Check {
+        config: PathBuf,
+        candidate: PathBuf,
+        prior: Option<PathBuf>,
+    },
     /// Prints the status schema this executable seals, as the line a run prints (`status::schema_line`). It takes
     /// no argument, loads no configuration, opens neither the state directory nor the store table and sends no
     /// request.
     Schema,
+}
+
+fn check(args: &[String]) -> Result<Command, String> {
+    let (config, candidate, prior) = match args {
+        [flag, config, second, candidate] if flag == "--config" && second == "--candidate" => {
+            (config, candidate, None)
+        }
+        [flag, config, second, candidate, third, prior]
+            if flag == "--config" && second == "--candidate" && third == "--prior" =>
+        {
+            (config, candidate, Some(prior))
+        }
+        _ => {
+            return Err(
+                "expected `--config <file> --candidate <file>` and an optional `--prior <file>` after check"
+                    .to_owned(),
+            );
+        }
+    };
+    Ok(Command::Check {
+        config: PathBuf::from(config),
+        candidate: PathBuf::from(candidate),
+        prior: prior.map(PathBuf::from),
+    })
 }
 
 /// The command `args`, the arguments after the program name, name.
@@ -65,6 +94,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "init" => |config| Command::Init { config },
         "run" => |config| Command::Run { config },
         "verdict" => |config| Command::Verdict { config },
+        "check" => return check(&args[1..]),
         "schema" if args.len() == 1 => return Ok(Command::Schema),
         "schema" => return Err("`schema` takes no argument".to_owned()),
         other => return Err(format!("unknown command {other:?}")),
@@ -76,39 +106,5 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn parsed(words: &[&str]) -> Result<Command, String> {
-        let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
-        parse(&words)
-    }
-
-    /// `schema` stands alone: any word behind it is refused by a message that names the command, and the
-    /// message for a command that takes a configuration stays the one that states `--config <file>`.
-    #[test]
-    fn schema_is_a_command_that_takes_no_argument() {
-        assert_eq!(parsed(&["schema"]), Ok(Command::Schema));
-        for behind in [
-            &["--config", "/etc/c.json"][..],
-            &["--config"],
-            &["schema"],
-            &[""],
-        ] {
-            let words: Vec<&str> = ["schema"].iter().chain(behind).copied().collect();
-            assert_eq!(
-                parsed(&words),
-                Err("`schema` takes no argument".to_owned()),
-                "{words:?}"
-            );
-        }
-        assert_eq!(
-            parsed(&["run"]),
-            Err("expected `--config <file>` after the command".to_owned())
-        );
-        assert_eq!(
-            parsed(&["Schema"]),
-            Err("unknown command \"Schema\"".to_owned())
-        );
-    }
-}
+#[path = "cli_tests.rs"]
+mod tests;

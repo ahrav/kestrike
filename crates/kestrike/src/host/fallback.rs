@@ -43,7 +43,7 @@ pub enum Verdict {
 }
 
 pub fn decide(account: &Account) -> Verdict {
-    let caused = matches!(account.cause, Some(LoadCause::Saved | LoadCause::Limit));
+    let caused = account.cause.is_some_and(LoadCause::droppable);
     #[cfg(test)]
     let caused = caused || planted() == Some(Plant::ReadsVariant);
     let unread = account.unread_units != 0 || account.unread_blocks != 0;

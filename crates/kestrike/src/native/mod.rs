@@ -199,8 +199,8 @@ pub(crate) use mempool::{OpsState, Role};
 pub(crate) use pci::BUS_MASTER;
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{
-    ArenaRegistration, DeviceLease, DeviceStopped, RegistrationError, RegistrationStep, Retained,
-    Unregistered,
+    ArenaRegistration, Capacity, DeviceLease, DeviceStopped, Memlock, RegistrationError,
+    RegistrationStep, Retained, Unregistered,
 };
 pub(crate) use registration::{Kept, Readiness, RegistrationId};
 pub(crate) use watchdog::{Disarm, Reserved};
