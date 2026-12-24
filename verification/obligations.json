@@ -4174,7 +4174,7 @@
       "id": "binder-release-record-disposition",
       "property": "binder-release-record-disposition",
       "transition": "Binder::release under refusals, failed restores and scripted unlink and directory outcomes",
-      "invariant": "a refusal before restore and a failed restore keep the record byte-identical; the unlink is reached only once every recorded device is restored, and a refused unlink keeps the record; a directory open or sync failing after the unlink returns its error with the record removed; a success restores every device and removes the record",
+      "invariant": "a refusal before restore keeps the record byte-identical; for a record of the running boot of this instance, a failed restore keeps the record byte-identical, the unlink is reached only once every recorded device is restored, and a success restores every device and removes the record; a refused unlink keeps the record; a directory open or sync failing after the unlink returns its error with the record removed. A release of a record of an earlier boot of this instance restores no device ahead of its unlink, and stands outside this record",
       "job": "workspace",
       "tests": [
         "bind::fault_tests::a_refusal_before_restore_keeps_the_record_and_writes_nothing",
