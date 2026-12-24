@@ -5153,6 +5153,39 @@ fn a_suffix_read_of_a_pending_range_waits_through_the_terminals_of_every_other_p
     );
     ancestry.pop();
 
+    let aliased = issued[1];
+    let blocks = u64::from(aliased.byte_len()) / unit;
+    let block = (aliased.start() - delta) / unit;
+    let lsn = (ancestry[0].start..last.end)
+        .find(|lsn| lsn % region == block)
+        .expect("premise: the middle read starts at an LSN of the two suffixes");
+    ancestry.push(Suffix {
+        session: last.session + 2,
+        start: lsn + region,
+        certified: lsn + region,
+        end: lsn + region + blocks,
+    });
+    let mut amid = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    for &range in &issued {
+        assert_eq!(amid.next_read(), Some(range));
+    }
+    assert_eq!(
+        amid.next_read(),
+        None,
+        "the later suffix's read of {aliased:?} waits behind the middle pending read"
+    );
+    for (_, &other) in issued.iter().enumerate().filter(|(at, _)| *at != 1) {
+        amid.complete(other, read(other));
+        assert_eq!(amid.next_read(), None, "behind the terminal of {other:?}");
+    }
+    amid.complete(aliased, read(aliased));
+    assert_eq!(
+        amid.next_read(),
+        Some(aliased),
+        "the later suffix reads the range once the middle read ended"
+    );
+    ancestry.pop();
+
     let aliased = issued[0];
     let blocks = u64::from(aliased.byte_len()) / unit;
     let first = ancestry[0];
