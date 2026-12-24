@@ -203,6 +203,32 @@ pub fn opened(path: &Path) -> io::Result<Option<fs::File>> {
     Ok(opened.metadata()?.is_file().then_some(opened))
 }
 
+/// Creates the file at `path`, open for reading and writing, with the permission bits of `like`
+/// and the owner's read bit. The file is made exclusively, so an entry that stands at the path
+/// fails the call with [`io::ErrorKind::AlreadyExists`]. On Unix the file is created under those
+/// bits, so a copy of a file that others may not read is at no moment open to them, and its
+/// owner reads it where `like` is read through a group alone; the bits are set once more behind
+/// the creation, since the mask of the process takes bits away from a file it creates.
+///
+/// # Errors
+///
+/// The system's error for a file that is not created or whose permissions are not set.
+pub fn created(path: &Path, like: &fs::Metadata) -> io::Result<fs::File> {
+    let mut options = fs::File::options();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let bits = like.permissions().mode() & 0o777 | 0o400;
+        options.mode(bits);
+        fs::Permissions::from_mode(bits)
+    };
+    #[cfg(not(unix))]
+    let permissions = like.permissions();
+    let file = options.open(path)?;
+    file.set_permissions(permissions).map(|()| file)
+}
+
 /// An install's prefix, resolved once and held open. [`Held::open`] resolves the prefix, each
 /// link followed, and opens the directory at the resolved path; [`Held::record`] and
 /// [`Held::archive`] resolve a file's name and open the resolved file beneath that directory,
