@@ -181,13 +181,19 @@ fn edits_counts_an_insertion_a_removal_a_replacement_and_an_exchange_as_one_each
 const HELP: &str = include_str!("../../help/kestrike-soak.txt");
 
 #[test]
-fn the_binary_s_source_and_its_help_text_each_name_the_inputs_of_the_list_and_no_other() {
-    let mut inputs = INPUT_NAMES.to_vec();
-    inputs.sort_unstable();
-    for (text, source) in [
-        ("the source", include_str!("../bin/kestrike-soak.rs")),
-        ("the help text", HELP),
+fn the_help_text_names_the_inputs_of_the_list_alone_and_the_binary_s_source_the_build_s_variable_beside_them()
+ {
+    for (text, source, build) in [
+        (
+            "the source",
+            include_str!("../bin/kestrike-soak.rs"),
+            Some(crate::version::VARIABLE),
+        ),
+        ("the help text", HELP, None),
     ] {
+        let mut inputs = INPUT_NAMES.to_vec();
+        inputs.extend(build);
+        inputs.sort_unstable();
         let mut named: Vec<&str> = source
             .match_indices("KESTRIKE_")
             .map(|(start, _)| {

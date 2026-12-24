@@ -68,6 +68,15 @@ pub enum LoadCause {
     /// The recovery clock's verdict.
     Clock,
 }
+
+impl LoadCause {
+    /// Whether the cold fallback may drop the checkpoint of a load refused with this cause: `Saved` and `Limit`.
+    /// A load the clock refused keeps its checkpoint.
+    pub const fn droppable(self) -> bool {
+        matches!(self, Self::Saved | Self::Limit)
+    }
+}
+
 /// Why a checkpoint entry was evicted at load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]

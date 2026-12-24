@@ -7,7 +7,8 @@
 //!   size, capacity), copies the controller and namespace Identify data
 //!   into the driver's [`AttachFacts`](super::AttachFacts) before any later
 //!   native call, refuses a namespace with metadata or protection
-//!   information or a sector size that does not divide 4 KiB, forms the
+//!   information, a sector size that does not divide 4 KiB or an optimal
+//!   I/O boundary that is no power of two, forms the
 //!   [`DeviceAcceptance`](super::DeviceAcceptance) record from that copy,
 //!   and, once `confirm_host_id` and then `namespace_unchanged` pass, allocates
 //!   one I/O qpair sized so every accepted command, split at the namespace's
@@ -139,7 +140,10 @@ pub(crate) mod withheld;
 mod withheld_tests;
 
 #[cfg(test)]
-pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};
+pub(crate) use attach_tests::{
+    Live, bind_driver, grant_transfer, granted_transfer, on_detach, recorded_attach,
+    recorded_serving_attach,
+};
 pub use checks::IdentityPart;
 pub(crate) use checks::{Unattached, attaches_binding, recorded_identity, unattached};
 #[cfg(test)]
@@ -163,8 +167,9 @@ pub(crate) use limits::MAX_COMMAND;
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{
-    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_registers,
-    scripted_silent, scripted_silent_over, scripted_table,
+    scripted_attached, scripted_connect_host_id, scripted_device_commanded,
+    scripted_qpair_requests, scripted_registers, scripted_silent, scripted_silent_over,
+    scripted_table,
 };
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};

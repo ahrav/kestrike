@@ -106,6 +106,12 @@ impl JournalWords {
         }
     }
 
+    /// The probe leaves synchronization with verdict publication to the reader under test.
+    #[cfg(test)]
+    pub(crate) fn verdict_stored_relaxed(&self) -> bool {
+        matches!(self.block_write.load(Ordering::Relaxed), ATOMIC | SEALED)
+    }
+
     fn store_attached(&self, (shard, session): (Shard, u64)) {
         self.attached_shard.store(shard.get(), Ordering::Relaxed);
         self.attached_session.store(session, Ordering::Relaxed);

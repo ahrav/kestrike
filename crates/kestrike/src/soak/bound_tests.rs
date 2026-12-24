@@ -3,13 +3,14 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::bound::{
-    BoundConfig, OBJECT_RIGHTS, SMOKE_BOUND, SPDK, admit, arena_with, attach, conclude, drain,
-    drive, early_exit, inspection_arena, recovery, release, shape_admitted, storage,
-    storage_config, storage_indexed,
+    Attaching, BoundConfig, CHUNK, OBJECT_RIGHTS, SMOKE_BOUND, SPDK, admit, arena_with, attach,
+    attach_and_drive, conclude, drain, drive, early_exit, inspection_arena, recovery, release,
+    shape_admitted, storage, storage_config, storage_indexed,
 };
 use super::stepped::Stepped;
 use super::store::session;
@@ -483,6 +484,7 @@ fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_th
         platform,
         &mut EngineBudget::new(usize::MAX),
         Some(reservation_limits()),
+        &EBS,
     )
     .expect_err("the platform refuses the arena's map");
     assert_eq!(
@@ -518,6 +520,7 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
         platform,
         &mut EngineBudget::new(usize::MAX),
         Some(reservation_limits()),
+        &EBS,
     )
     .expect_err("the platform refuses the arena's populate");
     let [(base, len)] = arena_log.mapped()[..] else {
@@ -579,7 +582,7 @@ fn a_body_cap_near_the_address_space_is_a_configuration_error() {
         body_cap: usize::MAX,
         ..SMOKE
     };
-    let error = storage(&config, &SMOKE_BOUND, 0)
+    let error = storage(&config, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
         .err()
         .expect("the storage refuses the cap");
     assert!(error.contains("body cap"), "{error}");
@@ -598,14 +601,14 @@ fn a_capacity_past_half_the_address_space_is_a_configuration_error() {
         ..SMOKE
     };
     assert_eq!(admit(&config, &bound), Ok(()));
-    let error = storage_config(&config, &bound, crate::storage::test_recovery())
+    let error = storage_config(&config, &bound, crate::storage::test_recovery(), &EBS)
         .expect_err("the storage refuses the capacity");
     assert!(error.contains("past half the address space"), "{error}");
 }
 
 #[test]
 fn the_smoke_soak_s_watermark_is_the_structural_floor_of_one_promise() {
-    let validated = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery())
+    let validated = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
         .expect("the smoke configuration");
     let marks = validated.volume().maintenance.expect("watermarks");
     assert_eq!(validated.largest_geometry().total_units(), 49);
@@ -619,7 +622,7 @@ fn a_capacity_the_volume_can_never_fill_is_a_configuration_error() {
         capacity: usize::MAX / 2,
         ..SMOKE
     };
-    let error = storage(&config, &SMOKE_BOUND, 0)
+    let error = storage(&config, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
         .err()
         .expect("the storage refuses the capacity");
     assert!(error.contains("capacity"), "{error}");
@@ -758,6 +761,7 @@ fn sim_arena() -> BufferArena<TestPlatform> {
         TestPlatform::heap(4096),
         &mut budget,
         Some(gate_fixture::limits()),
+        &EBS,
     )
     .expect("the soak's arena")
 }
@@ -775,6 +779,7 @@ fn reserved_soak<'s, 'a>(
         disk,
         ScriptedClock::trusted(),
         ServingAuthority::fixture(),
+        EBS.table_depth,
     )
     .map_err(|(error, _)| error)
     .expect("the soak's attach");
@@ -1133,7 +1138,7 @@ fn one_poll_retires_a_read_on_every_read_operation_of_the_shape() {
 
 #[test]
 fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
-    let validated = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery())
+    let validated = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
         .expect("the smoke configuration");
     let volume = validated.volume();
     assert_eq!(
@@ -1169,13 +1174,14 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
     let (storage, arena) = (smoke_storage(), sim_arena());
     let (disk, _control) = sim_device();
     let (disk, _registry) = reserving(disk);
-    assert_eq!(shape_admitted(&storage, &arena, &disk), Ok(()));
+    assert_eq!(shape_admitted(&storage, &arena, &disk, &EBS), Ok(()));
     let volume = attach(
         &storage,
         &arena,
         disk,
         ScriptedClock::trusted(),
         ServingAuthority::fixture(),
+        EBS.table_depth,
     )
     .map_err(|(error, _)| error)
     .expect("the soak's attach over a device that grants the shape");
@@ -1216,7 +1222,7 @@ fn the_soak_s_arena_maps_four_hugepages_at_every_registrant_count_the_input_chec
             "{registrants}: premise: the Report's bytes"
         );
         let mut budget = EngineBudget::new(usize::MAX);
-        let arena = arena_with(TestPlatform::heap(4096), &mut budget, Some(limits))
+        let arena = arena_with(TestPlatform::heap(4096), &mut budget, Some(limits), &EBS)
             .expect("the soak's arena");
         let pools = arena.config();
         assert_eq!(
@@ -1471,6 +1477,7 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                     disk,
                     ScriptedClock::trusted(),
                     ServingAuthority::fixture(),
+                    EBS.table_depth,
                 )
                 .map_err(|(error, _)| error)
                 .expect("the soak's attach");
@@ -1547,9 +1554,7 @@ fn refused_before_the_attach(
         .expect("the controller stopped, so the run hands its outcome back");
     assert_eq!(
         outcome,
-        Err(format!(
-            "attach shape: {words} of {EBS:?}; no input of the soak changes the shape, so stop soaking this volume, since each run spends an attempt of its soak store, keep this line and escalate"
-        )),
+        Err(format!("attach shape: {words} of {EBS:?}; {ACT}")),
         "closed: {closed}"
     );
     assert!(
@@ -1560,17 +1565,18 @@ fn refused_before_the_attach(
 }
 
 #[test]
-fn a_device_whose_largest_transfer_is_below_one_buffer_ends_the_run_with_the_shape_s_refusal() {
-    for (address, closed) in [
-        ("scripted:soak-shape-transfer", false),
-        ("scripted:soak-shape-transfer-closed", true),
+fn a_grant_whose_buffer_is_below_the_record_chunk_ends_the_run_with_the_shape_s_refusal() {
+    for (address, closed, entries) in [
+        ("scripted:soak-shape-header-fit", false, QUEUE_ENTRIES),
+        ("scripted:soak-shape-header-fit-closed", true, QUEUE_ENTRIES),
+        ("scripted:soak-shape-header-fit-and-table", false, 16),
     ] {
         refused_before_the_attach(
             address,
-            (QUEUE_ENTRIES, 131_072),
+            (entries, 4096),
             closed,
-            "the driver's largest usable transfer of 131072 bytes is below the shape's buffer of 262144 bytes; \
-             Transfer { granted: 131072, buffer: 262144 }",
+            "the driver's largest usable transfer of 4096 bytes selects a buffer below the record chunk of 8192 bytes; \
+             HeaderFit { granted: 4096, chunk: 8192 }",
         );
     }
 }
@@ -1578,14 +1584,13 @@ fn a_device_whose_largest_transfer_is_below_one_buffer_ends_the_run_with_the_sha
 #[test]
 fn a_device_whose_queue_grants_fewer_commands_than_the_table_ends_the_run_with_the_shape_s_refusal()
 {
-    for (address, closed, max_transfer) in [
-        ("scripted:soak-shape-table", false, 262_144),
-        ("scripted:soak-shape-table-closed", true, 262_144),
-        ("scripted:soak-shape-table-and-transfer", false, 131_072),
+    for (address, closed) in [
+        ("scripted:soak-shape-table", false),
+        ("scripted:soak-shape-table-closed", true),
     ] {
         refused_before_the_attach(
             address,
-            (16, max_transfer),
+            (16, 262_144),
             closed,
             "the driver's effective queue takes 12 commands, fewer than the shape's 16; \
              Table(DepthExceedsDevice { depth: 16, queue_depth: 12 })",
@@ -1760,6 +1765,7 @@ fn serving_arena() -> BufferArena<TestPlatform> {
         TestPlatform::heap(4096),
         &mut EngineBudget::new(usize::MAX),
         Some(reservation_limits()),
+        &EBS,
     )
     .expect("the soak's arena")
 }
@@ -1769,7 +1775,7 @@ fn smoke_storage() -> Storage<TestPlatform> {
 }
 
 fn soak_storage(config: &SoakConfig, platform: TestPlatform) -> Storage<TestPlatform> {
-    let validated = storage_config(config, &SMOKE_BOUND, crate::storage::test_recovery())
+    let validated = storage_config(config, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
         .expect("the soak's storage configuration");
     let storage = storage_indexed(&validated, &SMOKE_BOUND, platform).expect("the soak's storage");
     set_clock(&storage, &[Some(1)]);
@@ -3183,5 +3189,630 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_s_remedy_stands_on_a_se
     assert_eq!(
         soak_status(Err("arena: refused".to_owned()), receipt),
         (2, Some("kestrike-soak: arena: refused".to_owned()))
+    );
+}
+
+/// The scripted run's steps for [`attach_and_drive`]. Attach `k` takes its queue entries and largest transfer from
+/// `grants[k]` and records the requested queue depth. Each attach after the first applies any configured `renamed`
+/// serial and `renumbered` nsid.
+/// Each build records its shape and keeps its storage's log.
+struct Steps {
+    address: &'static str,
+    grants: Vec<(u32, u32)>,
+    renamed: Option<&'static str>,
+    renumbered: Option<u32>,
+    lease_first: bool,
+    leases: Vec<crate::native::DeviceLease>,
+    requests: Vec<u32>,
+    builds: Vec<(AttachShape, Log)>,
+    first: Log,
+    seen_at_second: Option<(usize, bool)>,
+    watchdogs_at_second: Option<usize>,
+}
+
+/// Linux exposes only the first 15 bytes of the watchdog worker's name in `comm`.
+fn teardown_watchdogs(awaited: usize) -> usize {
+    let live = || {
+        (fs::read_dir("/proc/self/task").unwrap())
+            .filter_map(Result::ok)
+            .filter_map(|task| fs::read_to_string(task.path().join("comm")).ok())
+            .filter(|name| name.trim_end() == "teardown-watchd")
+            .count()
+    };
+    for _ in 0..200 {
+        if live() == awaited {
+            return awaited;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    live()
+}
+
+impl Steps {
+    fn new(address: &'static str, grants: &[(u32, u32)], first: &Log) -> Self {
+        Self {
+            address,
+            grants: grants.to_vec(),
+            renamed: None,
+            renumbered: None,
+            lease_first: false,
+            leases: Vec::new(),
+            requests: Vec::new(),
+            builds: Vec::new(),
+            first: first.clone(),
+            seen_at_second: None,
+            watchdogs_at_second: None,
+        }
+    }
+}
+
+impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Steps {
+    fn register<'a>(
+        &mut self,
+        env: &'a Environment,
+        arena: &'a BufferArena<TestPlatform>,
+    ) -> Result<ArenaRegistration<'a>, String> {
+        let mut registration = registration_tests::registered(env, arena);
+        if self.lease_first && self.requests.is_empty() {
+            self.leases.push(registration.device_attached());
+        }
+        Ok(registration)
+    }
+
+    fn attach(
+        &mut self,
+        registration: &mut ArenaRegistration<'_>,
+        config: crate::storage::SpdkConfig,
+    ) -> Result<SpdkDisk<'static, crate::storage::device::Scripted>, String> {
+        if !self.requests.is_empty() {
+            self.seen_at_second = Some((
+                self.first.calls(Op::Unmap).len(),
+                scripted_attached(self.address),
+            ));
+            self.watchdogs_at_second = Some(teardown_watchdogs(0));
+        }
+        let (entries, max_transfer) = self.grants.remove(0);
+        let grant = (config.queue_depth, entries, max_transfer);
+        let mut disk = scripted_silent_over(self.address, registration, 1 << 22, grant);
+        scripted_registers(false);
+        disk.set_reservation_limits(reservation_limits());
+        let mut facts = facts_for(1 << 30, max_transfer);
+        if !self.requests.is_empty() {
+            if let Some(serial) = self.renamed {
+                facts.identity.serial = serial.to_owned();
+            }
+            if let Some(nsid) = self.renumbered {
+                facts.identity.nsid = nsid;
+            }
+        }
+        disk.set_facts(facts);
+        self.requests.push(config.queue_depth);
+        Ok(disk)
+    }
+
+    fn build(
+        &mut self,
+        shape: &AttachShape,
+    ) -> Result<(Storage<TestPlatform>, BufferArena<TestPlatform>), String> {
+        let (platform, log) = logged_platform(None);
+        let validated = storage_config(
+            &SMALL_BODIES,
+            &SMOKE_BOUND,
+            crate::storage::test_recovery(),
+            shape,
+        )?;
+        let storage = storage_indexed(&validated, &SMOKE_BOUND, platform)?;
+        set_clock(&storage, &[Some(1)]);
+        let arena = arena_with(
+            TestPlatform::heap(4096),
+            &mut EngineBudget::new(usize::MAX),
+            Some(reservation_limits()),
+            shape,
+        )?;
+        self.builds.push((*shape, log));
+        Ok((storage, arena))
+    }
+}
+
+/// Runs [`attach_and_drive`] over `steps` from the soak's first storage and arena under [`PATIENT`] and
+/// [`SMOKE_BOUND`], and returns the outcome when the last stop succeeded, the error otherwise. The first
+/// storage's log is `steps.first`.
+fn attached_over(
+    steps: &mut Steps,
+    storage: Storage<TestPlatform>,
+) -> Result<Result<Option<SoakFailure>, String>, String> {
+    attached_from(steps, (storage, serving_arena()))
+}
+
+fn attached_from(
+    steps: &mut Steps,
+    (storage, arena): (Storage<TestPlatform>, BufferArena<TestPlatform>),
+) -> Result<Result<Option<SoakFailure>, String>, String> {
+    let env = Environment::detached();
+    attach_and_drive(
+        &env,
+        (storage, arena),
+        steps,
+        PATIENT,
+        (serving(), crate::storage::next_session(), None),
+        &SMOKE_BOUND,
+        Vec::new(),
+    )
+    .map(|(outcome, _watchdog, arena)| {
+        assert_eq!(release(arena), Ok(()));
+        outcome
+    })
+}
+
+/// The soak's first storage over a logged platform, and the steps of a run over `grants` that read its log.
+fn first_steps(address: &'static str, grants: &[(u32, u32)]) -> (Storage<TestPlatform>, Steps) {
+    let (storage, log) = logged_soak_storage();
+    (storage, Steps::new(address, grants, &log))
+}
+
+/// The shape a grant of `granted` selects for the soak's storage.
+fn selected(granted: u32) -> AttachShape {
+    AttachShape::select(granted, CHUNK).expect("a grant whose buffer holds the soak's chunk")
+}
+
+fn assert_first_drained_before_the_second_attach(steps: &Steps) {
+    assert_eq!(
+        steps.seen_at_second,
+        Some((steps.first.mapped().len(), false)),
+        "the first controller detached and every first storage mapping was unmapped before the second attach"
+    );
+    assert_unmapped_in_reverse(&steps.first);
+}
+
+#[test]
+fn a_run_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains",
+        Duration::from_secs(120),
+        || {
+            const ADDRESS: &str = "scripted:soak-two-attaches";
+            let armed = crate::storage::device::connect::teardown_watchdog().unwrap();
+            assert_eq!(
+                teardown_watchdogs(1),
+                1,
+                "premise: the listing shows an armed teardown watchdog"
+            );
+            drop(armed);
+            let grant = (QUEUE_ENTRIES, 131_072);
+            let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
+            let outcome = attached_over(&mut steps, storage)
+                .expect("the controller stopped, so the run hands its outcome back");
+            assert_eq!(
+                outcome,
+                Ok(Some(SoakFailure::NeverServing)),
+                "the soak ran its workload over the silent driver and closed its volume, as at 262,144"
+            );
+            assert_eq!(steps.requests, [16, 24]);
+            assert_first_drained_before_the_second_attach(&steps);
+            assert_eq!(
+                steps.watchdogs_at_second,
+                Some(0),
+                "the first stop's teardown watchdog ended before the second attach"
+            );
+            let [(shape, log)] = &steps.builds[..] else {
+                panic!("one rebuild: {:?}", steps.builds.len());
+            };
+            assert_eq!(*shape, selected(131_072));
+            assert_unmapped_in_reverse(log);
+            assert!(!scripted_attached(ADDRESS));
+            assert!(steps.grants.is_empty());
+        },
+    );
+}
+
+#[test]
+fn a_run_over_a_262_144_grant_attaches_once_at_16() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_over_a_262_144_grant_attaches_once_at_16",
+        Duration::from_secs(120),
+        || {
+            const ADDRESS: &str = "scripted:soak-one-attach";
+            let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
+            let outcome = attached_over(&mut steps, storage)
+                .expect("the controller stopped, so the run hands its outcome back");
+            assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)));
+            assert_eq!(steps.requests, [16]);
+            assert!(steps.builds.is_empty(), "no rebuild");
+            assert_unmapped_in_reverse(&steps.first);
+            assert!(!scripted_attached(ADDRESS));
+        },
+    );
+}
+
+#[test]
+fn a_second_attach_whose_queue_grants_fewer_than_24_commands_ends_the_run_with_the_shape_s_refusal()
+{
+    const ADDRESS: &str = "scripted:soak-second-table";
+    let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 131_072), (16, 131_072)]);
+    let outcome = attached_over(&mut steps, storage)
+        .expect("the controller stopped, so the run hands its outcome back");
+    let shape = selected(131_072);
+    assert_eq!(
+        outcome,
+        Err(format!(
+            "attach shape: the driver's effective queue takes 12 commands, fewer than the shape's 24; \
+             Table(DepthExceedsDevice {{ depth: 24, queue_depth: 12 }}) of {shape:?}; {ACT}"
+        ))
+    );
+    assert_eq!(steps.requests, [16, 24]);
+    assert!(
+        !scripted_device_commanded(),
+        "a refused shape reaches the device with no command"
+    );
+    assert_first_drained_before_the_second_attach(&steps);
+    assert_unmapped_in_reverse(&steps.builds[0].1);
+    assert!(!scripted_attached(ADDRESS));
+}
+
+const ACT: &str = "no input of the soak changes the shape, so stop soaking this volume, since each run spends an attempt of its soak store, keep this line and escalate";
+
+fn a_second_attach_of_another_device_ends_the_run(
+    address: &'static str,
+    differ: impl FnOnce(&mut Steps),
+    words: &str,
+) {
+    let grant = (QUEUE_ENTRIES, 131_072);
+    let (storage, mut steps) = first_steps(address, &[grant, grant]);
+    differ(&mut steps);
+    let outcome = attached_over(&mut steps, storage)
+        .expect("the controller stopped, so the run hands its outcome back");
+    let error = outcome.expect_err("a second attach of another device serves nothing");
+    assert!(error.starts_with(words), "{error}");
+    assert_eq!(steps.requests, [16, 24]);
+    assert!(
+        !scripted_device_commanded(),
+        "the second driver took no command"
+    );
+    assert_unmapped_in_reverse(&steps.builds[0].1);
+    assert!(!scripted_attached(address));
+}
+
+#[test]
+fn a_second_attach_that_names_another_serial_ends_the_run_behind_the_proven_stop() {
+    a_second_attach_of_another_device_ends_the_run(
+        "scripted:soak-second-serial",
+        |steps| steps.renamed = Some("vol0fffffffffffffff0"),
+        "identity: the second attach named Some((\"vol0fffffffffffffff0\", 1))",
+    );
+}
+
+#[test]
+fn a_second_attach_that_names_another_nsid_ends_the_run_behind_the_proven_stop() {
+    let serial = facts_for(1 << 30, 131_072).identity.serial;
+    a_second_attach_of_another_device_ends_the_run(
+        "scripted:soak-second-nsid",
+        |steps| steps.renumbered = Some(2),
+        &format!(
+            "identity: the second attach named Some(({serial:?}, 2)) where the first named Some(({serial:?}, 1))"
+        ),
+    );
+}
+
+#[test]
+fn a_second_attach_at_another_grant_ends_the_run_with_the_member_that_departs() {
+    for (address, again, words) in [
+        (
+            "scripted:soak-second-grant-above",
+            262_144,
+            "Departs { member: ReadCommands, held: 16, shape: 8 }",
+        ),
+        (
+            "scripted:soak-second-grant-below",
+            65_536,
+            "Departs { member: ReadBuffer, held: 131072, shape: 65536 }",
+        ),
+    ] {
+        let grants = [(QUEUE_ENTRIES, 131_072), (QUEUE_ENTRIES, again)];
+        let (storage, mut steps) = first_steps(address, &grants);
+        let outcome = attached_over(&mut steps, storage)
+            .expect("the controller stopped, so the run hands its outcome back");
+        let shape = selected(131_072);
+        assert_eq!(
+            outcome,
+            Err(format!("attach shape: {words} of {shape:?}; {ACT}")),
+            "a second grant of {again}"
+        );
+        assert_eq!(steps.requests, [16, 24]);
+        assert!(
+            !scripted_device_commanded(),
+            "a refused shape reaches the device with no command"
+        );
+        assert_first_drained_before_the_second_attach(&steps);
+        assert_unmapped_in_reverse(&steps.builds[0].1);
+        assert!(!scripted_attached(address));
+    }
+}
+
+#[test]
+fn a_run_over_a_grant_below_the_record_chunk_ends_with_the_shape_s_refusal_behind_the_proven_stop()
+{
+    const ADDRESS: &str = "scripted:soak-header-fit-one-attach";
+    let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 4096)]);
+    let outcome = attached_over(&mut steps, storage)
+        .expect("the controller stopped, so the run hands its outcome back");
+    assert_eq!(
+        outcome,
+        Err(format!(
+            "attach shape: the driver's largest usable transfer of 4096 bytes selects a buffer below the record chunk of 8192 bytes; \
+             HeaderFit {{ granted: 4096, chunk: 8192 }} of {EBS:?}; {ACT}"
+        ))
+    );
+    assert_eq!(steps.requests, [16], "no second attach");
+    assert!(steps.builds.is_empty(), "no rebuild");
+    assert!(
+        !scripted_device_commanded(),
+        "a refused shape reaches the device with no command"
+    );
+    assert_unmapped_in_reverse(&steps.first);
+    assert!(!scripted_attached(ADDRESS));
+}
+
+#[test]
+fn a_failed_stop_between_the_attaches_ends_the_run_with_its_error_and_no_second_attach() {
+    const ADDRESS: &str = "scripted:soak-between-stop";
+    let grant = (QUEUE_ENTRIES, 131_072);
+    let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
+    steps.lease_first = true;
+    let error = attached_over(&mut steps, storage)
+        .expect_err("the first registration keeps a device that proved no stop");
+    assert!(error.starts_with("unregister: "), "{error}");
+    assert_eq!(steps.requests, [16], "no second attach");
+    assert!(steps.builds.is_empty(), "no rebuild");
+    assert!(
+        steps.first.calls(Op::Unmap).is_empty(),
+        "a failed stop leaves every storage mapping mapped"
+    );
+}
+
+fn cleanup_refused_between_the_attaches(
+    address: &'static str,
+    (arena, storage): (Option<Fail>, Option<Fail>),
+) -> (String, Steps) {
+    let (platform, log) = logged_platform(storage);
+    let storage = soak_storage(&SMALL_BODIES, platform);
+    let (platform, _) = logged_platform(arena);
+    let arena = arena_with(
+        platform,
+        &mut EngineBudget::new(usize::MAX),
+        Some(reservation_limits()),
+        &EBS,
+    )
+    .expect("the soak's arena");
+    let grant = (QUEUE_ENTRIES, 131_072);
+    let mut steps = Steps::new(address, &[grant, grant], &log);
+    let error = attached_from(&mut steps, (storage, arena))
+        .expect_err("a cleanup that failed between the attaches ends the run");
+    assert_eq!(steps.requests, [16], "no second attach");
+    assert!(steps.builds.is_empty(), "no rebuild");
+    assert!(!scripted_attached(address));
+    (error, steps)
+}
+
+#[test]
+fn a_failed_release_between_the_attaches_ends_the_run_with_its_error_and_no_second_attach() {
+    let (error, steps) = cleanup_refused_between_the_attaches(
+        "scripted:soak-between-release",
+        (Some(REFUSED_UNMAP), None),
+    );
+    assert!(error.starts_with("arena release retained "), "{error}");
+    assert_eq!(parts(&error).len(), 1, "{error}");
+    assert_unmapped_in_reverse(&steps.first);
+}
+
+#[test]
+fn a_failed_drain_between_the_attaches_ends_the_run_with_its_error_and_no_second_attach() {
+    let (error, _) = cleanup_refused_between_the_attaches(
+        "scripted:soak-between-drain",
+        (None, Some(REFUSED_UNMAP)),
+    );
+    assert!(error.starts_with("finalize: "), "{error}");
+    assert!(error.contains("retained: 1"), "{error}");
+    assert_eq!(parts(&error).len(), 1, "{error}");
+}
+
+#[test]
+fn a_failed_release_and_a_failed_drain_between_the_attaches_join_arena_first() {
+    let (error, _) = cleanup_refused_between_the_attaches(
+        "scripted:soak-between-both",
+        (Some(REFUSED_UNMAP), Some(REFUSED_UNMAP)),
+    );
+    let parts = parts(&error);
+    assert_eq!(parts.len(), 2, "{error}");
+    assert!(parts[0].starts_with("arena release retained "), "{error}");
+    assert!(parts[1].starts_with("finalize: "), "{error}");
+}
+
+fn shipped<'l, 'r>(
+    setup: &'l crate::bind::authority_tests::Setup,
+    nvme: &'r NvmeBinding,
+) -> super::bound::Shipped<'l, 'r, crate::storage::device::Scripted> {
+    super::bound::Shipped {
+        host: setup.host().clone(),
+        lock: &setup.lock,
+        metadata: Box::new(|| Ok(Box::new(crate::bind::authority_tests::Placement))),
+        nvme,
+        limits: Some(reservation_limits()),
+        claim: crate::storage::device::DeviceClaim::acquire(setup.host(), nvme)
+            .expect("the run's claim of the recorded device"),
+        policy: crate::native::DmaPolicy {
+            allow_no_iommu: true,
+        },
+        built: (&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery()),
+        native: std::marker::PhantomData,
+    }
+}
+
+#[test]
+fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device_lock_holds_between()
+ {
+    use super::bound::spdk_for;
+    use crate::storage::device::connect::stop;
+    use crate::storage::device::{DeviceClaim, recorded_serving_attach};
+    let bdf = "0000:5c:1d.0";
+    let setup = recorded_serving_attach(bdf);
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let host = setup.host().clone();
+    let free = || DeviceClaim::acquire(&host, &nvme).is_ok();
+    assert!(free(), "premise: no claim holds the device lock");
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut steps = shipped(&setup, &nvme);
+    assert!(!free(), "premise: the run's claim holds the device lock");
+    for request in [SPDK, spdk_for(&selected(131_072))] {
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = steps
+            .attach(&mut registration, request)
+            .expect("the shipped attach under a share of the run's claim");
+        assert!(scripted_attached(bdf));
+        assert!(!free(), "the attached driver's device lock is held");
+        drop(stop(disk, registration, PATIENT.patience).expect("the proven stop"));
+        assert!(!scripted_attached(bdf));
+        assert!(
+            !free(),
+            "the run's claim holds the device lock behind the driver's detach"
+        );
+    }
+    drop(steps);
+    assert!(free(), "the steps' end released the device lock");
+}
+
+#[test]
+fn the_shipped_steps_build_on_a_thread_pinned_to_the_owner_s_core() {
+    use super::bound::Shipped;
+    use crate::storage::device::recorded_serving_attach;
+    let built = std::thread::spawn(|| {
+        let allowed = CpuSet::current().unwrap();
+        let core = allowed.cpus().next().expect("an allowed CPU");
+        let limits = recovery(core as u32)
+            .expect("premise: the thread may use a CPU apart from the owner's");
+        let setup = recorded_serving_attach("0000:5c:1e.0");
+        let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+        let refused = SoakConfig {
+            body_cap: usize::MAX,
+            ..SMOKE
+        };
+        let mut steps = Shipped {
+            built: (&refused, &SMOKE_BOUND, limits),
+            ..shipped(&setup, &nvme)
+        };
+        let lone = CpuSet::from_cpus(&[core]).unwrap();
+        lone.apply_current().unwrap();
+        assert_eq!(
+            CpuSet::current().unwrap(),
+            lone,
+            "premise: the thread may use the owner's core alone"
+        );
+        steps.build(&selected(131_072)).map(|_| ())
+    })
+    .join()
+    .unwrap();
+    let error = built.expect_err("the storage refuses the body cap");
+    assert!(
+        error.contains("body cap"),
+        "the build reached the storage's configuration: {error}"
+    );
+}
+
+/// Setting the flag models expiration of the instance metadata session token.
+struct Session(Arc<AtomicBool>);
+
+impl crate::bind::Metadata for Session {
+    fn get(&self, path: &str) -> std::io::Result<String> {
+        if self.0.load(Ordering::Relaxed) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        crate::bind::Metadata::get(&crate::bind::authority_tests::Placement, path)
+    }
+}
+
+#[test]
+fn the_shipped_steps_open_a_metadata_session_for_each_attach() {
+    use super::bound::{Shipped, spdk_for};
+    use crate::storage::device::connect::stop;
+    use crate::storage::device::recorded_serving_attach;
+    let setup = recorded_serving_attach("0000:5c:1f.0");
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let opened = std::cell::RefCell::new(Vec::new());
+    let mut steps = Shipped {
+        metadata: Box::new(|| {
+            let ended = Arc::new(AtomicBool::new(false));
+            opened.borrow_mut().push(ended.clone());
+            Ok(Box::new(Session(ended)))
+        }),
+        ..shipped(&setup, &nvme)
+    };
+    for request in [SPDK, spdk_for(&selected(131_072))] {
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = steps
+            .attach(&mut registration, request)
+            .expect("an attach whose own session is live");
+        drop(stop(disk, registration, PATIENT.patience).expect("the proven stop"));
+        for ended in opened.borrow().iter() {
+            ended.store(true, Ordering::Relaxed);
+        }
+    }
+    assert_eq!(opened.borrow().len(), 2, "one session for each attach");
+}
+
+#[test]
+fn a_device_whose_atomic_unit_exceeds_its_command_ends_the_run_at_the_volume_attach_behind_the_proven_stop()
+ {
+    const ADDRESS: &str = "scripted:soak-unit-command";
+    let _unit = crate::storage::volume_fixture::Unit::hold(16_384);
+    let grant = (QUEUE_ENTRIES, 8192);
+    let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
+    let outcome = attached_over(&mut steps, storage)
+        .expect("the controller stopped, so the run hands its outcome back");
+    assert_eq!(
+        outcome,
+        Err(
+            "volume: Profile(Atomics(UnitExceedsCommand { unit_bytes: 16384, command: 8192 }))"
+                .to_owned()
+        )
+    );
+    assert_eq!(steps.requests, [16, 24]);
+    assert_unmapped_in_reverse(&steps.builds[0].1);
+    assert!(!scripted_attached(ADDRESS));
+}
+
+#[test]
+fn the_shipped_attach_names_the_metadata_read_that_failed_and_leaves_no_controller_attached() {
+    use super::bound::Shipped;
+    use crate::failover::admission::AdmissionError;
+    use crate::storage::SpdkAttachError;
+    use crate::storage::device::recorded_serving_attach;
+    struct Silent;
+    impl crate::bind::Metadata for Silent {
+        fn get(&self, _: &str) -> std::io::Result<String> {
+            Err(std::io::ErrorKind::TimedOut.into())
+        }
+    }
+    let bdf = "0000:5c:1e.0";
+    let setup = recorded_serving_attach(bdf);
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut steps = Shipped {
+        metadata: Box::new(|| Ok(Box::new(Silent))),
+        ..shipped(&setup, &nvme)
+    };
+    let mut registration = registration_tests::ready(&env, &arena);
+    let refused = steps.attach(&mut registration, SPDK).map(drop);
+    let attach = SpdkAttachError::Authority(AdmissionError::Instance);
+    assert_eq!(
+        refused,
+        Err(format!(
+            "attach: {attach}\nkestrike-soak: attach: no answer from the instance metadata service for instance-id (timed out); the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) and a response hop limit that reaches this process (HttpPutResponseHopLimit)"
+        ))
+    );
+    assert!(!scripted_attached(bdf), "no controller stays attached");
+    assert_eq!(
+        registration.devices(),
+        0,
+        "the registration counts no device"
     );
 }

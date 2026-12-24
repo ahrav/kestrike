@@ -7,11 +7,27 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use kestrike::failover::rollout::Family;
 use kestrike::soak::{
     BoundConfig, Given, InForce, SMOKE, SMOKE_BOUND, Selected, SoakConfig, complain,
     device_acceptance, environment_refusal, exit_status, helped, names_mappings, no_iommu,
     selected, soak_bound, soak_status, startup_notice,
 };
+use kestrike::version::{self, Access, Format};
+
+const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
+const FORMATS: [Format; 9] = [
+    Format::Family(Family::ShardRecord, Access::Both),
+    Format::Family(Family::CoveragePage, Access::Both),
+    Format::Family(Family::HostRecord, Access::Reads),
+    Format::Family(Family::RecordHeader, Access::Both),
+    Format::Family(Family::RecoveryBlock, Access::Both),
+    Format::Family(Family::Watermark, Access::Both),
+    Format::Family(Family::Assignment, Access::Reads),
+    Format::Family(Family::ClockContract, Access::Writes),
+    Format::Family(Family::Mappings, Access::Reads),
+];
 
 const HELP: &str = include_str!("../../help/kestrike-soak.txt");
 
@@ -72,10 +88,11 @@ fn status() -> u8 {
     let accept = |selector: &OsStr| named(|| acceptance(selector));
     match selected(words, selector.as_deref(), run, accept) {
         Ok(Selected::Ran(status)) => status,
+        Ok(Selected::Version) => version::answer("kestrike-soak", REVISION, &FORMATS),
         Ok(Selected::Help) => ended(helped(HELP.trim_end_matches('\n'))),
         Ok(Selected::Refused(word)) => {
             complain(format_args!(
-                "kestrike-soak: the command line holds {word:?}, and it takes --help or -h alone; the program reads its inputs from the environment, which kestrike-soak --help lists"
+                "kestrike-soak: the command line holds {word:?}, and it takes --help or -h alone, or --version or -V; the program reads its inputs from the environment, which kestrike-soak --help lists"
             ));
             2
         }
