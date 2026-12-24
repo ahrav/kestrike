@@ -3705,7 +3705,12 @@ fn close_stops_sends_and_cancels_running_reads() {
 /// Once warm, the hit path allocates nothing on the owner over the simulated link: GET admission, the receive window's preparation, lookups, reads, grants, the storage tick, its events and the sends of two whole transfers whose GETs arrive together. The link keeps its own allocations out of the count.
 #[test]
 fn the_hit_path_allocates_nothing() {
-    hit_path_allocates_nothing(super::rules::Chain::default());
+    hit_path_allocates_nothing(super::rules::Chain::default(), 2);
+}
+
+#[test]
+fn the_hit_path_of_a_lone_get_allocates_nothing() {
+    hit_path_allocates_nothing(super::rules::Chain::default(), 1);
 }
 
 /// The hit path stays allocation-free with a composed rule chain delaying, duplicating, reordering and dropping its traffic: the chain runs inside the link's own uncounted work.
@@ -3719,10 +3724,10 @@ fn the_hit_path_allocates_nothing_under_composed_rules() {
         Rule::new(Selector::Toward(1), Effect::Reorder),
         Rule::new(Selector::Kind(Kind::Ack), Effect::Drop).window(2, 1),
     ];
-    hit_path_allocates_nothing(Chain::new(rules, &[4], &MANIFEST).unwrap());
+    hit_path_allocates_nothing(Chain::new(rules, &[4], &MANIFEST).unwrap(), 2);
 }
 
-fn hit_path_allocates_nothing(rules: super::rules::Chain) {
+fn hit_path_allocates_nothing(rules: super::rules::Chain, gets: usize) {
     let object = payload(30_000, 11);
     let storage = storage(8);
     let buffers = arena(8);
@@ -3799,13 +3804,14 @@ fn hit_path_allocates_nothing(rules: super::rules::Chain) {
             let net = net.borrow();
             measured = (net.rules().captures().len(), [net.report(0), net.report(1)]);
         }
-        // Two GETs leave the client together and reach the owner as one
-        // receive window.
-        let ids = [0, 1].map(|_| {
-            client
-                .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
-                .unwrap()
-        });
+        // The GETs leave the client together: two reach the owner as one receive window, one as a lone GET.
+        let ids: Vec<_> = (0..gets)
+            .map(|_| {
+                client
+                    .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+                    .unwrap()
+            })
+            .collect();
         let windows = owner.windows();
         let mut owner_allocations = 0;
         for _ in 0..50_000 {
@@ -3822,7 +3828,7 @@ fn hit_path_allocates_nothing(rules: super::rules::Chain) {
                 Act::new(Actor::Disk(0), &mut || control.tick(64)),
             ]);
             turn += 1;
-            for id in ids {
+            for &id in &ids {
                 while let Some(fragment) = client.take(id) {
                     drop(fragment);
                 }
@@ -3835,13 +3841,14 @@ fn hit_path_allocates_nothing(rules: super::rules::Chain) {
                 break;
             }
         }
-        for id in ids {
+        for &id in &ids {
             assert_eq!(client.outcome(id), Some(Outcome::Complete), "round {round}");
             assert!(client.retire(id));
         }
-        assert!(
+        assert_eq!(
             owner.windows().prepared > windows.prepared,
-            "round {round} prepared a window"
+            gets > 1,
+            "round {round} prepared a window for two GETs alone"
         );
         allocations.push(owner_allocations);
     }

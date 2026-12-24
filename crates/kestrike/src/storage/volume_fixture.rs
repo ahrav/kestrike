@@ -533,7 +533,9 @@ pub(crate) fn attach_with<'s, 'a>(
     max_transfer: u32,
 ) -> (TestVolume<'s, 'a>, SimControl) {
     let (disk, control) = device_with(7, max_transfer);
-    (attach_disk(storage, arena, disk, &control), control)
+    let clocked = (ScriptedClock::trusted(), record_backed(storage));
+    let volume = attach_clocked(storage, arena, disk, &control, clocked);
+    (volume, control)
 }
 
 /// Attaches `storage`'s volume over a fresh simulated disk of queue depth `depth` and largest transfer `max_transfer`, with a command table of the same depth and tick bursts of that depth, and bootstraps it, or returns attach's refusal.
@@ -618,7 +620,19 @@ pub(crate) fn attach_under_clock<'s, 'a>(
     authority: crate::storage::ServingAuthority,
     clock: Box<dyn PhysicalClock>,
 ) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
-    let (disk, control) = sim_attached(config_for(7), std::rc::Rc::clone(store), facts(BUFFER));
+    attach_granted(storage, arena, store, (authority, clock), BUFFER)
+}
+
+#[cfg(test)]
+pub(crate) fn attach_granted<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    store: &Media,
+    (authority, clock): (crate::storage::ServingAuthority, Box<dyn PhysicalClock>),
+    granted: u32,
+) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
+    let config = config(7, granted);
+    let (disk, control) = sim_attached(config, std::rc::Rc::clone(store), facts(granted));
     let volume = Volume::attach(
         storage,
         arena,
@@ -994,24 +1008,6 @@ fn record_backed(storage: &Storage<TestPlatform>) -> crate::storage::ServingAuth
     crate::storage::ServingAuthority::fixture().laid_out(prefix_layout(storage))
 }
 
-/// `storage`'s volume over `disk`, bootstrapped under [`record_backed`]'s authority.
-#[cfg(test)]
-fn attach_disk<'s, 'a>(
-    storage: &'s Storage<TestPlatform>,
-    arena: &'a BufferArena<TestPlatform>,
-    disk: SimDisk,
-    control: &SimControl,
-) -> TestVolume<'s, 'a> {
-    let authority = record_backed(storage);
-    attach_clocked(
-        storage,
-        arena,
-        disk,
-        control,
-        (ScriptedClock::trusted(), authority),
-    )
-}
-
 /// `storage`'s volume over `disk` reading `clock`, bootstrapped.
 #[cfg(test)]
 fn attach_clocked<'s, 'a>(
@@ -1365,6 +1361,21 @@ impl<'s, 'a> Device<'s, 'a> {
     ) -> Self {
         let (disk, control) = sim_attached(config(7, BUFFER), media, facts(BUFFER));
         let clock = ScriptedClock::trusted();
+        let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
+        Self { volume, control }
+    }
+
+    pub(crate) fn granting(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        (granted, depth): (u32, u32),
+    ) -> Self {
+        let config = SimConfig {
+            queue_depth: depth,
+            ..config(7, granted)
+        };
+        let (disk, control) = sim_attached(config, media(MEDIA), facts(granted));
+        let (clock, authority) = (ScriptedClock::trusted(), record_backed(storage));
         let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
         Self { volume, control }
     }

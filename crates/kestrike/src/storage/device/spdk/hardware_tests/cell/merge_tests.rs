@@ -179,7 +179,7 @@ struct Pair {
     units: [Scratch; 2],
     held: [std::path::PathBuf; 2],
     records: [Value; 2],
-    quiet: Option<std::sync::MutexGuard<'static, u32>>,
+    quiet: Option<super::binding::Quiet>,
 }
 
 impl Pair {
