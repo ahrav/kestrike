@@ -3288,7 +3288,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
     );
     assert_eq!(
         lines[1],
-        "kestrike-soak: cause: the volume's metadata ended StaleSession: its bootstrap refused, its format failed, or a metadata write failed for good"
+        "kestrike-soak: cause: the volume's metadata ended StaleSession: a valid root slot holds a session at or above the one this run took from its soak store"
     );
     assert!(
         lines[2].starts_with(

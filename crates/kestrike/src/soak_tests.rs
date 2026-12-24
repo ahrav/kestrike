@@ -2385,3 +2385,59 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
     assert_eq!(covered, [true; 24], "a row for each kind");
     assert_eq!(causes.len(), rows.len(), "each row words its own cause");
 }
+
+#[test]
+fn each_metadata_outcome_words_its_own_cause_apart_from_its_value() {
+    use crate::failover::records::Reach;
+    use crate::storage::{GateRefusal, LoadRefusal, MetadataOutcome, Slot};
+    let outcomes = [
+        MetadataOutcome::Bootstrapping,
+        MetadataOutcome::Unformatted,
+        MetadataOutcome::Open,
+        MetadataOutcome::SlotUnreadable { slot: Slot::A },
+        MetadataOutcome::Unsupported {
+            slot: Slot::B,
+            version: 0x8004,
+        },
+        MetadataOutcome::FormatMismatch,
+        MetadataOutcome::TiedRoots,
+        MetadataOutcome::StaleSession,
+        MetadataOutcome::Unfenced(GateRefusal::ForeignHolder),
+        MetadataOutcome::EntropyUnavailable,
+        MetadataOutcome::MetadataFailed,
+        MetadataOutcome::Collided,
+        MetadataOutcome::ForeignFormat {
+            slot: Slot::A,
+            version: 0x8004,
+        },
+        MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+        MetadataOutcome::OtherDevice,
+        MetadataOutcome::BlankDevice,
+    ];
+    let mut sentences = std::collections::BTreeSet::new();
+    for outcome in outcomes {
+        let failure = SoakFailure::Metadata { outcome };
+        let receipt = std::path::Path::new("receipts/soak");
+        let (status, printed) =
+            crate::soak::soak_status(Ok(Some((failure, Reach::Shared))), receipt);
+        let printed = printed.expect("a failure prints its lines");
+        let cause = printed
+            .lines()
+            .nth(1)
+            .and_then(|line| line.strip_prefix("kestrike-soak: cause: "))
+            .unwrap_or_else(|| panic!("the second line states the cause: {printed}"))
+            .to_owned();
+        let value = format!("{outcome:?}");
+        assert_eq!(status, 1, "{printed}");
+        assert!(
+            cause.contains(&value),
+            "the cause line names the outcome: {cause}"
+        );
+        sentences.insert(cause.replace(&value, "<outcome>"));
+    }
+    assert_eq!(
+        sentences.len(),
+        outcomes.len(),
+        "each outcome's cause line holds a sentence of its own beside its value: {sentences:#?}"
+    );
+}

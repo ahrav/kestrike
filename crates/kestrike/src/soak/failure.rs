@@ -132,7 +132,8 @@ impl fmt::Display for SoakFailure {
             ),
             Self::Metadata { outcome } => write!(
                 f,
-                "the volume's metadata ended {outcome:?}: its bootstrap refused, its format failed, or a metadata write failed for good"
+                "the volume's metadata ended {outcome:?}: {}",
+                metadata_cause(outcome)
             ),
             Self::Withheld => f.write_str(
                 "the volume withheld its readiness while the storage stayed open and the device present",
@@ -284,6 +285,57 @@ impl SoakFailure {
             | Self::Records { .. }
             | Self::Unrenewed { .. }
             | Self::Label => KEEP,
+        }
+    }
+}
+
+fn metadata_cause(outcome: &MetadataOutcome) -> &'static str {
+    use crate::storage::GateRefusal;
+    match outcome {
+        MetadataOutcome::Bootstrapping => {
+            "the bootstrap had not ended, waiting for serving authority, probing the root slots, writing its first roots or loading, or a stop or the volume's loss ended it with no evidence of whether a root write landed"
+        }
+        MetadataOutcome::Unformatted => {
+            "both root slots decode invalid, and the volume was not formatted"
+        }
+        MetadataOutcome::Open => {
+            "the volume stood open: both first roots are persisted, or a warm load committed its readiness"
+        }
+        MetadataOutcome::SlotUnreadable { .. } => {
+            "the read of that root slot ended in a failure or a stop, or the command table refused its submit for good"
+        }
+        MetadataOutcome::Unsupported { .. } => {
+            "that root slot holds a block of the encoding version shown, which this build reads as foreign or damaged"
+        }
+        MetadataOutcome::FormatMismatch => {
+            "the root slots hold roots of two formats, or a slot records another layout than this build's"
+        }
+        MetadataOutcome::TiedRoots => {
+            "both root slots hold roots of one generation whose other fields differ"
+        }
+        MetadataOutcome::StaleSession => {
+            "a valid root slot holds a session at or above the one this run took from its soak store"
+        }
+        MetadataOutcome::Unfenced(GateRefusal::ForeignHolder) => {
+            "the attach was refused at its reservation gate, ahead of any command to the medium: another registrant holds the volume's reservation"
+        }
+        MetadataOutcome::Unfenced(_) => {
+            "the attach was refused at its reservation gate for the reason shown, ahead of any command to the medium"
+        }
+        MetadataOutcome::EntropyUnavailable => "the format drew no entropy",
+        MetadataOutcome::MetadataFailed => "a metadata write or the warm load failed for good",
+        MetadataOutcome::Collided => "two restored keys share one fingerprint",
+        MetadataOutcome::ForeignFormat { .. } => {
+            "that root slot holds a whole root of the encoding version shown, which this build refuses, and neither slot holds a root of this build's version: another build formatted the volume"
+        }
+        MetadataOutcome::Unloadable(_) => {
+            "the warm load refused for the reason shown, ahead of any device or record write"
+        }
+        MetadataOutcome::OtherDevice => {
+            "a valid root carries another format ID than the soak store's label, or stands under a soak store that holds no label"
+        }
+        MetadataOutcome::BlankDevice => {
+            "both root slots decode invalid under a committed label of the soak store"
         }
     }
 }
