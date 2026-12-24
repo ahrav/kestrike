@@ -162,7 +162,9 @@ a signal, or that the identity command failed, and exit 128 plus a signal's numb
 the tool itself took SIGINT, SIGTERM or SIGHUP and ended the command it had started,
 where one ran. Each writes one line of cause on standard error; the line of exit 1
 holds what the probe printed, and the line of a failed identity what the identity
-printed. Exit 1 leaves the fence with no receipt, and so does an exit 2, or an exit at
+printed. A signal that the tool takes while its line waits for a stream that takes
+nothing, such as a full pipe that nobody reads, drops the line and leaves the exit as it
+was. Exit 1 leaves the fence with no receipt, and so does an exit 2, or an exit at
 a signal, behind the tool's removal of the earlier receipt. Two exits 2 behind the
 removal differ from the others: a write that failed behind its rename leaves the new
 receipt, and a removal that could not be synced started no command. An exit at a signal whose

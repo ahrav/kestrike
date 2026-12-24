@@ -71,6 +71,16 @@
 //! kernel has ended it. A signal that arrives behind the last of those reads ends nothing: the
 //! receipt is written and the tool exits 0.
 //!
+//! The tool writes its one line in slices of at most 512 bytes, each behind a wait until the
+//! stream can take a write. A signal the tool has recorded ends that wait, so a stream that
+//! takes nothing, such as a pipe that another writer filled and nobody reads, does not hold the
+//! tool behind its last command: the tool drops the line, or what is left of it, and ends with
+//! the exit it had. That is the 128 plus the signal's number of an ending at a signal, and the
+//! 0, 1 or 2 of an ending the signal came behind. The line of a usage error stands ahead of
+//! the handlers, where a signal ends the tool by its default action. A stream that reported
+//! room and that another writer then filled holds the slice's write until its reader takes
+//! bytes.
+//!
 //! A receipt holds the fence's id, the two strings, the identity's output with the white space at
 //! its ends stripped, the probe's output and exit status, the time of the write and `refused`,
 //! with sorted keys, two spaces a level and one line feed at its end. The text goes whole into a
@@ -90,7 +100,8 @@
 //! cannot sync, a command that does not start, that it does not see end within 120 seconds or
 //! whose end gives no exit status, and an identity command that fails or prints nothing, which
 //! ends the tool ahead of the probe. It exits 128 plus the signal's number for a SIGINT, SIGTERM
-//! or SIGHUP it recorded. Each of those exits writes one line on standard error. The line of exit
+//! or SIGHUP it recorded. Each of those exits writes one line on standard error, which a signal
+//! recorded while the line waits for its stream can drop. The line of exit
 //! 1 holds the probe's output, and the line of an identity command that fails or prints nothing
 //! the identity's, each cut as a receipt keeps it and written as `Text::repr` of the crate's
 //! module `text` writes a text, with each line end as its escape, so that the line stays one
@@ -100,8 +111,8 @@
 //! words so leave the line one line. The id stands as it is in the lookup of the row, in the
 //! receipt's name and in the receipt. A write that fails can leave its new file,
 //! `.<fence-id>.json.new`, in the receipts' directory; where it fails behind the rename, at the
-//! directory's sync, the receipt stands whole behind exit 2. An ending whose own line cannot be
-//! written exits 120, behind a receipt where the tool wrote one.
+//! directory's sync, the receipt stands whole behind exit 2. An ending whose own line fails to
+//! be written exits 120, behind a receipt where the tool wrote one.
 
 pub const NAME: &str = "probe-fence";
 
@@ -112,7 +123,8 @@ pub use recorder::run;
 mod recorder {
     use std::ffi::{OsStr, OsString};
     use std::fs;
-    use std::io::ErrorKind;
+    use std::io::{self, ErrorKind};
+    use std::os::fd::{AsFd, BorrowedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::ExitStatusExt;
@@ -133,8 +145,9 @@ mod recorder {
         refuse_ignored_sigchld,
     };
     use crate::shell;
+    use crate::stream::{SLICE, catch_file_size_signal, emit, writable};
     use crate::text::escaped;
-    use crate::tools::json_field::document::{Stop, finish};
+    use crate::tools::json_field::document::Stop;
 
     const USAGE: &str = "usage: probe-fence LEDGER FENCE";
     /// The code points a receipt keeps of one command's output.
@@ -412,18 +425,56 @@ mod recorder {
         ))
     }
 
-    /// `run` ends as [`finish`] ends the record of `args` under `top`, with each line the record
-    /// builds in its escaped form ahead of its line feed: an id that ends in a line feed, a
-    /// path or an error's words that hold one leave the line one line.
+    /// `said` writes `line` to `stream` in slices of at most [`SLICE`] bytes, each behind a wait
+    /// until the stream can take a write, and returns whether it wrote the line whole. A signal
+    /// the tool has recorded ends that wait, and `said` then drops what is left of the line: the
+    /// handlers only record a signal, and a plain write retries an interrupted call, so a
+    /// stream that takes nothing, such as a pipe another writer filled and nobody reads, would
+    /// hold the tool behind its last command for good.
+    ///
+    /// # Errors
+    ///
+    /// The write of a slice fails.
+    fn said(stream: BorrowedFd<'_>, line: &str) -> io::Result<bool> {
+        let mut rest = line;
+        while !rest.is_empty() {
+            if writable(stream, || INTERRUPT.check()).is_err() {
+                return Ok(false);
+            }
+            let mut end = rest.len().min(SLICE);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            let (slice, after) = rest.split_at(end);
+            emit(stream, slice)?;
+            rest = after;
+        }
+        Ok(true)
+    }
+
+    /// `run` ends as the record of `args` under `top` ends: with 0 behind the record's line on
+    /// standard output, and else with the ending's code behind its line on standard error. Each
+    /// line the record builds stands in its escaped form ahead of its line feed: an id that ends
+    /// in a line feed, a path or an error's words that hold one leave the line one line. The
+    /// line goes through [`said`], so a signal recorded while it waits for its stream drops the
+    /// line, or what is left of it, and changes no exit; a write that fails turns the exit into
+    /// 120. `run` catches SIGXFSZ ahead of the record, so a write past the soft file size limit
+    /// fails as a write, and returns 2 behind one line where the signal cannot be caught.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
-        finish(NAME, || match record(top, args) {
-            Ok(line) => Ok(escaped(&line) + "\n"),
-            Err(stop) if stop.named => Err(Stop {
-                stderr: escaped(&stop.stderr),
-                ..stop
-            }),
-            Err(stop) => Err(stop),
-        })
+        let stderr = io::stderr();
+        if let Err(error) = catch_file_size_signal() {
+            let line = format!("{NAME}: SIGXFSZ cannot be caught: {error}\n");
+            return emit(stderr.as_fd(), &line).map_or(120, |()| 2);
+        }
+        let (code, written) = match record(top, args) {
+            Ok(line) => (0, said(io::stdout().as_fd(), &(escaped(&line) + "\n"))),
+            Err(stop) if stop.named => {
+                let line = format!("{NAME}: {}\n", escaped(&stop.stderr));
+                (stop.code, said(stderr.as_fd(), &line))
+            }
+            Err(stop) => (stop.code, said(stderr.as_fd(), &stop.stderr)),
+        };
+        written.map_or(120, |_| code)
     }
 }
 

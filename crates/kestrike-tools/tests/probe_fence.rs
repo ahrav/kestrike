@@ -8,14 +8,17 @@
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions, Permissions};
-use std::io::Write;
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use crate::chaos_receipt_replay::{Judge, WAIT, adopting, defaulted, finished, started};
+use crate::chaos_receipt_replay::{
+    ANSWER, Gate, Judge, WAIT, adopting, defaulted, finished, started, waited,
+};
 use crate::host_stop_controller::listing_top;
 use crate::paths::tests::Scratch;
 use crate::pre_push_checks::push::signal as send;
@@ -740,6 +743,113 @@ fn a_signal_to_the_tool_ends_the_command_it_started_and_leaves_no_receipt() {
         assert!(one_line(cause), "signal {signal}: {cause}");
         assert_eq!(receipts(&tree.0), NONE, "signal {signal}");
         assert!(sleeper.reaped(), "signal {signal}: the sleeper is reaped");
+    }
+}
+
+/// `one_slot` is a pipe of one buffer slot that holds its capacity in filler bytes, with that
+/// count: a pipe with no room, which takes no write and reports no room until its reader takes
+/// bytes.
+fn one_slot() -> (io::PipeReader, io::PipeWriter, usize) {
+    let (reader, mut writer) = io::pipe().expect("the pipe is made");
+    // SAFETY: `sysconf` takes an integer, and `fcntl` with `F_SETPIPE_SZ` the open descriptor of
+    // `writer` and an integer. Neither touches memory of the caller.
+    let size = unsafe {
+        let page = libc::c_int::try_from(libc::sysconf(libc::_SC_PAGESIZE)).expect("a page size");
+        libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, page)
+    };
+    assert!(size > 0, "{}", io::Error::last_os_error());
+    let size = usize::try_from(size).expect("a pipe size");
+    writer
+        .write_all(&vec![b'.'; size])
+        .expect("the pipe takes its size in bytes");
+    (reader, writer, size)
+}
+
+/// `queued` is the count of bytes that wait in the pipe of `reader`.
+fn queued(reader: &io::PipeReader) -> usize {
+    let mut count: libc::c_int = 0;
+    // SAFETY: `FIONREAD` writes one `c_int` through the pointer, which names a local that
+    // outlives the call, and `reader` keeps the descriptor open.
+    let read = unsafe { libc::ioctl(reader.as_raw_fd(), libc::FIONREAD, &raw mut count) };
+    assert_eq!(read, 0, "{}", io::Error::last_os_error());
+    usize::try_from(count).expect("a count of bytes")
+}
+
+/// A signal ends the tool also where its line waits on a stream that takes nothing. The tool's
+/// standard error is a pipe of one slot that the case filled. The identity stand-in publishes
+/// its `/proc` record and waits for a line of the case's gate, which the case never writes, and
+/// a SIGTERM reaches the tool while it waits. Where the case reads nothing from the pipe, the
+/// tool ends inside the bound of a wait with status 128 plus the signal's number, nothing on
+/// standard output and no entry in the fences' receipt directory; the stand-in is reaped, and
+/// the pipe holds the filler alone: the tool dropped its line. In the control the case reads
+/// the filler ahead of the signal, and the tool ends with the same status and its one line in
+/// the pipe. A tool whose line goes through a write that retries an interrupted call reaps its
+/// command and does not end in the first row, since its handlers only record the signal.
+#[test]
+fn a_signal_ends_the_tool_whose_line_waits_on_a_pipe_that_takes_nothing() {
+    adopting();
+    for (row, read) in [
+        ("a pipe that takes nothing", false),
+        ("a pipe the case reads", true),
+    ] {
+        let tree = tree("/bin/sh  gated.sh", REFUSED, EXPECT);
+        stand_in(&tree.0, "gated.sh", ANSWER);
+        earlier(&tree.0);
+        let mark = tree.0.join("gated.record");
+        let (mut reader, writer, size) = one_slot();
+        let mut command = Command::new(BINARY);
+        command
+            .arg(&tree.0)
+            .arg("probe-fence")
+            .arg(tree.0.join("chaos/ledger.json"))
+            .arg(FENCE)
+            .env("MARK", &mark)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(writer);
+        defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
+        // The gate and the stand-in's guard are declared ahead of the tool's, so a failing row
+        // drops the tool first, the stand-in behind it, and the gate last, whose drop ends the
+        // read of a stand-in that no guard holds.
+        let _gate = Gate::at(&tree.0.join("gated.record.gate"));
+        let waiting;
+        let tool = started(&mut command);
+        // The command holds the case's copy of the pipe's writing end.
+        drop(command);
+        waiting = Judge::published(&mark);
+        assert!(
+            waiting.child_of(tool.id()),
+            "{row}: the record at the marker is that of a child of the tool"
+        );
+        if read {
+            let mut filler = vec![0; size];
+            reader.read_exact(&mut filler).expect("the filler reads");
+        }
+        let ending = tool.pinned();
+        send(tool.id(), libc::SIGTERM);
+        assert!(
+            waited(|| ending.ended()),
+            "{row}: the tool ends inside the bound"
+        );
+        let run = finished(tool);
+        assert_eq!(
+            (run.code, run.stdout.as_str()),
+            (Some(128 + libc::SIGTERM), ""),
+            "{row}"
+        );
+        assert_eq!(receipts(&tree.0), NONE, "{row}");
+        assert!(waiting.reaped(), "{row}: the identity is reaped");
+        let held = queued(&reader);
+        if read {
+            let mut line = vec![0; held];
+            reader.read_exact(&mut line).expect("the tool's line reads");
+            let cause = text(&line);
+            assert!(one_line(&cause), "{row}: {cause}");
+            let named = format!("signal {} ", libc::SIGTERM);
+            assert!(cause.contains(&named), "{row}: {cause}");
+        } else {
+            assert_eq!(held, size, "{row}: the pipe holds the filler alone");
+        }
     }
 }
 
