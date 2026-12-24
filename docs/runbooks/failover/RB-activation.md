@@ -1003,81 +1003,81 @@ the deployment runs on AArch64.
   evaluator built from its build's status contract reads it. So a reconciler build that seals another status
   schema than a host build's code holds passes these comparisons, and neither side waits for the other on the
   status ([RB-rollback](RB-rollback.md#what-the-code-does) states the break and its migration).
-  That migration is a check of this step, the reader
-  check: the zone's evaluator holds a reader for the
-  status schema that a reconciler executable seals, built
-  from the status contract of that executable's build,
-  with the alarm catalog of that build, which pins that
-  contract. The status reader entry below is the one
-  statement of the check: what it reads, when it is
-  waived, what a zone with no running line takes and what
-  a missing reader does. A take of this step for an
-  activation change and a per-release entry make the check
-  by that entry's rule, for each reconciler executable
-  that the change or the release would install at the path
-  a unit starts, and record it in the deployment evidence.
-  The status contract of a checkout is no read of the
-  schema an executable seals. A passing comparison of
-  format sets, a `status_schema=` line and a fresh status
-  document of the unit show no reader. The read of the
-  evaluator's readers: `TBD - BLOCKS EXECUTION`.
-  **Status reader entry:** an install puts no file at the path a unit starts whose sealed status no evaluator reads. Each install of a reconciler executable at that path takes this entry: the
-  install of the service on a host, an upgrade and a rollback of its executable. No record of an earlier entry, of an earlier take of this step or of an earlier run exempts an install, since a
-  reader can have been retired since. `{oncall}` takes the entry on `{reconciler_host}` and `{approver}` checks its record. The entry holds no start: a start behind a stop, a failure or a boot runs
-  the file that stands at the unit's path and takes no reader check. What is read: one staged file, by its SHA-256 first and then by the schema it seals. `unit` is the path that
-  `systemctl show -p ExecStart kestrike-reconciler` prints as `path=`, `staged` and `kept` are two names in the directory of that path that no entry holds, and each of the three is set as one
-  shell-quoted word. `namei -l -- "$unit"` shows that directory and each directory above it owned by root and writable by no group and no other user, or the entry fails. Root makes the staged file
-  as a fresh copy of the executable to be installed, `FILE`: `install -m 0755 -T -- FILE "$staged"` puts a new file of root's under that name, also where a file or a link took the name since. Ahead
-  of its first digest the entry reads the staged entry itself: `LC_ALL=C stat -c '%F %U %a %h' -- "$staged"` prints `regular file root 755 1`, a regular file that root owns, that no group and no
-  other user can write and that has one hard link. A symbolic link, another owner, a group or other write bit or a second hard link fails the entry. Then read `sha256sum -- "$staged"`, run
-  `"$staged" --version` as a user other than root, and read `sha256sum -- "$staged"` once more: the two digests are equal, or the entry fails. `--version` reads no file and sends no request
-  ([the reconciler guide](../../agents/reconciler.md#commands)), and among the lines it prints `family=status.sealed writes=N-N` names the schema, N, at both ends. At exit 0 that line is the
-  schema. At exit 1 it is the schema only where standard error holds the line `kestrike-reconciler: this build recorded no source revision: its build command gave no KESTRIKE_SOURCE_REVISION`: that
-  build printed its format lines whole. Every other exit 1 leaves the schema unread, the one whose standard error opens `kestrike-reconciler: the version text:` among them: standard output refused
-  the text, and the format lines can be absent or cut short. A file that answers `unknown command` at exit 2 is of a build earlier than `--version`: its schema is the one that its running-file
-  record names (below), and without that record it is unread. An unread schema fails the entry. The install that a passed or a waived check admits places the staged file alone. Read
-  `sha256sum -- "$staged"` once more, which prints the recorded digest or the entry fails. Where a file stands at the unit's path, `ln -T -- "$unit" "$kept"` keeps it under the second name.
-  `sync -- "$staged"` syncs the staged file, `mv -T -- "$staged" "$unit"` renames it onto the unit's path, and `sync -- "$(dirname -- "$unit")"` syncs the directory behind the rename. Ahead of any
-  start, read the file at the unit's path as the staged file was read: the same `stat` command on `"$unit"` prints `regular file root 755 1`, and `sha256sum -- "$unit"` prints the recorded digest.
-  The install is recorded as passed only where both syncs exit 0 and both of those reads hold; `rm -- "$kept"` then removes the kept name. An entry that fails ahead of the rename, a failed sync of
-  the staged file among them, makes no rename and removes the staged file, `rm -- "$staged"`, and the kept name where it made one. Where the directory's sync fails, or a read at the unit's path
-  differs, take the file out again: `mv -T -- "$kept" "$unit"` puts the replaced file back from its kept name, or `rm -- "$unit"` removes the file where the install replaced none, and the directory
-  is synced once more. The entry then fails, and its record names each digest read and each command's exit. When the check is waived: the zone's running invocation prints, on its `status_schema=`
-  line, the schema that the staged file seals. [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) makes that read, with the unit's state in one reply ahead
-  of the match and one equal reply behind it. The install leaves the evaluator as it stands, so a reader that reads the running service's status reads the installed file's. The equal line shows no
-  reader, and the record claims none: it reads that the check was waived. Every other install takes the check: on a stopped unit, a unit that is not `active`, a zone's first install, a running
-  invocation whose line is unread and a line of another schema. The check waits on the read of the evaluator's readers, which this step marks as blocking above. Where neither an equal running line
-  nor the evaluator's reader can be had, the install is held and no start is: `rm -- "$staged"` removes the staged file, and the unit and the file at its path stay as they stand. What a missing
-  reader does: it ends no run and pages no one. Where the evaluator holds no reader of the schema a run seals, it accepts no status of the zone from that run on. At the catalog's windows
-  `status-late` fires 20 s and `status-absent` 60 s behind the zone's last accepted status, each at severity `ticket`, and every other row that reads the status stays quiet meanwhile, the pages
-  among them, as each row's `missing` member states (`failover/report/alarms.json`). [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) names the reader as
-  the cause, and the reconciler keeps running. A zone whose status the evaluator never accepted has no series that the two rows read absent, since a row reads a zone's series from its first
-  accepted status on, so there a missing reader fires no row. An upgrade or a rollback over a running unit changes no run by its install: the running process runs the replaced file until it ends.
-  `{oncall}` restarts the unit, `sudo systemctl restart kestrike-reconciler`, behind the read of step R1's evidence that [RB-control-plane](RB-control-plane.md) step 3 makes ahead of each start and
-  behind the `verdict` run that [the reconciler guide](../../agents/reconciler.md#deployment) states, and reads the new run's `status_schema=` line as RB-control-plane step 1 reads it. A line that
-  reads the recorded schema closes the record, and a line that is not read is recorded as unread. A line of another schema shows a run of another file than the record names: take that run's
-  running-file record, record both schemas and escalate to `{escalation_owner}`. That line holds no start and stops no run. The replaced file gets its record ahead of the install, so that a way
-  back stands: the running-file record. It is the digest of the file a running service runs, `sha256sum /proc/PID/exe` with the unit's `MainPID` for `PID`, read as root or as the service's user,
-  with `ActiveState=active`, `MainPID` and `InvocationID` from one reply of `systemctl show -p ActiveState -p MainPID -p InvocationID kestrike-reconciler` ahead of that read and one equal reply
-  behind it, and with that invocation's `status_schema=` line. It shows that the file ran in the zone and what it seals. It shows no reader and exempts no install: a rollback to the file it names
-  takes this entry, with the record's schema for a file that answers `--version` with `unknown command`. Where the read of `/proc/PID/exe` is refused, record the refusal's line and that the running
-  file's digest is unread, and take no running-file record; a replaced file of a build earlier than `--version` is then no rollback target under this entry, and the record says so.
-  [RB-control-plane](RB-control-plane.md) step 3, [RB-census](RB-census.md) step 3 and the rollback of [RB-store-degraded](RB-store-degraded.md) step R1 take the same record behind a start they
-  issue, where no running-file record of the zone names the SHA-256 of the file at the unit's path, with this paragraph's access, its evidence and its unread outcome. The entry makes the reader
-  check and none of this step's comparisons, and its record says so. The comparisons of the executable's declared set with the release's target and with the builds of the zone's hosts, and the read
-  of the stored shard records against the executable's shard record read range, hold no install and no start. On an open gate the per-release entry makes them ahead of the next send, `Resume` or
-  move of a host outside the gate, where the acting step reads the shard records under its hold: an installed file is a reconciler executable the deployment can start, and its change takes that
-  entry's deployment checks again. Until then the service that surveys decodes the shard records under its own range, and a record outside it leaves its shard `Unobserved` with a `Codec` error, or
-  withdraws the store client where the record stands at or below its mark ([the reconciler guide](../../agents/reconciler.md#status-output)). A passed check and a waived one cover the reader alone.
-  The schema names the status contract's layout and not the alarm rows: two builds of one schema can carry two alarm catalogs, and the entry reads no catalog at an equal schema. Where the
-  executable's build carries another `failover/report/alarms.json` than the evaluator applies, the evaluator's catalog is its owner's change, and the entry's record names the catalog of the
-  executable's build by that file's SHA-256 at the build's revision, or states that it was not read. The entry grants no activation approval and lifts no other step's block. A reader that this
-  check shows stays under the retirement rule that [the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema) states, with its three conditions: on the processes that run,
-  on the executables a zone's deployment can start, and on the statuses sealed and not yet read. The removal of an executable from a zone's deployment, a retained rollback executable among them,
-  retires no reader by itself: record with it the schema the zone's running service seals and the schema of each executable the deployment can still start, read as this entry reads them, for each
-  zone whose statuses the evaluator reads with that reader. That record is evidence of the first two conditions alone, and an unread schema in it retires no reader. The third condition waits on the
-  reads of the collector's queue and of the evaluator's acceptance, which [RB-rollback](RB-rollback.md#what-the-code-does) marks as blocking: until those reads exist the evaluator's owner retires
-  no reader.
+  That migration is a check of this step, the reader check: the zone's evaluator holds a reader for the status schema that
+  a reconciler executable seals, built from the status contract of that executable's build, with the alarm catalog of that
+  build, which pins that contract. The status reader entry below is the one statement of the check: what it reads, when it
+  is waived, what a zone with no running line takes and what a missing reader does. A take of this step for an activation
+  change and a per-release entry make the check by that entry's rule, for each reconciler executable that the change or
+  the release would install at the path a unit starts, and record it in the deployment evidence. The schema is read from
+  the executable: `--version` reads no file and sends no request
+  ([the reconciler guide](../../agents/reconciler.md#commands)), and among the lines it prints
+  `family=status.sealed writes=N-N` names the schema, N, at both ends. At exit 0 that line is the schema. At exit 1 it is
+  the schema only where standard error holds the line
+  `kestrike-reconciler: this build recorded no source revision: its build command gave no KESTRIKE_SOURCE_REVISION`: that
+  build printed its format lines whole. Every other exit 1 leaves the schema unread, the one whose standard error opens
+  `kestrike-reconciler: the version text:` among them: standard output refused the text, and the format lines can be
+  absent or cut short. A file that answers `unknown command` at exit 2 is of a build earlier than `--version`: its schema
+  is the one that its running-file record names (the entry below), and without that record it is unread. The status
+  contract of a checkout is no read of the schema an executable seals. A passing comparison of format sets, a
+  `status_schema=` line and a fresh status document of the unit show no reader. The read of the evaluator's readers:
+  `TBD - BLOCKS EXECUTION`.
+  **Status reader entry:** an install puts no file at the path a unit starts whose sealed status no evaluator reads. Each install of a reconciler executable at that path takes this entry: the install of
+  the service on a host, an upgrade and a rollback of its executable. No record of an earlier entry, of an earlier take of this step or of an earlier run exempts an install, since a reader can have been
+  retired since. `{oncall}` takes the entry on `{reconciler_host}` and `{approver}` checks its record. The entry holds no start: a start behind a stop, a failure or a boot runs the file that stands at the
+  unit's path and takes no reader check.
+  What is read: one staged file, by its SHA-256 first and then by the schema it seals. `unit` is the path that `systemctl show -p ExecStart kestrike-reconciler` prints as `path=`, `staged` and `kept` are
+  two names in the directory of that path that no entry holds, and each of the three is set as one shell-quoted word. `namei -l -- "$unit"` shows that directory and each directory above it owned by root
+  and writable by no group and no other user, or the entry fails. Root makes the staged file as a fresh copy of the executable to be installed, `FILE`: `install -m 0755 -T -- FILE "$staged"` puts a new
+  file of root's under that name, also where a file or a link took the name since. Ahead of its first digest the entry reads the staged entry itself: `LC_ALL=C stat -c '%F %U %a %h' -- "$staged"` prints
+  `regular file root 755 1`, a regular file that root owns, that no group and no other user can write and that has one hard link. A symbolic link, another owner, a group or other write bit or a second
+  hard link fails the entry. Then read `sha256sum -- "$staged"`, run `"$staged" --version` as a user other than root, and read `sha256sum -- "$staged"` once more: the two digests are equal, or the entry
+  fails. The answer of `--version` gives the schema as the paragraph above states, and an unread schema fails the entry.
+  The install that a passed or a waived check admits places the staged file alone. Read `sha256sum -- "$staged"` once more, which prints the recorded digest or the entry fails. Where a file stands at the
+  unit's path, `ln -T -- "$unit" "$kept"` keeps it under the second name. `sync -- "$staged"` syncs the staged file, `mv -T -- "$staged" "$unit"` renames it onto the unit's path, and
+  `sync -- "$(dirname -- "$unit")"` syncs the directory behind the rename. Ahead of any start, read the file at the unit's path as the staged file was read: the same `stat` command on `"$unit"` prints
+  `regular file root 755 1`, and `sha256sum -- "$unit"` prints the recorded digest. The install is recorded as passed only where both syncs exit 0 and both of those reads hold; `rm -- "$kept"` then
+  removes the kept name. An entry that fails ahead of the rename, a failed sync of the staged file among them, makes no rename and removes the staged file, `rm -- "$staged"`, and the kept name where it
+  made one. Where the directory's sync fails, or a read at the unit's path differs, take the file out again: `mv -T -- "$kept" "$unit"` puts the replaced file back from its kept name, or `rm -- "$unit"`
+  removes the file where the install replaced none, and the directory is synced once more. The entry then fails, and its record names each digest read and each command's exit.
+  When the check is waived: the zone's running invocation prints, on its `status_schema=` line, the schema that the staged file seals.
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) makes that read, with the unit's state in one reply ahead of the match and one equal reply behind it. The
+  install leaves the evaluator as it stands, so a reader that reads the running service's status reads the installed file's. The equal line shows no reader, and the record claims none: the record reads
+  that the check was waived.
+  Every other install takes the check: on a stopped unit, a unit that is not `active`, a zone's first install, a running invocation whose line is unread and a line of another schema. The check waits on
+  the read of the evaluator's readers, which this step marks as blocking above. Where neither an equal running line nor the evaluator's reader can be had, the install is held and no start is:
+  `rm -- "$staged"` removes the staged file, and the unit and the file at its path stay as they stand.
+  What a missing reader does: it ends no run and pages no one. Where the evaluator holds no reader of the schema a run seals, it accepts no status of the zone from that run on. At the catalog's windows
+  `status-late` fires 20 s and `status-absent` 60 s behind the zone's last accepted status, each at severity `ticket`, and every other row that reads the status stays quiet meanwhile, the pages among
+  them, as each row's `missing` member states (`failover/report/alarms.json`). [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) names the reader as the cause,
+  and the reconciler keeps running. A zone whose status the evaluator never accepted has no series that the two rows read absent, since a row reads a zone's series from its first accepted status on, so
+  there a missing reader fires no row.
+  An upgrade or a rollback over a running unit changes no run by its install: the running process runs the replaced file until it ends. `{oncall}` restarts the unit,
+  `sudo systemctl restart kestrike-reconciler`, behind the read of step R1's evidence that [RB-control-plane](RB-control-plane.md) step 3 makes ahead of each start and behind the `verdict` run that
+  [the reconciler guide](../../agents/reconciler.md#deployment) states, and reads the new run's `status_schema=` line as RB-control-plane step 1 reads it. A line that reads the recorded schema closes the
+  record, and a line that is not read is recorded as unread. A line of another schema shows a run of another file than the record names: take that run's running-file record, record both schemas and
+  escalate to `{escalation_owner}`. That line holds no start and stops no run.
+  The replaced file gets its record ahead of the install, so that a way back stands: the running-file record. It is the digest of the file a running service runs, `sha256sum /proc/PID/exe` with the unit's
+  `MainPID` for `PID`, read as root or as the service's user, with `ActiveState=active`, `MainPID` and `InvocationID` from one reply of
+  `systemctl show -p ActiveState -p MainPID -p InvocationID kestrike-reconciler` ahead of that read and one equal reply behind it, and with that invocation's `status_schema=` line. It shows that the file
+  ran in the zone and what it seals. It shows no reader and exempts no install: a rollback to the file it names takes this entry, with the record's schema for a file that answers `--version` with
+  `unknown command`. Where the read of `/proc/PID/exe` is refused, record the refusal's line and that the running file's digest is unread, and take no running-file record; a replaced file of a build
+  earlier than `--version` is then no rollback target under this entry, and the record says so. [RB-control-plane](RB-control-plane.md) step 3, [RB-census](RB-census.md) step 3 and the rollback of
+  [RB-store-degraded](RB-store-degraded.md) step R1 take the same record behind a start they issue, where no running-file record of the zone names the SHA-256 of the file at the unit's path, with this
+  paragraph's access, its evidence and its unread outcome.
+  The entry makes the reader check and none of this step's comparisons, and its record says so. The comparisons of the executable's declared set with the release's target and with the builds of the zone's
+  hosts, and the read of the stored shard records against the executable's shard record read range, hold no install and no start. On an open gate the per-release entry makes them ahead of the next send,
+  `Resume` or move of a host outside the gate, where the acting step reads the shard records under its hold: an installed file is a reconciler executable the deployment can start, and its change takes
+  that entry's deployment checks again. Until then the service that surveys decodes the shard records under its own range, and a record outside it leaves its shard `Unobserved` with a `Codec` error, or
+  withdraws the store client where the record stands at or below its mark ([the reconciler guide](../../agents/reconciler.md#status-output)).
+  A passed check and a waived one cover the reader alone. The schema names the status contract's layout and not the alarm rows: two builds of one schema can carry two alarm catalogs, and the entry reads
+  no catalog at an equal schema. Where the executable's build carries another `failover/report/alarms.json` than the evaluator applies, the evaluator's catalog is its owner's change, and the entry's
+  record names the catalog of the executable's build by that file's SHA-256 at the build's revision, or states that it was not read. The entry grants no activation approval and lifts no other step's
+  block.
+  A reader that this check shows stays under the retirement rule that [the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema) states, with its three conditions: on the processes
+  that run, on the executables a zone's deployment can start, and on the statuses sealed and not yet read. The removal of an executable from a zone's deployment, a retained rollback executable among them,
+  retires no reader by itself: record with it the schema the zone's running service seals and the schema of each executable the deployment can still start, read as this entry reads them, for each zone
+  whose statuses the evaluator reads with that reader. That record is evidence of the first two conditions alone, and an unread schema in it retires no reader. The third condition waits on the reads of
+  the collector's queue and of the evaluator's acceptance, which [RB-rollback](RB-rollback.md#what-the-code-does) marks as blocking: until those reads exist the evaluator's owner retires no reader.
   An artifact built while the status was a family declares a row for it, the family `Status` of
   that build's table, and a set that this revision's gate takes holds no such row. Leave that one row out of
   the comparison of a listed set with its artifact and record its read range and its write range in the format
