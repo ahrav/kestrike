@@ -25,6 +25,13 @@ mod scratch;
 #[path = "../../kestrike/src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "../../kestrike/tests/support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -50,7 +57,7 @@ use kestrike::failover::zone_loop::status::Blocker;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
-use kestrike_reconciler::{config, process, run, signal};
+use kestrike_reconciler::{config, part, process, run, signal};
 use serde_json::{Value, json};
 
 /// Names the scratch directory of the case that runs this binary as its child.
@@ -395,10 +402,20 @@ mod init {
         let config = scratch.config(|_| {});
         let first = command("init", &config);
         assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let printed = String::from_utf8(first.stdout).unwrap();
+        let opens = format!(
+            "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: times in force, in \
+             microseconds and in seconds: report_period_us=10000000 (10 s), tick_us=10000000 (10 s), ",
+            scratch.path().join("state").display()
+        );
+        assert!(printed.starts_with(&opens), "{printed}");
+        assert!(printed.ends_with("clock_error=5\n"), "{printed}");
+        assert_eq!(printed.lines().count(), 2, "{printed}");
         let watermark = scratch.path().join("state").join("watermark");
         let recorded = fs::read(&watermark).unwrap();
         let second = command("init", &config);
         assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
+        assert!(second.stdout.is_empty(), "{second:?}");
         assert!(
             stderr(&second).contains("a watermark is already recorded"),
             "{}",
@@ -506,6 +523,30 @@ mod init {
     }
 
     #[test]
+    fn init_and_run_refuse_an_input_file_inside_the_state_directory_with_exit_2() {
+        let scratch = Scratch::new("aliased");
+        let state = scratch.path().join("state");
+        let config = scratch.config(|_| {});
+        assert_eq!(command("init", &config).status.code(), Some(0));
+        let inside = state.join("status.json");
+        scratch.config(|config| config["directory"] = json!(inside));
+        fs::rename(scratch.path().join("directory.json"), &inside).unwrap();
+        let before = fs::read(&inside).unwrap();
+        let line = format!(
+            "kestrike-reconciler: configuration field \"directory\": its file stands in the state directory {}, \
+             which the service writes\n",
+            state.display()
+        );
+        for name in ["init", "run"] {
+            let output = command(name, &config);
+            assert_eq!(output.status.code(), Some(2), "{name}");
+            assert!(output.stdout.is_empty(), "{name}: {output:?}");
+            assert_eq!(stderr(&output), line, "{name}");
+            assert_eq!(fs::read(&inside).unwrap(), before, "{name}");
+        }
+    }
+
+    #[test]
     fn a_refused_command_line_exits_2() {
         let scratch = Scratch::new("command-line");
         let config = scratch.config(|_| {});
@@ -514,9 +555,9 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names each of the three commands on a line of its own.
+    /// usage names each command on a line of its own.
     #[test]
-    fn verdict_with_no_config_exits_2_with_a_usage_that_names_three_commands() {
+    fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
@@ -525,8 +566,170 @@ mod init {
             "kestrike-reconciler: expected `--config <file>` after the command\n\
              usage: kestrike-reconciler init --config <file>\n       \
              kestrike-reconciler run --config <file>\n       \
-             kestrike-reconciler verdict --config <file>\n"
+             kestrike-reconciler verdict --config <file>\n       \
+             kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n"
         );
+    }
+
+    #[test]
+    fn version_answers_with_the_build_s_revision_and_the_reconciler_s_formats_ahead_of_every_command()
+     {
+        use std::os::unix::ffi::OsStrExt;
+
+        use kestrike::failover::rollout::Family;
+        use kestrike_reconciler::{directory, status};
+        let formats = [
+            version::reads(Family::ShardRecord),
+            version::reads(Family::VolumeRecord),
+            version::reads(Family::Census),
+            version::reads(Family::Receipt),
+            version::both(Family::Watermark),
+            version::reads(Family::AttachmentEra),
+            format!("family=configuration reads={0}-{0}", config::FORMAT),
+            format!("family=directory reads={0}-{0}", directory::FORMAT),
+            format!("family=status.json writes={0}-{0}", status::FORMAT),
+            format!("family=status.sealed writes={SCHEMA}-{SCHEMA}"),
+        ];
+        let answered = |args: &[&std::ffi::OsStr]| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+            command.env_clear().args(args).output().unwrap()
+        };
+        let unreadable = std::ffi::OsStr::from_bytes(b"\xff");
+        for words in [
+            &["--version"][..],
+            &["-V"],
+            &["version"],
+            &["version", "--bogus"],
+            &["run", "--config", "--version"],
+            &["init", "-V", "--config", "/nonexistent"],
+            &["actuate", "--version"],
+        ] {
+            let mut args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
+            version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
+            args.push(unreadable);
+            version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
+        }
+        for words in [&["run", "version"][..], &["--Version"], &["-v"]] {
+            let args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
+            let refused = answered(&args);
+            assert_eq!(refused.status.code(), Some(2), "{words:?}");
+            assert!(refused.stdout.is_empty(), "{words:?}");
+            assert!(
+                stderr(&refused).contains("usage: kestrike-reconciler init --config <file>"),
+                "{words:?}: {}",
+                stderr(&refused)
+            );
+        }
+    }
+}
+
+mod check {
+    use super::*;
+
+    fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> Output {
+        let prior = prior.map(|prior| ["--prior".as_ref(), prior.as_os_str()]);
+        let mut args: Vec<&std::ffi::OsStr> = vec!["check".as_ref(), "--config".as_ref()];
+        args.extend([config.as_os_str(), "--candidate".as_ref()]);
+        args.push(candidate.as_os_str());
+        args.extend(prior.into_iter().flatten());
+        binary(&args)
+    }
+
+    fn written(scratch: &Scratch, name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
+        let mut directory: Value = serde_json::from_str(fixture::DIRECTORY).unwrap();
+        edit(&mut directory);
+        scratch.write(name, &directory.to_string())
+    }
+
+    #[test]
+    fn check_exits_0_for_a_successor_and_2_for_a_refused_candidate_and_writes_nothing() {
+        let scratch = Scratch::new("check");
+        let config = scratch.config(|_| {});
+        let current = scratch.path().join("directory.json");
+        let kept = written(&scratch, "kept.json", |d| d["zone_hold"] = json!(true));
+        let next = written(&scratch, "candidate.json", |directory| {
+            directory["version"] = json!(2);
+            directory["zone_hold"] = json!(true);
+        });
+        let entries = || {
+            let read = |name: std::ffi::OsString| fs::read(scratch.path().join(&name)).unwrap();
+            let listed = fs::read_dir(scratch.path()).unwrap();
+            let mut files: Vec<_> = listed
+                .map(|entry| entry.unwrap().file_name())
+                .map(|name| (name.clone(), read(name)))
+                .collect();
+            files.sort();
+            files
+        };
+        let before = entries();
+        let line = |compared: &Path, phrases: &str| {
+            format!(
+                "kestrike-reconciler: candidate {}: a loop that last admitted directory file {} admits it: \
+                 {phrases}\n",
+                next.display(),
+                compared.display()
+            )
+        };
+        let admitted = check(&config, &next, None);
+        assert_eq!(admitted.status.code(), Some(0), "{}", stderr(&admitted));
+        assert_eq!(
+            String::from_utf8_lossy(&admitted.stdout),
+            line(&current, "version 1 -> 2; zone_hold false -> true")
+        );
+        assert!(admitted.stderr.is_empty(), "{}", stderr(&admitted));
+
+        let over_kept = check(&config, &next, Some(&kept));
+        assert_eq!(over_kept.status.code(), Some(0), "{}", stderr(&over_kept));
+        assert_eq!(
+            String::from_utf8_lossy(&over_kept.stdout),
+            line(&kept, "version 1 -> 2")
+        );
+
+        let refused = check(&config, &kept, None);
+        assert_eq!(refused.status.code(), Some(2));
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert_eq!(
+            stderr(&refused),
+            format!(
+                "kestrike-reconciler: candidate {}: refused by succession (Version) over directory file {}; the \
+                 loop admits that listing and its report and request keys at its `version`, or a higher \
+                 `version` that keeps every host it listed, with its instance and zone, and every retired host \
+                 retired\n",
+                kept.display(),
+                current.display()
+            )
+        );
+        assert!(
+            entries() == before,
+            "an entry of the scratch directory changed"
+        );
+        assert!(!scratch.path().join("state").exists());
+    }
+
+    #[test]
+    fn check_without_a_candidate_exits_2_with_the_usage() {
+        let scratch = Scratch::new("check-usage");
+        let config = scratch.config(|_| {});
+        let usage = "kestrike-reconciler: expected `--config <file> --candidate <file>` and an optional `--prior \
+                     <file>` after check\n\
+                     usage: kestrike-reconciler init --config <file>\n       \
+                     kestrike-reconciler run --config <file>\n       \
+                     kestrike-reconciler verdict --config <file>\n       \
+                     kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n";
+        let candidate = scratch.path().join("directory.json");
+        let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
+        let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
+        let tails: [&[&std::ffi::OsStr]; 3] = [
+            &[],
+            &["--directory".as_ref(), candidate],
+            &["--candidate".as_ref(), candidate, "--prior".as_ref()],
+        ];
+        for tail in tails {
+            let output = binary(&[&head[..], tail].concat());
+            assert_eq!(output.status.code(), Some(2), "{tail:?}");
+            assert!(output.stdout.is_empty(), "{tail:?}");
+            assert_eq!(stderr(&output), usage, "{tail:?}");
+        }
     }
 }
 
@@ -549,6 +752,7 @@ mod runs {
         .unwrap();
         let empty = command("run", &config);
         assert_eq!(empty.status.code(), Some(4), "{}", stderr(&empty));
+        assert!(!stderr(&empty).contains("times in force"), "{empty:?}");
         assert!(
             stderr(&empty).contains("no watermark is recorded"),
             "{}",
@@ -712,6 +916,10 @@ mod runs {
                     && log.contains("longer than tick_us (50000 us)"),
                 "{name}: {log}"
             );
+            let opens = "kestrike-reconciler: times in force, in microseconds and in seconds: \
+                         report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
+            assert!(log.starts_with(opens), "{name}: {log}");
+            assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
 
             let (exit, calls) = calls(&scratch);
             assert_eq!(exit, json!("Stopped"));
@@ -719,6 +927,17 @@ mod runs {
                 calls.iter().all(|call| !call.starts_with("PutItem")),
                 "{calls:?}"
             );
+            let listed = ["standbys", "shard", "volume", "replacement"];
+            for key in calls
+                .iter()
+                .filter_map(|call| call.strip_prefix("GetItem "))
+            {
+                let kind = key.split('#').next().unwrap();
+                assert!(
+                    listed.contains(&kind),
+                    "{name}: the run read {key}, a record kind with no line in the binary's --version answer"
+                );
+            }
             let listings = |action: &str| calls.iter().filter(|call| *call == action).count();
             assert_eq!(listings("DescribeVolumes"), PAUSED_TICK, "{calls:?}");
             assert_eq!(listings("DescribeInstanceStatus"), PAUSED_TICK, "{calls:?}");
@@ -804,7 +1023,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(4));
+            assert_eq!(document["format"], json!(5));
             assert_eq!(document["gate"], Value::Null);
             assert_eq!(document["tick"], json!(tick));
             assert_eq!(document["client"], json!("Admitted"));
@@ -843,6 +1062,8 @@ mod runs {
                 ),
                 "{document}"
             );
+            assert_eq!(shards[0]["ticks"], json!(tick), "{document}");
+            assert_eq!(shards[1].get("ticks"), None, "{document}");
             assert_eq!(shards[1]["state"], json!("Initial"), "{document}");
             assert_eq!(
                 (&shards[0]["class"], &shards[1]["class"]),
@@ -856,6 +1077,7 @@ mod runs {
             assert_eq!(part.zone, Zone(1));
             assert_eq!(part.tick, tick as u64);
             assert_eq!(part.classes.iter().sum::<u32>() as usize, shards.len());
+            assert_eq!(document["part"], part::view(part), "{document}");
             for (class, counted) in CLASSES.iter().zip(part.classes) {
                 let named = json!(format!("{class:?}"));
                 let rows = shards.iter().filter(|shard| shard["class"] == named);
@@ -954,6 +1176,23 @@ mod runs {
         assert_eq!(document["directory_version"], json!(2), "{document}");
         let fresh = (json!(2), json!("Initial"), json!("Fresh"));
         assert_eq!(classes(&document), [unread(1), fresh], "{document}");
+        let named = format!(
+            "directory file {}: admitted",
+            scratch.path().join("directory.json").display()
+        );
+        let admissions = || {
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            let lines = log.lines().filter_map(|line| {
+                let at = line.find(&named)?;
+                Some(line[at + named.len()..].to_owned())
+            });
+            lines.collect::<Vec<_>>()
+        };
+        let both = [
+            " version 1 as this run's first directory, compared with no earlier directory",
+            ": version 1 -> 2",
+        ];
+        assert_eq!(admissions(), both);
         scratch.directory(|directory| {
             directory["version"] = json!(2);
             directory["zone_hold"] = json!(true);
@@ -976,6 +1215,7 @@ mod runs {
         assert_eq!(document["verdicts"], Value::Null, "{document}");
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
+        assert_eq!(admissions(), both);
         let (_, calls) = calls(&scratch);
         assert!(
             calls.iter().all(|call| !call.starts_with("PutItem")),
