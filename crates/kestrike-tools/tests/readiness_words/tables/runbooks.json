@@ -3414,5 +3414,13 @@
    "out": ["`cargo build --release -p kestrike --bin kestrike-record`, on a host"],
    "order": ["so behind that status the word can name a fault of the host and none of the key.",
              "One check that reads no store tells the two apart",
-             "A decoder that does not run, or whose key check ends with a status other than 0, 1 and 2"]}
+             "A decoder that does not run, or whose key check ends with a status other than 0, 1 and 2"]},
+  {"case": "the_committed_directory_edit_bounds_its_journal_read_to_the_lines_of_the_refused_tick",
+   "document": "docs/runbooks/failover/README.md",
+   "region": [{"section": "## Editing the directory file"}, {"after": "- Expected result:"}, {"before": "- Repair, while the loop refuses this edit's file"}],
+   "in": ["Bound the journal's read to those lines with `--since @<seconds>` behind the ID, with the whole seconds of a document of the same `InvocationID` whose `tick` reads below N, as part 2's document is for a refusal of this edit's file: that tick began ahead of the status line of the tick before N.",
+          "For the run's first tick the read takes no `--since` and starts at the journal's start."],
+   "order": ["The journal is read by the recorded ID, `journalctl _SYSTEMD_INVOCATION_ID=<the recorded ID>`.",
+             "A line at another place is another tick's.",
+             "Bound the journal's read to those lines"]}
 ]}

@@ -1026,7 +1026,12 @@ The rules below state what each part shows and where the edit stops:
   `tick=N` and behind its status line of the tick before, or behind the
   journal's start for the run's first tick, and a refusal by succession
   prints its line behind the status line `tick=N` and ahead of the next
-  tick's. A line at another place is another tick's.
+  tick's. A line at another place is another tick's. Bound the journal's read
+  to those lines with `--since @<seconds>` behind the ID, with the whole
+  seconds of a document of the same `InvocationID` whose `tick` reads below
+  N, as part 2's document is for a refusal of this edit's file: that tick
+  began ahead of the status line of the tick before N. For the run's first
+  tick the read takes no `--since` and starts at the journal's start.
   The clock: the reading of `date`, the counts of `stat` and the document's
   time are readings of one wall clock, and a step of that clock between them
   is ruled out.

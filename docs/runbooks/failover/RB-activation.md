@@ -217,22 +217,22 @@ the deployment runs on AArch64.
 | Step 11's executables | Step 11 | 991 | the read of the evaluator's readers for the status schema an executable seals |
 | Step 11's descriptor reads | Step 11 | 1169 | the reads of the descriptor, the comparison record and the deployment evidence |
 | Step 12's digest revisions | Step 12 | 1270 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1441 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 12's time source | Step 12 | 1444 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 1434 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1435 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1456 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1469 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1483 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1386 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
-| Step 12's preflight reads | Step 12 | 1399 | the read of an owner reader's own reading (check 12.3) |
+| Step 12's clock contract | Step 12 | 1437 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1438 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1459 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1472 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1486 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1389 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's preflight reads | Step 12 | 1402 | the read of an owner reader's own reading (check 12.3) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1495 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1510 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1524 | a reader that trusts a reading on AArch64 (check 12.12) |
-| Step 12's architecture condition | Step 12 | 1546 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1556 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1498 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1513 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1527 | a reader that trusts a reading on AArch64 (check 12.12) |
+| Step 12's architecture condition | Step 12 | 1549 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1559 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -1282,9 +1282,12 @@ the deployment runs on AArch64.
   its route: [the recovery route's section](RB-route-recovery.md#a-warm-load-refused-unrestorable). While an
   owner's reader reads the clock untrusted, a FILL that is admitted and published takes an absent portable
   expiry pair (`Absent::Untrusted` of `portable` in `storage/portable/expiry.rs`) and is counted in the volume's
-  own clock report (`ClockReport::absent`), no object written in that span is installed at the next
-  load, and no report row shows it: hold activation until the clock provider reads trusted
-  on each host, and read a load behind an untrusted span as a cold start for the objects written in it.
+  own clock report (`ClockReport::absent`). Recovery follows the pair stored at that publication: every later
+  load omits an entry whose stored pair is absent, whatever the clock reads at that load, and counts it in the
+  retention account of the owner's entry, `entries.retention.omitted`, with every other entry the load omits.
+  No report row tells such an entry from another omitted one: hold activation until the clock provider reads
+  trusted on each host, and read a load behind an untrusted span as a cold start for the objects published in
+  it.
 
   - 12.1 The order of starts: the daemon starts before the cache's process constructs its reader
     (`SegmentV2::open`). The daemon is ClockBound's daemon, `clockbound`. The reader takes its protocol v2
