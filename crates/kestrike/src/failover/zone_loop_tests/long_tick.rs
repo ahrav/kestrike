@@ -413,10 +413,17 @@ fn an_end_reported_behind_a_survey_made_early_reaches_its_listing() {
     assert_eq!(early.status().tick, numbered + 1, "the survey's own count");
     service.read_us = 400 * MS;
     service.fixture.world.volume(volume(1), error());
+    (service.fixture.world.instances).retain(|listed| listed.instance != instance(1));
+    let absences = |service: &Service| {
+        let zone = &service.fixture.zone;
+        zone.instances.evidence(host(1), zone.ticks)
+    };
     let (first, _) = service.tick(0);
     assert_eq!(health(&first, 1), Some(Health::Impaired));
+    assert_eq!(absences(&service), InstanceEvidence::Absent { ticks: 1 });
     let (second, count) = service.tick(0);
     assert_eq!(count, 7, "a tick of 2.8 s under a tick period of 1 s");
+    assert_eq!(absences(&service), InstanceEvidence::Absent { ticks: 2 });
     assert_eq!(health(&second, 1), Some(Health::Lost));
     assert_eq!(state_of(second.plan(), 1), REPLACING);
 }
