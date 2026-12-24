@@ -109,6 +109,10 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/restart/mod.rs", "quiet"),
     (
         "src/restart/mod.rs",
+        "red_green_frames_the_outcome_libtest_writes_under_a_padded_reset_and_under_the_8_bit_csi",
+    ),
+    (
+        "src/restart/mod.rs",
         "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line",
     ),
     (
