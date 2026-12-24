@@ -395,10 +395,15 @@ pub fn line(status: &ZoneStatus, context: &Context) -> String {
     )
 }
 
+/// The name in the state directory at which [`publish`] stages the status file `name`.
+pub(crate) fn staged(name: &str) -> String {
+    format!(".{name}.staged")
+}
+
 /// `stage` writes and syncs `bytes` only to an inode it creates at the staged name of `name`, so an existing link
 /// at the staged path cannot redirect the write.
 fn stage(directory: &File, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    let staged = within(directory, &format!(".{name}.staged"));
+    let staged = within(directory, &staged(name));
     match fs::remove_file(&staged) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}

@@ -406,7 +406,7 @@ fn a_heartbeat_carries_one_entry_per_tenure_with_summed_counters_to_each_tracked
 
 #[test]
 fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
-    let records = [record(1, OWN, Some(11))];
+    let records = [record(1, OWN, Some(11)), record(2, 11, None)];
     let serving = status(1, Phase::Serving);
     let reported = |state| Status {
         entry: Some(VolumeEntry {
@@ -418,6 +418,14 @@ fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
         }),
         ..serving
     };
+    let elsewhere = |state| Status {
+        entry: reported(state).entry.map(|entry| VolumeEntry {
+            volume: records[1].active,
+            shard: records[1].shard,
+            ..entry
+        }),
+        ..serving
+    };
     for (sent, wire) in [
         (serving, VolumeState::Active),
         (reported(None), VolumeState::Active),
@@ -426,12 +434,16 @@ fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
         (reported(Some(Recorded::Active)), VolumeState::Active),
         (reported(Some(Recorded::Retired)), VolumeState::Retired),
         (reported(Some(Recorded::Deleted)), VolumeState::Retired),
+        (elsewhere(Some(Recorded::Retired)), VolumeState::Active),
+        (elsewhere(Some(Recorded::Deleted)), VolumeState::Active),
     ] {
         let mut agent = synced(&records, &[sent]);
         let (_, entries) = beat_to(&at(&mut agent, H, &[]), 11);
         let volumes: Vec<_> = entries.iter().map(|e| e.volume).collect();
-        let state = sent.entry.map(|entry| entry.volume_state);
-        assert_eq!(volumes, [wire], "volume record state {state:?}");
+        let state = sent
+            .entry
+            .map(|entry| (entry.shard.get(), entry.volume_state));
+        assert_eq!(volumes, [wire], "shard and volume record state {state:?}");
     }
 }
 
@@ -5399,14 +5411,22 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
             unpaired(serving, None, Some(ClockClass::Other)),
         ),
     ];
+    let placement = placement();
+    let missing = Members::Known { used: 1, limit: 2 };
     for (name, status) in cases {
-        let mut agent = synced(&records, &[status, other]);
-        for (now, fresh) in [
-            (REPORT_US, &[][..]),
-            (STALE_US + 2 * REPORT_US, &[other][..]),
-        ] {
+        let mut agent = agent();
+        let turns = [
+            (0, &[status, other][..], true),
+            (REPORT_US, &[][..], false),
+            (STALE_US + 2 * REPORT_US, &[other][..], false),
+        ];
+        for (sequence, (now, statuses, first)) in (1..).zip(turns) {
             let inputs = Inputs {
-                statuses: fresh,
+                statuses,
+                sync: first.then_some(Synced {
+                    records: &records,
+                    placement: &placement,
+                }),
                 clock: clock(now),
                 ..Inputs::NONE
             };
@@ -5414,24 +5434,36 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
             assert_eq!(out.seal_refused, None, "{name} at {now}");
             let report = out.report.expect("a report is due");
             let sealed = Reader::default().accept(&report, reader_key).unwrap();
+            assert_eq!(sealed.sequence, sequence, "{name} at {now}");
             let shards: Vec<u32> = (sealed.entries.iter())
                 .map(|entry| entry.shard.get())
                 .collect();
             assert_eq!(shards, [2], "{name} at {now}");
+            assert_eq!(sealed.host.producer_missing, missing, "{name} at {now}");
         }
     }
 }
 
 fn beside_a_sound_volume(status: Status) -> Outputs {
     let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
-    let mut agent = synced(&records, &[status, reporting_status(2)]);
-    at(&mut agent, REPORT_US, &[])
+    let placement = placement();
+    let inputs = Inputs {
+        statuses: &[status, reporting_status(2)],
+        sync: Some(Synced {
+            records: &records,
+            placement: &placement,
+        }),
+        clock: clock(0),
+        ..Inputs::NONE
+    };
+    agent().turn(0, inputs)
 }
 
 fn sealed_shards(out: &Outputs) -> (Vec<u32>, Members) {
     assert_eq!(out.seal_refused, None);
     let report = out.report.as_ref().expect("a report is due");
     let report = Reader::default().accept(report, reader_key).unwrap();
+    assert_eq!(report.sequence, 1, "the writer's first report");
     let shards = (report.entries.iter())
         .map(|entry| entry.shard.get())
         .collect();
@@ -5719,4 +5751,39 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
         },
     };
     assert_eq!(built(&unread, Some(load), completed), None);
+}
+
+#[test]
+fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_published() {
+    use crate::failover::report::{
+        RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, held_tenure,
+    };
+    let records = [record(1, 11, Some(OWN))];
+    let target = Target::of(&records[0]);
+    let waiting = Status {
+        target: Some(target),
+        entry: Some(VolumeEntry {
+            shard: Shard::new(1).unwrap(),
+            tenure: held_tenure(target),
+            recovery: Recovery {
+                kind: Some(RecoveryKind::Takeover),
+                outcome: Some(RecoveryOutcome::Refused),
+                attempts: Some(1),
+                age_us: Some(1_000),
+                ..Recovery::UNAVAILABLE
+            },
+            ..bare(volume(1).as_str(), RecordedRole::Standby)
+        }),
+        ..status(1, Phase::Standby)
+    };
+    assert!(waiting.entry.unwrap().waiting_takeover());
+    let mut agent = synced(&records, &[waiting]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    let report = Reader::default()
+        .accept(out.report.as_ref().unwrap(), reader_key)
+        .unwrap();
+    let ages: Vec<_> = (report.entries.iter())
+        .map(|entry| entry.recovery.age_us)
+        .collect();
+    assert_eq!(ages, [Some(1_000 + REPORT_US)]);
 }

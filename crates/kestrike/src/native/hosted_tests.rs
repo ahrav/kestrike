@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started};
-use super::dataplane_tests::mappings;
+use super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::hosted::{
     ACCEPTS, Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey, START_WORDS,
     Slot, Start, StartError, Step, Stream, Streams, Unserved, check, credential as credential_of,
@@ -1082,10 +1082,14 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
                 "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: {typed}"
             ),
             _ => format!(
-                "the start failed: the mappings: \"{file}\": the record was made on an earlier boot of this host: release it with `kestrike-bind --release --state-dir /var/lib/kestrike/client`, then bind again: {typed}"
+                "the start failed: the mappings: \"{file}\": the record names another boot of this host than the present one; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: {typed}"
             ),
         };
-        assert_eq!(shown.said.first(), Some(&failed), "{step}");
+        let said = shown.said.first().expect("the failed start's line");
+        assert_eq!(said, &failed, "{step}");
+        for command in ["--release", "bind again"] {
+            assert!(!said.contains(command), "{step}: {said}");
+        }
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
         assert!(!state.join("ready").exists(), "{step}");
         let end = record(&state, "end");
@@ -1312,7 +1316,9 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
 #[test]
 fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() {
     let state = Path::new("/var/lib/kestrike/client/state");
-    let page = include_str!("../../../../docs/client-host.md");
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
+    let page = std::fs::read_to_string(&page)
+        .unwrap_or_else(|error| panic!("{}: {error}", page.display()));
     let unit = page
         .lines()
         .find_map(|line| line.strip_prefix("ExecStart="));
@@ -2996,13 +3002,19 @@ fn the_mappings_file_s_rule_judges_the_file_whose_bytes_a_start_decodes() {
 /// owner's inventory, a controller beside the interface, is refused by the
 /// controller's line, and a controller's alone by that line and the
 /// interface's. A file that records neither device is no mappings to the
-/// reader, whose own line refuses it ahead of the rule. Each refused start
+/// reader, whose own line refuses it ahead of the rule. So is a client's
+/// inventory that is whole but for one well-formed value the mappings read
+/// refuses, the ENI's address outside its subnet, the ENI's address that
+/// none of the record's saved addresses holds, or a group MAC as the
+/// ENI's or as a next hop's: the reader's line names the field. Each
+/// refused start
 /// gives its locks back, so with a wait of no time the client's own
 /// inventory, written at the same entry, is admitted behind them in the
 /// same directories, and is the inventory the start is given.
 ///
 /// The case rejects a rule that stands in the linked start alone, one that
-/// reads the controller alone, and one that refuses every inventory.
+/// reads the controller alone, one that refuses every inventory, and a
+/// start whose read takes those values by structure alone.
 #[test]
 fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_behind_it() {
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
@@ -3041,6 +3053,13 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
         "the mappings: {entry:?}: the file's `device` is missing, repeated, unknown or malformed"
     );
     assert_eq!(admit().map(drop), Err(read), "neither device");
+    for (from, to, field) in REFUSED_VALUES {
+        written_with(&entry, from, to);
+        let read = format!(
+            "the mappings: {entry:?}: the file's `{field}` is missing, repeated, unknown or malformed"
+        );
+        assert_eq!(admit().map(drop), Err(read), "{field}");
+    }
     mappings(false).write(&entry).unwrap();
     let (_locks, given, _) = admit().expect("the client's inventory, behind the refused starts");
     assert_eq!(given, mappings(false), "the start is given its inventory");

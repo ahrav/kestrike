@@ -56,7 +56,10 @@
 //!   stamps them (`Host::shown_instance_and_boot`).
 //! - The dataplane ENI is the one secondary interface the configured ENI ID
 //!   names in the instance metadata, which lists exactly one IPv4 address
-//!   for it, inside its subnet and on its device. Its permanent MAC names
+//!   for it, inside its subnet, the address of one station (not the
+//!   unspecified address, a loopback or a multicast address, or the limited
+//!   broadcast address), and on
+//!   its device. Its permanent MAC names
 //!   one network device on `ena` with a PCI ID the pinned driver supports,
 //!   alone in its IOMMU group, carrying neither the main IPv4 table's
 //!   default route, an IPv6 default route, nor a global IPv6 address. Bind
@@ -254,6 +257,8 @@ mod cut_tests;
 mod derived_flags_tests;
 mod eni;
 #[cfg(test)]
+mod eni_classes_tests;
+#[cfg(test)]
 mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
@@ -343,6 +348,8 @@ mod record_reads_tests;
 mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
+mod refusal_marker_tests;
+#[cfg(test)]
 mod release_record_states_tests;
 #[cfg(test)]
 mod release_replay_tests;
@@ -422,7 +429,7 @@ pub use binder::{
     private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
-pub use eni::{Eni, EniError, NetState, is_eni_id};
+pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 pub use held_directory::reaches_held;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use held_directory::reopened_regular;

@@ -13,8 +13,8 @@
 //! the same rules with the tally as without it.
 
 use std::cell::RefCell;
-use std::fmt;
 use std::rc::Rc;
+use std::{fmt, io};
 
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::records::{Host, Namespace, VolumeId};
@@ -107,19 +107,52 @@ impl Failures {
     }
 }
 
-/// The store exchange a run reads through. It hands each call to the exchange it holds and returns that
-/// exchange's result, and it counts each failed read into the run's [`Failures`] under [`STORE`].
-pub struct Noted<X> {
-    exchange: X,
-    failures: Failures,
+/// The run's clock with the longest time between two of its readings since the last [`Marks::take`]. The run
+/// and the sources it reads through share one, so they mark one tick's progress.
+pub struct Marks<C>(RefCell<(C, Option<u64>, u64)>);
+
+impl<C: FnMut() -> io::Result<u64>> Marks<C> {
+    pub fn new(clock: C) -> Rc<Self> {
+        Rc::new(Self(RefCell::new((clock, None, 0))))
+    }
+
+    /// Reads the clock. A failed reading counts as the longest time.
+    pub fn mark(&self) -> io::Result<u64> {
+        let (clock, last, longest) = &mut *self.0.borrow_mut();
+        let now = clock().inspect_err(|_| *longest = u64::MAX)?;
+        if let Some(last) = last.replace(now) {
+            *longest = (*longest).max(now.saturating_sub(last));
+        }
+        Ok(now)
+    }
+
+    /// The longest time between two readings since the last call.
+    pub fn take(&self) -> u64 {
+        std::mem::take(&mut self.0.borrow_mut().2)
+    }
+
+    /// The longest time between two readings since the last [`Marks::take`].
+    pub fn still_us(&self) -> u64 {
+        self.0.borrow().2
+    }
 }
 
-impl<X> Noted<X> {
+/// The store exchange a run reads through. It hands each call to the exchange it holds and returns that
+/// exchange's result, counts each failed read into the run's [`Failures`] under [`STORE`], and marks each
+/// answered or failed read.
+pub struct Noted<X, C> {
+    exchange: X,
+    failures: Failures,
+    marks: Rc<Marks<C>>,
+}
+
+impl<X, C> Noted<X, C> {
     /// `exchange`, with its failed reads counted into `failures`.
-    pub fn new(exchange: X, failures: &Failures) -> Self {
+    pub fn new(exchange: X, failures: &Failures, marks: &Rc<Marks<C>>) -> Self {
         Self {
             exchange,
             failures: failures.clone(),
+            marks: Rc::clone(marks),
         }
     }
 }
@@ -139,9 +172,10 @@ fn word(fault: &Fault) -> String {
     }
 }
 
-impl<X: Exchange> Exchange for Noted<X> {
+impl<X: Exchange, C: FnMut() -> io::Result<u64>> Exchange for Noted<X, C> {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         let item = self.exchange.get(key);
+        let _ = self.marks.mark();
         if let Err(fault) = &item {
             let fault = word(fault);
             let first = format!("GetItem of {} returned {fault}", key.escape_debug());
@@ -159,35 +193,52 @@ impl<X: Exchange> Exchange for Noted<X> {
     }
 }
 
-/// The report, instance and volume sources one zone loop reads; each trait call goes to its own field, and a zone
-/// listing that returns `Unlisted` is counted into `failures`.
-#[derive(Debug)]
-pub struct Sources<R, I, V> {
+/// The report, instance and volume sources one zone loop reads; each trait call goes to its own field, a zone
+/// listing that returns `Unlisted` is counted into `failures`, and each answered or failed zone listing is marked.
+pub struct Sources<R, I, V, C> {
     pub reports: R,
     pub instances: I,
     pub volumes: V,
     pub failures: Failures,
+    pub marks: Rc<Marks<C>>,
+    /// A zone listing is late when the longest gap between `marks` readings since the last [`Marks::take`] exceeds
+    /// `late_us` microseconds.
+    pub late_us: u64,
 }
 
-impl<R: ReportSource, I, V> ReportSource for Sources<R, I, V> {
+impl<R: ReportSource, I, V, C> ReportSource for Sources<R, I, V, C> {
     fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
         self.reports.latest(host)
     }
 }
 
-impl<R, I: InstanceSource + Refused, V> InstanceSource for Sources<R, I, V> {
+impl<R, I, V, C> InstanceSource for Sources<R, I, V, C>
+where
+    I: InstanceSource + Refused,
+    C: FnMut() -> io::Result<u64>,
+{
     fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted> {
         let listed = self.instances.instances(zone);
+        let _ = self.marks.mark();
         if listed.is_err() {
             (self.failures).unlisted("instances", self.instances.refused());
         }
         listed
     }
+
+    fn late(&mut self) -> bool {
+        self.marks.still_us() > self.late_us
+    }
 }
 
-impl<R, I, V: VolumeSource + Refused> VolumeSource for Sources<R, I, V> {
+impl<R, I, V, C> VolumeSource for Sources<R, I, V, C>
+where
+    V: VolumeSource + Refused,
+    C: FnMut() -> io::Result<u64>,
+{
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
         let listed = self.volumes.volumes(zone);
+        let _ = self.marks.mark();
         if listed.is_err() {
             self.failures.unlisted("volumes", self.volumes.refused());
         }
@@ -196,5 +247,9 @@ impl<R, I, V: VolumeSource + Refused> VolumeSource for Sources<R, I, V> {
 
     fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
         self.volumes.sighted()
+    }
+
+    fn late(&mut self) -> bool {
+        self.marks.still_us() > self.late_us
     }
 }

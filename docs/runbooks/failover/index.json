@@ -781,6 +781,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
+     "symbol": "pub fn gap_origin",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn assess",
      "sha256": null
@@ -843,7 +848,8 @@
    ],
    "alarms": [
     "enumeration-unlisted",
-    "status-absent"
+    "status-absent",
+    "status-late"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -1108,6 +1114,11 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
      "symbol": "pub fn loss_run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/run.rs",
+     "symbol": "fn run",
      "sha256": null
     },
     {
@@ -1835,6 +1846,16 @@
     {
      "path": "crates/kestrike/src/failover/loss.rs",
      "symbol": "pub fn single_reach",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/actuate.rs",
+     "symbol": "fn count",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/replace.rs",
+     "symbol": "fn reject",
      "sha256": null
     }
    ],

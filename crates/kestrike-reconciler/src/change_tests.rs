@@ -93,11 +93,12 @@ fn replaced_keys_are_those_of_hosts_both_files_list() {
 fn an_added_host_s_phrase_tells_its_instance_and_its_placement_apart() {
     let scratch = Scratch::new("change-added");
     let prior = keyed(&scratch, "prior.json", |_| {});
-    let added = |name: &str, instance: &str, zone: u16| {
+    let added = |name: &str, instance: &str, zone: u16, partition: u32| {
         let next = keyed(&scratch, name, |directory| {
             directory["version"] = json!(2);
             directory["hosts"].as_array_mut().unwrap().push(json!({
-                "host": 13, "instance": instance, "zone": zone, "partition": 3, "color": 4, "state": "draining"
+                "host": 13, "instance": instance, "zone": zone, "partition": partition, "color": 4,
+                "state": "draining"
             }));
             for (list, digit) in [("report_keys", "3"), ("request_keys", "4")] {
                 let key = json!({ "host": 13, "key": digit.repeat(64) });
@@ -106,10 +107,14 @@ fn an_added_host_s_phrase_tells_its_instance_and_its_placement_apart() {
         });
         phrases(&next, &prior).swap_remove(1)
     };
-    let first = added("first.json", "i-0000000000000000d", 1);
+    let first = added("first.json", "i-0000000000000000d", 1, 3);
     let expected =
         "host 13 added, draining, instance i-0000000000000000d, zone 1, partition 3, color 4";
     assert_eq!(first, expected);
-    assert_ne!(added("zone.json", "i-0000000000000000d", 2), first);
-    assert_ne!(added("instance.json", "i-0000000000000000e", 1), first);
+    assert_eq!(
+        added("partition.json", "i-0000000000000000d", 1, 7),
+        "host 13 added, draining, instance i-0000000000000000d, zone 1, partition 7, color 4"
+    );
+    assert_ne!(added("zone.json", "i-0000000000000000d", 2, 3), first);
+    assert_ne!(added("instance.json", "i-0000000000000000e", 1, 3), first);
 }

@@ -18,13 +18,15 @@ ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/
 
 `serve` sends `READY=1` once the dataplane is up, so the unit is
 `Type=notify`. It runs as root with unlimited locked memory. The values of
-`--peer`, `--shard`, `--node` and `--port` above are examples: each host
-states its own.
+`--peer`, `--shard`, `--node` and `--port` above are examples, and so are
+the identity values `--principal`, `--endpoint`, `--key-file` and `--slots`:
+each host states its own.
 
 `--mappings` names the file `kestrike-bind` wrote on this instance during
 the present boot. A start refuses mappings of another instance and of
-another boot. After a reboot, release the earlier boot's record with
-`kestrike-bind --release --state-dir <bind dir>`, then bind again.
+another boot. Its line for another boot clears no release and no bind: the
+Entry conditions of `docs/runbooks/failover/RB-bind-volume.md` say when this
+host may take either.
 
 `--no-iommu` reads `refused` unless this host is on the deployment's
 no-IOMMU allowlist. `allowed` states that approval: on a host with no guest
@@ -72,9 +74,13 @@ device host took 0.26 to 0.27 s; that reading sizes nothing.
 A client parks, in place of exiting, where its custody of the device may not
 end. The parked process is that custody and does not exit by itself. The
 service manager ends it with no operator act where the park stands inside a
-stop that already runs, at the stop timeout, and where it stands ahead of
-`READY=1`, at the unit's start timeout and then its stop timeout. A stop or
-a restart of the unit ends a park while serving the same way. None of these
+stop that the service manager started, at the stop timeout, and where it
+stands ahead of `READY=1`, at the unit's start timeout and then its stop
+timeout. A served client also stops by itself, behind the word `loaded-stop`
+and behind a listener that failed: the service manager runs no stop job for
+that stop, so no stop timeout ends a park inside it. A stop or a restart of
+the unit ends a park while serving, and one inside the client's own stop, the
+same way. None of these
 contains the device. As it parks, the client makes at most one attempt at a
 line that ends `custody stays held until the host is contained`, so a
 journal without that line shows nothing.
@@ -86,10 +92,13 @@ held stage, and where it stays alive behind a stop. Then leave a process
 that still runs as it is, stop and restart no unit, start no hosted client
 on the host (`serve`, `start-fail` or a service that links the library;
 `check` starts none), and run no bind and no release. This page clears
-nothing: `docs/runbooks/failover/RB-bind-volume.md` says in its Entry
-conditions when a host may take a bind or a release, its step 3 has the
-reads and the escalation for the host's containment, and the owner of that
-escalation lifts the bar.
+nothing. For a bind and a release the rule of
+`docs/runbooks/failover/RB-bind-volume.md` decides, in its Entry conditions,
+and it is wider than the list above: there every hosted client that ran on
+the present boot leaves its stop unresolved, a start refused for its words
+or its mappings and one that ended by its own exit with nothing held among
+them. Its step 3 has the reads and the escalation for the host's
+containment, and the owner of that escalation lifts the bar.
 
 ## The directories
 
@@ -140,11 +149,11 @@ ran.
 | `check:state: --state: <path> <check>` | Correct what the line names: the entry's owner, its mode, its file system or the path itself. |
 | ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
 | `check:state: --state: this thread's user: ...`, `... the rule of owner: ...`, `... the mount table: ...` | The step could not read the host. No entry of the state directory is at fault. |
-| `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. Where it names an end record, read `held` in that record as well. |
+| `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. Where the tail begins `the end record names run=`, read `held` in that record as well. |
 | `check:first ...`, `check:unequal ...` | Read the fact the line names. Each stands ahead of `check:release`, so read `held` in the `end` record as well. |
 | `check:release ... the release held at <stage>` | The release did not run to its end: the stop is unresolved (see "The stop timeout"). |
 | `check:start ...` | The start did not meet its rule with the host's count as its third count. Read the fact the line names. |
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
-| `the start failed: the mappings: <file>: the record was made on an earlier boot of this host: release it with ...` | The host rebooted behind the bind. Where no stop is unresolved (see "The stop timeout"), run the two commands the line names: `kestrike-bind --release --state-dir <bind dir>`, then the bind again. |
-| Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
+| `the start failed: the mappings: <file>: the record names another boot of this host than the present one ...` | The file records another boot than the present one, as a reboot behind the bind leaves it. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
+| Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Words the program refuses are the exception: that `stop` ends at 2 with the usage and attempted no stop. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
 | `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither of its two lines shows that the device failed to prove its stop. See "The stop timeout". |

@@ -32,6 +32,90 @@ mod scratch;
 )]
 mod local_fs;
 
+#[path = "support/file_size_limit.rs"]
+mod file_size_limit;
+
+use file_size_limit::capped;
+
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
+#[test]
+fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_every_step() {
+    use kestrike::failover::rollout::Family;
+    let formats = [
+        version::reads(Family::Mappings),
+        version::both(Family::Frame),
+    ];
+    for words in [
+        &["--version"][..],
+        &["-V"],
+        &["version"],
+        &["version", "--bogus"],
+        &["serve", "--state", "--version"],
+        &["check", "--state", "/nonexistent", "-V"],
+        &["bogus", "--version"],
+        &["stop", "-V", "--", "true"],
+    ] {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        version::assert_answer("kestrike-client", &formats, &client(&args), &args);
+    }
+    for words in [&["check", "version"][..], &["--Version"], &["-v"]] {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let refused = client(&args);
+        assert_eq!(refused.status.code(), Some(2), "{words:?}");
+        assert!(refused.stdout.is_empty(), "{words:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("usage: kestrike-client serve|start-fail"),
+            "{words:?}: {stderr}"
+        );
+        assert!(
+            stderr.contains("\n       kestrike-client --version\n"),
+            "{words:?}: {stderr}"
+        );
+        assert!(
+            stderr.ends_with(
+                "; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command\n"
+            ),
+            "{words:?}: {stderr}"
+        );
+    }
+    // `stop` passes `--version` and `-V` after `--` to the child command and evaluates the records after the child exits.
+    let root = scratch("version");
+    let (dir, marker) = (root.join("state"), root.join("ran"));
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
+    for asked in ["--version", "-V"] {
+        let stopped = client(&[
+            "stop".as_ref(),
+            "--state".as_ref(),
+            dir.as_os_str(),
+            "--".as_ref(),
+            "sh".as_ref(),
+            "-c".as_ref(),
+            "echo \"$2\" > \"$1\"".as_ref(),
+            "sh".as_ref(),
+            marker.as_os_str(),
+            asked.as_ref(),
+        ]);
+        let stderr = String::from_utf8_lossy(&stopped.stderr);
+        assert_eq!(stopped.status.code(), Some(1), "{asked}: {stderr}");
+        assert!(stopped.stdout.is_empty(), "{asked}");
+        assert!(
+            stderr.contains("no whole ready record stood ahead"),
+            "{asked}: {stderr}"
+        );
+        assert_eq!(fs::read_to_string(&marker).unwrap(), format!("{asked}\n"));
+        fs::remove_file(&marker).unwrap();
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A fresh 0700 directory under a private parent of this user's home: the
 /// program admits a state directory and a mappings' directory only where
 /// no other user can write them or a directory above them, which a shared
@@ -703,11 +787,6 @@ fn check_names_the_start_it_judges_on_the_error_stream() {
         refused.stdout.is_empty() && !unsaid.contains("run="),
         "{unsaid}"
     );
-    let unbound_directory = format!(
-        "kestrike-client: the mappings' directory: {:?} names no entry\n",
-        root.join("unbound")
-    );
-    assert_eq!(unsaid, unbound_directory);
     assert_eq!(files(&dir), stood, "the refused start left the records");
     let (line, said) = check_of(&dir);
     let earlier = match met {
@@ -1194,12 +1273,13 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
 
 /// The outcome of one start that cannot run: status 1, nothing on standard
 /// output, and `reason` on the error stream.
-fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) {
+fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) -> String {
     let output = client(&start(step, state, mappings));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
     assert!(stderr.contains(reason), "{step}: {stderr}");
     assert!(output.stdout.is_empty(), "{step}");
+    stderr.into_owned()
 }
 
 /// A start that cannot run ends at 1 ahead of any stage and prints nothing
@@ -1236,17 +1316,21 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
     for step in ["serve", "start-fail"] {
         // The locks are taken and the records removed; the mappings then cannot be read.
         let record = bound.join("mappings");
-        let absent_file =
-            format!("kestrike-client: the mappings: {record:?}: the file cannot be read: ");
+        let absent_file = format!(
+            "kestrike-client: the mappings: {record:?}: the file cannot be read: {}\n",
+            std::io::Error::from_raw_os_error(libc::ENOENT)
+        );
         for planted in [true, false] {
             if planted {
                 plant();
             }
-            refused(step, &state, &record, &absent_file);
+            let said = refused(step, &state, &record, &absent_file);
+            assert_eq!(said, absent_file, "{step}");
             assert_eq!(entries(&state), ["bind.lock"], "{step}");
         }
         // The state directory is the mappings' own: one lock, which the start does not refuse itself.
-        refused(step, &bound, &record, &absent_file);
+        let said = refused(step, &bound, &record, &absent_file);
+        assert_eq!(said, absent_file, "{step}");
         assert_eq!(entries(&bound), ["bind.lock"], "{step}");
         // A mappings file another user can write is refused by its mode, ahead of its read; the same file with that bit clear is read, and here refused as no record.
         written(&record, "no record\n");
@@ -1273,7 +1357,12 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         let stood = plant();
         let left = |what: &str| assert_eq!(files(&state), stood, "{step}: {what}");
         let absent = dir.join("absent/mappings");
-        refused(step, &state, &absent, "the mappings' directory: ");
+        let unbound = format!(
+            "kestrike-client: the mappings' directory: {:?} names no entry\n",
+            dir.join("absent")
+        );
+        let said = refused(step, &state, &absent, &unbound);
+        assert_eq!(said, unbound, "{step}");
         left("an absent mappings' directory");
         let no_state = dir.join("no-state");
         let mappings = bound.join("mappings");
@@ -1320,28 +1409,6 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Gives the child a file size limit of zero with SIGXFSZ at its default:
-/// a write that would grow a regular file ends a process that keeps that
-/// disposition.
-fn limited(command: &mut Command) -> &mut Command {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: between `fork` and `exec` the closure calls `signal` and, where that succeeds, `setrlimit`, which change the child's disposition of SIGXFSZ and its file size limit and nothing of this process.
-    unsafe {
-        command.pre_exec(|| {
-            let limit = libc::rlimit {
-                rlim_cur: 0,
-                rlim_max: 0,
-            };
-            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
-                || libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        })
-    }
-}
-
 /// Writes at `path` the mappings of an instance no host is, with one
 /// dataplane ENI: a start reads them whole, finds an inventory that is not
 /// this host's and ends ahead of every stage, with its end record.
@@ -1361,7 +1428,7 @@ fn foreign_mappings(path: &Path) {
     let net = NetState {
         mtu: std::num::NonZeroU32::new(9001).unwrap(),
         up: true,
-        addresses: Vec::new(),
+        addresses: vec!["10.0.1.5/24".into()],
         routes: Vec::new(),
     };
     let mappings = Mappings {
@@ -1409,7 +1476,7 @@ fn a_start_at_the_file_size_limit_ends_by_its_status_and_not_by_the_signal() {
         .args(["-c", "echo line >&2"])
         .env_clear()
         .stderr(taken("shell"));
-    let premise = ran(limited(&mut shell));
+    let premise = ran(capped(&mut shell, 0));
     assert_eq!(
         premise.status.signal(),
         Some(libc::SIGXFSZ),
@@ -1433,7 +1500,7 @@ fn a_start_at_the_file_size_limit_ends_by_its_status_and_not_by_the_signal() {
             .stdin(Stdio::null())
             .stdout(taken("out"))
             .stderr(taken("err"));
-        let output = ran(limited(&mut command));
+        let output = ran(capped(&mut command, 0));
         assert_eq!(output.status.signal(), None, "{step}: {output:?}");
         assert_eq!(output.status.code(), Some(1), "{step}: {output:?}");
         // The start removed the control's end record under its locks, and its own met the limit.
@@ -1463,7 +1530,7 @@ fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_
         .args(["-c", "echo line >&2"])
         .env_clear()
         .stderr(taken("shell"));
-    let premise = ran(limited(&mut shell));
+    let premise = ran(capped(&mut shell, 0));
     assert_eq!(
         premise.status.signal(),
         Some(libc::SIGXFSZ),
@@ -1484,7 +1551,7 @@ fn a_check_and_refused_words_at_the_file_size_limit_end_by_their_status_and_not_
                 .stdout(taken("out"))
                 .stderr(taken("err"));
             let output = match under_limit {
-                true => ran(limited(&mut command)),
+                true => ran(capped(&mut command, 0)),
                 false => ran(&mut command),
             };
             (
