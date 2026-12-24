@@ -331,22 +331,41 @@ watermark accepts a store that has gone back to any version.
 
 The mount is one of two premises under the bytes a crash leaves, and the
 disk under the mount is the other. A raise rewrites the 64-byte slots of its
-marks in place and syncs the file's data once, and each start's reload
-writes the file back over itself, so the disk must write a 512-byte sector
-whole or not at all (the row SECTOR-ATOMIC of `docs/storage-assumptions.md`).
+marks in place and syncs the file's data once, or replaces the file whole
+where it brings two or more new marks or finds no free slot, and each
+start's reload writes a format 2 file back over itself and replaces a
+format 3 file whole,
+so the disk must write a 512-byte sector
+whole or not at all (the row SECTOR-ATOMIC of `docs/storage-assumptions.md`)
+and must hold what a returned sync wrote.
 The deployment establishes that premise: the operator who chooses the device
-and the file system verifies it before the first run.
-`cat /sys/block/<disk>/queue/physical_block_size` prints the smallest unit
-the kernel reads the disk as writing atomically, and `write_cache` beside it
-prints `write through` for a disk with no volatile cache. The service reads
-neither file. On such a mount and disk a host crash, a power loss or a
+and the file system verifies it before the first run, from the statement of
+the device or of its provider on power-loss atomicity and on honored
+flushes, for each layer between the mount and the media.
+`cat /sys/block/<disk>/queue/physical_block_size` and `write_cache` beside
+it print what the device reported to the kernel, the unit of an atomic
+write and whether it holds a volatile cache: both are an inventory of the
+disk, and neither verifies the premise. Where no such statement stands,
+the premise is unverified. The service reads
+neither file. On a mount and disk that meet both premises, a host crash, a
+power loss or a
 `SIGKILL` leaves a `watermark` that the next start loads with every mark a
-returned raise wrote, so a crash alone calls for no restored copy. A sector
+returned raise wrote, so there a crash alone calls for no restored copy.
+That outcome rests on a replay of the service's system calls into the trees
+a cut can leave and on kills of the process, with no power cut, and it
+assumes that the file size limit of the running process is not lowered
+below the file's length during the run. Outside the premises two outcomes
+stand. A sector
 written in part, or a renamed file whose bytes the mount lost, leaves a
-header or a slot that fails its digest: the next start exits 4 with the line
+file that fails the load's checks: the next start exits 4 with the line
 `state directory <path>: ...`, which names the file `watermark` with the
 condition `does not decode as a watermark`, and changes no byte of the file,
 and step 3 of `docs/runbooks/failover/RB-control-plane.md` routes that exit.
+A synced write or a rename that the disk lost whole leaves earlier bytes
+that decode: the next start runs on that lower floor with no exit and no
+line. Where such a loss is suspected, keep the service stopped and take
+step W1 of `docs/runbooks/failover/RB-store-degraded.md`, which holds a
+restored copy to its proof and to two persons.
 A run that ends inside a publish can leave `.status.json.staged` and
 `.status.sealed.staged` in the directory, and a run that ends inside a whole
 replace of the watermark can leave `watermark.tmp`. The next publish removes
@@ -603,7 +622,12 @@ waived only where both schemas are read and equal: the schema read from
 that executable and the schema the running service seals, read from the
 running invocation's line as the paragraph above states. An executable
 that answers `schema` with `unknown command` and exit 2 is of a build
-earlier than the command, and its schema is unread. The `schema` of
+earlier than the command, and its schema is unread from the file. The one
+other read of such a file's schema is made while it runs: the SHA-256 of
+the running executable beside the running invocation's line, which the
+status reader entry of RB-activation step 11 keeps as a running-file
+record. Without that record a retained file of such a build is no rollback
+target under the entry. The `schema` of
 a checkout's `status_contract.json` is no read of the schema an
 executable seals. The
 evaluator keeps the earlier reader until no reconciler process that runs
@@ -732,18 +756,35 @@ them.
 `crates/kestrike-reconciler/kestrike-reconciler.service` runs `run`
 as the user `kestrike-reconciler` with the configuration at
 `/etc/kestrike-reconciler/config.json`, whose `state` names
-`/var/lib/kestrike-reconciler`. Create that directory and run `init`
-once as that user before the first start:
+`/var/lib/kestrike-reconciler`. A first deployment on a host goes in this
+order.
+
+First, while the executable stands at a path that no unit starts, read the
+schema it seals with `schema` and make the check of
+[The sealed status's schema](#the-sealed-statuss-schema), which the status
+reader entry of
+[RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+holds as a step. The check stands ahead of the install: the unit's next
+start runs whatever file stands at the path its `ExecStart=` names, a
+restart by the service manager among them. A zone's first start has no
+running service, so the check is not waived and the install waits for the
+evaluator's reader. The same entry stands ahead of each later install of
+another file at that path, an upgrade or a rollback of the executable among
+them.
+
+Then install the executable as `/usr/local/bin/kestrike-reconciler`, the
+path the unit's `ExecStart=` names, and the unit file as
+`/etc/systemd/system/kestrike-reconciler.service`. For a new state
+directory, create it and run `init` once as the service's user; an upgrade
+or a rollback of the executable runs no `init`:
 
 ```sh
 install -d -o kestrike-reconciler -g kestrike-reconciler -m 0700 /var/lib/kestrike-reconciler
 sudo -u kestrike-reconciler kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 ```
 
-Install the unit file as `/etc/systemd/system/kestrike-reconciler.service`
-and the executable as `/usr/local/bin/kestrike-reconciler`, the path the
-unit's `ExecStart=` names. Behind `init`, make the service manager read the
-unit file and enable the unit, which also starts it:
+Last, make the service manager read the unit file and enable the unit,
+which also starts it:
 
 ```sh
 systemctl daemon-reload
@@ -752,23 +793,16 @@ systemctl enable --now kestrike-reconciler
 
 `enable` links the unit under `multi-user.target`, as the `[Install]`
 section of the unit file states, so the service starts at each boot, and
-`--now` starts it at once. A unit that is started and not enabled runs
+`--now` starts it at once. A boot starts an enabled unit also where a
+runbook step stopped it: a stop holds a unit until the next boot of its
+host alone, and a step that must hold a unit across a boot disables it, as
+step R1 of `docs/runbooks/failover/RB-store-degraded.md` does. A unit that
+is started and not enabled runs
 until the next boot, and the service manager keeps less of it: behind a
 stop it reads `inactive (dead)` with no exit status, no start time and an
 empty `InvocationID`, where an enabled unit, and a unit that ended
 `failed`, keep all three of their last run. The runbooks read those
 values of a stopped unit, so enable the unit on each host that runs it.
-
-That `enable --now` is the first start of a reconciler executable in the
-zone. Ahead of it, read the schema the file seals with `schema` and make
-the check of [The sealed status's schema](#the-sealed-statuss-schema),
-which the status reader entry of
-[RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
-holds as a step: a zone's first start has no running service, so the check
-is not waived and the start waits for the evaluator's reader. The same
-entry stands ahead of each later start of a file that has not run in the
-zone, the first start behind an upgrade or a rollback of the executable
-among them.
 
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for
@@ -787,13 +821,23 @@ up to `TimeoutStopSec` ([Tick timing](#tick-timing)).
 The unit sets no `LimitNOFILE=`, `TasksMax=` or `MemoryMax=`. A site that
 adds one keeps it above what a run takes:
 
-- Descriptors. A run holds nine between ticks: its three standard streams,
-  two on the state directory, `watermark`, and one connection for each of
-  its three clients. A status publish opens a tenth, and each credential
-  refresh in flight one more. Under a limit of 4 to 9 descriptors, and
-  under 10 while a refresh is in flight, the run exits 4 with
+- Descriptors. A run that holds one idle connection for each of its three
+  clients holds nine between ticks: its three standard streams, two on the
+  state directory, `watermark` and the three connections. A status publish
+  opens a tenth, each credential refresh in flight one more, and a name
+  lookup in flight opens descriptors of its own. A whole replace of
+  `watermark`, which a raise makes where it brings two or more new marks or
+  finds no free slot, opens its staging file and its directory on top of
+  those. These are counts of the runs measured and no bound of a run. The
+  operation that meets a limit names the exit. An open of the state
+  directory's files at a start or at a publish ends the run at exit 4 with
   `Too many open files (os error 24)` on the state directory's line, and
-  the unit leaves exit 4 to an operator.
+  the unit leaves exit 4 to an operator: in the runs measured a limit of 8
+  or 9 ended the run so, 10 ran, and 10 ended it so once a credential
+  refresh was in flight. A whole replace that meets the limit fails its
+  raise: the store client withdraws under `Log` and the run exits 3, so
+  read the unit's descriptor limit ahead of a repair of the disk behind a
+  `Log` withdrawal.
 - Tasks. A run starts the loop's thread and, for each of its three
   clients, one credential refresh thread and one name lookup thread: seven
   threads. A client starts a second refresh thread while its first is
@@ -811,7 +855,11 @@ adds one keeps it above what a run takes:
   2 shards, 14 MiB at 1,000 shards and 30 MiB at 4,000 shards, and 37 MiB at
   100 shards in a zone whose listings returned 50,000 other volumes and
   20,000 other instances: about 9 MiB, 5.3 kB a shard and 0.4 kB a listed
-  volume or instance. A run that the kernel ends at `MemoryMax=`
+  volume or instance, the last a figure pooled over the one row that held
+  both. These are resident sizes of the process and no size for
+  `MemoryMax=`, which limits the whole charge of the unit's cgroup: a site
+  that sets it measures that charge on its own unit. A run that the kernel
+  ends at `MemoryMax=`
   prints no line of its own; the journal names the kill, and the unit
   starts the run again after `RestartSec`.
 

@@ -122,20 +122,23 @@
   read the schema the service seals and the time of the unit's last start: the `status_schema=<n>` line of
   the unit's running invocation, which each run prints once, ahead of the status line of the first tick whose
   sealed status it published,
-  and `systemctl show -p ActiveEnterTimestamp --timestamp=unix kestrike-reconciler`, which prints that start as
+  and the start that `--timestamp=unix` prints as
   `ActiveEnterTimestamp=@<seconds>`, a count of seconds since the Unix epoch. Read the line behind a reply that
-  shows the unit running: take `ActiveState` and `InvocationID` in one reply,
-  `systemctl show -p ActiveState -p InvocationID kestrike-reconciler`, and where it reads `ActiveState=active`
+  shows the unit running: take `ActiveState`, `InvocationID` and the start in one reply,
+  `systemctl show -p ActiveState -p InvocationID -p ActiveEnterTimestamp --timestamp=unix kestrike-reconciler`,
+  and where it reads `ActiveState=active`
   make the match on the `InvocationID` it prints,
   `journalctl _SYSTEMD_INVOCATION_ID=<InvocationID> | grep status_schema=`; then take the reply once more. The
-  line is the running service's only where both replies read `active` and print one `InvocationID`. Each start
+  line is the running service's, and the start is that run's, only where both replies read `active` and print
+  one `InvocationID` and one start. Each start
   of the unit is one
   invocation, so
   the match leaves out a line that an earlier run printed, a run of another build among them. The replies keep
   the read to a running unit: a unit that was stopped while it is enabled, one that ended `failed` and one that
   waits for its restart each keep the `InvocationID` of their last run, whose line the match alone would print.
-  Where a reply reads another state than `active` or the two print different `InvocationID`s, the line is no
-  read of a running service: record the schema as unread and classify the unit anew by this step's Action.
+  Where a reply reads another state than `active` or the two print different `InvocationID`s or starts, neither
+  the line nor the start is a read of a running service: record the schema as unread and classify the unit anew
+  by this step's Action.
   Where the match
   prints no line, the run has published no sealed status, the running build prints none or the journal has
   dropped it: record the schema as unread.
@@ -747,11 +750,15 @@
   step R1's evidence immediately ahead of it: where a record of step R1 holds the unit at that read, or the read
   does not show that none does, start nothing and repair nothing.
   Each start that this step issues, the start of a stopped unit and the one further start behind a failed run
-  among them, starts the file that the unit's `ExecStart=` names as it stands on disk. Where that file has not
-  run in the zone, by the three readings of the status reader entry of
-  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares),
-  take that entry ahead of the start; where the entry holds the start, start nothing and escalate to
-  `{escalation_owner}` with its record.
+  among them, starts the file that the unit's `ExecStart=` names as it stands on disk. Immediately ahead of
+  each such start, hold that file to the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares):
+  where a record of the entry covers the file, by its SHA-256 or, in a zone with no record, by the entry's four
+  readings, the start goes on, and every other start takes the entry first. Where the entry holds the start,
+  start nothing, stop a unit that waits for its restart, and escalate to `{escalation_owner}` with the entry's
+  record; a repair that this step made ahead of the entry stays as it was made. The entry adds to the read of
+  step R1's evidence and replaces none of it, and it reads nothing of the restarts that the unit makes by
+  itself.
 - **Rollback or roll-forward:** `sudo systemctl stop kestrike-reconciler`; after a repair, also the file as
   found put back (`{config}`), the previous content at a higher version (the directory file) or the owner as
   found (the status key file). A mode that granted the group or others a permission of a key file is never put

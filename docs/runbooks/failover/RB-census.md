@@ -313,11 +313,17 @@
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
-  The restart starts the file that the unit's `ExecStart=` names as it stands on disk. Where that file has not
-  run in the zone, by the three readings of the status reader entry of
-  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares),
-  take that entry ahead of the edit; where the entry holds the start, stop before the edit, resume the deploy
-  dispatch from the stop that this step set, and escalate to `{escalation_owner}` with the entry's record.
+  The restart starts the file that the unit's `ExecStart=` names as it stands on disk. Ahead of the edit, hold
+  that file to the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares):
+  the unit runs, so a running-file record shows whether the file on disk is the one that runs, and a file that
+  no record covers takes the entry first. Where the entry holds the start, stop before the edit, release
+  `{directory_lock}` where this step holds it, resume the deploy dispatch from the stop that this step set,
+  and escalate to `{escalation_owner}` with the entry's record. The same holds ahead of each further start
+  that this step issues, the start behind an exit 2 with the previous file restored and the restart that
+  returns the previous value among them, on a digest read again ahead of that start: where the entry holds
+  such a start, the previous configuration stays in place and the unit stays as it stands, and this step
+  releases `{directory_lock}`, resumes the dispatch and escalates the same way.
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
   directory does not list that the census keeps. The cap counts every entry, those among them (What the code
   does). On a document with no `Unobserved` row, `census` less the shard rows that print a `target` is the number
