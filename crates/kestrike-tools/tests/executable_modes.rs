@@ -37,7 +37,7 @@ const HELD: &[(&str, &str, &str)] = &[
     (
         "src/quint_check/run.rs",
         "write_new",
-        "product code: the shim of the selected Quint binary",
+        "product code: the tool has one thread at this write, so no run of it meets a busy file",
     ),
     (
         "src/rc11/replay_tests.rs",
@@ -52,7 +52,7 @@ const HELD: &[(&str, &str, &str)] = &[
     (
         "src/tools/baseline_executor/overlay.rs",
         "overlaid",
-        "product code: the files of a module, written from their blobs",
+        "product code: the tool has one thread at this write, so no run of it meets a busy file",
     ),
     (
         "src/tools/measure_raw/run_tests.rs",
