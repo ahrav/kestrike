@@ -34,6 +34,8 @@ use crate::storage::store::{Key, Outgoing};
 
 use super::{Fleet, Live, Slots, Stopped};
 
+pub(crate) const NOT_TRANSFERABLE: &str = "the volume record admits no transfer to the target";
+
 /// One handoff episode as the host log lists it: the transfer the outgoing owner issued, or why it issued none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Handed {
@@ -154,15 +156,12 @@ impl<'c> Fleet<'c> {
             return refused(self, handed, format!("record {record:?}"));
         };
         handed.to = target.get();
-        let enrolled = match client.read::<VolumeRecord>(Key::Volume(record.active)) {
-            Ok(volume) => {
-                let volume = volume.value();
-                volume.live(target).is_some() && volume.enrolled(target).is_some()
-            }
+        let transferable = match client.read::<VolumeRecord>(Key::Volume(record.active)) {
+            Ok(volume) => crate::host::lane::transferable(&record, volume.value(), target),
             Err(error) => return refused(self, handed, format!("{error:?}")),
         };
-        if !enrolled {
-            return refused(self, handed, "the target holds no enrolled pair".to_owned());
+        if !transferable {
+            return refused(self, handed, NOT_TRANSFERABLE.to_owned());
         }
         let serving = live[at].as_mut().expect("the serving tenure");
         handed.tenure = serving.tenure;
@@ -201,6 +200,9 @@ impl<'c> Fleet<'c> {
             }
         }
         let gate = crate::failover::reconcile::StandbyGate::qualified();
+        if self.former_ends {
+            self.end_former(&record, target);
+        }
         let transferred = client.transfer(&gate, &read, &outgoing, target);
         drop(client);
         let serving = live[at].as_mut().expect("the serving tenure");
@@ -252,6 +254,37 @@ impl<'c> Fleet<'c> {
             .expect("the live attach's entry");
         entry.kind = EventKind::Ended;
         (client.replace(&read, next)).expect("the attach end commits");
+    }
+
+    fn end_former(&self, record: &ShardRecord, standby: Host) {
+        use crate::failover::attachments::Peer;
+        use crate::failover::reconcile::{Reconciler, StandbyGate};
+        use crate::storage::store::Client;
+        use crate::storage::store::sim::{AsReconciler, MemLog};
+        let gate = StandbyGate::qualified();
+        let client = Client::open(AsReconciler(self.store.clone()), MemLog::default());
+        let mut steps = Reconciler::new(client.expect("the reconciler's client"));
+        let rows = self.topology.members.iter().map(|member| Peer {
+            host: member.host,
+            instance: member.instance,
+        });
+        let peers: Vec<Peer> = rows.collect();
+        let target = crate::failover::retire::Target::of(record);
+        let witness = steps.deposition(&gate, record.shard, target, standby, &peers);
+        let witness = witness.expect("the fence's witness of the outgoing owner");
+        let read = steps.read::<VolumeRecord>(Key::Volume(record.active));
+        let read = read.expect("the active volume's record");
+        let bound = read.value().live(record.owner);
+        let bound = bound.and_then(|seq| read.value().event(seq)?.instance);
+        let own = peers.iter().find(|peer| peer.host == record.owner);
+        let lookup = own.map(|peer| peer.instance).filter(|_| bound.is_none());
+        let live: Vec<Host> = read.value().live_hosts().collect();
+        let shown = peers.iter().filter(|peer| live.contains(&peer.host));
+        let listing: Vec<String> = shown
+            .map(|peer| peer.instance.as_str().to_owned())
+            .collect();
+        let ended = steps.end_deposed(&gate, &witness, lookup, &peers, &listing);
+        ended.expect("the fence's End inside the transfer");
     }
 
     /// Parks `member`'s process for cell `at` after a restart on `grounds` that ended with the parking exit `exit`.

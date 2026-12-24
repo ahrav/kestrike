@@ -393,6 +393,7 @@ impl Cell {
             }
         }
         fixture.world.store = Some(fixture.store.clone());
+        fixture.owners_serve = true;
         let faults = Faults::default();
         let hook = Hook::default();
         let after = After::default();

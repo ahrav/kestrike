@@ -2233,14 +2233,15 @@ impl Fleet<'_> {
 
     /// The operator retires the crashed hosts to end the zone host hold in the exhausted-attach case.
     fn retire_lost(&mut self) {
-        let shard = super::hosts::ATTACH_CELL as u32 + 1;
-        let acted = match self.config.scenario {
-            Scenario::AttachClosed => (self.recon.reclaims.iter())
-                .any(|&(of, phase, _)| of == shard && phase == Reclaim::End),
-            _ => false,
-        };
-        let due = self.recon.held_ticks() >= RETIRE_TICKS && acted && self.recon.retired.is_empty();
-        if !due {
+        if !self.recon.retired.is_empty() {
+            return;
+        }
+        if let Some(host) = self.retires_down.filter(|_| self.outage.is_some()) {
+            self.recon.retired = vec![host];
+            return;
+        }
+        let exhausted = self.config.scenario == Scenario::AttachClosed;
+        if !exhausted || self.recon.held_ticks() < RETIRE_TICKS {
             return;
         }
         let crashed = (self.hosts.iter()).filter(|host| host.up == super::hosts::Up::Down);
@@ -2352,8 +2353,9 @@ impl Fleet<'_> {
             _ => None,
         });
         let aimed = if self.config.scenario == Scenario::ZonePaused {
-            let zone = self.reconcilers[r].zone;
-            let leftover = ends.find(|&(shard, host)| self.down_leftover(zone, shard.get(), host));
+            let leftover = ends.find(|&(shard, host)| {
+                (self.zone_log.leftover).contains(&(shard.get(), host.get()))
+            });
             leftover.and_then(|(shard, host)| Some((self.cell_of(shard)?, host)))
         } else {
             let at = super::hosts::ATTACH_CELL;
@@ -2799,8 +2801,7 @@ impl Fleet<'_> {
                 (self.recon.reclaims).push((shard.get(), phase, host.get()));
                 if phase == Reclaim::End {
                     let zone = self.reconcilers[r].zone;
-                    let held = status.holds.zone_host;
-                    self.down_ends(zone, &[(shard.get(), host.get())], held);
+                    self.leftover_ended(zone, (shard.get(), host.get()));
                 }
             }
             match (outcome.step, outcome.verdict) {

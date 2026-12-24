@@ -2167,7 +2167,7 @@ pub(crate) const CYCLE_BOUNDARIES: &str = "witness every-boundary-sampled missin
 pub(crate) const CYCLE_UNREAD: &str = "witness boundary-tables-read missing";
 pub(crate) const CYCLE_UNTOUCHED: &str = "witness untouched-shard-requests missing";
 pub(crate) const LEFTOVER_ENDS: &str = "witness leftover-entries-ended missing";
-pub(crate) const HELD_ENDS: &str = "witness ends-under-zone-hold missing";
+pub(crate) const SERVED_ENDS: &str = "witness ends-behind-the-return missing";
 pub(crate) const LEFTOVER_DROPS: &str = "witness leftover-pairs-dropped missing";
 pub(crate) const LEFTOVER_DETACHES: &str = "witness leftover-instances-detached missing";
 pub(crate) const FENCED_ENDS: &str = "witness paused-owner-attaches-fenced missing";
@@ -3316,7 +3316,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             witnesses
         }
         Scenario::ZonePaused => {
-            let ends: BTreeSet<(u32, u64)> = zones.down_ends.iter().copied().collect();
+            let ends: BTreeSet<(u32, u64)> = zones.ended.iter().copied().collect();
             let leftover: BTreeSet<(u32, u64)> = zones.leftover.iter().copied().collect();
             // The run's shape fixes the expected shard and host pairs, whichever owner the report's rows name.
             let shape = &report.config.shape;
@@ -3379,20 +3379,21 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                     .map(|&(shard, host, ..)| (shard, host))
                     .collect();
                 planned.sort_unstable();
-                let mut committed = zones.down_ends.clone();
+                let mut committed = zones.ended.clone();
                 committed.sort_unstable();
-                let held = !planned.is_empty()
+                let served = !planned.is_empty()
                     && planned == committed
                     && zones.end_ticks.iter().all(|tick| tick.3);
                 let exact = !ends.is_empty()
                     && ends == leftover
-                    && zones.down_ends.len() == ends.len()
+                    && zones.down_ends.is_empty()
+                    && zones.ended.len() == ends.len()
                     && leftover == lost
                     && zones.leftover.len() == leftover.len();
                 let every = |count: usize| count > 0 && count == zones.leftover.len();
                 witnesses.extend([
                     (exact, LEFTOVER_ENDS),
-                    (held, HELD_ENDS),
+                    (served, SERVED_ENDS),
                     (every(zones.dropped), LEFTOVER_DROPS),
                     (every(zones.detached), LEFTOVER_DETACHES),
                 ]);
@@ -5709,7 +5710,10 @@ impl<'c> Fleet<'c> {
                 host.up == Up::Down && self.round - host.stopped <= super::reconcile::LOSS_ROUNDS
             })
         };
-        self.leftover(|_, _, _, host, event| event.kind == EventKind::Attach && down(host))
+        let retired = |host: Host| self.recon.retired.contains(&host.get());
+        self.leftover(|_, _, _, host, event| {
+            event.kind == EventKind::Attach && (down(host) || retired(host))
+        })
     }
 
     /// Whether the record of some shard's active volume holds, at `E > 0`, a host outside the shard record's owner

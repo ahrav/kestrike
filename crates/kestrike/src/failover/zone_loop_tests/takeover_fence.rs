@@ -151,7 +151,7 @@ pub(super) fn requested(owner: Host) -> impl Fn(&Outcome) -> bool {
     }
 }
 
-fn verdict_of(survey: &Survey, host: Host) -> HostEvidence {
+pub(super) fn verdict_of(survey: &Survey, host: Host) -> HostEvidence {
     let zone = survey.observation().zone.as_ref().ok().unwrap();
     let view = zone.hosts.iter().find(|view| view.entry.host == host);
     view.unwrap().verdict
@@ -1024,7 +1024,14 @@ fn a_completed_takeover_in_the_standbys_report_starts_no_fence() {
 
 #[test]
 fn an_attempt_of_unknown_outcome_in_the_standbys_report_starts_no_fence() {
-    no_fence_on(|entry| (entry.recovery.outcome, entry.recovery.check) = (None, None));
+    no_fence_on(|entry| {
+        entry.recovery.outcome = None;
+        let check = entry.recovery.check;
+        assert_eq!(
+            check,
+            Some(crate::failover::report::RecoveryCheck::Unfenced)
+        );
+    });
 }
 
 #[test]

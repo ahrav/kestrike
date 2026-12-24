@@ -5502,18 +5502,26 @@ fn zone_lost_with_a_third_entry(enrolls: bool) -> (Cell, Host, Vec<(Survey, Vec<
     let held = cell.volume(1);
     assert!(held.live(third).is_some());
     assert_eq!(held.enrolled(third).is_some(), enrolls);
-    for n in 1..=6 {
+    if enrolls {
+        cell.lose(third.get());
+        cell.run_until(60, |cell| cell.volume(1).ended(third));
+    }
+    for n in (1..=6)
+        .filter(|&n| !cell.silent.contains(&n))
+        .collect::<Vec<_>>()
+    {
         cell.lose(n);
     }
     let mut seen = Vec::new();
     for _ in 0..60 {
         let ticked = cell.tick();
+        let held = zone_held(&ticked.0);
         seen.push(ticked);
-        if cell.volume(1).ended(third) {
+        if cell.volume(1).ended(third) && held {
             return (cell, third, seen);
         }
     }
-    panic!("the third host's entry was not ended within 60 ticks");
+    panic!("no held zone with the third host's entry ended within 60 ticks");
 }
 
 /// Whether `survey` reads every host of its zone `Lost` or `Unknown` and plans under the zone host hold.
@@ -5561,11 +5569,8 @@ fn under_the_zone_host_hold_an_unenrolled_non_role_entry_is_ended_and_its_detach
 #[test]
 fn under_the_zone_host_hold_an_ended_entry_whose_pair_is_recorded_takes_no_detach() {
     let (mut cell, third, mut seen) = zone_lost_with_a_third_entry(true);
-    let ending = |step: &Step| matches!(*step, Step::End { host, .. } if host == third);
-    let (survey, outcomes) = seen.last().unwrap();
-    assert!(zone_held(survey), "{:?}", survey.plan().holds);
-    assert_eq!(outcome_of(outcomes, ending).reclaim, Some(Reclaim::Ended));
     let from = seen.len() - 1;
+    assert!(cell.volume(1).ended(third));
     for _ in 0..30 {
         seen.push(cell.tick());
     }

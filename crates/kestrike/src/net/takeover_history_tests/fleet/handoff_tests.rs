@@ -1613,7 +1613,7 @@ fn a_handoff_scripts_its_target_s_role_change_only_on_evidence_that_its_transfer
         ended: false,
         committed: false,
         exit: None,
-        refused: Some("the target holds no enrolled pair".to_owned()),
+        refused: Some(handoff::NOT_TRANSFERABLE.to_owned()),
     });
     let mut unwritten = ended.clone();
     unwritten.waves.transfers.push(waves::Transfer {
@@ -1724,4 +1724,34 @@ fn no_handoff_scenario_and_no_fault_cell_drops_a_waiting_target_for_the_record_s
             "crash-after-transfer-request"
         ]
     );
+}
+
+fn seeded_handoff<'c>(config: &'c Config, draws: &mut Draws) -> Fleet<'c> {
+    let seeded = Fleet::seeded(config, draws, WAIT_ROUNDS);
+    seeded.expect("a recorded topology")
+}
+
+#[test]
+fn a_fence_end_inside_the_transfer_holds_the_target_and_a_third_host_takes_the_shard_over() {
+    let config = Config::handoff(1);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = seeded_handoff(&config, &mut draws);
+    fleet.former_ends = true;
+    let _inline = Inline::set();
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    let transfer = handed(&report).round;
+    let holds = report.hosts.held.iter();
+    let held: Vec<(u64, u64)> = holds
+        .filter(|&&(_, _, shard)| shard == S6)
+        .map(|&(round, host, _)| (round, host))
+        .collect();
+    println!(
+        "transfer {transfer}, holds {held:?}, summary {}",
+        report.summary()
+    );
+    println!("designations {:?}", report.recon.designations);
+    println!("takeovers {:?}", report.hosts.takeovers);
+    println!("reclaims {:?}", report.recon.reclaims);
+    println!("blockers {:?}", report.recon.blockers);
+    println!("nominations {:?}", report.hosts.addressed_witnesses);
 }

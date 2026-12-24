@@ -6342,7 +6342,7 @@ fn the_attach_closed_witness_needs_a_committed_version_that_ends_the_third_attac
             .collect()
     };
     let (end, detach, release) = (Reclaim::End, Reclaim::Detach, Reclaim::Release);
-    assert_eq!(steps(h0), [end, end, end, detach, release]);
+    assert_eq!(steps(h0), [end, end, detach, end, release]);
     assert_eq!(steps(h1), [detach, release]);
     assert_eq!(hosts::expected(&misnamed), unrun);
 }

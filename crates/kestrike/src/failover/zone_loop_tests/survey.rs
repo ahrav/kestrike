@@ -151,18 +151,28 @@ fn reattached(number: u32, standby: u64) -> ShardRecords {
     records
 }
 
+fn serves(record: &ShardRecord) -> VolumeEntry {
+    let (shard, generation) = (record.shard.get(), record.generation.get());
+    VolumeEntry {
+        serving: Some(crate::failover::serving::State::Serving),
+        phase: Some(crate::failover::report::Phase::Serving),
+        ..super::observe::entry(record.active.as_str(), shard, generation, record.attempts)
+    }
+}
+
 fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecord) -> ShardRecords {
     let active = VolumeRecord {
         volume: volume(number),
         ..active
     };
+    let record = shard_record(number, owner, standby);
     ShardRecords {
-        record: shard_record(number, owner, standby),
+        record,
         active,
         spare: None,
         receipt: None,
         replacement: None,
-        entries: Vec::new(),
+        entries: vec![(record.owner, serves(&record))],
         held: false,
         unsent: false,
         judgement: VolumeJudgement {
@@ -7088,6 +7098,153 @@ fn an_ended_entry_with_its_pair_recorded_or_no_usable_listing_takes_no_detach_or
         assert_eq!(unwinds(&scene(true, listing)), [], "{listing:?}");
     }
     assert_eq!(unwinds(&scene(false, None)), []);
+}
+
+#[test]
+fn a_paired_attach_of_a_host_in_no_role_ends_only_while_the_records_owner_serves() {
+    use crate::failover::serving::State;
+    type Report = fn(&mut VolumeEntry);
+    let served: [(&str, HostEvidence, Option<Report>, bool); 12] = [
+        ("serving", HostEvidence::Live, Some(|_| {}), true),
+        (
+            "serving with no phase",
+            HostEvidence::Live,
+            Some(|entry| entry.phase = None),
+            true,
+        ),
+        (
+            "withheld with no phase",
+            HostEvidence::Live,
+            Some(|entry| (entry.phase, entry.withheld) = (None, true)),
+            false,
+        ),
+        (
+            "starting",
+            HostEvidence::Live,
+            Some(|entry| (entry.phase, entry.serving) = (Some(OwnerPhase::Starting), None)),
+            false,
+        ),
+        (
+            "recovering",
+            HostEvidence::Live,
+            Some(|entry| (entry.phase, entry.serving) = (Some(OwnerPhase::Recovering), None)),
+            false,
+        ),
+        (
+            "held",
+            HostEvidence::Live,
+            Some(|entry| (entry.phase, entry.serving) = (Some(OwnerPhase::Held), None)),
+            false,
+        ),
+        (
+            "withdrawn",
+            HostEvidence::Live,
+            Some(|entry| (entry.phase, entry.serving) = (None, Some(State::Withdrawn))),
+            false,
+        ),
+        ("no entry", HostEvidence::Live, None, false),
+        ("in conflict", HostEvidence::Conflict, Some(|_| {}), false),
+        ("unknown", HostEvidence::Unknown, Some(|_| {}), false),
+        ("lost", HostEvidence::Lost, Some(|_| {}), false),
+        ("unknown with no entry", HostEvidence::Unknown, None, false),
+    ];
+    type Change = fn(&mut Scene);
+    let leaving: [(&str, Change); 3] = [
+        ("lost", |scene| {
+            scene.verdicts.insert(14, HostEvidence::Lost);
+        }),
+        ("draining", |scene| drain(scene, 14)),
+        ("retired", |scene| {
+            let at = scene.listing.hosts.iter().position(|e| e.host == host(14));
+            scene.listing.hosts[at.unwrap()].state = DirectoryState::Retired;
+        }),
+    ];
+    for (why, leave) in leaving {
+        for (name, verdict, report, ends_paired) in served {
+            for paired in [true, false] {
+                let mut volume = lineage(&[(host(14), c_pair())]);
+                bind(&mut volume, 14);
+                if !paired {
+                    volume.pairs.retain(|recorded| recorded.host != host(14));
+                }
+                let mut scene = Scene::new(vec![records(1, OWNER, Some(13), volume)]);
+                leave(&mut scene);
+                scene.verdicts.insert(OWNER, verdict);
+                let entries = &mut scene.shards[0].entries;
+                match report {
+                    Some(change) => entries.iter_mut().for_each(|(_, entry)| change(entry)),
+                    None => entries.clear(),
+                }
+                let ended = ends(&scene.plan());
+                let wanted: &[u64] = if ends_paired || !paired { &[14] } else { &[] };
+                assert_eq!(ended, wanted, "{why}, paired {paired}, owner {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_draining_slot_host_whose_paired_attach_waits_for_the_owners_service_yields_its_slot() {
+    let mut scene = Scene::standby_needs(1);
+    let mut active = VolumeRecord {
+        volume: volume(1),
+        ..lineage(&[(host(16), c_pair())])
+    };
+    bind(&mut active, 16);
+    scene.shards[0].active = active;
+    scene.census = census_of(&[(scene.shards[0].record, 16)]);
+    drain(&mut scene, 16);
+    let serving = scene.plan();
+    assert_eq!((ends(&serving), reserves(&serving).len()), (vec![16], 1));
+    scene.shards[0].entries.clear();
+    let plan = scene.plan();
+    assert_eq!(ends(&plan), [] as [u64; 0], "{:?}", plan.steps);
+    let moved = reserves(&plan);
+    assert!(moved.len() == 1 && moved[0].1 != 16, "{:?}", plan.steps);
+    assert_eq!(plan.steps.len(), 1, "{:?}", plan.steps);
+}
+
+#[test]
+fn the_capacity_end_leaves_the_owners_service_out_and_counts_a_pair_place_only_where_it_serves() {
+    let mut full = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+    bind(&mut full, c_host().get());
+    let at_the_pair_cap = bounds_with(|c| c.owner.registrant_max = 3);
+    let below = bounds_with(|_| {});
+    type Change = fn(&mut Scene);
+    let silent: Change = |scene| scene.shards[0].entries.clear();
+    let lost: Change = |scene| {
+        scene.shards[0].entries.clear();
+        scene.verdicts.insert(OWNER, HostEvidence::Lost);
+    };
+    let rows: [(&str, Change, &ZoneBounds, bool); 6] = [
+        ("a serving owner", |_| {}, &below, true),
+        ("a silent owner", silent, &below, true),
+        ("a lost owner", lost, &below, true),
+        (
+            "a serving owner at the pair cap",
+            |_| {},
+            &at_the_pair_cap,
+            true,
+        ),
+        (
+            "a silent owner at the pair cap",
+            silent,
+            &at_the_pair_cap,
+            false,
+        ),
+        (
+            "a lost owner at the pair cap",
+            lost,
+            &at_the_pair_cap,
+            false,
+        ),
+    ];
+    for (name, change, bounds, ended) in rows {
+        let mut scene = Scene::new(vec![records(1, OWNER, None, full.clone())]);
+        change(&mut scene);
+        let wanted = if ended { vec![c_host().get()] } else { vec![] };
+        assert_eq!(ends(&scene.plan_under(bounds)), wanted, "{name}");
+    }
 }
 
 #[test]

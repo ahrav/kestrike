@@ -4135,6 +4135,8 @@ struct Fleet<'c> {
     /// reaches the wait; the agent sends one a window while the records name its target. An entry whose host is
     /// paused stays and holds no run open until the host resumes (`Fleet::retaking`).
     retakes: std::collections::BTreeMap<usize, usize>,
+    former_ends: bool,
+    retires_down: Option<u64>,
     /// The round `Fleet::retake` last recorded each cell's wait. `Fleet::unsent` reads it for the cells of
     /// [`Fleet::retakes`] alone.
     retaken: std::collections::BTreeMap<usize, u64>,
@@ -4410,6 +4412,8 @@ impl<'c> Fleet<'c> {
             clock_clear: None,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
+            former_ends: false,
+            retires_down: None,
             retaken: std::collections::BTreeMap::new(),
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
@@ -6404,6 +6408,7 @@ impl<'c> Fleet<'c> {
             false => Vec::new(),
         };
         let mut zones = self.zone_log.clone();
+        zones.ended = self.ended_behind_the_return();
         let reclaims = self.reclaims();
         let count = |kind: usize| reclaims.iter().filter(|reclaim| reclaim[kind]).count();
         zones.dropped = count(0);
