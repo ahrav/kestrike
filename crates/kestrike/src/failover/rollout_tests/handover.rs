@@ -701,6 +701,46 @@ fn a_successor_admits_no_abandoned_restart_again_under_its_id() {
 }
 
 #[test]
+fn a_successor_admits_no_restart_again_whose_retry_was_abandoned() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let first = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]);
+    let (_, order) = run(&mut earlier, &mut world, first.admitted, 1);
+    assert_eq!(order, [(1, 5)]);
+    let restart = *earlier.unreleased().next().unwrap();
+    world.later(1);
+    world.entry(5).exit = exit(restart.id, resumed());
+    tick(&mut earlier, &mut world, Vec::new());
+    world.later(100);
+    let retry = tick(&mut earlier, &mut world, Vec::new()).admitted[0];
+    assert_eq!((retry.retry, retry.shard), (1, restart.shard));
+    world.later(1);
+    let abandon = Command::Abandon { id: restart.id };
+    let ended = tick(&mut earlier, &mut world, vec![abandon.clone()]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    assert_eq!(earlier.handover().abandoned, [restart, retry]);
+    world.entry(5).exit = None;
+    for log in [vec![], vec![restart, retry]] {
+        let mut world = world.clone();
+        let held = log.len();
+        let mut gate = Gate::new(bounds());
+        let handed = earlier.handover();
+        let rebuilt = gate.rebuild(log, [], earlier.kept(), handed, world.now_us);
+        assert_eq!(rebuilt, Ok(()), "the log holds {held} rows");
+        assert_eq!(gate.unreleased().count(), 0);
+        world.later(20);
+        let installed = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(installed.decisions, [Decision::Accepted]);
+        let (_, later) = run(&mut gate, &mut world, installed.admitted.clone(), 6);
+        let admitted = [admitted_pairs(&installed), later].concat();
+        assert_eq!(admitted, [(1, 1)], "the log holds {held} rows");
+        let copy = tick(&mut gate, &mut world, vec![abandon.clone()]);
+        assert_eq!(copy.decisions, [Decision::Accepted]);
+        assert_eq!(gate.handover().abandoned, [restart, retry]);
+    }
+}
+
+#[test]
 fn a_gate_hands_on_an_abandoned_action_only_while_its_shard_stands_at_the_action_s_tenure() {
     let mut world = World::new();
     let mut gate = gate();
@@ -744,7 +784,7 @@ fn abandoned_rows(world: &World, rows: usize) -> Handover {
 fn a_rebuild_holds_a_record_s_abandoned_actions_to_their_bound() {
     let world = World::new();
     let mut over = Gate::new(bounds());
-    let handed = abandoned_rows(&world, MAX_HOSTS + 1);
+    let handed = abandoned_rows(&world, 2 * MAX_HOSTS + 1);
     let refused = over.rebuild([], [], [], handed, world.now_us);
     assert_eq!(refused, Err(RebuildError::Length));
     assert!(!over.rebuilt());

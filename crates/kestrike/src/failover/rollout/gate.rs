@@ -1527,7 +1527,7 @@ impl HandedRows {
         abandoned: Vec<Action>,
         readings: Vec<Reading>,
     ) -> Result<Self, RebuildError> {
-        let lengths = [canaries.len(), abandoned.len(), readings.len()];
+        let lengths = [canaries.len(), abandoned.len().div_ceil(2), readings.len()];
         if lengths.into_iter().any(|length| length > MAX_HOSTS) {
             return Err(RebuildError::Length);
         }
@@ -1855,6 +1855,21 @@ impl Gate {
                 latched: Latched::Neither,
             });
         }
+        for at in self.actions.len()..actions.len() {
+            let parent = &actions[at];
+            let retry = index.get(&retry_identity(parent.action.id, 1).bytes());
+            let replaced = retry.is_some_and(|&by| {
+                let row = &actions[by].action;
+                by >= self.actions.len()
+                    && (parent.action.retry, row.retry) == (0, 1)
+                    && row.host == parent.action.host
+                    && row.shard == parent.action.shard
+                    && row.kind == parent.action.kind
+            });
+            if replaced && parent.progress == (Progress::Abandoned { past: true }) {
+                actions[at].progress = Progress::Replaced;
+            }
+        }
         let short = Progress::Verified { full: false };
         for (row, mut action) in log.into_iter().enumerate() {
             if row >= MAX_HOSTS {
@@ -1947,10 +1962,10 @@ impl Gate {
             if row.progress != Progress::Unverified {
                 continue;
             }
-            row.latched = match reading.against {
+            row.latched = match reading.against.filter(|_| target(&row.action).is_some()) {
                 Some(Against::Taken) => Latched::Taken,
-                Some(Against::Refused) if target(&row.action).is_some() => Latched::Refused,
-                _ => row.latched,
+                Some(Against::Refused) => Latched::Refused,
+                None => row.latched,
             };
             if reading.resumed {
                 row.resumed_us = Some(now_us);
@@ -2480,9 +2495,18 @@ impl Gate {
             let recorded = self.owners.get(&shard);
             recorded.is_none_or(|at| *at == (action.host, generation, attempts))
         };
+        let ended = |admitted: &&Admitted| match admitted.progress {
+            Progress::Abandoned { .. } => !named.contains(&admitted.action.id.bytes()),
+            Progress::Replaced => {
+                let retry = self.find(retry_identity(admitted.action.id, 1));
+                let abandoned =
+                    |at: usize| matches!(self.actions[at].progress, Progress::Abandoned { .. });
+                retry.is_some_and(abandoned)
+            }
+            _ => false,
+        };
         let abandoned = (self.actions.iter())
-            .filter(|admitted| matches!(admitted.progress, Progress::Abandoned { .. }))
-            .filter(|admitted| !named.contains(&admitted.action.id.bytes()))
+            .filter(ended)
             .filter(|admitted| standing(&admitted.action))
             .map(|admitted| Action {
                 admitted_us: admitted.logged_us,
