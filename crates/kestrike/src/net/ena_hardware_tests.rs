@@ -56,7 +56,9 @@
 //! returns. Where that is not shown, the case's thread parks for good in
 //! place of failing, behind its attempt at one line on standard error, and
 //! the process keeps its memory and its lock until the host is contained
-//! from outside.
+//! from outside. The runner's claim and its reading are the network
+//! function's alone: a controller beside the port is its role's stage to
+//! stop, and the runner shows nothing of that stop.
 //!
 //! An owner case, which the hardware lane asks to close by SIGTERM, takes
 //! [`OwnerTerm`] ahead of its start: outside its serving loop the signal is
@@ -726,6 +728,12 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// notice, and so keeps the process and what it holds: the device may
 /// still write memory that an exit would hand back. Where it is shown, the
 /// start ends as its own outcome says.
+///
+/// The claim and the reading are the network function's alone. A
+/// controller beside the port, as a volume owner's, is its stage's to
+/// stop, and the runner reads nothing of it: where an unwind skips that
+/// stage's stop, or the stop refuses, the start still ends as its outcome
+/// says, with the controller's stop unproven.
 ///
 /// # Panics
 ///
