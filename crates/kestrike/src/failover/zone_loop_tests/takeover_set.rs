@@ -668,3 +668,48 @@ fn a_shard_name_that_lands_between_an_end_s_two_volume_reads_ends_no_displaced_h
         assert_eq!(detach_calls(&cell, host), calls, "second {second}");
     }
 }
+
+#[test]
+fn a_replacement_that_awaits_its_flip_defers_the_end_of_a_second_displaced_host() {
+    use super::replace::{flipped, lost_zone, named};
+    use super::takeover_fence::fence_steps;
+    use super::turns::replace_of;
+    use crate::failover::zone_loop::replace::Replaced;
+    let (mut cell, lost) = lost_zone();
+    let owner = cell.shard(1).owner;
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    cell.drops = false;
+    named(&mut cell);
+    let spare = cell.shard(1).spare.map(|(_, host)| host).unwrap();
+    let mut rows = Vec::new();
+    while !flipped(&cell, &lost) && rows.len() < TICKS {
+        let awaits = super::takeover_fence::awaits_flip(&cell);
+        let standby = cell.shard(1).standby;
+        let (survey, outcomes) = match standby {
+            Some(standby) => nominated_tick(&mut cell, standby, FRESH_US),
+            None => cell.tick(),
+        };
+        let replaced = replace_of(&outcomes, 1).and_then(|outcome| outcome.replaced);
+        let ended = [owner, third].map(|host| outcomes.iter().any(advanced_end(host)));
+        let steps = [owner, third].map(|host| fence_steps(&survey, host));
+        rows.push((steps, awaits, replaced, ended));
+        if matches!(replaced, Some(Replaced::Fenced(_))) && !cell.silent.contains(&spare.get()) {
+            cell.lose(spare.get());
+        }
+    }
+    assert!(flipped(&cell, &lost), "no flip within {TICKS} ticks");
+    let abandon = (rows.iter())
+        .position(|row| row.2 == Some(Replaced::Abandoned))
+        .expect("the abandon");
+    for (at, row) in rows.iter().enumerate().filter(|(_, row)| row.1) {
+        assert_eq!(row.0, [(false, false); 2], "survey {at}: {rows:?}");
+    }
+    assert!(rows[..=abandon].iter().all(|row| row.1), "{rows:?}");
+    assert_eq!(
+        (rows[abandon + 1].0, rows[abandon + 1].3),
+        ([(true, false); 2], [true; 2]),
+        "the survey behind the abandon ends both attaches: {rows:?}"
+    );
+    cell.clean();
+}
