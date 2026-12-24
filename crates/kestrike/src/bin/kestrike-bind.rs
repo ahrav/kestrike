@@ -349,7 +349,13 @@ fn manifest_file_slip(path: &Path, step: ManifestStep, kind: io::ErrorKind) -> O
             ),
             named,
         ),
-        (_, io::ErrorKind::IsADirectory) => Slip::of(format!("{file} is a directory"), named),
+        (ManifestStep::Open, io::ErrorKind::InvalidData) => Slip::of(
+            format!(
+                "{file} is no regular file, as a directory, a FIFO, a socket or a device is, or \
+                 the open behind its first look reached another file"
+            ),
+            named,
+        ),
         (_, io::ErrorKind::NotADirectory) => Slip::of(
             format!(
                 "an entry above {file}, or {file} named with a trailing separator, is no directory"
@@ -2078,11 +2084,53 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_at_the_manifest_s_path_that_is_no_regular_file_carries_its_cause_and_remedy() {
+        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("kestrike-bind-manifest-{}", std::process::id()));
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .expect("premise: a fresh directory of this case");
+        let (directory, fifo, socket) =
+            (dir.join("directory"), dir.join("fifo"), dir.join("socket"));
+        std::fs::create_dir(&directory).unwrap();
+        let named = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `named` is a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let mut seen = Vec::new();
+        for path in [&directory, &fifo, &socket, Path::new("/dev/null")] {
+            let error = WcManifest::read(path).expect_err("premise: no manifest is read");
+            let first = format!("write-combining manifest {}: {error}", path.display());
+            seen.push((path.to_owned(), first, manifest_slip(path, &error)));
+        }
+        drop(listener);
+        std::fs::remove_dir_all(&dir).unwrap();
+        for (path, first, slip) in seen {
+            let file = path.display();
+            assert_eq!(
+                first,
+                format!("write-combining manifest {file}: Manifest(\"file\")")
+            );
+            let slip = slip.unwrap_or_else(|| panic!("{file} carries no cause and no remedy"));
+            assert!(
+                slip.cause.starts_with(&format!(
+                    "{file} is no regular file, as a directory, a FIFO"
+                )),
+                "{slip:?}"
+            );
+            assert_eq!(
+                slip.remedy,
+                "give --wc-manifest the path of the manifest's own regular file"
+            );
+        }
+    }
+
+    #[test]
     fn a_refused_manifest_names_the_file_and_the_condition_its_code_stands_for() {
         let file = |step, kind| WcError::ManifestFile { step, kind };
         let link = io::Error::from_raw_os_error(libc::ELOOP).kind();
         let named = "give --wc-manifest the path";
-        let cases: [(WcError, &str, &[&str], &[&str]); 6] = [
+        let cases: [(WcError, &str, &[&str], &[&str]); 5] = [
             (
                 file(ManifestStep::Open, io::ErrorKind::NotFound),
                 "file",
@@ -2096,12 +2144,6 @@ mod tests {
                     "/etc/kestrike/wc.manifest is a symbolic link",
                     "or its path passes more links",
                 ],
-                &[named],
-            ),
-            (
-                file(ManifestStep::Read, io::ErrorKind::IsADirectory),
-                "file",
-                &["/etc/kestrike/wc.manifest is a directory"],
                 &[named],
             ),
             (

@@ -671,8 +671,8 @@ that another user owns or can write, whose owner reads as the overflow user
 ID, that stands on a file system type outside the tool's list or cannot be
 opened, whose path does not resolve, or that is no directory; a manifest
 that is absent, a symbolic link or behind more links than the kernel
-follows, a directory, below an entry that is no directory or named with a
-trailing separator, denied permission at its open, `fstat` or read, not
+follows, a directory, a FIFO, a socket or a device, below an entry that is
+no directory or named with a trailing separator, denied permission at its open, `fstat` or read, not
 UTF-8, owned by another user than root or writable by others, or whose line
 the parser refuses, while another error of its open, `fstat` or read
 prints `Manifest("file")` alone; a module file that is absent or unreadable, owned by
