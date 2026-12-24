@@ -7521,3 +7521,20 @@ fn a_second_read_below_a_closed_end_covers_the_blocks_of_its_first_read_alone() 
     );
     assert!(!slot.installable(), "{:?}", slot.suffix);
 }
+
+#[test]
+fn a_certification_raises_a_suffix_s_end_and_never_lowers_it() {
+    let a = (3 << 32) | 2;
+    let (store, mut host, own) = tenure(3, &[suffix(a, 0, 0, 10)]);
+    let mut possible = suffix_set(3);
+    for (end, stored_end) in [(5, 5), (7, 7), (6, 7)] {
+        let current = read(&mut host);
+        let committed = certify(&mut host, &mut possible, (&current, own), (a, end)).unwrap();
+        assert_eq!(
+            committed.value().ancestry.as_slice(),
+            &[suffix(a, 0, stored_end, 10)],
+            "certified to {end}"
+        );
+        assert_eq!(stored(&store).1.ancestry, committed.value().ancestry);
+    }
+}
