@@ -1684,6 +1684,191 @@ fn a_caller_s_claim_that_reads_another_pci_pair_ends_the_start_ahead_of_the_envi
     released(current.release);
 }
 
+/// The line of the rule of a client's inventory for an inventory that records a storage controller.
+const CONTROLLER: &str = "the inventory records a storage controller, so it is an owner's: a client binds its network interface alone";
+
+/// The line of the rule of a client's inventory for an inventory that records no network interface.
+const INTERFACE: &str = "the inventory records no network interface";
+
+/// One start over `stages` with `caller` as its stage, over `inventory`, whose body hands the transport back:
+/// how it ended, and the platform's log of what its arena mapped.
+fn started_as<C: CallerStage<TestPlatform>>(
+    stages: &mut Scripted,
+    caller: &mut C,
+    inventory: &Mappings,
+) -> (Ended<(), C::Error>, Log) {
+    let platform = TestPlatform::heap(4096);
+    let memory = platform.log();
+    // The script keeps no mock over the start's arena behind the call, however the call ends.
+    let stages = Uncached(stages);
+    let ended = run(
+        &mut *stages.0,
+        &config(),
+        inventory,
+        None,
+        Arc::new(Recorder::new()),
+        platform,
+        &mut EngineBudget::unlimited(),
+        caller,
+        |dataplane, _| (Returned::Transport(dataplane.transport), ()),
+    );
+    drop(stages);
+    (ended, memory)
+}
+
+/// A start over `stages` with `caller` as its stage, over `inventory`, that the role refuses with `lines`, the
+/// lines of the rule of a client's inventory. No call of the script ran, so the environment's stage, which the
+/// script holds to the devices an inventory records, was given no address. The refusal belongs to no stage and
+/// reads the rule's lines, nothing was mapped, the release has nothing to run, and the process's one
+/// environment is not reserved.
+fn refused_for_its_role<C>(
+    stages: &mut Scripted,
+    caller: &mut C,
+    what: &str,
+    inventory: &Mappings,
+    lines: &str,
+) where
+    C: CallerStage<TestPlatform>,
+    C::Error: std::fmt::Debug + PartialEq,
+{
+    let (ended, memory) = started_as(stages, caller, inventory);
+    let log = stages.script.log.take();
+    assert_eq!(
+        ups(&log),
+        [],
+        "{what}: no acquisition ran, so the environment's stage was given no device of the inventory"
+    );
+    assert_eq!(log, [], "{what}: no release ran");
+    let refusal = ended.body.expect_err("the role refuses the start");
+    assert_eq!(refusal.stage(), None, "{what}: {refusal:?}");
+    assert_eq!(
+        format!("{refusal:?}"),
+        format!("Role({lines:?})"),
+        "{what}: the rule's lines are the reason"
+    );
+    assert_eq!(ended.release, Ok(super::ReleaseReport::default()), "{what}");
+    assert!(memory.all().is_empty(), "{what}: nothing was mapped");
+    let latched = stages.latch.load(Ordering::Acquire);
+    assert!(!latched, "{what}: the start reserved nothing");
+}
+
+/// A stage that brings no device beside the port is a client's, and the bring-up holds a client's start to a
+/// client's inventory: its network interface and no storage controller. Over an owner's inventory, a controller
+/// beside the interface, the start is refused with the controller's line, over a controller's alone with that
+/// line and the interface's, and over an inventory that records neither device with the interface's. Each
+/// refusal stands ahead of every stage: the environment's stage is given no address, nothing is mapped, and
+/// the process's one environment is not reserved, so the client's own inventory starts in the same process
+/// behind the three. The inventory's own check stands ahead of the role's: an owner's inventory of another boot
+/// is refused as stale, by that check's error. The role's stands ahead of the reservation: in the process that
+/// then started, where a later start reads a second start, the owner's inventory is still refused for the
+/// role. An owner's stage, which brings its controller, starts over the owner's inventory, and its
+/// environment's stage is given the controller's address ahead of the interface's, as the script holds that
+/// stage's list to the list's function.
+///
+/// The case rejects a bring-up that makes its list with no look at its caller's stage, one that reads the
+/// controller alone, one whose refusal stands behind its reservation or its arena, one that judges the role
+/// ahead of the inventory's own check, one that refuses every inventory, and one that holds an owner's stage to
+/// a client's inventory.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_client_s_stage_is_refused_an_inventory_that_is_not_a_client_s_ahead_of_every_stage() {
+    let alone = Mappings {
+        eni: None,
+        ..mappings(true)
+    };
+    let neither = Mappings {
+        nvme: None,
+        ..alone.clone()
+    };
+    let rows = [
+        (
+            "a controller beside the interface",
+            mappings(true),
+            CONTROLLER.to_owned(),
+        ),
+        (
+            "a controller alone",
+            alone,
+            format!("{CONTROLLER}; {INTERFACE}"),
+        ),
+        ("neither device", neither, INTERFACE.to_owned()),
+    ];
+    let mut process = Process::new();
+    // The script holds the environment's stage to the devices of an inventory with the volume, so a start that is admitted over the first row's inventory runs that stage with the controller's address on its list.
+    process.script.volume.set(true);
+    for (what, inventory, lines) in rows {
+        refused_for_its_role(&mut process.stages, &mut (), what, &inventory, &lines);
+    }
+    let earlier = Mappings {
+        boot: "earlier".into(),
+        ..mappings(true)
+    };
+    let (ended, _) = started_as(&mut process.stages, &mut (), &earlier);
+    let stale = StartError::Inventory(DataplaneError::Inventory("boot"));
+    assert_eq!(
+        ended.body.err(),
+        Some(stale),
+        "another boot's inventory is refused by the inventory's own check, ahead of the role"
+    );
+
+    process.script.volume.set(false);
+    let (ended, _) = started_as(&mut process.stages, &mut (), &mappings(false));
+    ended
+        .body
+        .expect("a client's stage starts over the interface alone, behind the refusals");
+    let report = ended.release.expect("the release ran to its end");
+    assert_eq!(report.stages, DOWN.map(|(stage, _)| stage));
+    let own = |stage: &Stage| !matches!(stage, Stage::CallerAttach | Stage::CallerCheck);
+    let log = process.script.log.take();
+    assert_eq!(ups(&log), UP.into_iter().filter(own).collect::<Vec<_>>());
+
+    // The start that ran spent the process's one environment, so a later start reads a second start at its reservation: the role's refusal stands ahead of that.
+    assert!(process.latched(), "the start that ran spent the latch");
+    let (ended, _) = started_as(&mut process.stages, &mut (), &mappings(true));
+    assert_eq!(
+        format!("{:?}", ended.body.err()),
+        format!("Some(Role({CONTROLLER:?}))"),
+        "in a process that started, the role refuses ahead of the reservation"
+    );
+
+    let mut owner = Process::new();
+    owner.script.volume.set(true);
+    owner.inventory = mappings(true);
+    let (ended, log) = owner.served(None, None);
+    ended
+        .body
+        .expect("an owner's stage starts over the owner's inventory");
+    assert_eq!(
+        ups(&log),
+        UP,
+        "every stage ran, the environment's among them"
+    );
+    assert_eq!(released(ended.release), DOWN.map(|(stage, _)| stage));
+}
+
+/// The control of the role's refusal: the same check over a stage that brings its controller, as an owner's
+/// does, with the owner's inventory. The bring-up holds such a stage to no client's inventory, so the start is
+/// admitted and runs its stages, the environment's with the controller's address on its list, and the check
+/// fails at its first reading, of the acquisitions that ran.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(
+    expected = "no acquisition ran, so the environment's stage was given no device of the inventory"
+)]
+fn negative_control_a_stage_that_brings_its_controller_fails_the_role_s_refusal() {
+    let mut process = Process::new();
+    process.script.volume.set(true);
+    let (stages, caller) = (&mut process.stages, &mut process.caller);
+    let what = "a stage that brings its controller";
+    refused_for_its_role(stages, caller, what, &mappings(true), CONTROLLER);
+}
+
 /// A start that cannot begin calls no stage: an unreadable core and an
 /// invalid arena configuration each return their error with nothing
 /// acquired and the environment unspent.
