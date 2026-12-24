@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use super::super::cell::measure::{inside, tagged};
 use super::super::cell::ops::{Local, Op, Outcome, STAGED_LIMIT, overstaged};
 use super::super::cell::owner::{
-    CellRig, Cut, OpenRecord, Opened, Refused, Storages, Tenure, clean_stop, open, stop, zero,
-    zero_held,
+    Attach, CellRig, Cut, OpenRecord, Opened, Refused, Storages, Tenure, Turn, clean_stop, open,
+    stop, zero, zero_held,
 };
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
 use super::requests::{Batch, Row, fills, hits};
@@ -70,6 +70,22 @@ fn timely(clock: &mut impl FnMut() -> Option<u64>, limit_us: u64) -> Result<(), 
     match inside(clock(), limit_us) {
         true => Ok(()),
         false => Err(Cut::new("limit")),
+    }
+}
+
+/// During `open`, admission checks and warm-load wait turns share the deadline `batch.limit_us` on the run's clock.
+struct Limited<'c, C> {
+    clock: &'c mut C,
+    limit_us: u64,
+}
+
+impl<C: FnMut() -> Option<u64>> Attach for Limited<'_, C> {
+    fn admit(&mut self) -> Result<(), Cut> {
+        timely(self.clock, self.limit_us)
+    }
+
+    fn turn(&mut self) -> Turn {
+        Turn::within((self.clock)(), self.limit_us)
     }
 }
 
@@ -133,8 +149,11 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let batch = self.batch;
         let held = self.held.as_deref().map(held_form);
         let dir = held.as_deref().unwrap_or(&self.dir);
-        let mut admit = || timely(&mut self.clock, batch.limit_us);
-        let (record, tenure) = open(rig, dir, &batch.shape, storages, &mut admit);
+        let mut limited = Limited {
+            clock: &mut self.clock,
+            limit_us: batch.limit_us,
+        };
+        let (record, tenure) = open(rig, dir, &batch.shape, storages, &mut limited);
         let read = record.open;
         let tenure = tenure.ok_or_else(|| refused(&record));
         self.opens.push(record);
