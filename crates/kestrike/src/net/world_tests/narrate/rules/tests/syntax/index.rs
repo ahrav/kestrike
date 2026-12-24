@@ -2088,7 +2088,8 @@ impl<'ast> Visit<'ast> for Index {
                 self.mark_place_written(&init.expr);
             }
             self.retype(&names, typed);
-            self.bind_expr(&local.pat, &init.expr, attrs.conditional);
+            let refutable = init.diverge.is_some();
+            self.bind_expr(&local.pat, &init.expr, attrs.conditional, refutable);
             self.reword(words);
             return;
         }

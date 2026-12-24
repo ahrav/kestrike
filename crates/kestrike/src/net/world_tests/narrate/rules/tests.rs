@@ -9007,3 +9007,20 @@ fn a_trait_default_method_shadows_no_helper_for_certain() {
     assert!(report.rules.is_empty(), "{report:?}");
     assert_failure_contains(&report, "can rebind send");
 }
+
+#[test]
+fn a_let_else_pattern_that_can_name_a_constant_fails_the_scan() {
+    for source in [
+        r#"fn run() { declare!(RULE_TEXT); let RULE_TEXT = "decoy" else { return; }; Violation { rule: RULE_TEXT }; }"#,
+        r#"fn run() { const RULE_TEXT: &str = "actual"; { let RULE_TEXT = "decoy" else { return; }; Violation { rule: RULE_TEXT }; } }"#,
+        r#"const RULE_TEXT: &str = "actual"; fn run() { let RULE_TEXT = "decoy" else { return; }; Violation { rule: RULE_TEXT }; }"#,
+        r#"fn run() { const rule: &str = "actual"; { let (rule, 0) = ("decoy", 0) else { return; }; Violation { rule }; } }"#,
+    ] {
+        assert_ast_refusal(
+            &ast_scan(source),
+            "a let-else pattern can match a constant of the name",
+        );
+    }
+    let bound = r#"fn run() { let RULE_TEXT = "bound"; Violation { rule: RULE_TEXT }; let (ref rule, 0) = ("held", 0) else { return; }; Violation { rule }; }"#;
+    assert_ast_rules(ast_scan(bound), &["bound", "held"]);
+}

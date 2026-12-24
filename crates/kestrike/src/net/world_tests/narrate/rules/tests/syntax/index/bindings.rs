@@ -221,13 +221,18 @@ impl Index {
         self.bind_pattern(pat, |ident, _| Value::Unbound(name(ident), function, None));
     }
 
-    pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr, conditional: bool) {
+    /// `refutable` marks a `let`-`else` pattern, where a plain name is a
+    /// constant pattern when a constant of that name is in scope.
+    pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr, conditional: bool, refutable: bool) {
         let mut found = Vec::new();
         let mut borrowed = false;
         let mut collect = |pat: &syn::PatIdent, path: Option<&[Slot]>| {
             borrowed |= pat.by_ref.is_some() && pat.mutability.is_some();
+            let plain = pat.by_ref.is_none() && pat.mutability.is_none() && pat.subpat.is_none();
             let value = if conditional {
                 Value::Unknown(CONDITIONAL)
+            } else if refutable && plain {
+                Value::Unknown("a let-else pattern can match a constant of the name")
             } else {
                 path.map_or(Value::Unknown("unsupported binding pattern"), |path| {
                     self.value(expr, path)
@@ -453,7 +458,7 @@ impl Index {
                 if init.diverge.is_some() || !self.pure_operand(&init.expr) {
                     return false;
                 }
-                self.bind_expr(&local.pat, &init.expr, attrs.conditional);
+                self.bind_expr(&local.pat, &init.expr, attrs.conditional, false);
                 true
             }
             Stmt::Expr(expr, _) if !self.active(expr_attrs(expr)) => true,
