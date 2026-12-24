@@ -174,7 +174,13 @@ fn word(fault: &Fault) -> String {
             let bare = code
                 .rsplit_once('#')
                 .map_or(code.as_str(), |(_, bare)| bare);
-            bare.escape_debug().to_string()
+            // The `#` prefix distinguishes store codes named `Transport` or `Unsent` from the exchange faults of
+            // the same names.
+            let mark = match bare {
+                "Transport" | "Unsent" => "#",
+                _ => "",
+            };
+            format!("{mark}{}", bare.escape_debug())
         }
         Fault::Transport => "Transport".to_owned(),
         Fault::Unsent => "Unsent".to_owned(),

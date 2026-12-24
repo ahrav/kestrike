@@ -1009,7 +1009,7 @@ mod runs {
         type Case = (&'static str, [Vec<String>; 2], &'static [&'static str]);
         let census = |fault: &str| format!("store: GetItem of standbys#1 returned {fault}");
         let uncaused = "volumes: the listing failed and names no cause".to_owned();
-        let cases: [Case; 8] = [
+        let cases: [Case; 9] = [
             (
                 "denied",
                 [vec![denied.clone()], vec![denied.clone()]],
@@ -1024,6 +1024,11 @@ mod runs {
                 "escaped",
                 [0, 1].map(|_| vec![census(r"Throttled\nBy\u{1b}[2K")]),
                 &[r"Unavailable(Throttled\nBy\u{1b}[2K)"],
+            ),
+            (
+                "clash-shards",
+                both(["#Transport", "Transport"]).map(|line| vec![line]),
+                &["Unavailable"],
             ),
             ("uncaused", [0, 1].map(|_| vec![uncaused.clone()]), &[]),
             (
