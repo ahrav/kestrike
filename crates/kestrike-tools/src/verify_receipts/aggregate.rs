@@ -233,8 +233,10 @@ fn ci_member<'a>(receipt: &'a Object, name: &str) -> &'a Value {
 }
 
 /// One artifact's receipt for a lane: its directory, the receipt, the codes of its refusals,
-/// or `None` for a receipt that credit has yet to judge, and whether the read that gave the
-/// receipt judged. An empty list of those codes is a judgment only from a read that judged.
+/// or `None` for a receipt that credit has yet to judge, and the mark the aggregate sent for
+/// the read that gave the receipt, the `judge` of its [`Reading`]. The mark records what the
+/// aggregate asked of that read and is no proof that the child ran the scan's judgment. An
+/// empty list of those codes is taken for a judgment only from a read sent with the mark set.
 type Found = (PathBuf, Object, Option<Vec<Text>>, bool);
 
 /// `uncovered` returns why `receipt` leaves its lane's `domain` uncovered: no execution, other
@@ -291,12 +293,13 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 /// receipt that leaves the domain uncovered. The artifact's own refusals are the list its read
 /// gave and the `identity` its name earned. Where it has either, they are the lane's judgment
 /// and no second judgment starts; where it has neither, the second judgment starts. An empty
-/// list with no `identity` is a judgment only from a read that judged, the second read of the
-/// barrier lane's scan, and for the barrier lane alone: from any other read, and for every
-/// other lane, it is the lane's own `unbound-input`, the code of a second judgment that
-/// returned no list, and no second judgment starts. `blocks` returns the Quint records
-/// withheld at an external gate, which the Quint lane's entry lists. A pending job with no
-/// receipt gets one more entry.
+/// list with no `identity` is taken for a judgment only from a read sent with the mark `judge`
+/// set, the second read of a selected barrier lane's scan, and for the barrier lane alone:
+/// from any other read, and for every other lane, it is the lane's own `unbound-input`, the
+/// code of a second judgment that returned no list, and no second judgment starts. The mark
+/// is what the aggregate asked of the read: it does not show that the child ran the scan's
+/// judgment. `blocks` returns the Quint records withheld at an external gate, which the Quint
+/// lane's entry lists. A pending job with no receipt gets one more entry.
 ///
 /// Where `domains` leaves the barrier lane out, a refused artifact is that lane's where the
 /// read marked it, where it answered a scan, or where its name opens with
@@ -491,9 +494,10 @@ pub fn aggregate(
                 } else if !python::equal(completion, &completed) {
                     Some(text!("completion ", said(completion)))
                 } else {
-                    // A lane is complete only behind a judgment, and a read judges the barrier
-                    // lane's scan alone: the empty list of a read's document is a judgment only
-                    // from a read that judged that scan.
+                    // A lane is complete only behind a judgment, and the aggregate asks a read
+                    // to judge for the barrier lane's scan alone: the empty list of a read's
+                    // document is taken for a judgment only from a read sent with the mark set,
+                    // which `judged` holds, and only under the barrier lane's key.
                     let scanned = *judged && *key == barriers;
                     let codes = match codes {
                         Some(codes) if codes.is_empty() && !scanned => unbound(),

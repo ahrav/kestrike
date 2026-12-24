@@ -492,11 +492,11 @@ fn an_empty_list_of_the_read_child_is_the_barrier_lanes_finished_judgment() {
     assert!(children.judged.is_empty());
 }
 
-/// An empty list in a read's document is a lane's judgment only from a read that judged. A
-/// barrier artifact with no `scan` file is read once, by the read that judges nothing, so the
-/// empty list of its document is refused as any other lane's is: the selected barrier lane is
-/// incomplete under the code of a judgment that returned no list, and no second judgment
-/// starts.
+/// An empty list in a read's document is a lane's judgment only from a read sent with `judge`
+/// set. A barrier artifact with no `scan` file is read once, by the read that judges nothing,
+/// so the empty list of its document is refused as any other lane's is: the selected barrier
+/// lane is incomplete under the code of a judgment that returned no list, and no second
+/// judgment starts.
 #[test]
 fn an_empty_list_of_a_read_that_judged_nothing_leaves_the_barrier_lane_incomplete() {
     let scratch = Scratch::new("aggregate");
@@ -527,9 +527,9 @@ fn an_empty_list_of_a_read_that_judged_nothing_leaves_the_barrier_lane_incomplet
 
 /// The barrier lane is the job `barriers` with no module, and the rule compares the lane's
 /// whole key. A receipt of that job with a module is another lane's, so its empty list is
-/// refused from a read that judged as well. Both lanes are selected and the artifact holds a
-/// `scan` file: the first read answers a scan, the read that judges returns the document,
-/// and no second judgment starts.
+/// refused from a read sent with `judge` set as well. Both lanes are selected and the artifact
+/// holds a `scan` file: the first read answers a scan, the read that judges returns the
+/// document, and no second judgment starts.
 #[test]
 fn an_empty_list_of_a_judging_read_leaves_a_barrier_job_with_a_module_incomplete() {
     let scratch = Scratch::new("aggregate");
