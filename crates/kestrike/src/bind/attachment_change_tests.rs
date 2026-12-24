@@ -484,6 +484,22 @@ fn a_release_behind_a_left_controller_refuses_while_the_eni_s_group_is_held() {
 }
 
 #[test]
+fn a_release_keeps_the_record_where_the_controller_and_the_recorded_eni_both_left() {
+    let mut world = World::new();
+    bind_eni(&world.tool(Owner::A), Some(V1), &FakeMetadata::new()).unwrap();
+    world.leave(X);
+    fs::remove_dir_all(world.fixture.host.pci(ENI_BDF)).unwrap();
+    let before = world.bytes(Owner::A);
+    let outcome = world.release(Owner::A, true);
+    kept(
+        &world,
+        &before,
+        &outcome,
+        "a controller and an ENI that left",
+    );
+}
+
+#[test]
 fn a_failed_eni_restore_behind_a_left_controller_keeps_the_record_for_the_next_release() {
     let mut world = World::new();
     bind_eni(&world.tool(Owner::A), Some(V1), &FakeMetadata::new()).unwrap();
