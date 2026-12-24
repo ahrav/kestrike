@@ -2899,6 +2899,80 @@ fn a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer() {
 }
 
 #[test]
+fn a_run_carries_an_os_code_of_fcntl_only_where_the_call_failed_with_it() {
+    exact_child::run(
+        "bind::tool_tests::a_run_carries_an_os_code_of_fcntl_only_where_the_call_failed_with_it",
+        CHILD_DEADLINE,
+        || {
+            let failed = std::io::Error::from_raw_os_error(libc::EIO);
+            let invalid = |told: String| (ErrorKind::InvalidData, None, told);
+            let undecoded = "`fcntl` returned -4096 beside no error number of the kernel's";
+            let unread = |result: i64| {
+                invalid(format!(
+                    "`fcntl` returned {result}, and its one success result is 0"
+                ))
+            };
+            let rows = [
+                (libc::F_GETFL, Ok(-4096), invalid(undecoded.to_owned())),
+                (libc::F_GETFL, Ok(NARROWED), unread(NARROWED)),
+                (libc::F_SETFL, Ok(-4096), invalid(undecoded.to_owned())),
+                (libc::F_SETFL, Ok(5), unread(5)),
+                (
+                    libc::F_GETFL,
+                    Err(libc::EIO),
+                    (failed.kind(), Some(libc::EIO), failed.to_string()),
+                ),
+            ];
+            let tools = rows.map(|row| (spawn_sh("exit 0"), row));
+            let queued = Mutex::new(None::<(u64, Reply)>);
+            let words = Mutex::new(Vec::new());
+            let judge = |call: &libc::seccomp_data| {
+                let mut queued = queued.lock().unwrap_or_else(PoisonError::into_inner);
+                let (command, reply) = (*queued)?;
+                if call.args[1] != command {
+                    return None;
+                }
+                *queued = None;
+                let mut words = words.lock().unwrap_or_else(PoisonError::into_inner);
+                words.push(call.args);
+                Some(reply)
+            };
+            answered(
+                &reporting(&[libc::SYS_fcntl]),
+                || {
+                    for (tool, (command, answer, error)) in tools {
+                        let mut running = Running::new(tool);
+                        let command = u64::try_from(command).expect("a command");
+                        *queued.lock().unwrap_or_else(PoisonError::into_inner) =
+                            Some((command, answer));
+                        stale(libc::ECHILD);
+                        running.feed("go\n");
+                        let ran = running.run().map_err(|error| {
+                            (error.kind(), error.raw_os_error(), error.to_string())
+                        });
+                        let answered = std::mem::take(
+                            &mut *words.lock().unwrap_or_else(PoisonError::into_inner),
+                        );
+                        let unused: Vec<_> = answered
+                            .iter()
+                            .map(|words| (words[1], words[3], words[4], words[5]))
+                            .collect();
+                        assert_eq!(
+                            (ran, unused),
+                            (Err(error), vec![(command, 0, 0, 0)]),
+                            "the run of a tool whose `fcntl` with command {command} was \
+                             answered {answer:?} beside a stale `ECHILD`, and the words of that \
+                             call behind its third"
+                        );
+                    }
+                },
+                judge,
+            );
+        },
+    );
+}
+
+#[test]
 fn a_poll_repeats_only_behind_an_eintr_of_its_own() {
     exact_child::run(
         "bind::tool_tests::a_poll_repeats_only_behind_an_eintr_of_its_own",

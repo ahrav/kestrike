@@ -358,21 +358,33 @@ impl<T: AsRawFd> Pipe<T> {
 ///
 /// The `fcntl` error.
 fn nonblocking(fd: RawFd) -> io::Result<()> {
+    let mut flags = 0;
     // SAFETY: `fd` is a pipe descriptor the caller's `ChildStd*` owns for
-    // the call's duration; `F_GETFL` and `F_SETFL` read and set its status
-    // flags and touch no memory.
-    let set = unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags < 0 {
-            flags
-        } else {
-            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK)
+    // the call's duration; `F_GETFL` reads its status flags and touches no
+    // memory.
+    // `F_GETFL` returns status flags, but `wrapped` expects 0 on success.
+    kept_threads::descriptor::wrapped("fcntl", || unsafe {
+        let read = raw(
+            libc::SYS_fcntl,
+            [Word::from(fd), Word::from(libc::F_GETFL), 0, 0, 0, 0],
+        );
+        match libc::c_int::try_from(read) {
+            Ok(read) if read >= 0 => {
+                flags = read;
+                0
+            }
+            _ => read,
         }
-    };
-    if set < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    })?;
+    let set = Word::from(flags | libc::O_NONBLOCK);
+    // SAFETY: `fd` is the same pipe descriptor; `F_SETFL` takes the flags
+    // by value and touches no memory.
+    kept_threads::descriptor::wrapped("fcntl", || unsafe {
+        raw(
+            libc::SYS_fcntl,
+            [Word::from(fd), Word::from(libc::F_SETFL), set, 0, 0, 0],
+        )
+    })
 }
 
 impl Running {
