@@ -1600,13 +1600,7 @@ fn a_start_through_started_that_stays_out_starts_no_job_once_released() {
     let quint = directory.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
     record_signals(Some(Duration::ZERO)).expect("the writer records its signals");
-    let own = Command::new("kill")
-        .args(["-HUP", &std::process::id().to_string()])
-        .status();
-    assert!(
-        own.is_ok_and(|sent| sent.success()),
-        "the role signals itself"
-    );
+    raise(libc::SIGHUP);
     let (release, held) = mpsc::channel::<()>();
     let (resumed, ended) = mpsc::channel::<()>();
     let factory = move || {
@@ -1670,7 +1664,18 @@ fn a_running_job_holds_no_permit() {
     let set = move |command: &mut Command| {
         command.current_dir(&directory).stdout(Stdio::null());
     };
-    limited(quint.as_os_str(), set, Duration::from_secs(60), &recorded).expect("the job runs");
+    let clock = || {
+        running.borrow_mut().clear();
+        std::time::Instant::now()
+    };
+    super::limited_with(
+        quint.as_os_str(),
+        set,
+        Duration::from_secs(60),
+        &recorded,
+        &clock,
+    )
+    .expect("the job runs");
     let running = running.into_inner();
     assert!(
         !running.is_empty(),
@@ -1714,15 +1719,20 @@ fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_ins
     assert!(scratch.0.join("ran").exists(), "the start's program ran");
 }
 
+#[cfg(target_os = "linux")]
+fn raise(signal: libc::c_int) {
+    // SAFETY: `raise` takes one integer and touches no memory of the caller.
+    let raised = unsafe { libc::raise(signal) };
+    assert_eq!(raised, 0, "the role signals itself");
+}
+
 /// `signalled_writer` runs a writer of the traces `names`, one job at a time under the model's
 /// limit, in `directory`. The writer's check of each job's trace sends the writer SIGTERM, so the
 /// signal is recorded behind the first job's end. It returns the writer's exit code.
 #[cfg(target_os = "linux")]
 fn signalled_writer(directory: &Path, names: &[&str]) -> u8 {
     fn signalled(_: &Object, _: &Trace) -> Result<(), String> {
-        // SAFETY: `raise` takes one integer and touches no memory of the caller.
-        let raised = unsafe { libc::raise(libc::SIGTERM) };
-        assert_eq!(raised, 0, "the role signals itself");
+        raise(libc::SIGTERM);
         Ok(())
     }
 
