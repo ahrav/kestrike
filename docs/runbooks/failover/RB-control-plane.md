@@ -871,21 +871,26 @@
     failed a check, or a publish failed: repair the state directory as
     [the reconciler guide](../../agents/reconciler.md#state-directory) states, then start. A repair of the
     directory's owner or mode, for the line
-    `the directory must belong to this process's user and grant no group or other permission`, has a rule of
+    `the directory must belong to this process's user and grant no group or other permission` or
+    `Permission denied`, has a rule of
     its own. Hold the line's `<path>` to `{state_dir}` and read
     `sudo stat -c '%U %G %a %F %d:%i' -- {state_dir}`. The repair applies only where all of these hold: root or
     `{reconciler_user}` owns the directory and neither its group nor others may write it, as at mode 750 or
-    755; every directory above it belongs to root or `{reconciler_user}` and neither its group nor others may
-    write it; the last component is the directory itself and no symbolic link; and the `Log` branch's two
+    755; for `Permission denied`, the owner and mode explain why `{reconciler_user}` cannot open the
+    directory, as root's directory at mode 700 does; every directory above it belongs to root or
+    `{reconciler_user}` and neither its group nor others may
+    write it; the last component is the directory itself and no symbolic link; and the `Log` branch's three
     conditions hold for `{state_dir}/watermark`, since the owner and mode show nothing of what the file
     holds. Then, with `{approver}`, who checks the reading against the journal's line, run
     `sudo chown -h {reconciler_user} -- {state_dir}` and `sudo -u {reconciler_user} chmod 0700 -- {state_dir}`.
     Both commands must succeed, and the second reading must show the same device and inode, owned by
     `{reconciler_user}` at mode 700; then start. A directory that another account owned or could write, a
+    `Permission denied` that the owner and mode do not explain, a
     path that fails the rule, a command that fails, with the owner and mode as then found recorded, or a
     second reading that shows another entry has no repair: keep the unit stopped and escalate to
-    `{escalation_owner}` and `{escalation_security}`. Where the two conditions on the watermark are not shown,
-    keep the unit stopped and follow step W1 as below. A line that names the
+    `{escalation_owner}` and `{escalation_security}`. Where one of the first two conditions on the watermark
+    is not shown, keep the unit stopped and follow step W1 as below; where the third stays open, keep the unit
+    stopped and escalate as the `Log` branch does. A line that names the
     file `watermark` (`is no regular file`,
     `is longer than a watermark file can be, or its read ended short of its length` or
     `does not decode as a watermark`), or that reads

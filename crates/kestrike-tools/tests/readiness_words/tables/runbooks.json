@@ -3136,9 +3136,14 @@
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}],
    "in": ["Hold the line's `<path>` to `{state_dir}`",
+          "or `Permission denied`, has a rule of its own",
+          "for `Permission denied`, the owner and mode explain why `{reconciler_user}` cannot open the directory",
           "the last component is the directory itself and no symbolic link",
-          "the `Log` branch's two conditions hold for `{state_dir}/watermark`",
+          "the `Log` branch's three conditions hold for `{state_dir}/watermark`",
+          "where the third stays open, keep the unit stopped and escalate as the `Log` branch does",
           "Both commands must succeed, and the second reading must show the same device and inode",
           "a command that fails, with the owner and mode as then found recorded, or a second reading that shows another entry has no repair: keep the unit stopped"],
-   "out": ["goes as the status key file's does"]}
+   "out": ["goes as the status key file's does",
+           "the `Log` branch's two conditions",
+           "the two conditions on the watermark"]}
 ]}
