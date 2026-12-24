@@ -248,7 +248,8 @@ fn a_process_in_a_shifted_time_namespace_is_refused_on_its_own_reading() {
         }
     }
     let handed = format!("{} {}", own().unwrap(), boottime_s());
-    let child = ExactChild::spawn_under("unshare", &UNSHARE, ID, &[(PARENT, &handed)])
+    let env = [(PARENT, std::ffi::OsStr::new(&handed))];
+    let child = ExactChild::spawn_under("unshare", &UNSHARE, ID, &env)
         .unwrap_or_else(|error| panic!("spawn {ID} under unshare: {error}"));
     let outcome = child.finish(Instant::now() + Duration::from_secs(60));
     let refused = format!("refused {ID}");
