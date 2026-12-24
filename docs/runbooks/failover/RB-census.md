@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 30 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -57,7 +57,8 @@
   stop anyway waits for that hold or window: under a hold it reads no `CensusFull`, and under the full window it
   reads `CensusFull` only when the fresh need took a start credit.
 - A row prints one blocker: the enrollment's own or, where the enrollment names none, the shard's host-side
-  blocker (`blocker.or(host_side)` in `Zone::assess`, `failover/zone_loop/plan.rs`). The host-side blocker is
+  blocker (`blocker.or(host_side)` in `Zone::assess`, `failover/zone_loop/plan.rs`). The row of a shard whose
+  named standby the loop reads silent prints `StandbySilent` in place of both (`ShardPlan::name_silent`). The host-side blocker is
   `RestartHeld` for a held restart, else `RecordedHolderHold` or `DeviceFailureHold` by the owner's entry, else
   the named standby's `SelfSuspect` (`Zone::host_side`). `CensusFull` is the enrollment's own, so a full census
   hides the host-side blocker of each shard it stops, and the row shows it once the enrollment goes on with no
@@ -320,6 +321,13 @@
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
+  The restart starts the file that the unit's `ExecStart=` names as it stands on disk and waits for no reader
+  check: the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+  gates an install and holds no start. The same holds for each further start that this step issues, the start
+  behind an exit 2 with the previous file restored and the restart that returns the previous value among them.
+  Behind each start, read the run's `status_schema=` line and take the entry's running-file record where no
+  record covers the file.
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
   directory does not list that the census keeps. The cap counts every entry, those among them (What the code
   does). On a document with no `Unobserved` row, `census` less the shard rows that print a `target` is the number
@@ -420,7 +428,9 @@
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap
-  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. A restart resets
+  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. While a record of
+  [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1 holds the
+  unit, read as that step's Rollback reads it, this undo restores the file and starts nothing. A restart resets
   the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
 - **Evidence:** both configuration values.
 
