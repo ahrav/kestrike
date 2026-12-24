@@ -137,7 +137,7 @@
 //!   the window when it is full; a claim without a key takes the first free
 //!   slot at or after the claim cursor, which then moves past it; a return
 //!   gives the slot back and a reservation refused after its claim gives
-//!   its slot back unchanged. A lookup hints its window's lines beside its
+//!   its slot back unchanged. A lookup that derives its own route hints its window's lines beside its
 //!   bucket hint, and hints each candidate's record line for writing ahead
 //!   of the lifetime-word load to request the line's ownership for the
 //!   retain's exchange; a fill's grant hints the window's lines
@@ -846,6 +846,8 @@ mod maintain_closed_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintain_minimum_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod maintain_repeat_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod maintain_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod maintain_unconfigured_tests;
@@ -913,6 +915,8 @@ mod prefix_tests;
 mod prepare;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prepare_ahead_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod prepare_answer_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod prepare_take_route_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
