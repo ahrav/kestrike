@@ -384,6 +384,11 @@ pub(crate) fn waits(entry: &VolumeEntry) -> bool {
     entry.phase == Some(Phase::Standby) && entry.role == Some(RecordedRole::Standby)
 }
 
+pub(crate) fn waits_on(report: Option<&Arc<HostReport>>, shard: Shard, volume: VolumeId) -> bool {
+    let wait = |entry: &VolumeEntry| waits(entry) && (entry.shard, entry.volume) == (shard, volume);
+    report.is_some_and(|report| report.entries.iter().any(wait))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ReportMemory {
     hosts: BTreeMap<Host, Seen>,

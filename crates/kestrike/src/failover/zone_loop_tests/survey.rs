@@ -4356,7 +4356,7 @@ fn a_full_volume_ends_a_third_attach_for_the_slot_host_that_displaces_a_silent_s
     scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
     let live = scene.shards[0].active.live_hosts().count();
     assert_eq!(live, crate::failover::records::MAX_ATTACHED);
-    let plan_of = |scene: &Scene, silent: &BTreeSet<Shard>| {
+    let plan_of = |scene: &Scene, silent: &BTreeSet<(Shard, Host)>| {
         let (bounds, exposure) = (bounds_with(|_| {}), Exposure::default());
         let context = Context {
             bounds: &bounds,
@@ -4384,12 +4384,12 @@ fn a_full_volume_ends_a_third_attach_for_the_slot_host_that_displaces_a_silent_s
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
     assert_eq!(state_of(&waiting, 1), shut, "control");
     assert_eq!(waiting.steps, [end], "control");
-    let silent = plan_of(&scene, &BTreeSet::from([shard(1)]));
+    let silent = plan_of(&scene, &BTreeSet::from([(shard(1), host(13))]));
     let named = (ShardState::StandbySilent, Some(Blocker::StandbySilent));
     assert_eq!(state_of(&silent, 1), named);
     assert_eq!(silent.steps, [end]);
     scene.verdicts.insert(12, HostEvidence::Lost);
-    let lost = plan_of(&scene, &BTreeSet::from([shard(1)]));
+    let lost = plan_of(&scene, &BTreeSet::from([(shard(1), host(13))]));
     assert_eq!(state_of(&lost, 1), named, "a lost slot host");
     assert!(!lost.steps.contains(&end), "{:?}", lost.steps);
 }
