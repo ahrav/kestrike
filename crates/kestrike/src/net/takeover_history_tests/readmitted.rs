@@ -534,7 +534,7 @@ fn successor(
     if row.capture {
         duties = Some(published(world, d, d_host()));
     } else {
-        let opened = d.open_suffix(&world.records, &tenured.ends);
+        let opened = d.open_certifying(&world.records, &tenured.ends);
         assert!(opened, "premise: D's suffix opens");
     }
     read_sweep(world, d, &mut tenured);
@@ -587,7 +587,7 @@ fn run(row: Row) -> Shown {
         if row.long_lived {
             own = Some(published(world, c, c_host()));
         } else {
-            let opened = c.open_suffix(&world.records, &seen.ends);
+            let opened = c.open_certifying(&world.records, &seen.ends);
             assert!(opened, "premise: C's suffix opens");
         }
         for n in row.before {

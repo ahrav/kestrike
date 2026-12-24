@@ -394,10 +394,7 @@ fn run(case: Case) -> Ran {
     let (observed, flip_refused) = serve_taken(&mut world, super::c_host(), |world, c, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "{name}");
         c.read_all(world);
-        assert!(
-            c.open_suffix(&world.records, &[]),
-            "{name}: C's suffix opens"
-        );
+        assert!(c.open_suffix(&world.records), "{name}: C's suffix opens");
         let requests = Requests::default();
         let commits_at_start = commits(&world.records);
         let own = restart_tests::shard_now(&world.records);
@@ -836,10 +833,7 @@ fn control_a_store_that_applies_a_stale_page_write_fails_the_fence_check() {
         let page = world.page_key(2);
         serve_taken(&mut world, super::c_host(), |world, c, _| {
             c.read_all(world);
-            assert!(
-                c.open_suffix(&world.records, &[]),
-                "{name}: C's suffix opens"
-            );
+            assert!(c.open_suffix(&world.records), "{name}: C's suffix opens");
             let requests = Requests::default();
             hold(c, 2).expect("C holds the INVALIDATE");
             let met = unknown_write(world, c, page, &requests, &name);

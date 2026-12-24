@@ -170,7 +170,7 @@ fn filled_behind(later: bool, returned: fn(u64, usize) -> Returned) -> Result<Se
                 });
             }
             assert!(
-                serving.open_suffix(&world.records, &[]),
+                serving.open_suffix(&world.records),
                 "premise: C's suffix opens, so a publication's record has its log"
             );
             assert!(

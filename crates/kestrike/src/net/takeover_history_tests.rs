@@ -3088,20 +3088,32 @@ impl<'w> Serving<'w> {
 
     /// The tenure records its suffix and opens its log through `checkpoint::open_suffix` over the store double, once
     /// per tenure. A warm load requires the log, so a membership change of the tenure publishes only once the log is
-    /// open. Returns true when
+    /// open. The call passes no certified ends, so it raises no predecessor suffix's certified end. Returns true when
     /// the call recorded the suffix and opened the log, and false when the store refused the reservation `Chain`.
     ///
     /// # Panics
     ///
     /// On any other refusal, and when the store recorded the suffix and the log stayed closed.
-    fn open_suffix(&self, records: &Shared, ends: &[(u64, u64)]) -> bool {
-        self.open_suffix_under(records, suffix_bounds(), ends)
+    fn open_suffix(&self, records: &Shared) -> bool {
+        self.open_suffix_under(records, suffix_bounds())
     }
 
     /// [`Serving::open_suffix`] under `bounds` in the place of the world's ([`suffix_bounds`]). `bounds.step` is the
     /// width in blocks that the opener asks of a new reservation, which it cuts at the last LSN; a recorded suffix
     /// of the tenure's session is reused at its recorded width, and `bounds.step` is not applied to it.
     fn open_suffix_under(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+    ) -> bool {
+        self.open_suffix_over(records, bounds, &[])
+    }
+
+    fn open_certifying(&self, records: &Shared, ends: &[(u64, u64)]) -> bool {
+        self.open_suffix_over(records, suffix_bounds(), ends)
+    }
+
+    fn open_suffix_over(
         &self,
         records: &Shared,
         bounds: crate::storage::checkpoint::SuffixBounds,
@@ -6073,7 +6085,7 @@ fn control_fills_opened_before_the_allocator_holds_the_cut_overwrite_it_and_fail
                 HOLD_SKIPS_RESTORE.with(|plant| plant.set(false));
                 assert_eq!(outcome, MetadataOutcome::Open);
                 assert!(
-                    serving.open_suffix(&world.records, &[]),
+                    serving.open_suffix(&world.records),
                     "the tenure's suffix opens"
                 );
                 let mut restored = Vec::new();

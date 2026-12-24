@@ -2243,7 +2243,7 @@ fn tenure(
     }
     let restored = resident.len() as u64;
     let ends = serving.owner.certified().unwrap_or_default();
-    let suffix = serving.open_suffix(&world.records, &ends);
+    let suffix = serving.open_certifying(&world.records, &ends);
     let chain = record_now(world).ancestry.as_slice().len();
     if suffix {
         run.suffixes += 1;

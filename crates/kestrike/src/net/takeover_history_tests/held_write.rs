@@ -199,7 +199,7 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
             Some(BlockWrite::Atomic),
             "premise: the volume writes its metadata blocks whole"
         );
-        let opened = serving.open_suffix(&world.records, &[]);
+        let opened = serving.open_suffix(&world.records);
         assert!(opened, "premise: C's suffix opens");
         let from = serving.turn;
         for _ in 0..pick.rounds {
@@ -1002,7 +1002,7 @@ fn a_tenure_panics_behind_its_fill(overlap: bool, text: &str) {
     HOLD_SKIPS_RESTORE.with(|plant| plant.set(overlap));
     serve(&mut world, taken, Source::Named, |world, serving, _| {
         HOLD_SKIPS_RESTORE.with(|plant| plant.set(false));
-        let opened = serving.open_suffix(&world.records, &[]);
+        let opened = serving.open_suffix(&world.records);
         assert!(opened, "C's suffix opens");
         let published = serving.fill(world, FILL);
         assert!(published, "the owner publishes the fill");

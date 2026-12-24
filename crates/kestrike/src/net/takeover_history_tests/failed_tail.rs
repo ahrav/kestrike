@@ -41,7 +41,7 @@ fn run(later: Later, fenced: bool) -> Shown {
     let owner = |world: &mut World, c: &mut Serving<'_>, outcome: MetadataOutcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
         let ends = c.owner.certified().unwrap_or_default();
-        let opened = c.open_suffix(&world.records, &ends);
+        let opened = c.open_certifying(&world.records, &ends);
         assert!(opened, "premise: C's suffix opens");
         assert!(c.fill(world, 5), "premise: C publishes fill 5");
         c.capture_pass();
@@ -93,7 +93,7 @@ fn run(later: Later, fenced: bool) -> Shown {
     let successor = |world: &mut World, d: &mut Serving<'_>, outcome: MetadataOutcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: D loads warm");
         let mut tenured = loaded(d, outcome);
-        let opened = d.open_suffix(&world.records, &tenured.ends);
+        let opened = d.open_certifying(&world.records, &tenured.ends);
         assert!(opened, "premise: D's suffix opens");
         read_sweep(world, d, &mut tenured);
         assert!(d.fill(world, 6), "premise: D publishes fill 6");
@@ -128,7 +128,7 @@ fn run(later: Later, fenced: bool) -> Shown {
         let tenure = |world: &mut World, serving: &mut Serving<'_>, outcome: MetadataOutcome| {
             let mut tenured = loaded(serving, outcome);
             if outcome == MetadataOutcome::Open {
-                let opened = serving.open_suffix(&world.records, &tenured.ends);
+                let opened = serving.open_certifying(&world.records, &tenured.ends);
                 assert!(opened, "premise: the tenure's suffix opens");
                 read_sweep(world, serving, &mut tenured);
             }
