@@ -25,6 +25,9 @@
 //!
 //! SCHEMA-LINE: the run prints `status_schema=<n>` ([`status::schema_line`]) once, ahead of the status line of the
 //! first tick whose sealed status it published. `<n>` is the schema of that status.
+//!
+//! REFUSED-REPORT: After each tick's status line, the run prints `tick <number>: <change>` for each
+//! [`RefusedChange`](kestrike::failover::zone_loop::observe::RefusedChange) of the tick's observation.
 
 use std::fmt;
 use std::fs::File;
@@ -40,7 +43,7 @@ use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
-use kestrike::failover::zone_loop::observe::Source;
+use kestrike::failover::zone_loop::observe::{RefusedReports, Source};
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike::storage::store::{Client, WatermarkLog};
@@ -278,6 +281,7 @@ where
     let mut admitted: Option<Keyed> = None;
     cli::report(format_args!("{}", service.times()));
     let mut unread = status::Unread::default();
+    let mut refused = RefusedReports::default();
     loop {
         if signal::stopping() {
             return Exit::Stopped;
@@ -350,6 +354,9 @@ where
         }
         if let (Ok(view), Some(keys)) = (&tick.survey.observation().zone, keys) {
             name_admitted(&mut admitted, &view.directory, keys, &directory_path);
+        }
+        for change in refused.changes(tick.survey.observation()) {
+            cli::report(format_args!("tick {}: {change}", tick.survey.status().tick));
         }
         if alarm != StoreAlarm::Clear {
             return Exit::Withdrawn(alarm);

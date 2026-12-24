@@ -284,6 +284,7 @@ impl Scene {
                 unnamed: Some(0),
             }),
             dropped: 0,
+            refused: Vec::new(),
         }
     }
 
