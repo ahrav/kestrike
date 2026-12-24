@@ -2252,6 +2252,20 @@ fn an_output_behind_nineteen_hundred_absent_ancestors_is_made_on_a_small_stack()
 }
 
 #[test]
+fn an_output_that_steps_back_out_of_a_missing_name_is_refused_and_makes_nothing() {
+    let scratch = Scratch::new("tlc-stepped");
+    for spelled in ["b/../b", "a/../b", "a/b/../../c"] {
+        let refused = created(&scratch.0.join(spelled), 0o700).unwrap_err();
+        assert!(refused.path().ends_with(".."), "{spelled}: {refused:?}");
+        assert_eq!(refused.error().kind(), io::ErrorKind::NotFound, "{spelled}");
+        assert!(names_in(&scratch.0).is_empty(), "{spelled}");
+    }
+    directory(&scratch.0.join("a"));
+    created(&scratch.0.join("a/../b/c"), 0o700).unwrap();
+    assert!(scratch.0.join("b/c").is_dir());
+}
+
+#[test]
 fn an_occupied_output_is_refused_at_each_mode() {
     let scratch = Scratch::new("tlc-occupied");
     let file = scratch.0.join("file");

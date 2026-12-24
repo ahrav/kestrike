@@ -228,6 +228,9 @@ fn made_parents(path: &Path) -> Result<(), PathError> {
     while let Some(parent) = next {
         match fs::create_dir(parent) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if parent.ends_with("..") {
+                    return Err(PathError::new(parent, error));
+                }
                 missing.push(parent);
                 next = above(parent);
             }
