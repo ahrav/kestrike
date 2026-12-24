@@ -11,8 +11,11 @@
 //! device held at the last reset it took, and reads at the probe's return
 //! how many of those zones are still reserved.
 //!
-//! The case states the driver's probe as this checkout's patch set leaves it,
-//! so it asserts only over an install built from that patch set.
+//! The case states the probe of a driver built from the patch that defines
+//! the probe's mark, so the crate compiles this module only where the linked
+//! driver defines that mark, under `cfg(spdk_sys_ena_probe_marked)`. Over a
+//! driver without the mark the case stands in no listing of the crate's
+//! cases and reads as neither passed nor run.
 //!
 //! The program runs once a row and ends itself by an alarm of 60 s, so its
 //! thread outlives no case. The driver's longest wait on these paths is the
@@ -26,7 +29,6 @@ use std::process::Command;
 use std::string::String;
 
 use crate::registry_tests::linked;
-use crate::{COMMIT_PATCHES, INSTALL_PATCHES};
 
 /// What the program read of one probe.
 #[derive(Debug, PartialEq, Eq)]
@@ -202,14 +204,6 @@ const ROWS: [Row; 5] = [
 /// reserved where the device gave the reset no answer.
 #[test]
 fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
-    if INSTALL_PATCHES != Some(COMMIT_PATCHES) {
-        std::eprintln!(
-            "the linked install's patch set {} is not this checkout's {COMMIT_PATCHES}: the case \
-             asserts on the ENA driver's probe only from the install's rebuild on",
-            INSTALL_PATCHES.unwrap_or("none")
-        );
-        return;
-    }
     let binary = linked("ena_probe.o", "ena-probe", None);
     for row in ROWS {
         for (answer, seen, taken, held, reserved) in [

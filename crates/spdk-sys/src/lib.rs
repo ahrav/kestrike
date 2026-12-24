@@ -304,7 +304,7 @@ mod layout_table {
     include!(concat!(env!("SPDK_SYS_GENERATED"), "/layout_table.rs"));
 }
 
-#[cfg(test)]
+#[cfg(all(test, spdk_sys_ena_probe_marked))]
 mod ena_probe_tests;
 
 #[cfg(test)]

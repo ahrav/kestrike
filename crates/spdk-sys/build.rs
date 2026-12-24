@@ -23,7 +23,8 @@
 //! the library holds as `ENA_STATISTICS_MARK` and `ENA_STATISTICS_MARKED`, and
 //! as `ENA_PROBE_MARK` and `ENA_PROBE_MARKED`, and the crate compiles with
 //! `cfg(spdk_sys_ena_probe_marked)` where the archive defines the probe's
-//! mark. An archive without a mark, as an install of an earlier patch set
+//! mark, under which its case on the driver's failed probe is compiled. An
+//! archive without a mark, as an install of an earlier patch set
 //! holds it, fails no build: over a driver without the statistics mark the
 //! port of the main crate reads no allowance counter, and a start of the main
 //! crate that attaches a port over a driver without either mark says so in
@@ -626,7 +627,7 @@ fn bindings_only(name: &str, target: &str) {
 /// Hands the crate the name of each of the ENA driver's two marks and whether the linked driver's
 /// archive defines it: the name once more for an archive that does, and no bytes for one that
 /// does not. Where the archive defines the probe's mark the crate compiles with
-/// `cfg(spdk_sys_ena_probe_marked)`.
+/// `cfg(spdk_sys_ena_probe_marked)`, under which its case on the driver's failed probe stands.
 fn emit_ena_marks(statistics: bool, probe: bool) {
     for (name, mark, marked) in [
         ("STATISTICS", metadata::ENA_STATISTICS_MARK, statistics),
