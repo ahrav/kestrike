@@ -733,6 +733,15 @@ impl Java<'_> {
         launched: &mut LaunchedJava,
         capture: Option<&CaptureResult>,
     ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
+        self.supervise_with(launched, capture, LaunchedJava::end)
+    }
+
+    fn supervise_with(
+        &self,
+        launched: &mut LaunchedJava,
+        capture: Option<&CaptureResult>,
+        end: impl FnOnce(&mut LaunchedJava) -> io::Result<()>,
+    ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
         let mut status = None;
         let outcome = self.observe(
             launched.started,
@@ -749,7 +758,7 @@ impl Java<'_> {
         );
         if outcome.is_err() {
             let ended = if status.is_none() {
-                launched.end()
+                end(launched)
             } else {
                 Ok(())
             };

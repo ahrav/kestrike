@@ -3610,10 +3610,16 @@ fn a_recorded_signal_takes_the_place_of_a_failed_end_of_java() {
             assert!(Instant::now() < until, "the stand-in exits");
             thread::sleep(Duration::from_millis(5));
         }
-        if let Some(signal) = signal {
-            interrupt.record(signal);
-        }
-        let ended = job.supervise(&mut launched, None);
+        let mut failed = None;
+        let ended = job.supervise_with(&mut launched, None, |java| {
+            let ended = java.end();
+            failed = ended.as_ref().err().and_then(io::Error::raw_os_error);
+            if let Some(signal) = signal {
+                interrupt.record(signal);
+            }
+            ended
+        });
+        assert_eq!(failed, Some(libc::EBADF), "the end of Java fails");
         match signal {
             None => assert!(
                 matches!(&ended, Err(RunFailure::Step { step, error }) if step == "the end of java" && error.raw_os_error() == Some(libc::EBADF)),
