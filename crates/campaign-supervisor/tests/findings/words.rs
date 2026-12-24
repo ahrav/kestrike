@@ -193,6 +193,21 @@ fn a_state_path_with_no_directory_is_refused_and_nothing_is_made() {
         );
     }
 
+    let file = scratch.0.join("file");
+    fs::write(&file, "kept").expect("the file is written");
+    let at_file = file.to_str().expect("the scratch path is UTF-8");
+    let refused = campaign(&["corpus", "remove", "--state", at_file, "--asset", &asset]);
+    assert_eq!(
+        text(&refused.stderr),
+        format!(
+            "campaign corpus: --state {at_file} names no directory; `campaign configure` makes \
+             a state directory\n"
+        )
+    );
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(fs::read(&file).expect("the file reads"), b"kept");
+    fs::remove_file(&file).expect("the file is removed");
+
     let unmarked = scratch.0.join("unmarked");
     fs::DirBuilder::new()
         .mode(0o700)
@@ -458,4 +473,27 @@ fn a_standard_output_opened_for_reading_alone_is_told_and_exits_4() {
         "campaign sweep-status: the root holds no sweep\n"
     );
     assert_eq!(refused.status.code(), Some(2));
+}
+
+#[test]
+fn the_summary_prints_its_lines_and_one_closing_line_feed() {
+    let scratch = Fresh::new();
+    let root = swept(&scratch);
+    let summary = campaign(&["sweep-status", "--root", &root, "--summary"]);
+    assert_eq!(summary.status.code(), Some(0), "{}", text(&summary.stderr));
+    assert_eq!(text(&summary.stderr), "");
+    let printed = text(&summary.stdout);
+    assert!(
+        printed.starts_with(
+            "root: campaign \"host\", counts none, 5 runs in 7 s, 0 replays\n\
+             verdict keys: none\n\
+             suspects: 0, 0 new, 0 under known rows\n"
+        ),
+        "{printed}"
+    );
+    assert!(
+        printed.ends_with("not judged, the root records no rule catalog\n")
+            && !printed.ends_with("\n\n"),
+        "{printed}"
+    );
 }

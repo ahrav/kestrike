@@ -298,13 +298,11 @@ fn execute(command: &str, args: &[OsString]) -> Result<Output, Error> {
     let ran = match command {
         "sweep-status" => {
             let args = Args::parse(command, args)?;
+            let status = sweep_campaign(command, &args)?;
             if args.values.contains_key("--summary") {
-                let root = rooted(args.required("--root")?)?;
-                return super::seeds::summarized(&root)?
-                    .map(Output::Lines)
-                    .ok_or_else(unswept);
+                return super::seeds::summarized(&status).map(Output::Lines);
             }
-            sweep_campaign(command, &args)?
+            status
         }
         "sweep" | "confirm" => sweep_campaign(command, &Args::parse(command, args)?)?,
         "fuzz" | "fuzz-status" => fuzz_campaign(command, &Args::parse(command, args)?)?,
@@ -334,10 +332,6 @@ fn reported(value: serde_json::Value, failure: Option<Error>) -> Result<serde_js
             Err(failure)
         }
     }
-}
-
-fn unswept() -> Error {
-    Error::Rejected("the root holds no sweep".into())
 }
 
 fn rooted(path: &OsString) -> Result<PathBuf, Error> {
@@ -473,7 +467,8 @@ fn sweep_campaign(command: &str, args: &Args) -> Result<serde_json::Value, Error
             .transpose()
     };
     match command {
-        "sweep-status" => super::seeds::status(&root)?.ok_or_else(unswept),
+        "sweep-status" => super::seeds::status(&root)?
+            .ok_or_else(|| Error::Rejected("the root holds no sweep".into())),
         "confirm" => {
             let archive = rooted(args.required("--archive")?)?;
             let slots = args.number("--slots", 8)?;
@@ -824,13 +819,14 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
         _ => return Err(Error::Rejected("unknown campaign command".into())),
     };
     crate::store::given_ancestors(&path).map_err(Error::input_path)?;
-    if !matches!(action, Action::Configure(_)) && !crate::store::present_host(&path)? {
+    if matches!(action, Action::Configure(_)) {
+        crate::store::create_dirs(&path).map_err(|e| Error::Held(e.to_string()))?;
+    } else if !crate::store::directory_host(&path)? {
         return Err(Error::Rejected(format!(
             "--state {} names no directory; `campaign configure` makes a state directory",
             path.display()
         )));
     }
-    crate::store::create_dirs(&path).map_err(|e| Error::Held(e.to_string()))?;
     let store = Store::open(&path)?;
     store.check_path()?;
     match action {

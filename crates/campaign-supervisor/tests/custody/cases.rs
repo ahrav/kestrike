@@ -1042,6 +1042,7 @@ pub(super) fn admission_cli_rejections_and_configuration() {
             .output()
             .unwrap();
         assert_eq!(refused.status.code(), Some(2));
+        assert!(!String::from_utf8_lossy(&refused.stderr).contains("names no directory"));
         assert!(!missing.exists());
     }
     let shared = case.path.join("shared");
@@ -1067,7 +1068,7 @@ pub(super) fn admission_cli_rejections_and_configuration() {
     assert_eq!(
         String::from_utf8_lossy(&refused.stderr),
         format!(
-            "campaign admit: the state directory is refused: the ancestor {} is a symlink, is \
+            "campaign admit: the state directory is refused: {} is a symlink, is \
              owned by another user than root and the running one, or is writable by group or \
              others without the sticky bit\n",
             shared.display()
@@ -1289,6 +1290,7 @@ pub(super) fn admission_cli_rejections_and_configuration() {
             .output()
             .unwrap();
         assert_eq!(refused.status.code(), Some(2));
+        assert!(!String::from_utf8_lossy(&refused.stderr).contains("names no directory"));
         assert!(!missing.exists());
     }
     let mut invalid = Command::new(env!("CARGO_BIN_EXE_campaign"));

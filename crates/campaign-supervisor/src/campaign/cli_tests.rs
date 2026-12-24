@@ -455,7 +455,7 @@ fn sweep_status_prints_the_summary_lines_under_its_flag_alone() {
     ));
     assert!(matches!(
         execute("sweep", &words(&case.root, &["--summary"])),
-        Err(Error::Rejected(_))
+        Err(Error::Rejected(reason)) if reason == "each option requires a value"
     ));
 }
 

@@ -188,21 +188,43 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+pub(crate) struct Plain<'a>(pub(crate) &'a str);
+
+impl fmt::Display for Plain<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use fmt::Write;
+        for character in self.0.chars() {
+            if character.is_control() {
+                write!(f, "{}", character.escape_default())?;
+            } else {
+                f.write_char(character)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Filesystem(kind) => write!(
                 f,
-                "it lies on a {kind} filesystem, and the store takes ext4 or xfs"
+                "it lies on a {} filesystem, and the store takes ext4 or xfs",
+                Plain(kind)
             ),
-            Self::Mount(why) => write!(f, "its mount fails the store's contract: {why}"),
+            Self::Mount(why) => {
+                write!(f, "its mount fails the store's contract: {}", Plain(why))
+            }
             Self::Ancestor(path) if path.starts_with('/') => write!(
                 f,
-                "the ancestor {path} is a symlink, is owned by another user than root and the \
-                 running one, or is writable by group or others without the sticky bit"
+                "{} is a symlink, is owned by another user than root and the running one, or \
+                 is writable by group or others without the sticky bit",
+                Plain(path)
             ),
-            Self::Ancestor(sentence) => f.write_str(sentence),
-            Self::DefaultAcl(path) => write!(f, "the parent of {path} carries a default ACL"),
+            Self::Ancestor(sentence) => Plain(sentence).fmt(f),
+            Self::DefaultAcl(path) => {
+                write!(f, "the parent of {} carries a default ACL", Plain(path))
+            }
             Self::Owner(uid) => write!(
                 f,
                 "it is owned by user {uid}, and the store takes the running user's"
@@ -280,8 +302,29 @@ mod tests {
             ),
             (
                 Refusal::Ancestor("/srv/shared".into()),
-                "the ancestor /srv/shared is a symlink, is owned by another user than root and \
-                 the running one, or is writable by group or others without the sticky bit",
+                "/srv/shared is a symlink, is owned by another user than root and the running \
+                 one, or is writable by group or others without the sticky bit",
+            ),
+            (
+                Refusal::Ancestor("/srv/a\nb\u{1b}[2J".into()),
+                "/srv/a\\nb\\u{1b}[2J is a symlink, is owned by another user than root and the \
+                 running one, or is writable by group or others without the sticky bit",
+            ),
+            (
+                Refusal::Ancestor("custody parent /s\rv requires a directory".into()),
+                "custody parent /s\\rv requires a directory",
+            ),
+            (
+                Refusal::Filesystem("tm\tpfs".into()),
+                "it lies on a tm\\tpfs filesystem, and the store takes ext4 or xfs",
+            ),
+            (
+                Refusal::Mount("no\nbarrier".into()),
+                "its mount fails the store's contract: no\\nbarrier",
+            ),
+            (
+                Refusal::DefaultAcl("/srv/o\nut".into()),
+                "the parent of /srv/o\\nut carries a default ACL",
             ),
             (
                 Refusal::Ancestor("custody parent /srv requires a directory".into()),

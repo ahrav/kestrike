@@ -123,7 +123,14 @@ fn a_root_without_a_verdict_key_says_none() {
     );
     assert_eq!(summary[1], "verdict keys: none");
     assert_line(&summary, "suspects: 0, 0 new, 0 under known rows");
-    assert_line(&summary, "unlisted uncaught texts: 0");
+    assert_line(
+        &summary,
+        "rule texts caught by scope: no rule catalog recorded",
+    );
+    assert_line(
+        &summary,
+        "unlisted uncaught texts: not judged, the root records no rule catalog",
+    );
 }
 
 #[test]
@@ -175,21 +182,21 @@ fn uncredited_rules_are_summed_over_profiles_and_ordered_by_runs() {
     };
     let profiles = [
         ("cluster-swarm", limited(4, "inconclusive: limit turns")),
-        ("cluster-broad", limited(9, "inconclusive: limit same_time")),
+        ("cluster-broad", limited(5, "inconclusive: limit same_time")),
         ("cluster-long", limited(3, "inconclusive: limit turns")),
     ];
     let summary = summary(&printed(&case, json!({}), &profiles));
     let at = summary
         .iter()
-        .position(|line| line == "uncredited: 16 runs under 2 rules")
+        .position(|line| line == "uncredited: 12 runs under 2 rules")
         .expect("the uncredited line");
     assert_eq!(
         summary[at + 1],
-        "uncredited rule: runs 9, profiles 1: inconclusive: limit same_time"
+        "uncredited rule: runs 7, profiles 2: inconclusive: limit turns"
     );
     assert_eq!(
         summary[at + 2],
-        "uncredited rule: runs 7, profiles 2: inconclusive: limit turns"
+        "uncredited rule: runs 5, profiles 1: inconclusive: limit same_time"
     );
 }
 
@@ -285,4 +292,38 @@ fn a_control_character_in_a_name_or_a_rule_text_stays_on_its_line() {
         "{summary:#?}"
     );
     assert!(!summary.concat().contains(char::is_control), "{summary:#?}");
+}
+
+#[test]
+fn a_recorded_catalog_with_no_gap_reads_zero_and_a_root_with_none_reads_not_judged() {
+    let case = Case::new();
+    let progress = json!({
+        "build": "b".repeat(64),
+        "campaign": "host",
+        "counts": {},
+        "archive": "kept",
+        "profiles": {"upload": live(5, 5)},
+        "elapsed_ms": 7000,
+        "rules": [["boundary", "a slot word is malformed"]],
+    });
+    let bytes = serde_json::to_vec(&progress).unwrap();
+    crate::store::replace_host(&case.root.join("sweep.json"), &bytes).unwrap();
+    let recorded = summary(&status(&case.root).unwrap().unwrap());
+    assert_line(&recorded, "rule texts caught by scope: boundary 0 of 1");
+    assert_line(&recorded, "unlisted uncaught texts: 0");
+
+    let bare = summary(&printed(&case, json!({}), &[("upload", live(5, 5))]));
+    assert_line(
+        &bare,
+        "rule texts caught by scope: no rule catalog recorded",
+    );
+    assert_line(
+        &bare,
+        "unlisted uncaught texts: not judged, the root records no rule catalog",
+    );
+    let waiting = [("upload", live(5, 5)), ("h", history(0, 0))];
+    assert_line(
+        &summary(&printed(&case, json!({}), &waiting)),
+        "unlisted uncaught texts: not judged, 1 histories have no run under pass or caught and 0 profiles carry no history mark",
+    );
 }

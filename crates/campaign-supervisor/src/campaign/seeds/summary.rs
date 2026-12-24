@@ -276,6 +276,9 @@ fn rule_lines(
             count(row, &["rules"])?
         ));
     }
+    if caught.is_empty() {
+        caught.push("no rule catalog recorded".to_owned());
+    }
     out.push(format!("rule texts caught by scope: {}", caught.join(", ")));
     let line = match status.get("unlisted_uncaught") {
         Some(Value::Object(unlisted)) => {
@@ -299,12 +302,14 @@ fn rule_lines(
                 .values()
                 .filter(|totals| totals.history.is_none())
                 .count();
-            if waiting == 0 && unmarked == 0 {
-                "unlisted uncaught texts: 0".to_owned()
-            } else {
+            if waiting != 0 || unmarked != 0 {
                 format!(
                     "unlisted uncaught texts: not judged, {waiting} histories have no run under pass or caught and {unmarked} profiles carry no history mark"
                 )
+            } else if scopes.is_empty() {
+                "unlisted uncaught texts: not judged, the root records no rule catalog".to_owned()
+            } else {
+                "unlisted uncaught texts: 0".to_owned()
             }
         }
     };
@@ -337,21 +342,9 @@ pub(super) fn lines(status: &Value) -> Result<String, Error> {
     rule_lines(status, &profiles, &mut out)?;
     Ok(out
         .iter()
-        .map(|line| plain(line))
+        .map(|line| crate::store::Plain(line).to_string())
         .collect::<Vec<_>>()
         .join("\n"))
-}
-
-fn plain(line: &str) -> String {
-    let mut text = String::with_capacity(line.len());
-    for character in line.chars() {
-        if character.is_control() {
-            text.extend(character.escape_default());
-        } else {
-            text.push(character);
-        }
-    }
-    text
 }
 
 #[cfg(test)]
