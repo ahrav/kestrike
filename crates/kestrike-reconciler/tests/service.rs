@@ -50,6 +50,7 @@ use kestrike::failover::zone_loop::status::Blocker;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
+use kestrike_reconciler::sources::Refused;
 use kestrike_reconciler::{config, part, process, run, signal};
 use serde_json::{Value, json};
 
@@ -117,18 +118,23 @@ fn stderr(output: &Output) -> String {
 /// describe action each listing call stands for.
 type Log = Rc<RefCell<Vec<String>>>;
 
-/// A store table holding `items`; a key in `once` is read once and then reads absent. A write is logged and
-/// returns a transport fault.
+/// A store table holding `items`; a key in `once` is read once and then reads absent. A read of a key that starts
+/// with a prefix in `faults` returns the fault of the first such prefix. A write is logged and returns a transport
+/// fault.
 struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
     once: Vec<String>,
     link: Option<(PathBuf, PathBuf)>,
+    faults: Vec<(&'static str, Fault)>,
 }
 
 impl Exchange for FakeTable {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         self.log.borrow_mut().push(format!("GetItem {key}"));
+        if let Some((_, fault)) = (self.faults.iter()).find(|(prefix, _)| key.starts_with(prefix)) {
+            return Err(fault.clone());
+        }
         if let Some((file, name)) = self.link.take() {
             fs::hard_link(file, name).unwrap();
         }
@@ -149,14 +155,31 @@ impl Exchange for FakeTable {
     }
 }
 
-struct FakeInstances(Log);
+/// The first failure each fake zone listing names where the scenario has it fail.
+const UNLISTED: [&str; 2] = [
+    "DescribeInstanceStatus answered HTTP 403 with the code UnauthorizedOperation",
+    "DescribeVolumeStatus failed at Exchange after 10.000312s: timed out",
+];
+
+/// The zone's instance listing, which fails on every call where its flag is set.
+struct FakeInstances(Log, bool);
 
 impl InstanceSource for FakeInstances {
     fn instances(&mut self, _: Zone) -> Result<Vec<Instance>, Unlisted> {
         self.0
             .borrow_mut()
             .push("DescribeInstanceStatus".to_owned());
-        Ok(Vec::new())
+        if self.1 {
+            Err(Unlisted)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
+impl Refused for FakeInstances {
+    fn refused(&self) -> Option<String> {
+        self.1.then(|| UNLISTED[0].to_owned())
     }
 }
 
@@ -164,12 +187,20 @@ impl InstanceSource for FakeInstances {
 /// `status-<tick>.json` and `sealed-<tick>`. On tick `block` it then makes a directory at the staged name of
 /// `status.json`, so that tick's publish fails. On tick `pause` it writes the `paused` marker, then waits up to 60 s
 /// for the stop flag, so the parent's signal arrives during that tick, and the tick goes on once the flag is set.
+/// Where `unlisted` is set, each call then fails.
 struct FakeVolumes {
     log: Log,
     scratch: PathBuf,
     pause: Option<usize>,
     block: Option<usize>,
     relist: bool,
+    unlisted: bool,
+}
+
+impl Refused for FakeVolumes {
+    fn refused(&self) -> Option<String> {
+        self.unlisted.then(|| UNLISTED[1].to_owned())
+    }
 }
 
 impl VolumeSource for FakeVolumes {
@@ -201,6 +232,9 @@ impl VolumeSource for FakeVolumes {
             let mut directory: Value = serde_json::from_str(fixture::DIRECTORY).unwrap();
             directory["zone_hold"] = json!(true);
             fs::write(self.scratch.join("directory.json"), directory.to_string()).unwrap();
+        }
+        if self.unlisted {
+            return Err(Unlisted);
         }
         Ok(Vec::new())
     }
@@ -267,8 +301,13 @@ fn spawn(scratch: &Scratch, scenario: &str) -> ServiceChild {
 }
 
 fn start(scratch: &Scratch, scenario: &str) -> ServiceChild {
-    let stdout = fs::File::create(scratch.path().join("stdout")).unwrap();
     let stderr = fs::File::create(scratch.path().join("stderr")).unwrap();
+    start_with(scratch, scenario, Stdio::from(stderr))
+}
+
+/// Starts the child of `scenario` with `stderr` as its standard error.
+fn start_with(scratch: &Scratch, scenario: &str, stderr: Stdio) -> ServiceChild {
+    let stdout = fs::File::create(scratch.path().join("stdout")).unwrap();
     let child = Command::new(std::env::current_exe().unwrap())
         .args([
             "runs::child",
@@ -280,7 +319,7 @@ fn start(scratch: &Scratch, scenario: &str) -> ServiceChild {
         .env(CHILD, scratch.path())
         .env(SCENARIO, scenario)
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
+        .stderr(stderr)
         .spawn()
         .unwrap();
     ServiceChild(child)
@@ -839,6 +878,21 @@ mod runs {
             "{}",
             stderr(&empty)
         );
+        // The exit-4 line names the state directory by its configured path, as `init`'s does, and a watermark
+        // that does not decode by its file and the condition.
+        let state = scratch.path().join("state");
+        let named = format!("kestrike-reconciler: state directory {}: ", state.display());
+        assert!(stderr(&empty).starts_with(&named), "{}", stderr(&empty));
+        assert!(stderr(&missing).starts_with(&named), "{}", stderr(&missing));
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        fs::write(state.join("watermark"), b"no watermark\n").unwrap();
+        let undecoded = command("run", &config);
+        assert_eq!(undecoded.status.code(), Some(4));
+        assert_eq!(
+            stderr(&undecoded),
+            format!("{named}the file `watermark` does not decode as a watermark\n")
+        );
     }
 
     /// The child process: runs the scenario [`SCENARIO`] names over the scratch directory [`CHILD`] names and
@@ -856,6 +910,7 @@ mod runs {
             items: BTreeMap::new(),
             once: Vec::new(),
             link: None,
+            faults: Vec::new(),
         };
         let record = Item {
             version: Version::FIRST,
@@ -917,7 +972,21 @@ mod runs {
                 table.link = Some((state.join("watermark"), scratch.join("second-name")));
                 None
             }
-            "unopened" | "stopped" | "relisted" => None,
+            "denied" => {
+                let code = "com.amazonaws.dynamodb.v20120810#AccessDeniedException";
+                table.faults.push(("", Fault::Error(code.to_owned())));
+                None
+            }
+            "unsent-shards" => {
+                table.faults.push(("shard#", Fault::Unsent));
+                None
+            }
+            "mixed-shards" => {
+                table.faults.push(("shard#1", Fault::Unsent));
+                table.faults.push(("shard#", Fault::Transport));
+                None
+            }
+            "unopened" | "stopped" | "relisted" | "unlisted" => None,
             other => panic!("unknown scenario {other}"),
         };
         let volumes = FakeVolumes {
@@ -926,8 +995,9 @@ mod runs {
             pause,
             block,
             relist: scenario == "relisted",
+            unlisted: scenario == "unlisted",
         };
-        let instances = FakeInstances(log.clone());
+        let instances = FakeInstances(log.clone(), scenario == "unlisted");
         let opener = || {
             log.borrow_mut().push("DescribeTable".to_owned());
             match scenario.as_str() {
@@ -966,6 +1036,134 @@ mod runs {
         let record = json!({ "exit": format!("{exit:?}"), "calls": *log.borrow() });
         fs::write(scratch.join("calls.json"), record.to_string()).unwrap();
         std::process::exit(i32::from(exit.code()));
+    }
+
+    /// READ-FAULT: each tick names each source whose reads failed in it on one line of standard error, and no other
+    /// source. Under a store that refuses every read with a code the line holds the census key, the first read of
+    /// a tick, and the code behind its namespace; under one whose shard reads end before a request byte it holds
+    /// the first shard's key, the fault and the count of both shards' reads; and under zone listings that fail it
+    /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
+    /// census read, then one record read a shard, which tick `n` starts at the shard of index `(n - 1) % 2`
+    /// (READ-ROTATION), so the first failed shard read alternates between the two shards.
+    ///
+    /// The last document's rows that read `Unavailable` name the fault where every failed store read of the tick
+    /// returned one, and read `Unavailable` alone where the two shards' reads returned two faults; failed
+    /// listings leave no such row.
+    #[test]
+    fn a_tick_names_each_source_whose_reads_failed_on_one_line_with_its_first_failure() {
+        let instances = format!("instances: {}", UNLISTED[0]);
+        let volumes = format!("volumes: {}", UNLISTED[1]);
+        let both = |faults: [&str; 2]| {
+            [1, 2].map(|shard| {
+                let fault = faults[shard - 1];
+                format!(
+                    "store: GetItem of shard#{shard} returned {fault}; 2 reads of this source failed in the tick"
+                )
+            })
+        };
+        let denied = "store: GetItem of standbys#1 returned AccessDeniedException".to_owned();
+        /// A scenario, its lines of an odd tick and of an even one, and the errors of its `Unavailable` rows.
+        type Case = (&'static str, [Vec<String>; 2], &'static [&'static str]);
+        let cases: [Case; 4] = [
+            (
+                "denied",
+                [vec![denied.clone()], vec![denied]],
+                &["Unavailable(AccessDeniedException)"],
+            ),
+            (
+                "unsent-shards",
+                both(["Unsent", "Unsent"]).map(|line| vec![line]),
+                &["Unavailable(Unsent)"],
+            ),
+            (
+                "mixed-shards",
+                both(["Unsent", "Transport"]).map(|line| vec![line]),
+                &["Unavailable"],
+            ),
+            (
+                "unlisted",
+                [0, 1].map(|_| vec![instances.clone(), volumes.clone()]),
+                &[],
+            ),
+        ];
+        for (scenario, named, errors) in cases {
+            let scratch = Scratch::new(scenario);
+            let mut child = spawn(&scratch, scenario);
+            await_line(&scratch, 1, |_| true);
+            child.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut child), Some(0));
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            let ticks = status_lines(&scratch).len();
+            assert!(ticks >= 2, "{scenario}: {ticks} ticks");
+            let expected: Vec<String> = (1..=ticks)
+                .flat_map(|tick| {
+                    (named[(tick - 1) % 2].iter())
+                        .map(move |line| format!("kestrike-reconciler: tick {tick}: {line}"))
+                })
+                .collect();
+            // A failure line reads `tick <n>: <source>: ...`; the lines on a tick's length or late start hold
+            // no `: ` behind the prefix, so a slow host adds none of them here.
+            let numbered = |rest: &str| {
+                (rest.split_once(": "))
+                    .is_some_and(|(tick, _)| tick.bytes().all(|b| b.is_ascii_digit()))
+            };
+            let printed: Vec<&str> = (log.lines())
+                .filter(|line| {
+                    (line.strip_prefix("kestrike-reconciler: tick ")).is_some_and(numbered)
+                })
+                .collect();
+            assert_eq!(printed, expected, "{scenario}");
+            let document = read_json(&scratch.path().join("state").join("status.json"));
+            let mut unavailable: Vec<&str> = (document["shards"].as_array().unwrap().iter())
+                .filter_map(|row| row["error"].as_str())
+                .filter(|error| error.starts_with("Unavailable"))
+                .collect();
+            unavailable.dedup();
+            assert_eq!(unavailable, errors, "{scenario}: {document}");
+        }
+    }
+
+    #[test]
+    fn a_tick_publishes_its_status_ahead_of_failure_lines_that_wait_on_standard_error() {
+        use std::io::{Read as _, Write as _};
+        use std::os::fd::AsRawFd;
+        let scratch = Scratch::new("stderr-full");
+        let init = command("init", &configure(&scratch));
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let times = (init.stdout.split_inclusive(|&byte| byte == b'\n')).next_back();
+        let times = times.unwrap();
+        assert!(times.starts_with(b"kestrike-reconciler: times in force"));
+        let (mut held, mut full) = std::io::pipe().unwrap();
+        let descriptor = full.as_raw_fd();
+        let flags = |flags: libc::c_int| {
+            // SAFETY: `descriptor` is this case's own open pipe end.
+            assert_eq!(unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags) }, 0);
+        };
+        flags(libc::O_NONBLOCK);
+        for chunk in [4096, 1] {
+            while full.write(&vec![0; chunk]).is_ok() {}
+        }
+        // One page read from the head of the full pipe frees one buffer. The filler leaves exactly `times.len()`
+        // bytes free in that buffer.
+        // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector.
+        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
+        assert!(times.len() < page, "{} bytes", times.len());
+        held.read_exact(&mut vec![0; page]).unwrap();
+        full.write_all(&vec![0; page - times.len()]).unwrap();
+        assert!(full.write(&vec![0; times.len() + 1]).is_err());
+        flags(0);
+        let mut child = start_with(&scratch, "unlisted", Stdio::from(full));
+        let state = scratch.path().join("state");
+        let until = Instant::now() + Duration::from_secs(10);
+        while !(state.join("status.json").exists() && state.join("status.sealed").exists()) {
+            assert!(
+                Instant::now() < until && child.running(),
+                "the first tick published nothing while its lines waited on standard error"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(read_json(&state.join("status.json"))["tick"], json!(1));
+        assert_eq!(status_lines(&scratch), Vec::<String>::new());
     }
 
     /// SURVEY-WRITES-NOTHING over a fixed run: three ticks over a table holding one shard record read the census
@@ -1813,6 +2011,17 @@ mod verdicts {
         }
     }
 
+    /// The first failure a failed listing names.
+    const REFUSED: &str = "DescribeVolumes answered HTTP 403 with the code UnauthorizedOperation";
+
+    /// A failed listing names [`REFUSED`], as the service's listing names the first failure of a read that
+    /// returned `Unlisted`; a listing that returned its rows names none.
+    impl Refused for Injected {
+        fn refused(&self) -> Option<String> {
+            (self.answer.as_ref().err()).map(|Unlisted| REFUSED.to_owned())
+        }
+    }
+
     /// The line the child writes on standard output ahead of the command's own output.
     const STARTED: &str = "verdicts::child runs the command";
 
@@ -1944,8 +2153,8 @@ mod verdicts {
     }
 
     /// An incomplete read prints the configured zone and loss run as a complete one does: in zone 7 with
-    /// `loss_ticks` 3, a failed listing prints `zone=7`, `volumes=incomplete` and `loss_run=3`, no volume line and
-    /// nothing on standard error, and the process exits 5.
+    /// `loss_ticks` 3, a failed listing prints `zone=7`, `volumes=incomplete` and `loss_run=3` and no volume line,
+    /// the process exits 5, and standard error holds one line, the first failure the listing names.
     #[test]
     fn an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5() {
         let scratch = Scratch::new("verdict-child-failed");
@@ -1964,14 +2173,18 @@ mod verdicts {
             written,
             "kestrike-reconciler: verdict zone=7 volumes=incomplete observations=1 loss_run=3\n"
         );
-        assert_eq!(errors, "");
+        assert_eq!(
+            errors,
+            format!("kestrike-reconciler: the volume listing: {REFUSED}\n")
+        );
         assert_eq!(code, Some(5));
     }
 
     /// Two rows that name one volume in two forms leave the read incomplete where a third volume's row stands
     /// between them. The loop's own volume read refuses the listing the command takes and takes the same listing
     /// with the pair in one form, and the command prints the first incomplete with exit 5 and the second complete
-    /// with its two volumes and exit 0.
+    /// with its two volumes and exit 0. The listing returned its rows and names no failure, so the incomplete run
+    /// prints nothing on standard error.
     #[test]
     fn a_volume_between_two_rows_that_name_one_volume_in_two_forms_leaves_the_read_incomplete() {
         let scratch = Scratch::new("verdict-child-between");
