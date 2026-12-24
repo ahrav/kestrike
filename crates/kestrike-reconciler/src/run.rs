@@ -29,7 +29,7 @@ use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
-use kestrike::failover::zone_loop::evidence::LISTING_GAP_TICKS;
+use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
 use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
@@ -226,11 +226,11 @@ where
         {
             cli::report(format_args!(
                 "tick started {} us after the previous one, more than {LISTING_GAP_TICKS} tick periods ({gap_us} us), \
-                 so the zone's dwells and error runs restart",
+                 where a previous tick that ran over counts from one tick period before its end, so the zone's \
+                 dwells and error runs restart",
                 now_us - previous
             ));
         }
-        previous = Some(now_us);
         let wall_us = wall_us();
         let tick = zone_loop.tick(read_directory(&directory_path, zone), sources, now_us);
         let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
@@ -245,6 +245,8 @@ where
                 return Exit::Withdrawn(tick.part.store.alarm);
             }
         };
+        zone_loop.ended(ended_us);
+        previous = Some(gap_origin(now_us, ended_us, tick_us));
         let context = status::Context::of(&tick, zone.0, (now_us, ended_us), tick_us, wall_us);
         let status = tick.survey.status();
         let document = status::document(status, &context);

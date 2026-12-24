@@ -712,9 +712,10 @@ other:
 - `ec2:DescribeVolumes`, `ec2:DescribeVolumeStatus` and
   `ec2:DescribeInstanceStatus`.
 
-The run sends those five actions only. The loop calls `ZoneLoop::tick`
-and `ZoneLoop::deadline`, whose survey reads, and its zone listings send
-the three describe actions. The reconciler's gated steps take a gate that
+The run sends those five actions only. The loop calls `ZoneLoop::tick`,
+whose survey reads, `ZoneLoop::ended`, which records the loop time of the
+tick's end and sends nothing, and `ZoneLoop::deadline`, and its zone
+listings send the three describe actions. The reconciler's gated steps take a gate that
 no default build of the crate can construct, and the run calls none of its
 ungated write steps.
 Three checks back this: that call path, the service test's check that its

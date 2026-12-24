@@ -67,7 +67,7 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ViewRun, VolumeCondition, VolumeJudgement,
-    VolumeMemory, answers_no_probe, loss_run, tick_evidence,
+    VolumeMemory, answers_no_probe, gap_origin, loss_run, tick_evidence,
 };
 use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
@@ -590,6 +590,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             zone,
             dropped,
         }
+    }
+
+    pub fn ended(&mut self, ended_us: u64) {
+        let tick_us = self.bounds.config().tick_us;
+        self.observed_us =
+            (self.observed_us).map(|observed_us| gap_origin(observed_us, ended_us, tick_us));
+        self.instances.ended(ended_us);
+        self.volumes.ended(ended_us);
     }
 
     fn admit(

@@ -1716,3 +1716,185 @@ fn exit_codes_stand_when_standard_output_and_error_refuse_writes() {
     assert_eq!(run("init"), Some(4));
     assert_eq!(run("actuate"), Some(2));
 }
+
+mod long_ticks {
+    use std::cell::Cell;
+
+    use kestrike::failover::records::{CreationSource, Layout, Lineage, VolumeRecord, VolumeState};
+
+    use super::*;
+
+    const READ_US: u64 = 400_000;
+    /// The child raises SIGTERM during volume listing on this tick.
+    const LAST_TICK: usize = 4;
+
+    fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
+        VolumeRecord {
+            volume: VolumeId::new(volume).unwrap(),
+            state: VolumeState::Provisioning,
+            source: CreationSource::Provisioned,
+            lineage: Lineage::None,
+            modification: None,
+            layout: Layout {
+                units: 64,
+                slots: 3,
+                slot_units: 3,
+                entries: 64,
+            },
+            next: 0,
+            forced: false,
+            fence: 0,
+            pairs: Vec::new(),
+            events: Vec::new(),
+            shard: Some(Shard::new(shard).unwrap()),
+        }
+    }
+
+    struct Slow {
+        reads: Rc<Cell<u64>>,
+        items: BTreeMap<String, Item>,
+    }
+
+    impl Exchange for Slow {
+        fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
+            self.reads.set(self.reads.get() + 1);
+            Ok(self.items.get(key).cloned())
+        }
+
+        fn write(&mut self, _: &str, _: &Write) -> Result<Version, Fault> {
+            Err(Fault::Transport)
+        }
+
+        fn namespace(&self) -> Namespace {
+            NAMESPACE
+        }
+    }
+
+    struct Erring {
+        scratch: PathBuf,
+        listings: usize,
+    }
+
+    impl VolumeSource for Erring {
+        fn volumes(&mut self, _: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
+            self.listings += 1;
+            if self.listings > 1 {
+                let published = self.scratch.join("state").join("status.json");
+                let kept = format!("status-{}.json", self.listings - 1);
+                fs::copy(published, self.scratch.join(kept)).unwrap();
+            }
+            if self.listings == LAST_TICK {
+                // SAFETY: `serve` installed the stop handler for SIGTERM before the loop's first tick.
+                assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            }
+            let listed = |volume: &str, state, status, attachments: &[&str]| ListedVolume {
+                volume: VolumeId::new(volume).unwrap(),
+                condition: VolumeCondition { state, status },
+                attachments: attachments.iter().map(|id| (*id).to_owned()).collect(),
+                units: 64,
+                layout: None,
+            };
+            let (error, in_use) = (ListedVolumeState::Error, ListedVolumeState::InUse);
+            Ok(vec![
+                listed("vol-0a", error, VolumeStatus::Impaired, &[]),
+                listed("vol-0b", in_use, VolumeStatus::Ok, &["i-0000000000000000c"]),
+            ])
+        }
+    }
+
+    #[test]
+    fn child() {
+        let words: Vec<String> = std::env::args().collect();
+        let selected = ["long_ticks::child", "--exact"].map(|word| words.iter().any(|w| w == word));
+        let Some(scratch) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            return;
+        };
+        if selected != [true, true] {
+            return;
+        }
+        let service = config::load(&scratch.join("config.json")).unwrap();
+        let second = ShardRecord {
+            shard: Shard::new(2).unwrap(),
+            active: VolumeId::new("vol-0b").unwrap(),
+            owner: Host::new(12).unwrap(),
+            ..shard_record()
+        };
+        let item = |value: Vec<u8>| Item {
+            version: Version::FIRST,
+            value,
+        };
+        let items = BTreeMap::from([
+            ("shard#1".to_owned(), item(shard_record().encode())),
+            ("shard#2".to_owned(), item(second.encode())),
+            (
+                "volume#vol-0a".to_owned(),
+                item(volume_record("vol-0a", 1).encode()),
+            ),
+            (
+                "volume#vol-0b".to_owned(),
+                item(volume_record("vol-0b", 2).encode()),
+            ),
+        ]);
+        let reads = Rc::new(Cell::new(0));
+        let table = Slow {
+            reads: reads.clone(),
+            items,
+        };
+        let volumes = Erring {
+            scratch: scratch.clone(),
+            listings: 0,
+        };
+        let instances = FakeInstances(Log::default());
+        let clock = || Ok(reads.get() * READ_US);
+        let exit = run::serve(&service, || Ok(table), instances, volumes, clock);
+        std::process::exit(i32::from(exit.code()));
+    }
+
+    #[test]
+    fn ticks_longer_than_two_tick_periods_read_an_error_volume_lost_on_its_second_listing() {
+        let scratch = Scratch::new("long-ticks");
+        let config = scratch.config(|config| config["tick_us"] = json!(1_000_000));
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let output = Command::new("/proc/self/exe")
+            .args([
+                "long_ticks::child",
+                "--exact",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD, scratch.path())
+            .output()
+            .unwrap();
+        let log = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{log}");
+        let state = scratch.path().join("state");
+        for tick in 1..=LAST_TICK {
+            let document = match tick {
+                LAST_TICK => read_json(&state.join("status.json")),
+                _ => read_json(&scratch.path().join(format!("status-{tick}.json"))),
+            };
+            assert_eq!(document["tick"], json!(tick), "{document}");
+            let took = |field: &str| document[field].as_u64().unwrap();
+            let seven = "the census and three reads a shard";
+            assert_eq!(
+                took("ended_us") - took("observed_us"),
+                7 * READ_US,
+                "{seven}"
+            );
+            assert_eq!(document["overran"], json!(true), "{document}");
+            assert_eq!(document["complete"]["volumes"], json!(true), "{document}");
+            assert_eq!(document["complete"]["store"], json!(true), "{document}");
+            let row = &document["shards"][0];
+            let state = match tick {
+                1 => "VolumeImpaired",
+                _ => "Replacing",
+            };
+            assert_eq!((&row["shard"], &row["state"]), (&json!(1), &json!(state)));
+            let overrun = format!("tick {tick} took 2800000 us, longer than tick_us (1000000 us)");
+            assert!(log.contains(&overrun), "{log}");
+        }
+        assert!(!log.contains("tick started"), "{log}");
+    }
+}
