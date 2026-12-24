@@ -731,8 +731,8 @@ reload meets such a file. The line names a version only where the first 64
 bytes of the file pass their digest and hold the format's magic, the
 header layout that formats 2 and 3 share; a file that fails either check
 reads as a damaged one does, as the file `watermark` with the condition
-`does not decode as a watermark`. The build
-reads nothing behind that header, so the line shows no damage in the rest
+`does not decode as a watermark`. The line
+rests on that header alone, so it shows no damage in the rest
 of the file and rules none out. Keep the file, restore no copy over it and
 run the build that wrote it, which reads the file or names its damage. A
 marked `watermark.tmp` beside such a file is kept; where it is kept for the

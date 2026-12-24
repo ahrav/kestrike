@@ -862,13 +862,16 @@ impl Staged {
             return Self::Unproved;
         }
         let recorded = slots == staged.doubled();
-        let observed = staged.marks.values().any(|mark| mark.seen.0.is_some());
+        let observed = |mark: &Mark| mark.seen.0.is_some();
         let excess = |mark: &Mark| matches!(mark.seen.0, Some(Seen::Unnamed(_, attempts)) if attempts > ATTEMPTS_MAX);
         // A conversion writes `None` for every observation. Each `Seen::Unnamed` observation in a record carries
         // a shard record's attempt count, at most `ATTEMPTS_MAX`.
         let laid = match version == FORMAT {
             true => staged.encodes(slots, bytes),
-            false => (recorded || !observed) && !staged.marks.values().any(excess),
+            false => {
+                (recorded || !staged.marks.values().any(observed))
+                    && !staged.marks.values().any(excess)
+            }
         };
         if !laid {
             return Self::Unproved;
@@ -1360,7 +1363,9 @@ fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u
                 Ok(unread) if UnreadFormat::of(&unread).is_some() => Err(unread),
                 Ok(_) => read,
                 Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => read,
-                Err(error) => Err(crate::bind::past_pin("header read of the opened log")(error)),
+                Err(error) => Err(crate::bind::past_pin("header read of the opened log")(
+                    error,
+                )),
             }
         }
         (false, false) => read,

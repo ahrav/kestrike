@@ -244,8 +244,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
   bind a replacement volume into a new state directory, or escalate. A line
   `kestrike-soak: soak watermark <path>: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the log stands as it was written`
-  names a watermark log whose header another build wrote. The binary checked the file's first 64 bytes and
-  read nothing behind them, so the line shows no damage in the rest of the file and rules none out. Restore
+  names a watermark log whose header another build wrote. The line rests on the file's first 64 bytes
+  alone, so it shows no damage in the rest of the file and rules none out. Restore
   nothing over the log and bind no replacement volume for it: run the binary that wrote the log, which reads
   it or names its damage.
 - One host and one state directory serve a volume, as the crate's registrant table models it; no run on a
@@ -1908,7 +1908,8 @@ What the read does not see:
     `watermark.tmp` of `soak-store` with the first cause is such a cut file, a file of a watermark format that
     the binary does not read, or a whole watermark whose layout or whose `watermark` beside it the sweep's proof
     refuses. A whole `watermark.tmp` that a build of either watermark format the binary reads left between its
-    link and its rename prints no kept line where the sweep removes it: a record's table beside a `watermark`
+    link and its rename prints no kept line where the sweep removes it: a table with no mark, whatever stands
+    beside it and with nothing written back; a record's table beside a `watermark`
     that loads, and a conversion's table beside a `watermark` that holds its marks in its slot count, each once
     the `watermark` is written back and synced. Every
     other cause or read (a file of another user or of two names, a symbolic link, a directory, a FIFO, a socket,
