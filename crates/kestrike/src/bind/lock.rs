@@ -152,6 +152,23 @@ pub(crate) const LOCK_NAME: &str = "bind.lock";
 /// LOCK-FILE: the mode of an owner lock's file.
 const LOCK_MODE: u32 = 0o600;
 
+/// `path_still_names` returns `true` when the entry at `path` has the same device and inode as `held`. It
+/// reads the entry without following a final symbolic link, so a link at `path` to the held file returns
+/// `false`. If `path` names a different inode, the holder's lock still applies to the inode of `held`.
+///
+/// # Errors
+///
+/// `path_still_names` propagates the metadata error of `held` and each lookup error of `path` except
+/// `NotFound`: a path that names no entry returns `false`.
+pub fn path_still_names(held: &File, path: &Path) -> io::Result<bool> {
+    let own = File::metadata(held)?;
+    match fs::symlink_metadata(path) {
+        Ok(named) => Ok((named.dev(), named.ino()) == (own.dev(), own.ino())),
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// The flags an owner lock's entry is opened with: the open follows no final link and waits on no FIFO.
 const LOCK_FLAGS: libc::c_int = libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
 
