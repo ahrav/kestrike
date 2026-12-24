@@ -3455,8 +3455,8 @@ fn a_rebuild_refuses_a_log_longer_than_one_row_per_zone_host() {
         );
         (rebuilt, restarted.unreleased().count())
     };
-    assert_eq!(copies(max), (Ok(()), 1));
-    assert_eq!(copies(max + 1), (Err(RebuildError::Length), 0));
+    assert_eq!(copies(4 * max), (Ok(()), 1));
+    assert_eq!(copies(4 * max + 1), (Err(RebuildError::Length), 0));
 }
 
 #[test]

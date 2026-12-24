@@ -6155,3 +6155,28 @@ fn a_copy_that_its_owner_refused_is_sent_again_and_its_restart_verifies_behind_t
         assert_eq!(zone.unreleased(), 0, "{refused:?}: the restart verifies");
     }
 }
+
+#[test]
+fn a_seeded_gate_behind_a_refused_rebuild_hands_on_the_abandon_it_accepts() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let action = zone.fixture.zone.deployed().unwrap().admitted[0];
+    let twice = vec![
+        (host(1), MoveId::new([7; 16])),
+        (host(1), MoveId::new([8; 16])),
+    ];
+    let failed =
+        (zone.fixture.zone).rebuild_deploy(Vec::new(), twice, Vec::new(), None, zone.now_us);
+    assert!(matches!(failed, Some(Err(_))), "{failed:?}");
+    let abandon = Command::Abandon { id: action.id };
+    zone.fixture.zone.command(abandon).unwrap();
+    zone.step();
+    let decided = zone.fixture.zone.deployed().unwrap().decisions.clone();
+    assert_eq!(decided, [Decision::Accepted]);
+    let handed = zone.fixture.zone.handover().expect("a seeded gate answers");
+    assert_eq!(handed.abandoned, [action]);
+    assert!(zone.fixture.zone.kept().is_some());
+}

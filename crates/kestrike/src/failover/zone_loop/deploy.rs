@@ -334,11 +334,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         log: Vec<Action>,
         moves: Vec<(Host, MoveId)>,
         kept: Vec<Kept>,
-        members: impl Into<Handover>,
+        handed: impl Into<Handover>,
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
-        let rebuilt = deploy.gate.rebuild(log, moves, kept, members, now_us);
+        let rebuilt = deploy.gate.rebuild(log, moves, kept, handed, now_us);
         if rebuilt.is_ok() {
             self.survey.revoke();
         }
@@ -349,15 +349,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// outer `None` is no reading: the phase is closed or its gate has not rebuilt, and the controller keeps its
     /// last record. `Some` is the rebuilt gate's answer and replaces that record.
     pub fn handover(&self) -> Option<Handover> {
-        let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
-        rebuilt.map(|deploy| deploy.gate.handover())
+        let seeded = (self.deploy.as_ref()).filter(|deploy| deploy.gate.seeded());
+        seeded.map(|deploy| deploy.gate.handover())
     }
 
     /// The recorded owners of the phase's gate, for the controller to hand a successor ([`Gate::kept`]). `None`
     /// is no reading: the phase is closed or its gate has not rebuilt, and the controller keeps its last record.
     pub fn kept(&self) -> Option<impl Iterator<Item = Kept> + '_> {
-        let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
-        rebuilt.map(|deploy| deploy.gate.kept())
+        let seeded = (self.deploy.as_ref()).filter(|deploy| deploy.gate.seeded());
+        seeded.map(|deploy| deploy.gate.kept())
     }
 
     /// # Errors
