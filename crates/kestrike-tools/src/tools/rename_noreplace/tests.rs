@@ -1,5 +1,6 @@
 use std::ffi::OsString;
-use std::os::unix::fs::MetadataExt;
+use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use super::run;
@@ -43,40 +44,119 @@ fn an_entry_at_the_name_stands_and_the_source_stays() {
 
 const APART: [&str; 3] = ["/dev/shm", "/tmp", "/var/tmp"];
 
-/// Cross-device rename coverage requires a path in [`APART`] whose device ID differs from the scratch
-/// directory's. The missing-source and usage checks run regardless of device availability.
+/// `absent` treats a dangling final symlink as present and returns true only for `NotFound`.
+fn absent(path: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
+/// `apart` tries candidates on devices other than `near` in input order until [`Scratch::tried`]
+/// succeeds. On success, `apart` returns one diagnostic per skipped candidate.
+///
+/// # Errors
+///
+/// `apart` returns a candidate's status error, prefixed with the candidate's path, unless the error's
+/// kind is `NotFound`.
+fn apart(candidates: &[&Path], near: u64) -> io::Result<(Option<Scratch>, Vec<String>)> {
+    let mut passed = Vec::new();
+    for candidate in candidates {
+        let shown = candidate.display();
+        let far = match std::fs::metadata(candidate) {
+            Ok(status) => status.dev(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                passed.push(format!("{shown} is absent"));
+                continue;
+            }
+            Err(error) => return Err(io::Error::new(error.kind(), format!("{shown}: {error}"))),
+        };
+        if far == near {
+            passed.push(format!(
+                "{shown} lies on the scratch directory's file system"
+            ));
+            continue;
+        }
+        match Scratch::tried(candidate, "rename-noreplace-apart") {
+            Ok(made) => return Ok((Some(made), passed)),
+            Err(refusal) => passed.push(format!("{shown} admits no scratch directory: {refusal}")),
+        }
+    }
+    Ok((None, passed))
+}
+
+/// The cross-file-system check requires a scratch directory on a second device. The missing-source and
+/// usage checks run regardless of second-device availability.
 #[test]
 fn a_rename_the_kernel_refuses_moves_nothing() {
     let scratch = Scratch::new("rename-noreplace-refused");
     let from = scratch.0.join("staged");
     std::fs::write(&from, "staged").unwrap();
-    let device = |path: &Path| std::fs::metadata(path).map(|status| status.dev()).ok();
+    let device = |path: &Path| std::fs::metadata(path).map(|status| status.dev());
     let near = device(&scratch.0).expect("the scratch directory's device");
-    let apart = APART
-        .iter()
-        .map(Path::new)
-        .find(|other| device(other).is_some_and(|other| other != near));
-    if let Some(other) = apart {
-        let other = Scratch::within(other, "rename-noreplace-apart");
-        assert_ne!(device(&other.0), Some(near), "a second file system");
+    let (other, passed) =
+        apart(&APART.map(Path::new), near).unwrap_or_else(|error| panic!("{error}"));
+    if let Some(other) = other {
+        let far = device(&other.0).expect("the made directory's device");
+        assert_ne!(far, near, "a second file system");
         let to = other.0.join("copy");
         assert_eq!(renamed(&from, &to), 2, "a rename across file systems");
-        assert!(
-            !to.exists() && !to.is_symlink(),
-            "no copy stands at the name"
-        );
+        assert!(absent(&to), "no copy stands at the name");
     } else {
         eprintln!(
-            "not run: the rename across file systems; each of {APART:?} is absent or lies on the scratch \
-             directory's file system"
+            "not run: the rename across file systems; {}",
+            passed.join("; ")
         );
     }
     assert_eq!(std::fs::read_to_string(&from).unwrap(), "staged");
     let to = scratch.0.join("copy");
     assert_eq!(renamed(&scratch.0.join("absent"), &to), 2);
-    assert!(
-        !to.exists() && !to.is_symlink(),
-        "no entry stands at the name"
-    );
+    assert!(absent(&to), "no entry stands at the name");
     assert_eq!(run(Path::new("."), &[OsString::from("one")]), 2, "usage");
+}
+
+#[test]
+fn a_candidate_whose_status_read_fails_is_an_error_and_an_absent_one_is_passed_over() {
+    let scratch = Scratch::new("rename-noreplace-unread");
+    let file = scratch.0.join("file");
+    std::fs::write(&file, "file").unwrap();
+    let (none, below) = (scratch.0.join("none"), file.join("below"));
+    let near = std::fs::metadata(&scratch.0).unwrap().dev();
+    let (made, passed) = apart(&[&none], near).unwrap();
+    assert!(made.is_none());
+    assert_eq!(passed, [format!("{} is absent", none.display())]);
+    let Err(error) = apart(&[&none, &below], near) else {
+        panic!("a status error is no absent candidate");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+    let named = format!("{}: ", below.display());
+    assert!(error.to_string().starts_with(&named), "{error}");
+}
+
+#[test]
+fn a_candidate_on_another_device_that_admits_no_directory_is_passed_over_with_its_refusal() {
+    let scratch = Scratch::new("rename-noreplace-refusing");
+    let (shared, private) = (scratch.0.join("shared"), scratch.0.join("private"));
+    for made in [&shared, &private] {
+        std::fs::create_dir(made).unwrap();
+    }
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let own = std::fs::metadata(&scratch.0).unwrap().dev();
+    let elsewhere = own.wrapping_add(1);
+    let refusal = format!("{} admits no scratch directory: ", shared.display());
+    let (made, passed) = apart(&[&shared, &private], elsewhere).unwrap();
+    let made = made.expect("the second candidate admits a scratch directory");
+    assert_eq!(made.0.parent(), Some(private.as_path()));
+    assert!(made.0.is_dir());
+    assert_eq!(passed.len(), 1, "{passed:?}");
+    assert!(passed[0].starts_with(&refusal), "{passed:?}");
+    let (made, passed) = apart(&[&shared], elsewhere).unwrap();
+    assert!(made.is_none());
+    assert_eq!(passed.len(), 1, "{passed:?}");
+    assert!(passed[0].starts_with(&refusal), "{passed:?}");
+    assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 0);
+    let (made, passed) = apart(&[&private], own).unwrap();
+    assert!(made.is_none());
+    let same = format!(
+        "{} lies on the scratch directory's file system",
+        private.display()
+    );
+    assert_eq!(passed, [same]);
 }
