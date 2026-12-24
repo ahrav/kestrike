@@ -602,17 +602,17 @@
   action stands unreleased (`took_over` and `unhealthy` in `failover/rollout/grade.rs`, `Gate::action_halt` in
   `failover/rollout/gate.rs`): `entries.recovery.kind` `takeover`, while the record names the target owner at the
   admitted generation and the entry stands at the record's tenure, halts `takeover` at any attempt counter above
-  `E` (the Deviation below); `entries.recovery.outcome` `refused` or `entries.hold` `held` halts
-  `restart-refused`, except a refusal under the `entries.recovery.kind` `fresh` on an entry that names no
-  `entries.tenure`, which halts nothing (a refusal of
+  `E` (the Deviation below); `entries.recovery.outcome` `refused` halts `restart-refused`, except under the
+  `entries.recovery.kind` `fresh` on an entry that names no `entries.tenure`, where the refusal halts nothing;
+  `entries.hold` `held` halts `restart-refused` on every entry (a refusal of
   kind `fresh` on an entry with no tenure is a fresh first acquisition's, of the volume the record names now, and
   grades nothing of the admitted action; the same refusal on an entry that names a tenure halts as every other
   refusal does); an
   `entries.withdrawal` other than `planned` halts `withdrawal`; and, once the record stands at
   the admitted generation and at `E + 2` or above with the entry at the record's tenure, an `entries.load_refusal`,
   or an `entries.retention` with `first_damage` set, `suffix_damage` above 0 or `omitted` above 0, halts
-  `load-damage`. `omitted` counts every entry the target's load left out, an entry whose deadline had finally
-  passed at the load among them, so one ended member halts as damage does. So a target that reads `serving` with a served count and one of these is not released, and neither
+  `load-damage`. `omitted` counts the entries the target's load skipped at its conversion, an entry whose deadline
+  had finally passed at the load among them, so one ended member halts as damage does. So a target that reads `serving` with a served count and one of these is not released, and neither
   is a target whose warm load ended refused, which holds and serves nothing: read those six fields with condition
   4, and follow [RB-wave](RB-wave.md) step 5 for the halt.
 

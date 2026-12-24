@@ -1353,8 +1353,12 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   [the store hold](RB-blocker.md#a-restart-held-on-a-store-error) in the place of RB-unknown-write),
   `withdrawal`, `load-damage` (the serving host's entry at the restarted tenure reads an `entries.load_refusal`,
   or an `entries.retention` with `first_damage` set, `suffix_damage` above 0 or `omitted` above 0, by `unhealthy`
-  in `failover/rollout/grade.rs`; `omitted` counts every entry the warm load left out, an entry whose deadline had
-  finally passed at the load among them, so one ended member halts as damage does),
+  in `failover/rollout/grade.rs`; record which of these stands. `omitted` counts the entries the warm load's
+  conversion skipped, an entry whose deadline had finally passed at the load among them, so one ended member
+  halts as damage does. The report holds both kinds in that one count. The owner's recovery line prints the ended
+  ones apart as `expired`, once, behind the tenure's first complete read; the read of that line is
+  `TBD - BLOCKS EXECUTION`, so where `omitted` alone stands, record the kind as unknown: an ended member is no
+  ground for a `Resume` (step 6) or an `Abandon` (step 7) while it cannot be read),
   `takeover` (a shard record changed owner with no transfer of the gate behind it,
   also on the tick that lists again a shard the directory had omitted, read against the owner of the shard's
   last listing (step 4), and behind a `Resume` for a change that a tick read under the halt that `Resume`
