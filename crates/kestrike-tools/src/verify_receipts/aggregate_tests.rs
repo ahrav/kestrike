@@ -1247,6 +1247,60 @@ fn a_second_read_shares_the_aggregates_time_and_a_scan_it_answers_is_no_document
     );
 }
 
+/// A read's reply is a scan only where its `scan` member is true, and tells of an artifact
+/// with no receipt only where its `unread` member is true. Either member of false or of null
+/// makes the reply no artifact document, whatever else it holds: the artifact is refused after
+/// its one read, ahead of the reply's `refused` member and of its receipt, and no read is
+/// asked to judge. A `scan` member of true earns the one read asked to judge, and that read's
+/// covering receipt with an empty list completes the selected barrier lane.
+#[test]
+fn a_scan_or_unread_member_other_than_true_is_no_artifact_document() {
+    let selected = domains(&[("barriers", None, Some(NAMES), None)]);
+    let saved = receipt("barriers", None, NAMES, 2);
+    let name = "evidence-barriers-77-2".to_owned();
+    let classified = Reading {
+        selected: true,
+        judge: false,
+    };
+    let judging = Reading {
+        selected: true,
+        judge: true,
+    };
+    for reply in [
+        r#""scan": false, "refused": "another reason""#,
+        r#""scan": null, "refused": "another reason""#,
+        r#""unread": false"#,
+        r#""unread": null"#,
+    ] {
+        let scratch = Scratch::new("aggregate");
+        let lanes = &scratch.0;
+        let document = format!(r#"{{{reply}, "receipt": {saved}, "refusals": []}}"#);
+        plant(lanes, &name, &[("document", &document)]);
+        let mut children = Planted::new();
+        let verdict = judged(lanes, &selected, &mut children).unwrap();
+        assert_eq!(children.readings, [(name.clone(), classified)], "{reply}");
+        assert_eq!(
+            reason(&verdict, "barriers"),
+            "the lane's artifact evidence-barriers-77-2 is left unread: reading evidence-barriers-77-2 returned no artifact document",
+            "{reply}"
+        );
+        assert!(children.judged.is_empty(), "{reply}");
+    }
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    let document = format!(r#"{{"receipt": {saved}, "refusals": []}}"#);
+    plant(lanes, &name, &[("scan", ""), ("document", &document)]);
+    let mut children = Planted::new();
+    let verdict = judged(lanes, &selected, &mut children).unwrap();
+    assert_eq!(
+        children.readings,
+        [(name.clone(), classified), (name, judging)]
+    );
+    assert_eq!(reason(&verdict, "barriers"), "complete");
+    assert!(verdict.complete);
+    assert!(children.judged.is_empty());
+}
+
 /// The directories of the two raw shard runs of run 77, attempt 2, under `shards/` of the Quint
 /// join's artifact.
 const SHARD_RUNS: [&str; 2] = ["quint-shard-0-77-2", "quint-shard-1-77-2"];
