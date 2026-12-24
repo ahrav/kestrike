@@ -2501,6 +2501,8 @@
             "failover::zone_loop::tests::takeover_detach::a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detached_it",
             "failover::zone_loop::tests::takeover_fence::the_deposed_host_takes_no_standby_designation_while_its_entry_stays_ended",
             "failover::zone_loop::tests::takeover_fence::the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal",
+            "failover::zone_loop::tests::takeover_fence::a_fence_whose_volume_listing_stays_unread_behind_the_end_alarms_fence_at_the_bound",
+            "failover::zone_loop::tests::takeover_fence::a_fence_reads_the_directory_row_of_an_unbound_entry_s_host_in_another_zone",
             "host::agent::tests::a_degraded_prober_still_relays_an_alive_reading",
             "host::agent::tests::a_final_status_after_a_moved_then_a_lagging_sync_latches_until_the_next_current_sync",
             "host::agent::tests::a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_changes_no_row",
