@@ -121,6 +121,37 @@ fn violation() -> &'static Made {
     })
 }
 
+/// The first case in name order whose violation holds more than four states with no loop, by
+/// its declared exact length (`exact`) or by its declared floor.
+fn long_trace(exact: bool) -> &'static Made {
+    runner().first(None, |case| {
+        let held = if exact {
+            case.trace
+        } else {
+            case.after.filter(|_| case.trace.is_none())
+        };
+        held.is_some_and(|states| states > 4) && !case.tail.contains("lasso")
+    })
+}
+
+/// `shortened` lays a single run in which `case`'s log and result hold a trace of four states.
+fn shortened(run: &mut Run, case: &Made) {
+    run.one(&case.name, &[("trace", Some("4"))]);
+    let kept = |line: &&str| {
+        let state = line
+            .strip_prefix("State ")
+            .and_then(|rest| rest.split_once(':'));
+        state.is_none_or(|(at, _)| at.parse::<usize>().is_ok_and(|at| at <= 4))
+    };
+    let log: String = case
+        .log
+        .lines()
+        .filter(kept)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    run.texts.push((case.name.clone(), "quint.log".into(), log));
+}
+
 fn connect() -> &'static Made {
     runner().first(None, |case| {
         case.form == Form::Replay && case.tail.contains("per_action")
@@ -159,6 +190,8 @@ pub(super) fn identities() -> Vec<Scenario> {
         ABSENT,
         Box::new(|_| ()),
     );
+    // `judge_writes_the_report_and_the_receipt_and_exits_with_the_reports_code` of
+    // `tests/judge_quint.rs` holds `judge` on an absent directory.
     absent.words = &["pins", "derive"];
     vec![
         absent,
@@ -418,7 +451,39 @@ pub(super) fn cases() -> Vec<Scenario> {
         .split(", ")
         .map(|pair| pair.replace('"', "'"))
         .collect();
+    let (twin, reach) = (long_trace(true), long_trace(false));
+    let (length, floor) = (
+        twin.trace.unwrap_or_default(),
+        reach.after.unwrap_or_default(),
+    );
+    // A trace holds at most one state more than the case's `BOUND`, or its own count of states
+    // where the case has no such constant.
+    let bound = reach.constants.split_once("\"BOUND\": \"");
+    let limit = bound.map_or(4, |(_, rest)| {
+        let digits = rest.split('"').next().unwrap_or_default();
+        digits.parse::<usize>().expect("a bound counts") + 1
+    });
     vec![
+        refused(
+            "a_trace_shorter_than_its_declared_length_is_a_mismatch",
+            1,
+            format!(
+                "{0}: raw evidence refused: {0}: the violation's trace holds 4 states, not states \
+                 1 to {length} in order",
+                twin.name
+            ),
+            single(|run| shortened(run, long_trace(true))),
+        ),
+        refused(
+            "a_trace_at_or_below_its_declared_floor_is_a_mismatch",
+            1,
+            format!(
+                "{0}: raw evidence refused: {0}: the violation's trace holds 4 states labelled \
+                 ['1', '2', '3', '4'], not states 1 to N in order with {floor} < N <= {limit}",
+                reach.name
+            ),
+            single(|run| shortened(run, long_trace(false))),
+        ),
         refused(
             "a_log_the_runner_refuses_is_a_mismatch",
             1,
