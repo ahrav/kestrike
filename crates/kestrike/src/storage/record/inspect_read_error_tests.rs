@@ -107,14 +107,14 @@ fn observe(bytes: &[u8], refuse: Option<u64>) -> Observed {
     }
 }
 
-/// The offset and length of each chunk read of `record`, whose header starts at `offset`, as a scan with
-/// no refused read made them: the reads that start past the header's first byte. They are one read per
-/// chunk of the header's table and tile the record's payload in order.
+/// The offset and length of each chunk read of `record`, whose header starts at `offset`. In `clean`, all
+/// reads succeed. Each chunk listed in the header accounts for one read; together the reads cover the
+/// payload contiguously in table order.
 fn chunk_reads(clean: &Observed, record: &Vector, offset: u64) -> Vec<(u64, usize)> {
     let chunks: Vec<(u64, usize)> = clean
         .reads
         .iter()
-        .filter(|&&(read, ..)| read > offset)
+        .filter(|&&(read, ..)| read >= offset + record.header_bytes as u64)
         .map(|&(read, len, _)| (read, len))
         .collect();
     assert_eq!(chunks.len(), record.chunk_count as usize, "{chunks:?}");

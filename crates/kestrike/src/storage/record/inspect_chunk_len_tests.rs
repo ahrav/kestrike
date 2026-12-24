@@ -171,25 +171,23 @@ fn a_changed_stated_length_fails_the_chunk_parameters_or_the_header_crc() {
     assert!(!verified);
 }
 
-/// 20,016 payload bytes span five chunks of one I/O unit, whose header holds 108 fixed bytes and six table
-/// entries; under the 8,192 bytes the record was written with, the header holds four entries.
 #[test]
-fn a_candidate_that_states_no_chunk_length_is_read_under_one_io_unit() {
+fn a_candidate_that_states_no_chunk_length_fails_at_its_fixed_fields_with_no_table_read() {
     for stated in [0, 1000, UNIT as u32 + 1] {
         let bytes = restated(&record(OBJECT_CHUNK, 3, 16, 20_000), stated);
         let reads = super::inspect_tests::scan(&bytes, 0, bytes.len() as u64).reads;
         assert_eq!(
             reads[..2],
-            [(0, 108), (0, 132)],
-            "the header read of a candidate that states {stated}"
+            [(0, 108), (4096, 108)],
+            "the next read behind the fixed fields of a candidate that states {stated}"
         );
     }
     let bytes = record(OBJECT_CHUNK, 3, 16, 20_000);
     let reads = super::inspect_tests::scan(&bytes, 0, bytes.len() as u64).reads;
     assert_eq!(
         reads[..2],
-        [(0, 108), (0, 124)],
-        "the control: the header read under the stated 8,192 bytes"
+        [(0, 108), (108, 16)],
+        "the control: the four table entries of a header under the stated 8,192 bytes"
     );
 }
 

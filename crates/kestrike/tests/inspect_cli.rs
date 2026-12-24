@@ -266,22 +266,70 @@ fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
     );
     assert!(stderr.contains(": writing the report of "), "{stderr}");
 
-    let full = fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/full")
-        .expect("premise: /dev/full opens for writing");
-    let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+    let full = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("premise: /dev/full opens for writing")
+    };
+    let absent = dir.join("absent.img");
+    let refusals: [(&str, Vec<&OsStr>); 3] = [
+        ("a usage error", vec!["--bogus".as_ref()]),
+        (
+            "an open error",
+            vec!["--image".as_ref(), absent.as_os_str()],
+        ),
+        ("a sizing error", vec!["--image".as_ref(), dir.as_os_str()]),
+    ];
+    for (name, args) in refusals {
+        let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .args(args)
+            .stderr(full())
+            .output()
+            .unwrap();
+        assert_eq!(
+            status(&refused),
+            Some(2),
+            "{name} whose diagnostic /dev/full refuses: {refused:?}"
+        );
+        assert_eq!(refused.stdout, b"", "{name}");
+    }
+    let both = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
         .env_clear()
-        .arg("--bogus")
-        .stderr(full)
+        .args(["--image".as_ref(), image.as_os_str()])
+        .stdout(full())
+        .stderr(full())
         .output()
         .unwrap();
     assert_eq!(
-        status(&refused),
+        status(&both),
         Some(2),
-        "a usage error whose diagnostic /dev/full refuses: {refused:?}"
+        "a report and its diagnostic that /dev/full refuses: {both:?}"
     );
-    assert_eq!(refused.stdout, b"");
+
+    let many = dir.join("many.img");
+    fs::write(&many, golden().repeat(64)).unwrap();
+    let whole = scan(&many);
+    let lines = String::from_utf8_lossy(&whole.stdout);
+    let ahead = lines.find("\nscanned ").expect("a summary line");
+    assert!(
+        ahead > 8192,
+        "premise: the record lines of 64 records pass the writer's 8,192-byte buffer: {ahead}"
+    );
+    let sink = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args(["--image".as_ref(), many.as_os_str()])
+        .stdout(full())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&sink.stderr);
+    assert_eq!(
+        status(&sink),
+        Some(2),
+        "a record line that /dev/full refuses: {stderr}"
+    );
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
     assert_eq!(fs::read(&image).unwrap(), golden());
     let _ = fs::remove_dir_all(&dir);
 }
@@ -434,7 +482,7 @@ mod volume {
         stdout
             .lines()
             .skip(1)
-            .filter(|line| !line.starts_with("record at "))
+            .skip_while(|line| line.starts_with("record at "))
             .collect()
     }
 
@@ -694,7 +742,7 @@ mod volume {
             "lost its header",
             "a whole older record that reads valid",
             "replaced or freed",
-            "each record is checked under the chunk length its line prints",
+            "a valid record was checked under the chunk length its line prints",
             "a volume read holds an object to the volume's own length",
             "an earlier one of the volume at rest",
         ] {

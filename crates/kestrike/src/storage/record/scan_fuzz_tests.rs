@@ -32,7 +32,7 @@ use super::fuzz_tests::{
     apply, claimed_payload, crc32c, header_len, literal_claim, read_bytes, u32_at,
 };
 use super::geometry_fuzz_tests::Geometry;
-use super::{Crc32c, Finding, Image, Report, Verdict, Window, inspect};
+use super::{Crc32c, Finding, HeaderMismatch, Image, Report, Verdict, Window, inspect};
 use crate::sim::fuzz::Class;
 
 const UNIT: u64 = 4096;
@@ -265,7 +265,7 @@ impl LiteralScan<'_> {
             self.report.units += 1;
             let fixed = self.read(offset, (end - offset).min(FIXED))?;
             let advance = if fixed.get(..8) == Some(&b"IMGCREC1"[..]) {
-                self.candidate(offset)?
+                self.candidate(offset, fixed)?
             } else {
                 UNIT
             };
@@ -279,16 +279,24 @@ impl LiteralScan<'_> {
 
     /// Examines the candidate at `offset`, hands its finding to the sink
     /// and returns its advance.
-    fn candidate(&mut self, offset: u64) -> Result<u64, io::ErrorKind> {
+    fn candidate(&mut self, offset: u64, fixed: Vec<u8>) -> Result<u64, io::ErrorKind> {
         let end = self.case.window.1;
         let room = end - offset;
-        let header = self.read(offset, header_read(self.case, offset))?;
         // A window that ends inside the fixed fields holds no stated length.
         let chunk_len = if room >= FIXED {
-            stated(&header)
+            stated(&fixed)
         } else {
             UNIT as u32
         };
+        let mut header = fixed;
+        if room >= FIXED
+            && let Err(HeaderMismatch::Truncated { needed, .. }) = literal_claim(&header, chunk_len)
+        {
+            let len = (needed as u64).min(room);
+            if len > FIXED {
+                header.extend(self.read(offset + FIXED, len - FIXED)?);
+            }
+        }
         let chunk = u64::from(chunk_len);
         let mut finding = Finding {
             offset,
@@ -383,15 +391,15 @@ fn envelope(case: &Case, literal: &Literal, actual: &Scanned) -> Result<(), Stri
                         "a read of {len} bytes at {offset} leaves the window [{start}, {end})"
                     ));
                 }
-                // A read at an unexamined candidate's offset after its
-                // fixed read is its header read; any later read before its
-                // finding is a chunk read.
+                // A read at `at + FIXED` after a candidate's fixed read is
+                // its table read; any later read before its finding is a
+                // chunk read.
                 let (kind, bound) = match next {
-                    Next::Header { at } if at == offset => {
+                    Next::Header { at } if at + FIXED == offset => {
                         next = Next::Chunk;
-                        let chunk_len = fixed_at(case, offset).map_or(UNIT as u32, |f| stated(&f));
+                        let chunk_len = fixed_at(case, at).map_or(UNIT as u32, |f| stated(&f));
                         chunk_read = CHUNK_READ.min(u64::from(chunk_len));
-                        ("header", header_read(case, offset))
+                        ("header", header_read(case, at).saturating_sub(FIXED))
                     }
                     Next::Chunk | Next::Header { .. } => ("chunk", chunk_read),
                     Next::Fixed => {
@@ -691,10 +699,7 @@ mod tests {
                 Event::Sink(_) => None,
             })
             .collect();
-        assert_eq!(
-            reads,
-            [(case.image.base, FIXED), (case.image.base, FIXED + 1)]
-        );
+        assert_eq!(reads, [(case.image.base, FIXED)]);
     }
 
     /// A window ending at `u64::MAX` scans its last aligned unit, whose

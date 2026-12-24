@@ -34,9 +34,7 @@ use super::super::layout::IO_UNIT;
 use super::super::recovery::{ROOT_AREA, Roots, checkpoint, delta, roots};
 use super::crc32c::Crc32c;
 use super::header::CHUNK_LEN;
-use super::header::{
-    HEADER_MAGIC, HeaderMismatch, RecordIdentity, claim_header, claimed_extent, claimed_lengths,
-};
+use super::header::{HEADER_MAGIC, HeaderMismatch, RecordIdentity, claim_header, claimed_lengths};
 use super::layout::{CHUNK_TABLE, RecordConfig, ValidRecordConfig};
 use crate::bind::RELEASE_SCOPE;
 
@@ -278,10 +276,15 @@ fn candidate<I: Image + ?Sized>(
         header_crc: None,
         chunk_crcs: Vec::new(),
     };
-    let header_len = claimed_extent(config, fixed)
-        .map_or(fixed.len() as u64, |layout| layout.header_bytes() as u64);
-    let mut header = vec![0; header_len.min(room) as usize];
-    image.read_into(&mut header, offset)?;
+    // The finding and its header verdict use the same fixed-field bytes from the first read.
+    let mut header = fixed.to_vec();
+    if let Err(HeaderMismatch::Truncated { needed, .. }) = claim_header(crc, config, &header) {
+        let len = (needed as u64).min(room) as usize;
+        if fixed.len() == CHUNK_TABLE && len > CHUNK_TABLE {
+            header.resize(len, 0);
+            image.read_into(&mut header[CHUNK_TABLE..], offset + CHUNK_TABLE as u64)?;
+        }
+    }
     let claimed = match claim_header(crc, config, &header) {
         Ok(claimed) => claimed,
         Err(mismatch) => {
@@ -329,8 +332,8 @@ recoverable status, which only the recovery owner's separate authority grants";
 
 pub(super) const UNSEEN: &str = "the scan reads headers at unit boundaries and no index: a record whose \
 first unit lost its header is not found; a write that landed wrong leaves no header at its place, or a \
-whole older record that reads valid; a valid record can be one the cache replaced or freed; each record is \
-checked under the chunk length its line prints, and a volume read holds an object to the volume's own \
+whole older record that reads valid; a valid record can be one the cache replaced or freed; a valid record \
+was checked under the chunk length its line prints, and a volume read holds an object to the volume's own \
 length; hold this report against an earlier one of the volume at rest";
 
 pub(super) const FAILED: &str = "a record the cache freed keeps its bytes until its units are written \
@@ -338,7 +341,7 @@ again, so it can fail behind a fill that ended early; the scan cannot tell it fr
 service; a volume read checks every record it serves";
 
 fn kind(key: &[u8; 32]) -> &'static str {
-    let shaped = key[12..].iter().all(|&byte| byte == 0);
+    let shaped = key[8..12] != [0; 4] && key[12..].iter().all(|&byte| byte == 0);
     let named =
         |prefixes: &[[u8; 8]; 2]| shaped && prefixes.iter().any(|prefix| key.starts_with(prefix));
     if named(&checkpoint::KEY_PREFIXES) {

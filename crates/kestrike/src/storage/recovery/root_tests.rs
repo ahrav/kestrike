@@ -761,6 +761,26 @@ fn a_sealed_root_reads_whole_and_a_root_of_another_version_reads_foreign() {
         slots(&torn).to_string(),
         "slot A at 0 not whole (invalid); slot B at 4096 version 0x8003 of another encoding, crc holds"
     );
+
+    let mut other_role = PREVIOUS[0].to_vec();
+    other_role[10] = 2;
+    other_role[64..68].fill(0);
+    let crc = Crc32c::detect().checksum(&other_role);
+    other_role[64..68].copy_from_slice(&crc.to_le_bytes());
+    let mut area = root_area(&[(0, &other_role), (4096, PREVIOUS[1])]);
+    let read = slots(&area);
+    assert_eq!(read.a, Err(Undecodable::Unsupported { version: 0x8003 }));
+    assert!(!read.whole());
+    assert_eq!(
+        read.to_string(),
+        "slot A at 0 version 0x8003 of another encoding, crc holds, another role; \
+         slot B at 4096 version 0x8003 of another encoding, crc holds"
+    );
+    area[200] ^= 1;
+    assert_eq!(
+        slots(&area).to_string(),
+        "slot A at 0 not whole (invalid); slot B at 4096 version 0x8003 of another encoding, crc holds"
+    );
 }
 
 #[test]

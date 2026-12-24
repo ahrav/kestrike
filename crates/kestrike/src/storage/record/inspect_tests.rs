@@ -520,11 +520,6 @@ fn a_window_ending_inside_the_fixed_fields_is_read_no_further() {
     }
 }
 
-/// The window holds the 108 fixed bytes and ends inside the chunk table they claim, for each golden
-/// record with a chunk and for a candidate whose fixed fields were rewritten to claim a body of 64 MiB,
-/// so that they claim a longer chunk table than the record was sealed with. The reads are the unit of
-/// zeros' fixed read, the candidate's fixed read and one header read that ends at the window's end, and
-/// the finding is a header verdict that verified nothing.
 #[test]
 fn a_claimed_chunk_table_past_the_window_is_a_header_verdict_and_is_not_read() {
     let mut seen = Vec::new();
@@ -546,6 +541,7 @@ fn a_claimed_chunk_table_past_the_window_is_a_header_verdict_and_is_not_read() {
                 cut,
                 header,
                 golden,
+                (cut > FIXED).then_some((AT + FIXED, cut - FIXED)),
                 scan_to(record.bytes, cut),
             ));
         }
@@ -564,9 +560,9 @@ fn a_claimed_chunk_table_past_the_window_is_a_header_verdict_and_is_not_read() {
     for cut in [FIXED, held, header - 1] {
         let lengths = Some((record.metadata_len, CLAIMED_BODY));
         let name = format!("mixed claiming a body of {CLAIMED_BODY}");
-        seen.push((name, cut, header, lengths, scan_to(&forged, cut)));
+        seen.push((name, cut, header, lengths, None, scan_to(&forged, cut)));
     }
-    for (name, cut, header, lengths, scan) in seen {
+    for (name, cut, header, lengths, table, scan) in seen {
         let case = format!("{name} cut at {cut} of a claimed {header}-byte header");
         assert_eq!(
             scan.outside(START, AT + cut),
@@ -575,11 +571,14 @@ fn a_claimed_chunk_table_past_the_window_is_a_header_verdict_and_is_not_read() {
              past the window is not read past its end ({case})",
             AT + cut
         );
-        // The candidate's header read is the header its fixed fields claim, clipped to the window.
-        let reads = [(START, FIXED), (AT, FIXED), (AT, cut)];
+        let reads: Vec<_> = [(START, FIXED), (AT, FIXED)]
+            .into_iter()
+            .chain(table)
+            .collect();
         assert_eq!(
             scan.reads, reads,
-            "each unit's fixed read, then the claimed header clipped to the window ({case})"
+            "each unit's fixed read, then the table bytes of an admitted header, clipped to the \
+             window ({case})"
         );
         let [finding] = &scan.findings[..] else {
             panic!("one candidate at {AT}, found {:?} ({case})", scan.findings);
@@ -897,21 +896,26 @@ fn keyed(prefix: &[u8]) -> [u8; 32] {
 fn a_line_names_its_record_s_kind_by_the_shape_of_the_key() {
     for (prefix, words) in [
         (
-            &b"IMGCKCK1"[..],
-            " kind checkpoint-unit key 494d47434b434b31",
-        ),
-        (b"IMGCKCS1", " kind checkpoint-unit key 494d47434b435331"),
-        (b"IMGCKDL1", " kind delta-block key 494d47434b444c31"),
-        (b"IMGCKDS1", " kind delta-block key 494d47434b445331"),
-        (
-            b"IMGCKCK1\xff\xff\xff\xff",
-            " kind checkpoint-unit key 494d47434b434b31ffffffff00",
+            &b"IMGCKCK1\0\0\0\x07"[..],
+            " kind checkpoint-unit key 494d47434b434b310000000700",
         ),
         (
-            b"IMGCKDS1\0\0\0\x0b",
-            " kind delta-block key 494d47434b4453310000000b00",
+            b"IMGCKCS1\x01\0\0\0",
+            " kind checkpoint-unit key 494d47434b4353310100000000",
         ),
-        (b"IMGCKCK2", " kind object key 494d47434b434b32"),
+        (
+            b"IMGCKDL1\0\0\0\x0b",
+            " kind delta-block key 494d47434b444c310000000b00",
+        ),
+        (
+            b"IMGCKDS1\xff\xff\xff\xff",
+            " kind delta-block key 494d47434b445331ffffffff00",
+        ),
+        (b"IMGCKCK1", " kind object key 494d47434b434b3100000000"),
+        (b"IMGCKCS1", " kind object key 494d47434b43533100000000"),
+        (b"IMGCKDL1", " kind object key 494d47434b444c3100000000"),
+        (b"IMGCKDS1", " kind object key 494d47434b44533100000000"),
+        (b"IMGCKCK2\0\0\0\x07", " kind object key 494d47434b434b32"),
         (b"\0IMGCKCK1", " kind object key 00494d47434b434b31"),
         (b"", " kind object key 0000000000000000"),
     ] {
@@ -921,6 +925,7 @@ fn a_line_names_its_record_s_kind_by_the_shape_of_the_key() {
     for prefix in [b"IMGCKCK1", b"IMGCKCS1", b"IMGCKDL1", b"IMGCKDS1"] {
         for tail in [12, 31] {
             let mut key = keyed(prefix);
+            key[11] = 7;
             key[tail] = 1;
             let line = named(key, Verdict::Valid).to_string();
             assert!(
@@ -931,7 +936,7 @@ fn a_line_names_its_record_s_kind_by_the_shape_of_the_key() {
     }
     let unnamed = Finding {
         identity: None,
-        ..named(keyed(b"IMGCKCK1"), Verdict::Valid)
+        ..named(keyed(b"IMGCKCK1\0\0\0\x07"), Verdict::Valid)
     };
     assert_eq!(
         unnamed.to_string(),
@@ -1154,7 +1159,7 @@ struct RootAreaFails<'a>(&'a [u8]);
 impl Image for RootAreaFails<'_> {
     fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         if (offset, buf.len()) == (0, 32_768) {
-            return Err(io::ErrorKind::Other.into());
+            return Err(io::Error::from_raw_os_error(libc::EIO));
         }
         self.0.read_into(buf, offset)
     }
@@ -1185,12 +1190,86 @@ fn a_failed_read_of_the_root_area_ends_the_scan_behind_every_finding() {
         collect(&mut findings),
     );
     assert_eq!(
-        result.map_err(|error| error.kind()),
-        Err(io::ErrorKind::Other)
+        result.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EIO)),
+        "the scan returns the read's own error"
     );
     let seen: Vec<_> = findings.iter().map(|f| (f.offset, f.verdict)).collect();
     assert_eq!(
         seen,
         [(offsets[0], Verdict::Valid), (offsets[1], Verdict::Valid)]
+    );
+}
+
+struct Rereads<'a> {
+    bytes: &'a [u8],
+    first: RefCell<Option<[u8; 108]>>,
+    reads: RefCell<Vec<(u64, u64)>>,
+}
+
+impl Image for Rereads<'_> {
+    fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        self.reads.borrow_mut().push((offset, buf.len() as u64));
+        if (offset, buf.len()) == (0, 108)
+            && let Some(first) = self.first.borrow_mut().take()
+        {
+            buf.copy_from_slice(&first);
+            return Ok(());
+        }
+        self.bytes.read_into(buf, offset)
+    }
+}
+
+#[test]
+fn a_finding_takes_its_fixed_fields_and_its_header_verdict_from_one_read() {
+    let body = vector("body");
+    let mut image = body.bytes.to_vec();
+    image.resize(UNIT, 0);
+    let fixed = |edit: &dyn Fn(&mut [u8; 108])| {
+        let mut fixed: [u8; 108] = image[..108].try_into().unwrap();
+        edit(&mut fixed);
+        fixed
+    };
+    let stated_zero = fixed(&|fixed| fixed[80..84].fill(0));
+    let other_split = fixed(&|fixed| {
+        fixed[72..76].copy_from_slice(&16u32.to_le_bytes());
+        fixed[76..80].copy_from_slice(&2984u32.to_le_bytes());
+    });
+    for (name, first, reads) in [
+        ("a stated chunk length of 0", stated_zero, vec![(0, 108)]),
+        (
+            "another split of the lengths",
+            other_split,
+            vec![(0, 108), (108, 8)],
+        ),
+    ] {
+        let rereads = Rereads {
+            bytes: &image,
+            first: RefCell::new(Some(first)),
+            reads: RefCell::new(Vec::new()),
+        };
+        let window = Window::new(0, UNIT as u64, UNIT as u64).unwrap();
+        let mut findings = Vec::new();
+        inspect(&rereads, window, Crc32c::detect(), collect(&mut findings)).unwrap();
+        let [finding] = &findings[..] else {
+            panic!("{name}: one candidate, found {findings:?}");
+        };
+        assert!(
+            matches!(finding.verdict, Verdict::Header(_)),
+            "{name}: the fields the first read gave are the ones the verdict checked, so the \
+             candidate fails at its header: {finding}"
+        );
+        assert_eq!(
+            *rereads.reads.borrow(),
+            reads,
+            "{name}: the fixed fields are read once"
+        );
+    }
+
+    let control = scan(&image, 0, UNIT as u64);
+    assert_eq!(
+        (control.findings[0].verdict, control.findings[0].lengths),
+        (Verdict::Valid, Some((0, 3000))),
+        "premise: the image's own record verifies"
     );
 }
