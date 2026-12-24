@@ -1068,10 +1068,11 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         };
         let write = || self.lock.write_record_file(&name, record);
         let mut retained = stands().and_then(|_| write());
-        // A failed write can leave the marker visible. After a failed attempt, `stands() == Ok(true)` triggers
-        // one immediate call to `write()`, and `retained` keeps the first error when that write fails.
-        if retained.is_err() && stands() == Ok(true) && write().is_ok() {
-            retained = Ok(());
+        // The rename makes a marker visible ahead of the directory open and sync, either of which can fail the
+        // write. After `stands()` confirms the marker, the retry proceeds directly to `write()`, and `retained`
+        // keeps the first attempt's error when that write fails.
+        if retained.is_err() && stands() == Ok(true) {
+            retained = write().or(retained);
         }
         // The cleanup acts in the directory the lock holds, also where the directory check refused the path, and
         // an absent record counts as removed only behind that directory's sync.
