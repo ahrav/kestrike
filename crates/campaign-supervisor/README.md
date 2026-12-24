@@ -944,10 +944,15 @@ A checkpoint marked for a changed archive gives `sweep`, `sweep-status` and
 `confirm` exit 2. On an unmarked checkpoint, the reader checks
 `covered <= pass <= runs` for each profile. For each event, `event.runs` is
 at most `covered` and its total is between `event.runs` and
-`event.runs * u32::MAX`, inclusive. A failed check or a profile from the
+`event.runs * u32::MAX`, inclusive. `pass + caught` is at most `runs`, the
+counts of `caught_rules` sum to at most `caught`, and a profile that
+stores `history` as false and is no control counts no caught run. A
+failed check or a profile from the
 [healthy catalog](src/campaign/calibration/controls.rs) marked as a control
-holds all three commands with exit 4. Keep the root for inspection and sweep
-a fresh root.
+holds all three commands with exit 4. `sweep` also exits 4 for a profile
+whose `runs` exceed its `next`, the run numbers it has taken, since a
+sweep numbers its runs from `next`; `sweep-status` reads such a root. Keep
+the root for inspection and sweep a fresh root.
 
 Status derives `unreached` from the reading supervisor's table. A change to
 its event membership can change the displayed verdict for the same totals.
