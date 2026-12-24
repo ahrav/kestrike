@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::thread;
 
 use kestrike::storage::store::{Watermark, WatermarkLog};
 
@@ -88,10 +88,10 @@ fn noted(notes: &mut PipeReader) -> Result<char, ErrorKind> {
     Ok(char::from(note[0]))
 }
 
-/// The exit status of the child that the thread `spawner` spawned, or a text where no status stands: the
-/// spawn's error or a panic of the thread.
-fn joined(spawner: JoinHandle<io::Result<Output>>) -> Result<ExitStatus, String> {
-    match spawner.join() {
+/// The exit status of the child that a thread spawned, from the result `ended` of that thread's join, or a text
+/// where no status stands: the spawn's error or a panic of the thread.
+fn joined(ended: thread::Result<io::Result<Output>>) -> Result<ExitStatus, String> {
+    match ended {
         Ok(output) => output
             .map(|output| output.status)
             .map_err(|error| error.to_string()),
@@ -193,7 +193,7 @@ fn a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_n
         )
     });
     let let_go = go.write_all(&[GO]).map_err(|error| error.kind());
-    let ran = joined(spawner).map(|status| status.success());
+    let ran = joined(spawner.join()).map(|status| status.success());
     assert_eq!(
         (under_the_lock, again, behind, let_go, ran),
         (Ok('w'), Ok(()), Some((Ok('c'), true)), Ok(()), Ok(true)),
@@ -215,22 +215,28 @@ fn a_spawn_that_waits_for_another_spawn_s_end_notes_its_wait_ahead_of_it() {
     if !alone(ID) {
         return;
     }
-    let noting = || {
-        let (notes, note) = io::pipe().unwrap();
-        let spawner = thread::spawn(move || {
-            spawned_noting(&mut Command::new("true"), || {
-                (&note).write_all(b"w").unwrap()
-            })
-        });
-        (notes, spawner)
-    };
-    let scratch = Counted::new("beside-two-spawns");
-    let (mut for_the_hold, first) = noting();
-    let first_note = noted(&mut for_the_hold);
-    let (mut for_the_first, second) = noting();
-    let second_note = noted(&mut for_the_first);
-    drop(scratch);
-    let ran = [first, second].map(|spawner| joined(spawner).map(|status| status.success()));
+    // The hold stands inside the scope, so an unwind drops it ahead of the scope's join of a spawn that waits
+    // for it.
+    let (first_note, second_note, ran) = thread::scope(|scope| {
+        let noting = || {
+            let (notes, note) = io::pipe().unwrap();
+            let spawner = scope.spawn(move || {
+                spawned_noting(&mut Command::new("true"), || {
+                    (&note).write_all(b"w").unwrap()
+                })
+            });
+            (notes, spawner)
+        };
+        let scratch = Counted::new("beside-two-spawns");
+        let (mut for_the_hold, first) = noting();
+        let first_note = noted(&mut for_the_hold);
+        let (mut for_the_first, second) = noting();
+        let second_note = noted(&mut for_the_first);
+        drop(scratch);
+        let ran =
+            [first, second].map(|spawner| joined(spawner.join()).map(|status| status.success()));
+        (first_note, second_note, ran)
+    });
     assert_eq!(
         (first_note, second_note, ran),
         (Ok('w'), Ok('w'), [Ok(true), Ok(true)]),
