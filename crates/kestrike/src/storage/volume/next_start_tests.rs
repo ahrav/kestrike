@@ -425,7 +425,7 @@ fn the_planned_values_equal_the_values_of_the_storage_and_the_arena_they_initial
     }
 }
 
-fn sized(composition: &mut Composition, payload: u64, slots: usize) {
+pub(crate) fn sized(composition: &mut Composition, payload: u64, slots: usize) {
     let units = usize::try_from(payload + PREFIX).expect("the plan's units");
     composition.storage.volume.raw_bytes = units * super::super::IO_UNIT;
     composition.storage.volume.slot_count = slots;
@@ -617,6 +617,21 @@ fn a_record_the_restart_s_own_checks_refuse_is_refused_ahead_of_the_composition(
         ..written.record
     };
     assert_eq!(volume.admit_restart(&fixture.start(), &cold, None), Ok(()));
+    let prefixed = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        c.storage.volume.metadata_units = PREFIX + 1;
+        c.storage.volume.raw_bytes += super::super::IO_UNIT;
+    });
+    let named_slot = |refused: Result<(), StartRefusal>| {
+        let slot = Err(StartRefusal::Attach(AttachError::NamedSlot {
+            units: PREFIX,
+            metadata_units: PREFIX + 1,
+        }));
+        refused == slot
+    };
+    let warm = volume.admit_restart(&prefixed.start(), &written.record, bytes);
+    assert!(named_slot(warm), "{warm:?}");
+    let cold = volume.admit_restart(&prefixed.start(), &cold, None);
+    assert!(!named_slot(cold), "{cold:?}");
 }
 
 #[test]

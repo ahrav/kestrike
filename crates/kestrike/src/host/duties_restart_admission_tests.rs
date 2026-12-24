@@ -10,12 +10,18 @@ use crate::failover::planned::{Binding, ExitKind, Kind, PlannedRequest, Sequence
 use crate::failover::records::ShardRecord;
 use crate::failover::report::{ExitOperation, ExitStatus, Restart, Resume};
 use crate::host::{Exit, Rerun};
-use crate::storage::next_start_fixture::Composition;
+use crate::storage::next_start_fixture::{Composition, sized};
 use crate::storage::volume_fixture::{BUFFER, specs_with};
 use crate::storage::{
     AttachError, NextStart, PlanMember, PlanShort, RegisterError, ShapeMember, ShapeRefusal,
     StartRefusal,
 };
+
+thread_local! {
+    /// `NOW` holds the turn time the probe last saw and `CHECKS` the value of `NOW` at each `next_start` call.
+    static NOW: Cell<u64> = const { Cell::new(0) };
+    static CHECKS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 struct Next {
     all: Vec<Composition>,
@@ -24,6 +30,7 @@ struct Next {
 
 impl crate::host::duties::Composes for Next {
     fn next_start(&self) -> NextStart<'_> {
+        CHECKS.with(|checks| checks.borrow_mut().push(NOW.get()));
         self.all[self.at.get()].start()
     }
 }
@@ -67,6 +74,7 @@ fn composed_with(
     let (probe, next) = (Rc::clone(&kept), Rc::clone(at));
     let left = probed(
         move |turn: Turn<'_, '_>| {
+            NOW.set(turn.now);
             if let Some(refused) = turn.duties.start_refused() {
                 probe.refused.set(Some(refused));
             }
@@ -152,6 +160,17 @@ fn a_requested_restart_whose_next_composition_is_refused_resumes_before_any_drai
     assert_eq!(left.exit, Exit::Stopped);
     assert_eq!((left.commands_after, left.medium_after), (None, None));
     assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+    let kept_record = (
+        left.record.checkpoint,
+        left.record.cut,
+        &left.record.ancestry,
+    );
+    let control_record = (
+        control.record.checkpoint,
+        control.record.cut,
+        &control.record.ancestry,
+    );
+    assert_eq!(kept_record, control_record);
 }
 
 #[test]
@@ -196,17 +215,19 @@ fn a_composition_changed_between_the_check_and_the_stop_resumes_the_restart_at_t
     let control = unrequested();
     let at = Rc::new(Cell::new(0));
     let switch = Rc::clone(&at);
-    let (left, kept) = composed(
-        restart_request,
-        vec![hosted(), refusing()],
-        &at,
-        move |slot| {
-            let duties = slot.as_ref().expect("the harness keeps its duties");
-            if duties.planned_state() == Some(crate::failover::planned::State::Sealed) {
-                switch.set(1);
-            }
-        },
-    );
+    let (left, kept) = with_cell(&FILL_AFTER_RESUME, true, || {
+        composed(
+            restart_request,
+            vec![hosted(), refusing()],
+            &at,
+            move |slot| {
+                let duties = slot.as_ref().expect("the harness keeps its duties");
+                if duties.planned_state() == Some(crate::failover::planned::State::Sealed) {
+                    switch.set(1);
+                }
+            },
+        )
+    });
     assert_eq!(bindings(), [Binding::Accept]);
     assert_eq!(
         at.get(),
@@ -222,8 +243,44 @@ fn a_composition_changed_between_the_check_and_the_stop_resumes_the_restart_at_t
     assert_eq!(left.status, Some(ExitStatus::Resumed(Resume::Store)));
     assert_eq!(left.exit, Exit::Stopped);
     assert!(left.admission_open, "admission reopened in place");
+    assert!(left.session_kept, "the client's session");
+    assert_eq!(left.filled, Some(true), "a FILL behind the resume");
     assert_eq!((left.commands_after, left.medium_after), (None, None));
     assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+}
+
+#[test]
+fn a_refused_bound_roll_checks_again_a_view_period_apart_and_starts_in_the_same_tenure_once_admitted()
+ {
+    let due = |duties: &mut TestDuties<'_>| duties.roll_due = true;
+    CHECKS.with(|checks| checks.borrow_mut().clear());
+    let at = Rc::new(Cell::new(0));
+    let switch = Rc::clone(&at);
+    let refused = Rc::new(Cell::new(0_usize));
+    let counted = Rc::clone(&refused);
+    let (left, kept) = composed_with(
+        (restart_request, never),
+        vec![refusing(), hosted()],
+        &at,
+        due,
+        move |_| {
+            let checks = CHECKS.with(|checks| checks.borrow().len());
+            if checks >= 3 && switch.get() == 0 {
+                counted.set(checks);
+                switch.set(1);
+            }
+        },
+    );
+    let checks = CHECKS.with(|checks| checks.borrow().clone());
+    let refused = refused.get();
+    assert!(refused >= 3, "{checks:?}");
+    let view = super::super::tests::TEST_VIEW_US;
+    for pair in checks[..refused].windows(2) {
+        assert!(pair[1] - pair[0] >= view, "{checks:?}");
+    }
+    assert_eq!(kept.refused.get(), Some(READ_COMMANDS));
+    assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
 }
 
 #[test]
@@ -240,6 +297,17 @@ fn a_composition_whose_own_code_unwinds_refuses_the_restart_and_the_tenure_serve
     assert_eq!(left.filled, Some(true));
     assert_eq!(left.exit, Exit::Stopped);
     assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+    let kept_record = (
+        left.record.checkpoint,
+        left.record.cut,
+        &left.record.ancestry,
+    );
+    let control_record = (
+        control.record.checkpoint,
+        control.record.cut,
+        &control.record.ancestry,
+    );
+    assert_eq!(kept_record, control_record);
 }
 
 #[test]
@@ -253,14 +321,6 @@ fn a_transfer_runs_no_admission_of_the_source_s_next_composition() {
 }
 
 type Change = fn(&mut Composition);
-
-fn sized(composition: &mut Composition, payload: u64, slots: usize) {
-    let prefix = crate::storage::warm_sim::PREFIX;
-    let units = usize::try_from(payload + prefix).expect("the plan's units");
-    composition.storage.volume.raw_bytes = units * crate::storage::IO_UNIT;
-    composition.storage.volume.slot_count = slots;
-    composition.storage.volume.alloc_search_words = crate::storage::work_bound(payload, slots, 1);
-}
 
 #[test]
 fn a_requested_restart_under_a_plan_below_the_serving_plan_is_refused_before_any_drain() {
