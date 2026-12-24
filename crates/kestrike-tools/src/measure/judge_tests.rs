@@ -1662,3 +1662,54 @@ fn a_targets_file_keeps_the_five_gets_lines_and_a_verdict_of_measure_lines_alone
     assert_eq!(raw.gets_text(), "");
     assert_eq!(raw.text(), judged.text());
 }
+
+#[test]
+fn a_hit_behind_an_acknowledged_replace_of_its_key_in_the_restart_is_no_recovered_hit() {
+    let expect = |seconds: &str| {
+        format!(
+            r#"MEASURE {{"target": "made.first-recovered-hit", "value": {seconds}, "low": {seconds}, "high": {seconds}}}"#
+        )
+    };
+    let origin_load = |made: &Made| {
+        let verdict = made.verdict().expect("judged");
+        let line = verdict
+            .lines()
+            .iter()
+            .find(|line| line.name() == "origin-load");
+        line.expect("the line stands").render("made")
+    };
+    let mut made = made();
+    let lines = |made: &Made| -> Vec<String> {
+        let verdict = made.verdict().expect("judged");
+        (verdict.lines().iter().map(|line| line.render("made"))).collect()
+    };
+    let plain = lines(&made);
+    for word in ["invalidate", "replace"] {
+        for outcome in ["acked", "refused", "error"] {
+            made.rows(1)
+                .push(row(3_000_100, 3_200_000, word, 900, LARGE, outcome));
+        }
+    }
+    assert_eq!(
+        lines(&made),
+        plain,
+        "the steady's rows of the two words move no line"
+    );
+    let before = origin_load(&made);
+    assert_eq!(first_recovered(&made), expect("0.299950"));
+    for unwritten in ["refused", "error"] {
+        made.rows(3)
+            .push(row(7_000_100, 7_299_999, "replace", 3, LARGE, unwritten));
+        assert_eq!(first_recovered(&made), expect("0.299950"), "{unwritten}");
+    }
+    made.rows(3)
+        .push(row(7_000_100, 7_299_999, "invalidate", 3, LARGE, "acked"));
+    assert_eq!(first_recovered(&made), expect("0.299950"));
+    made.rows(3)
+        .push(row(7_000_100, 7_300_000, "replace", 3, LARGE, "acked"));
+    assert_eq!(first_recovered(&made), expect("0.299950"));
+    made.rows(3)
+        .push(row(7_000_100, 7_299_999, "replace", 3, LARGE, "acked"));
+    assert_eq!(first_recovered(&made), expect("0.399950"));
+    assert_eq!(origin_load(&made), before, "a replace answers no miss");
+}

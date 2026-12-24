@@ -466,3 +466,80 @@ fn a_failed_write_or_flush_is_returned_with_its_kind() {
         }
     }
 }
+
+fn composed(population: u64, rate: u64, share: &str, seed: u64, shares: (&str, &str)) -> Workload {
+    let text = workload_text(population, "1,2", rate, share, &seed.to_string());
+    let member = format!(
+        r#","composition":{{"retired_units":64,"invalidate_share":{},"replace_share":{},"attach_budget_bytes":268435456}}}}"#,
+        shares.0, shares.1
+    );
+    let text = format!("{}{member}", text.strip_suffix('}').expect("an object"));
+    Workload::read(text.as_bytes()).expect("the composed workload reads")
+}
+
+fn text_of(value: &Value) -> &str {
+    match value {
+        Value::Text(text) => text,
+        other => panic!("{other:?} is no text"),
+    }
+}
+
+#[test]
+fn a_composed_row_that_is_no_miss_takes_its_word_from_the_fifth_stream_and_a_miss_stays_a_get() {
+    let (population, rate, seed) = (40, 400, 11);
+    let plain = workload(population, "1,2", rate, "0.25", &seed.to_string());
+    let made = composed(population, rate, "0.25", seed, ("0.2", "0.05"));
+    let (plain, made) = (sections(&tape(&plain, seed)), sections(&tape(&made, seed)));
+    assert_eq!(made["load"], plain["load"]);
+    assert_eq!(made["saturation"], plain["saturation"]);
+    assert_eq!(made["open"].len(), 1200);
+    let mut words = BTreeMap::new();
+    for (i, (row, plain)) in made["open"].iter().zip(&plain["open"]).enumerate() {
+        let i = i as u64;
+        let miss = reference(seed, 1, i) % 100 < 25;
+        let point = reference(seed, 5, i) % 100;
+        let (word, version) = match (miss, point) {
+            (true, _) | (false, 25..) => ("get", 1),
+            (false, ..20) => ("invalidate", 1),
+            (false, 20..25) => ("replace", i + 2),
+        };
+        assert_eq!(text_of(&row[1]), word, "open row {i}");
+        assert_eq!(integer(&row[4]), version, "open row {i}");
+        assert_eq!(
+            (&row[0], &row[2], &row[3]),
+            (&plain[0], &plain[2], &plain[3])
+        );
+        if !miss {
+            assert_eq!(integer(&row[2]), reference(seed, 2, i) % population);
+        }
+        *words.entry((miss, word)).or_insert(0u32) += 1;
+    }
+    let counted: Vec<_> = words.keys().copied().collect();
+    let expected = [
+        (false, "get"),
+        (false, "invalidate"),
+        (false, "replace"),
+        (true, "get"),
+    ];
+    assert_eq!(counted, expected, "{words:?}");
+}
+
+#[test]
+fn a_tape_with_no_composition_and_one_of_two_zero_shares_hold_gets_at_version_1_alone() {
+    let (population, rate, seed) = (40, 400, 11);
+    let plain = workload(population, "1,2", rate, "0.25", &seed.to_string());
+    let zero = composed(population, rate, "0.25", seed, ("0", "0.000"));
+    let body = |made: &Workload| sections(&tape(made, seed));
+    assert_eq!(body(&plain), body(&zero));
+    for row in &body(&plain)["open"] {
+        assert_eq!((text_of(&row[1]), integer(&row[4])), ("get", 1));
+    }
+    let whole = composed(population, rate, "0", seed, ("0.5", "0.5"));
+    for (i, row) in body(&whole)["open"].iter().enumerate() {
+        let word = match reference(seed, 5, i as u64) % 10 < 5 {
+            true => "invalidate",
+            false => "replace",
+        };
+        assert_eq!(text_of(&row[1]), word, "open row {i}");
+    }
+}

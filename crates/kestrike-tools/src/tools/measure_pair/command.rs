@@ -482,11 +482,17 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
 /// # Errors
 ///
 /// The reason of an input refused or unread, or of a record not written.
+const COMPOSED: &str =
+    "the workload holds a composition, and the tool judges the file of a workload with none";
+
 fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
     let read = |path: &Path, limit| input::file(path, limit).map_err(|reason| named(path, reason));
     let workload = Workload::read(&read(&asked.workload, FILE_MAX_BYTES)?)
         .map_err(|refusal| named(&asked.workload, refusal.to_string()))?;
+    if workload.composition().is_some() {
+        return Err(named(&asked.workload, COMPOSED.to_owned()));
+    }
     let targets = match &asked.targets {
         Some(path) => {
             let targets = Targets::read(&read(path, FILE_MAX_BYTES)?, workload.kind());

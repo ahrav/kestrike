@@ -157,6 +157,12 @@ pub(super) fn plan(workload: &Path, run: &OsStr) -> Result<Plan, String> {
     let named = |reason: String| format!("{workload:?}: {reason}");
     let bytes = input::file(workload, FILE_MAX_BYTES).map_err(named)?;
     let read = Workload::read(&bytes).map_err(|refusal| named(refusal.to_string()))?;
+    if read.composition().is_some() {
+        return Err(named(
+            "the workload holds a composition, and the tool plans the run of a workload with none"
+                .to_owned(),
+        ));
+    }
     Plan::new(
         run.to_str().ok_or("the run is not UTF-8")?,
         read.object_bytes(),
