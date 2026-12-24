@@ -245,15 +245,16 @@ record() (
   # build wrote in its scratch tree, and compares the install's `build` with it here and before its write.
   text=${written:-$build}
   # Both searches below read one snapshot of the record, of the bound's bytes and one more at the most, with each
-  # NUL mapped to SOH as `build_inputs` maps it: a longer record is refused ahead of them.
+  # NUL mapped to SOH as `build_inputs` maps it: a longer record is refused ahead of them. The snapshot reaches
+  # each search through a pipe, so no file of it is made ahead of the tool's check of the scratch directory.
   snapshot=$(head -c $((RECORD_BYTES_MAX + 1)) -- "$text" | tr '\0' '\1' && echo .) || die "reading $build"
   snapshot=${snapshot%.}
   [ "$(printf %s "$snapshot" | wc -c)" -le "$RECORD_BYTES_MAX" ] \
     || die "$build holds more than $RECORD_BYTES_MAX bytes; the controlled build writes about ten kilobytes"
   # The one Source line select.rs (lineage) requires of a record.
-  sources=$(grep -c '^Source: ' <<<"$snapshot") || [ $? -eq 1 ] || die "reading $build"
+  sources=$(printf '%s\n' "$snapshot" | grep -c '^Source: ') || [ $? -eq 1 ] || die "reading $build"
   [ "$sources" -eq 1 ] || die "$build names its Source $sources times; the controlled build writes one"
-  source=$(grep '^Source: ' <<<"$snapshot") || die "reading $build"
+  source=$(printf '%s\n' "$snapshot" | grep '^Source: ') || die "reading $build"
   [[ $source == "Source: "?* ]] || die "$build names an empty Source"
   [ "$source" = "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT" ] \
     || die "$build names \`$source\`, not the pinned SPDK $SPDK_COMMIT and DPDK $DPDK_COMMIT"
