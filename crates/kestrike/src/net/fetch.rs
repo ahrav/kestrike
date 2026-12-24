@@ -17,6 +17,7 @@
 //! - A fragment's window entry follows from the base's entry by one offset and one conditional subtraction. `tick` returns at once before the timers' floor, which is at most the least timer: a lower timer becomes the floor, raising the timer at the floor recomputes the bounds on its path, at once for the first raise after a read and at the next `deadline` otherwise, and a scan folds once after its retries. `poll` goes round robin from its cursor, visiting only the slots the core marks as having a frame to send and the slots the release board marks as having a release to fold. It hands the GET frames of one poll to `send` with no other frame between them: the slot of an ACK or CANCEL it selects after a GET waits until the scan ends, and its frame, of the kind selected, is built then. A lease that `send` releases for a waiting request marks its slot on the release board, and the scan folds that release when it reaches the slot again, so a waiting ACK carries the raised grant. Each visit clears the core's mark of its slot, so a slot that reaches a visit with that mark clear and with a CANCEL or an ACK already due is a waiting one, and it keeps its one place. A request's GET is selected ahead of its ACK and never after its CANCEL, so each request's frames reach `send` in the order of their selection.
 
 use std::cell::Cell;
+use std::collections::TryReserveError;
 
 use crate::storage::{EngineBudget, EngineBudgetExceeded};
 
@@ -29,7 +30,7 @@ use super::packet::PacketLease;
 use super::requests::{GENERATION_LIMIT, RequestId};
 use super::serve::{Manifest, header, manifest_header};
 use super::session::Admitted;
-use super::slot_index::{Marks, Timers};
+use super::slot_index::{Marks, MarksRoom, Timers};
 
 /// Microseconds a gap stands before the request names it in a gap ACK: long enough for fragments the network reorders to arrive, so an ACK names only holes that outlasted the reordering, and short against the retry interval.
 pub const GAP_WAIT_US: u64 = 500;
@@ -189,13 +190,21 @@ pub struct Releases {
 /// The generation a closed slot records, which no request carries.
 const CLOSED: u64 = u64::MAX;
 
+/// The room of a board's counts and of its marks, reserved ahead of the board and holding none of their values: what [`Releases::room`] gives and [`Releases::over`] fills.
+pub struct ReleasesRoom {
+    counts: Vec<Cell<(u64, u32)>>,
+    marks: MarksRoom,
+    /// The request slots the room was reserved for.
+    slots: u32,
+}
+
 impl Releases {
     /// Bytes a board of `slots` request slots charges: each slot's count and its mark bit.
     pub fn charge(slots: u32) -> usize {
         slots as usize * size_of::<Cell<(u64, u32)>>() + Marks::charge(slots)
     }
 
-    /// A board for `slots` request slots issuing wire generations below [`GENERATION_LIMIT`], charging [`charge`](Self::charge) bytes.
+    /// A board for `slots` request slots issuing wire generations below [`GENERATION_LIMIT`], charging [`charge`](Self::charge) bytes. It allocates its two blocks and ends the process where the allocator refuses one; [`room`](Self::room) and [`over`](Self::over) are the same board in two steps, for a caller that must be handed the refusal.
     ///
     /// # Errors
     ///
@@ -204,16 +213,69 @@ impl Releases {
         Self::with_generation_limit(slots, GENERATION_LIMIT - 1, budget)
     }
 
+    /// Room for a board of `slots` request slots: two reservations, of exactly the slots' counts and of exactly the words of their marks, which together ask the allocator for [`charge`](Self::charge) bytes. The room charges no budget.
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of one of the two, with nothing kept.
+    pub fn room(slots: u32) -> Result<ReleasesRoom, TryReserveError> {
+        let mut counts = Vec::new();
+        counts.try_reserve_exact(slots as usize)?;
+        Ok(ReleasesRoom {
+            counts,
+            marks: Marks::room(slots)?,
+            slots,
+        })
+    }
+
+    /// The board [`new`](Self::new) builds for the slots `room` was reserved for, its counts and its marks filled into that room, so the build allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// `EngineBudgetExceeded` with `budget` unchanged and nothing filled.
+    pub fn over(
+        room: ReleasesRoom,
+        budget: &mut EngineBudget,
+    ) -> Result<Self, EngineBudgetExceeded> {
+        let ReleasesRoom {
+            mut counts,
+            marks,
+            slots,
+        } = room;
+        Self::build(slots, GENERATION_LIMIT - 1, budget, move || {
+            counts.extend(Self::closed(slots));
+            (counts.into_boxed_slice(), Marks::filling(marks))
+        })
+    }
+
     /// [`new`](Self::new) issuing wire generations up to `last_wire`.
     pub(super) fn with_generation_limit(
         slots: u32,
         last_wire: u64,
         budget: &mut EngineBudget,
     ) -> Result<Self, EngineBudgetExceeded> {
+        Self::build(slots, last_wire, budget, || {
+            (Self::closed(slots).collect(), Marks::new(slots))
+        })
+    }
+
+    /// The counts of a fresh board, which both entries fill with: every slot closed.
+    fn closed(slots: u32) -> impl Iterator<Item = Cell<(u64, u32)>> {
+        (0..slots).map(|_| Cell::new((CLOSED, 0)))
+    }
+
+    /// The one body of both entries: the charge, and then the board over the counts and the marks `blocks` gives, which is called behind the charge alone.
+    fn build(
+        slots: u32,
+        last_wire: u64,
+        budget: &mut EngineBudget,
+        blocks: impl FnOnce() -> (Box<[Cell<(u64, u32)>]>, Marks),
+    ) -> Result<Self, EngineBudgetExceeded> {
         budget.charge(Self::charge(slots))?;
+        let (counts, marks) = blocks();
         Ok(Self {
-            counts: (0..slots).map(|_| Cell::new((CLOSED, 0))).collect(),
-            marks: Marks::new(slots),
+            counts,
+            marks,
             orphans: Cell::new(0),
             core: Cell::new(0),
             in_use: Cell::new(false),

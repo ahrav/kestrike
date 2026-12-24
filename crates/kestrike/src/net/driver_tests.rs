@@ -22,14 +22,14 @@ use super::client::{Client, ClientConfig, ClientError, SessionState};
 use super::datagram::PeerId;
 use super::driver::{
     Counters, Driver, DriverConfig, DriverError, DriverMemory, KeyFunction, Limits, Object,
-    OperationId, Outcome, PeerMemory, Refusal, Request, SessionPolicy, Slot, Standing, Submit,
-    TableMemory, Taken, Terminal,
+    OperationId, Outcome, PeerMemory, PeerRoom, Refusal, Request, SessionPolicy, Slot, Standing,
+    Submit, TableMemory, Taken, Terminal,
 };
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Kind, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Delivery, Landed, LinkEnd, Net, TxRelease, network};
-use super::memory::{EndpointConfig, sources};
+use super::memory::{EndpointConfig, ValidEndpointConfig, sources};
 use super::owner_tests::{
     OWNER, PRINCIPALS, TestOwner, WIDE_OWNER, client_config, entries, key, payload, pool,
     sourced_client,
@@ -234,6 +234,11 @@ fn table_memory(entries: u32) -> TableMemory {
     TableMemory::reserve(entries).expect("the allocator gives the table its room")
 }
 
+/// The room of one client over `endpoint`, which the allocator gives.
+fn peer_room(endpoint: &ValidEndpointConfig<super::client_namespace::ClientRequest>) -> PeerRoom {
+    PeerRoom::reserve(endpoint).expect("the allocator gives the client its room")
+}
+
 /// A scene over a link of seed `seed` whose driver routes by `key_function` and whose owner's volume holds `published`, each a key, its metadata length and its bytes, before the owner starts. The storage hashes its keys under a pair from the seed, and the scene restarts the thread's fixture sessions and round ordinals, so every scene of a seed starts from one state and places its objects alike. The owner grants the driver's principal PUT and holds a fenced coverage, so it acknowledges an INVALIDATE. `body` runs before the first turn.
 fn scene_with(
     seed: u64,
@@ -387,11 +392,12 @@ fn scene_of(
     let coverage = fenced(&mut owner);
     let memory = DriverMemory {
         receive: &receive,
-        endpoint,
         peers: vec![PeerMemory {
             releases: &releases,
             sources: sources(&sourcing, sourced, &mut budget).unwrap(),
+            room: peer_room(&endpoint),
         }],
+        endpoint,
         routes: routes.clone(),
         table: table_memory(sizes.entries),
     };
@@ -3124,7 +3130,7 @@ fn config<'c>() -> DriverConfig<'c> {
     }
 }
 
-/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the receive ring the link keeps posted, the routes of the shard route table, the count of shards no slot declares whose READYs took a place of that table ahead of the build, the count of boards and sources in the memory where it is not the count of clients, whether the fill hands every client one nonce, and the count of entries the table's memory is reserved for where it is not the configuration's.
+/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the receive ring the link keeps posted, the routes of the shard route table, the count of shards no slot declares whose READYs took a place of that table ahead of the build, the count of boards and sources in the memory where it is not the count of clients, whether the fill hands every client one nonce, the count of entries the table's memory is reserved for where it is not the configuration's, the request slots of the endpoint where they are not the scenes' four, and the request slots each client's room is reserved for where they are not the endpoint's.
 #[derive(Debug, Clone, Copy)]
 struct Stand {
     buffers: u32,
@@ -3135,9 +3141,11 @@ struct Stand {
     boards: Option<usize>,
     one_nonce: bool,
     table: Option<u32>,
+    slots: Option<u32>,
+    roomed: Option<u32>,
 }
 
-/// A pool of 65 reserved buffers beside 24 for data, a link with no ring, eight routes of which none is taken, a board for each client, a nonce of its own for each, and the table's memory reserved for the configuration's entries.
+/// A pool of 65 reserved buffers beside 24 for data, a link with no ring, eight routes of which none is taken, a board for each client, a nonce of its own for each, the table's memory reserved for the configuration's entries, and each client's room reserved for the endpoint's request slots.
 const STAND: Stand = Stand {
     buffers: 65 + 24,
     reserve: 65,
@@ -3147,6 +3155,8 @@ const STAND: Stand = Stand {
     boards: None,
     one_nonce: false,
     table: None,
+    slots: None,
+    roomed: None,
 };
 
 /// Builds a driver from `config` over a link and memory of its own on `stand`, charged to `budget`, and returns what refused the build, if anything did, with the count of nonces the build drew and the places and the refused frames of the shard route table, `(held(), refused())`, ahead of the build and behind it. A refused build left the budget as it was.
@@ -3166,10 +3176,21 @@ fn refusal_and_table(
     let boards: Vec<Releases> = (0..endpoints)
         .map(|_| Releases::new(SHAPE.request_slots, &mut spare).unwrap())
         .collect();
+    // The endpoint of `slots` request slots, each open to its one peer as far as the scenes' share reaches, and each client's room: for that endpoint, or for the count the stand names in its slots' place.
+    let shaped = |slots: u32| EndpointConfig {
+        request_slots: slots,
+        peer_requests: SHAPE.peer_requests.min(slots),
+        ..SHAPE
+    };
+    let slots = stand.slots.unwrap_or(SHAPE.request_slots);
+    let endpoint = shaped(slots).validate(packets.config()).unwrap();
+    let roomed = shaped(stand.roomed.unwrap_or(slots));
+    let roomed = roomed.validate(packets.config()).unwrap();
     let peers = (boards.iter())
         .map(|releases| PeerMemory {
             releases,
             sources: sources(&sourcing, 4, &mut spare).unwrap(),
+            room: peer_room(&roomed),
         })
         .collect();
     let capacity = std::num::NonZeroU32::new(stand.routes).unwrap();
@@ -3184,7 +3205,7 @@ fn refusal_and_table(
     let ahead = (table.held(), table.refused());
     let memory = DriverMemory {
         receive: &receive,
-        endpoint: SHAPE.validate(packets.config()).unwrap(),
+        endpoint,
         peers,
         routes,
         table: table_memory(stand.table.unwrap_or(config.entries)),
@@ -3279,6 +3300,55 @@ fn each_reservation_of_a_table_s_memory_refused_in_turn_gives_no_memory_and_keep
     assert_eq!(fired, 0, "the memory makes six reservations");
     let entries = memory.ok().map(|memory| memory.entries());
     assert_eq!(entries, Some(ENTRIES));
+}
+
+/// A CLIENT'S ROOM IS RESERVED AHEAD OF THE BUILD, for the memory's own endpoint: a driver whose endpoint holds four request slots, built over a client's room reserved for three slots, and for five, is refused `Clients`, with the budget as it was and no nonce drawn, and the same configuration over a room reserved for its four slots builds.
+///
+/// The case rejects a build that fills its client's request table into whatever room it is handed, which would give the client a table of another count of slots than its endpoint's, the count its board and its checks are held to.
+#[test]
+fn a_build_over_a_client_s_room_reserved_for_another_endpoint_is_refused() {
+    let config = config();
+    assert_eq!(SHAPE.request_slots, 4, "the scenes' endpoint");
+    for reserved in [3, 5] {
+        let stand = Stand {
+            roomed: Some(reserved),
+            ..STAND
+        };
+        let mut budget = EngineBudget::new(1 << 24);
+        let refused = refusal_over(config, &mut budget, stand);
+        assert_eq!(
+            refused,
+            (Some(DriverError::Clients), 0),
+            "a room for {reserved} slots"
+        );
+        assert_eq!(budget.used(), 0, "a room for {reserved} slots");
+    }
+    let mut budget = EngineBudget::new(1 << 24);
+    assert_eq!(refusal(config, &mut budget), None, "a room for 4 slots");
+}
+
+/// The driver's build charges each request slot of a client what it allocates for it, with the client's room reserved ahead of the build and inside the measure: a build whose endpoint holds one request slot more, compared by the thread's allocation counters over the two builds, is charged exactly the bytes it allocates more, from three slots to four.
+///
+/// The case rejects a build that takes its client's room and builds the request table anew: the table's bytes are then asked of the allocator twice for one charge, and the fourth slot's bytes pass its charge by its record and its free ID.
+#[test]
+fn the_build_charges_each_request_slot_what_it_allocates_with_its_room_reserved_ahead() {
+    let build = |slots: u32| {
+        let mut budget = EngineBudget::new(1 << 24);
+        let stand = Stand {
+            slots: Some(slots),
+            ..STAND
+        };
+        let build = |budget: &mut EngineBudget| refusal_over(config(), budget, stand).0;
+        let (refused, charged, allocated) = crate::instrument::charged(&mut budget, build);
+        assert_eq!(refused, None, "the build fits");
+        (charged, allocated)
+    };
+    let ((charged, allocated), (more_charged, more_allocated)) = (build(3), build(4));
+    assert_eq!(
+        more_charged - charged,
+        more_allocated - allocated,
+        "the fourth slot's charge and its bytes"
+    );
 }
 
 /// A driver of one client takes one slot that holds endpoint 0 alone, a table of at least one entry and a client batch of at most the engine's 64 INVALIDATED frames. A refused build leaves the budget as it was: for any other slots, for no entry and for a batch of 65, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce. A batch of 64 builds, and the receive pool reserves 65 buffers, so the driver's refusal alone stands between a batch of 65 and a build.

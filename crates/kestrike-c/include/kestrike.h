@@ -142,7 +142,10 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_RECORD 100
 /* `nodes` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_NODES 101
-/* `pools` */
+/*
+ * `pools`, also where the library could not reserve a source slot for each
+ * `read-response` buffer
+ */
 #define KESTRIKE_START_CONFIG_DATAPLANE_POOLS 102
 /* `recovery_us` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_RECOVERY 103
@@ -170,7 +173,10 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_CLIENTS_BATCH 112
 /* `reserve` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_RESERVE 113
-/* a client's `slots` and `window` */
+/*
+ * a client's `slots` and `window`, also where the library could not reserve
+ * its room for that many slots at the client's `fetch_window`
+ */
 #define KESTRIKE_START_CONFIG_CLIENTS_CAPS 114
 /* a client's `fetch_retry_us` */
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_RETRY_US 115

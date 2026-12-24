@@ -8,7 +8,9 @@
 //! - Each retired slot permanently reduces shared request capacity, the owner's GET headroom included, by one. Table pressure occurs when every slot is live or retired; [`RequestCensus::retired`] counts retired slots.
 //! - The table allocates its records, its free list and its census once, charged by its creator, and allocates nothing after.
 
-use crate::records::Records;
+use std::collections::TryReserveError;
+
+use crate::records::{self, Records};
 
 use super::datagram::PeerId;
 
@@ -113,6 +115,40 @@ pub struct RequestTable<T> {
     draining: u32,
 }
 
+/// The room of a request table, reserved ahead of the table and holding none of its values: its records' and their free list's, each for exactly the table's slots, and its peers' counts'. [`RequestRoom::reserve`] gives it and [`RequestTable::filling`] makes the table in it.
+pub struct RequestRoom<T> {
+    records: records::Room<Entry<T>>,
+    counts: Vec<Counts>,
+    /// The slots and the peers the room was reserved for.
+    slots: u32,
+    peers: u16,
+}
+
+impl<T> RequestRoom<T> {
+    /// Room for a table of `slots` slots, at most [`MAX_REQUEST_SLOTS`], over `peers` peers: three reservations, of exactly the records, their free list and the peers' counts, which together ask the allocator for [`RequestTable::metadata_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of one of the three, with nothing kept.
+    pub(super) fn reserve(slots: u32, peers: u16) -> Result<Self, TryReserveError> {
+        debug_assert!(slots <= MAX_REQUEST_SLOTS);
+        let records = Records::room(slots)?;
+        let mut counts = Vec::new();
+        counts.try_reserve_exact(usize::from(peers))?;
+        Ok(Self {
+            records,
+            counts,
+            slots,
+            peers,
+        })
+    }
+
+    /// Whether the room was reserved for a table of `slots` slots over `peers` peers.
+    pub(super) fn holds(&self, slots: u32, peers: u16) -> bool {
+        (self.slots, self.peers) == (slots, peers)
+    }
+}
+
 impl<T> RequestTable<T> {
     /// Bytes a table of `slots` slots over `peers` peers allocates, or `None` when they overflow `usize`.
     pub fn metadata_bytes(slots: u32, peers: u16) -> Option<usize> {
@@ -132,12 +168,37 @@ impl<T> RequestTable<T> {
         self.records.start_slot_at(u32::from(slot), generation);
     }
 
-    /// [`new`](Self::new) with each slot retiring once its generation would pass `limit`.
+    /// [`new`](Self::new) with each slot retiring once its generation would pass `limit`. It allocates its records, their free list and its peers' counts and ends the process where the allocator refuses one; [`RequestRoom::reserve`] and [`filling`](Self::filling) are the table of [`new`](Self::new) in two steps, for a caller that must be handed the refusal, and both end in one definition of the table over its blocks.
     pub(super) fn with_generation_limit(slots: u32, peers: u16, peer_cap: u32, limit: u64) -> Self {
         debug_assert!(slots <= MAX_REQUEST_SLOTS);
+        Self::over(
+            Records::with_generation_limit(slots, limit),
+            vec![Counts::default(); usize::from(peers)].into_boxed_slice(),
+            peer_cap,
+        )
+    }
+
+    /// The table [`new`](Self::new) builds for the slots and the peers `room` was reserved for, each peer's live requests capped at `peer_cap`, filled into that room, so the fill allocates nothing. Its caller charges [`metadata_bytes`](Self::metadata_bytes) first.
+    pub(super) fn filling(room: RequestRoom<T>, peer_cap: u32) -> Self {
+        let RequestRoom {
+            records,
+            mut counts,
+            peers,
+            ..
+        } = room;
+        counts.resize(usize::from(peers), Counts::default());
+        Self::over(
+            Records::filling(records, GENERATION_LIMIT),
+            counts.into_boxed_slice(),
+            peer_cap,
+        )
+    }
+
+    /// The table over its records and its peers' counts, with no request draining, which both constructors end in.
+    fn over(records: Records<Entry<T>>, peers: Box<[Counts]>, peer_cap: u32) -> Self {
         Self {
-            records: Records::with_generation_limit(slots, limit),
-            peers: vec![Counts::default(); usize::from(peers)].into_boxed_slice(),
+            records,
+            peers,
             peer_cap,
             draining: 0,
         }

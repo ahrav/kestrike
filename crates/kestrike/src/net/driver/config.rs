@@ -1,10 +1,11 @@
-//! What a request driver is built from: its configuration, the memory its clients take, the memory of its own table, the one key function of the closed set, and the refusals of a build.
+//! What a request driver is built from: its configuration, the memory its clients take, the room of each client's request table, the memory of its own table, the one key function of the closed set, and the refusals of a build.
 //!
 //! Invariants owned by this module:
 //!
 //! - ONE ORDER OF SLOTS: [`slots_stand`] holds a slot list to one form. Every slot holds an endpoint, every endpoint stands in exactly one slot, and the declared shard numbers rise strictly in slot order, so no number repeats and two configurations of one shard set list their slots in one order. Nothing is sorted. A zero is no shard number: [`Shard`] holds none.
 //! - THE KEY FUNCTION READS BYTE 0: [`key_number`] maps a key to a slot by the slot count alone, from the key's first byte, as its text states, so it names at most 256 slots.
 //! - THE TABLE'S MEMORY IS RESERVED AHEAD OF THE BUILD: [`TableMemory::reserve`] is the one place that allocates the blocks of a driver's table that grow with its entries, each by a reservation that returns the allocator's refusal, so a caller meets that refusal where it reserves and never inside the build. The memory is room alone: the build fills each block into its room, where it built the block before, and allocates none of them.
+//! - A CLIENT'S ROOM IS RESERVED AHEAD OF THE BUILD: [`PeerRoom::reserve`] is the one place that allocates the blocks of a client's request table, each by a reservation that returns the allocator's refusal. The build fills the table into that room and refuses, as `Clients`, a room reserved for another endpoint's request slots and peers than the memory's own.
 
 use std::collections::{TryReserveError, VecDeque};
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use crate::net::fetch::Releases;
 use crate::net::memory::ValidEndpointConfig;
 use crate::net::ownership::Shard;
 use crate::net::packet::PacketPool;
+use crate::net::requests::RequestRoom;
 use crate::net::upload::SourceSlot;
 use crate::records::{self, Records};
 use crate::storage::EngineBudgetExceeded;
@@ -110,12 +112,34 @@ pub fn routes_needed(slots: usize, endpoints: usize) -> usize {
     slots.saturating_add(endpoints)
 }
 
+/// The room of what a driver's build allocates for one endpoint's engine client and that grows with the client's request slots, reserved ahead of the build and holding no value: the room of the client's request table. Its three blocks are allocated here, once, each by a reservation of exactly the room its count asks, and the build fills the table into them where it built it before.
+///
+/// A caller that must not meet the allocator's refusal behind a step it cannot take back reserves this first, as it reserves [`TableMemory`]: the hosted start reserves it on its calling thread, ahead of its polling thread and of every native stage.
+pub struct PeerRoom {
+    pub(super) requests: RequestRoom<ClientRequest>,
+}
+
+impl PeerRoom {
+    /// The room of one client over `endpoint`.
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of one block, with every block reserved ahead of it dropped and nothing kept.
+    pub fn reserve(endpoint: &ValidEndpointConfig<ClientRequest>) -> Result<Self, TryReserveError> {
+        Ok(Self {
+            requests: endpoint.request_room()?,
+        })
+    }
+}
+
 /// What one endpoint's engine client borrows or takes for itself.
 pub struct PeerMemory<'m> {
     /// The endpoint's release board, which serves this client alone.
     pub releases: &'m Releases,
     /// The source slots the endpoint's uploads leave from.
     pub sources: Box<[SourceSlot<'m>]>,
+    /// The room of the client's request table, reserved for the memory's endpoint.
+    pub room: PeerRoom,
 }
 
 /// The memory of a driver's own table, reserved ahead of the driver's build: the room of the operation records with their free IDs, of the set of the occupied entries, of the waiting queue and of the index of sent pending invalidates. Each of its six blocks is allocated here, once, by a reservation of exactly the room its count of entries asks. The memory holds no value: the driver's build fills each block into its room, and no call of the driver grows one.
@@ -195,7 +219,7 @@ pub struct DriverMemory<'m> {
 pub enum DriverError {
     /// The table would hold no operation, or the memory's table was reserved for another count of entries than the configuration's.
     Entries,
-    /// There is no client, there are more than a peer index names, or the memory holds another count of boards and sources than there are clients.
+    /// There is no client, there are more than a peer index names, the memory holds another count of boards and sources than there are clients, or a client's room was reserved for another endpoint's request slots and peers than the memory's.
     Clients,
     /// The slots are not a slot list over the clients, as [`slots_stand`] judges them.
     Slots,

@@ -69,6 +69,7 @@
 //!   take a slot another peer's share needs; table pressure then means
 //!   retired slots.
 
+use std::collections::TryReserveError;
 use std::marker::PhantomData;
 
 use crate::storage::{
@@ -79,7 +80,7 @@ use crate::storage::{
 use super::datagram::{FRAME_OVERHEAD, MAX_DATAGRAM};
 use super::geometry::FRAGMENT_LEN;
 use super::packet::{PacketPool, PacketPoolError};
-use super::requests::{MAX_REQUEST_SLOTS, RequestTable};
+use super::requests::{MAX_REQUEST_SLOTS, RequestRoom, RequestTable};
 use super::upload::SourceSlot;
 
 /// The fixed memory of one endpoint, of either role.
@@ -271,10 +272,50 @@ impl<T> ValidEndpointConfig<T> {
         &self,
         budget: &mut EngineBudget,
     ) -> Result<RequestTable<T>, EngineBudgetExceeded> {
+        self.charged(budget, |config| {
+            RequestTable::new(config.request_slots, config.peers, config.peer_requests)
+        })
+    }
+
+    /// Room for the table [`request_table`](Self::request_table) builds: three reservations, which together ask the allocator for the bytes that table charges. The room charges no budget. A caller that must not meet the allocator's refusal where it builds the table reserves this first and builds with [`request_table_over`](Self::request_table_over).
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of one of the three, with nothing kept.
+    pub fn request_room(&self) -> Result<RequestRoom<T>, TryReserveError> {
+        RequestRoom::reserve(self.config.request_slots, self.config.peers)
+    }
+
+    /// Whether `room` was reserved for this configuration's table, by [`request_room`](Self::request_room) of it or of a configuration of the same request slots and peers.
+    pub fn rooms(&self, room: &RequestRoom<T>) -> bool {
+        room.holds(self.config.request_slots, self.config.peers)
+    }
+
+    /// The table [`request_table`](Self::request_table) builds, with the same charge, filled into `room`, so the build allocates nothing. `room` is one this configuration [`rooms`](Self::rooms): the table has the slots and the peers the room was reserved for.
+    ///
+    /// # Errors
+    ///
+    /// `EngineBudgetExceeded` when the charge does not fit; `budget` is unchanged and nothing is filled.
+    pub fn request_table_over(
+        &self,
+        room: RequestRoom<T>,
+        budget: &mut EngineBudget,
+    ) -> Result<RequestTable<T>, EngineBudgetExceeded> {
+        debug_assert!(self.rooms(&room), "the room of another configuration");
+        self.charged(budget, |config| {
+            RequestTable::filling(room, config.peer_requests)
+        })
+    }
+
+    /// The one body of both entries: the table's charge to a copy of `budget`, then the table `build` gives, which is called behind the charge alone, then the copy written back.
+    fn charged(
+        &self,
+        budget: &mut EngineBudget,
+        build: impl FnOnce(&EndpointConfig) -> RequestTable<T>,
+    ) -> Result<RequestTable<T>, EngineBudgetExceeded> {
         let mut staged = *budget;
         staged.charge(self.charge)?;
-        let config = &self.config;
-        let table = RequestTable::new(config.request_slots, config.peers, config.peer_requests);
+        let table = build(&self.config);
         *budget = staged;
         Ok(table)
     }
@@ -336,7 +377,7 @@ pub enum SourcesError {
     Budget(EngineBudgetExceeded),
 }
 
-/// Acquires `count` of `arena`'s `ReadResponse` buffers as source slots after charging `count * size_of::<SourceSlot>()` bytes, which are the bytes the slots allocate, to a copy of `budget`, then writes the copy back. Each call charges, and nothing is returned to `budget` when the slots drop. A slot holds its buffer until it drops; the buffer returns to the pool's free stack only after the device's last reference to it.
+/// Acquires `count` of `arena`'s `ReadResponse` buffers as source slots after charging `count * size_of::<SourceSlot>()` bytes, which are the bytes the slots allocate, to a copy of `budget`, then writes the copy back. Each call charges, and nothing is returned to `budget` when the slots drop. A slot holds its buffer until it drops; the buffer returns to the pool's free stack only after the device's last reference to it. The slots' one block is allocated at the first acquire, and the process ends where the allocator refuses it; [`source_room`] and [`sources_over`] are the same slots in two steps, for a caller that must be handed the refusal.
 ///
 /// # Errors
 ///
@@ -344,6 +385,48 @@ pub enum SourcesError {
 pub fn sources<'a, P: Platform>(
     arena: &'a BufferArena<P>,
     count: u32,
+    budget: &mut EngineBudget,
+) -> Result<Box<[SourceSlot<'a>]>, SourcesError> {
+    acquired(arena, count, Vec::new(), budget)
+}
+
+/// The room of a list of source slots, reserved ahead of the slots and holding none: what [`source_room`] gives and [`sources_over`] fills. A source slot borrows its arena, so the thread that will hold the arena reserves the room, and the room does not cross to another thread.
+pub struct SourcesRoom {
+    slots: Vec<SourceSlot<'static>>,
+    /// The source slots the room was reserved for.
+    count: u32,
+}
+
+/// Room for `count` source slots: one reservation, of exactly `count * size_of::<SourceSlot>()` bytes, the bytes [`sources`] charges. The room charges no budget and takes no buffer.
+///
+/// # Errors
+///
+/// The allocator's refusal, with nothing kept.
+pub fn source_room(count: u32) -> Result<SourcesRoom, TryReserveError> {
+    let mut slots = Vec::new();
+    slots.try_reserve_exact(count as usize)?;
+    Ok(SourcesRoom { slots, count })
+}
+
+/// The source slots [`sources`] builds for the count `room` was reserved for, with the same checks and the same charge, filled into that room, so the build allocates nothing.
+///
+/// # Errors
+///
+/// As [`sources`], each with `budget` unchanged, no buffer held and the room dropped.
+pub fn sources_over<'a, P: Platform>(
+    arena: &'a BufferArena<P>,
+    room: SourcesRoom,
+    budget: &mut EngineBudget,
+) -> Result<Box<[SourceSlot<'a>]>, SourcesError> {
+    let SourcesRoom { slots, count } = room;
+    acquired(arena, count, slots, budget)
+}
+
+/// The one body of [`sources`] and [`sources_over`]: the checks, the charge and the acquires of `count` source slots, pushed into `slots`, which holds none: an empty vector, whose block the first acquire allocates, or the room of exactly `count`, which is filled as it stands.
+fn acquired<'a, P: Platform>(
+    arena: &'a BufferArena<P>,
+    count: u32,
+    mut slots: Vec<SourceSlot<'a>>,
     budget: &mut EngineBudget,
 ) -> Result<Box<[SourceSlot<'a>]>, SourcesError> {
     let spec = arena.config().pool(PoolKind::ReadResponse);
@@ -361,14 +444,13 @@ pub fn sources<'a, P: Platform>(
     if arena.pools().pool(PoolKind::ReadResponse).free_count() < count {
         return Err(SourcesError::Exhausted);
     }
-    let mut slots = Vec::new();
     for at in 0..count {
         // The arena can still refuse an acquire behind the count; a refusal at the first one stands before the vector allocates. Slots built ahead of a later refusal drop with the vector and release their buffers.
         let buffer = arena
             .acquire(PoolKind::ReadResponse)
             .map_err(|_| SourcesError::Exhausted)?;
         if at == 0 {
-            // A capacity of exactly `count` holds the build to the charged bytes, and the boxed slice takes the vector's allocation as it stands.
+            // A capacity of exactly `count` holds the build to the charged bytes, and the boxed slice takes the vector's allocation as it stands. Over a room of `count` the call reserves nothing.
             slots.reserve_exact(count as usize);
         }
         slots.push(SourceSlot::new(buffer));

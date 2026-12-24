@@ -310,7 +310,8 @@ fn config_error(error: &ConfigError) -> i32 {
             | Endpoint::Receive(Packets::Kind | Packets::Layout | Packets::InUse),
         )
         | Refused::Sources
-        | Refused::PacketRoom(_) => 102, // `dataplane.pools`
+        | Refused::PacketRoom(_)
+        | Refused::SourceStorage => 102, // `dataplane.pools`
         Refused::Recovery => 103,                    // `dataplane.recovery`
         Refused::Teardown => 104,                    // `dataplane.teardown`
         Refused::Port => 105,                        // `dataplane.port`
@@ -328,7 +329,8 @@ fn config_error(error: &ConfigError) -> i32 {
             | Endpoint::PeerRequests
             | Endpoint::Overflow,
         )
-        | Refused::Caps => 114, // `clients.caps`
+        | Refused::Caps
+        | Refused::SlotStorage => 114, // `clients.caps`
         Refused::FetchLadder(FetchLadderError::RetryUs { .. }) => 115, // `clients.fetch.retry_us`
         Refused::FetchLadder(FetchLadderError::Attempts { .. }) => 116, // `clients.fetch.attempts`
         Refused::BootstrapAttempts => 117,           // `clients.bootstrap_attempts`

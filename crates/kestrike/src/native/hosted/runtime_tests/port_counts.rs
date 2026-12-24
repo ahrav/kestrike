@@ -113,7 +113,7 @@ fn over_mock_port(
         view,
         releases,
         arena,
-        storage: storage(&charged.config),
+        storage: storage(&charged),
     };
     let (mut budget, mut turns) = (charged.budget, 0);
     let between = |_| {

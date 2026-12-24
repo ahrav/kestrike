@@ -36,8 +36,8 @@ use crate::storage::{CacheVersion, EngineBudget, ServingAuthority, Storage};
 
 use super::{
     Driver, ENTRIES, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request,
-    SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed, home, plant, refusal_and_table,
-    refusal_over, sealed_holder, table_memory,
+    SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed, home, peer_room, plant,
+    refusal_and_table, refusal_over, sealed_holder, table_memory,
 };
 
 /// What a case launches an owner under: its shard number, its shard generation and its count of attempts, which order two tenures of one shard.
@@ -151,15 +151,17 @@ fn owners_of(
         });
     }
     let (stray, _far, stranger) = network(64, 8384, seed.rotate_left(40), Default::default());
+    let endpoint = SHAPE.validate(packets.config()).unwrap();
     let memory = DriverMemory {
         receive: &receive,
-        endpoint: SHAPE.validate(packets.config()).unwrap(),
         peers: (boards.iter())
             .map(|releases| PeerMemory {
                 releases,
                 sources: sources(&sourcing, 4, &mut budget).unwrap(),
+                room: peer_room(&endpoint),
             })
             .collect(),
+        endpoint,
         routes: routes.clone(),
         table: table_memory(table),
     };

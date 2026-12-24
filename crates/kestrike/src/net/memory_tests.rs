@@ -1569,3 +1569,89 @@ fn a_count_of_zero_returns_no_slot_charges_nothing_and_allocates_nothing() {
         "a count of zero takes no buffer"
     );
 }
+
+/// Holds one room to its three properties. Each of its `reservations`, refused in turn by the allocator's scripted refusal, gives no room and keeps nothing, by the thread's live bytes, the refusal having fired once. With `reservations` calls let through, the room stands, no refusal fired, and the allocator was asked for exactly `charge` bytes, the bytes the build over the room charges. The build over the room, `fill`, then allocates nothing and reports whether its value stands as the case expects.
+#[cfg(debug_assertions)]
+fn roomed<R>(
+    name: &str,
+    reservations: usize,
+    charge: usize,
+    reserve: impl Fn() -> Option<R>,
+    fill: impl FnOnce(R) -> bool,
+) {
+    use crate::instrument::{allocated_bytes, allocations, live_bytes, refusals, refuse_after};
+    for passed in 0..reservations {
+        let (live, fired) = (live_bytes(), refusals());
+        refuse_after(passed);
+        let room = reserve();
+        let fired = refusals() - fired;
+        assert_eq!(fired, 1, "{name}: reservation {passed} met the refusal");
+        assert!(room.is_none(), "{name}: reservation {passed} gives no room");
+        drop(room);
+        let kept = live_bytes().wrapping_sub(live);
+        assert_eq!(kept, 0, "{name}: reservation {passed} keeps nothing");
+    }
+    let (asked, fired) = (allocated_bytes(), refusals());
+    refuse_after(reservations);
+    let room = reserve();
+    let fired = refusals() - fired;
+    let asked = allocated_bytes() - asked;
+    assert_eq!(fired, 0, "{name}: it makes {reservations} reservations");
+    assert_eq!(
+        asked, charge,
+        "{name}: the room asks for its build's charge"
+    );
+    let room = room.expect("the allocator gives the room");
+    let quiet = allocations();
+    let stands = fill(room);
+    assert_eq!(allocations(), quiet, "{name}: the build allocates nothing");
+    assert!(stands, "{name}: the build over the room stands");
+}
+
+/// The room of the release board, of a request table and of the source slots, each held to the same three properties: every reservation of it returns the allocator's refusal and keeps nothing; the room asks the allocator for exactly the bytes its build charges; and the build over the room allocates nothing, charges what the standing build charges, and gives what that build gives. The reservations are counted by hand: the board's counts and the words of its marks; the table's records, their free list and its peers' counts; the slots' one block. The scripted refusal stands in a test build with debug assertions alone.
+///
+/// The case rejects a block of a room left to an allocation that ends the process where the allocator refuses it, a block the build over a room allocates itself, and a room of another size than its build charges: one too small, which its fill grows, and one too large, which asks the allocator for more than the charge.
+#[cfg(debug_assertions)]
+#[test]
+fn each_room_returns_the_allocator_s_refusal_asks_for_its_build_s_charge_and_is_filled_with_no_allocation()
+ {
+    use super::fetch::Releases;
+    use super::memory::{ValidEndpointConfig, source_room, sources_over};
+    const SLOTS: u32 = 70;
+    let charge = Releases::charge(SLOTS);
+    let reserve = || Releases::room(SLOTS).ok();
+    roomed("the release board", 2, charge, reserve, |room| {
+        let mut budget = EngineBudget::new(charge);
+        let board = Releases::over(room, &mut budget);
+        board.is_ok_and(|board| board.check(SLOTS).is_ok()) && budget.used() == charge
+    });
+    let arena = packet_arena(&packet_config(6, 16384));
+    let valid: ValidEndpointConfig<u32> = config().validate(arena.config()).unwrap();
+    let charge = valid.charge();
+    roomed(
+        "the request table",
+        3,
+        charge,
+        || valid.request_room().ok(),
+        |room| {
+            let mut budget = EngineBudget::new(charge);
+            let table = valid.request_table_over(room, &mut budget);
+            let census = table.map(|table| (table.slots(), table.peers(), table.census().live()));
+            census == Ok((8, 3, 0)) && budget.used() == charge
+        },
+    );
+    const POOL: u32 = 8;
+    let shared = arena_sized(POOL, 8192);
+    let charge = sources_charge(POOL);
+    roomed(
+        "the source slots",
+        1,
+        charge,
+        || source_room(POOL).ok(),
+        |room| {
+            let mut budget = EngineBudget::new(charge);
+            let slots = sources_over(&shared, room, &mut budget);
+            slots.is_ok_and(|slots| slots.len() == POOL as usize) && budget.used() == charge
+        },
+    );
+}

@@ -272,6 +272,10 @@ pub enum ConfigError {
     EntryBytes(EngineBudgetExceeded),
     /// The process could not reserve the room a start takes for what grows with its entries, on its calling thread, ahead of its polling thread and of every native stage: the allocator refused a block of the polling side or of the request driver's table. No check of the configuration's values gives this kind; the start does, behind every check and its reservation of the process's one environment. Nothing of the room is kept, no native step was taken and the process's start is unspent: a smaller count starts in the same process, and so does this one once the process has the memory to give. It names `entries`, and the C boundary gives it the number of [`Entries`](Self::Entries).
     EntryStorage,
+    /// The process could not reserve the room a start takes for what grows with its client's request slots: the release board and the engine's request table. No check of the configuration's values gives this kind; the start does, ahead of every native stage. Nothing of the room is kept, no native step was taken and the process's start is unspent: fewer `clients[0].caps.slots` start in the same process. It names `clients.caps`, and the C boundary gives it the number of [`Caps`](Self::Caps).
+    SlotStorage,
+    /// The process could not reserve a source slot for each `ReadResponse` buffer of the configuration's arena. No check of the configuration's values gives this kind; the start does, ahead of every native stage. Nothing of the room is kept, no native step was taken and the process's start is unspent: a smaller `ReadResponse` pool starts in the same process. It names `dataplane.pools`, and the C boundary gives it the number of [`Sources`](Self::Sources).
+    SourceStorage,
     /// The start's budget is short: a charge passes what `dataplane.engine_bytes` leaves. `exceeded` is the budget's own refusal, with the bytes needed as `used` and `requested` together and the stated limit, and `part` names the first part of the start's charges past the limit: `entries` where the completion table's entries, their buffers, records and waiters, are it.
     EngineBytes {
         exceeded: EngineBudgetExceeded,
@@ -305,14 +309,14 @@ impl ConfigError {
                 | EndpointConfigError::ReceiveRoom { .. }
                 | EndpointConfigError::Receive(_),
             ) => "dataplane.pools",
-            Self::Endpoint(_) | Self::Caps => "clients.caps",
+            Self::Endpoint(_) | Self::Caps | Self::SlotStorage => "clients.caps",
             Self::FetchLadder(FetchLadderError::RetryUs { .. }) => "clients.fetch.retry_us",
             Self::FetchLadder(FetchLadderError::Attempts { .. }) => "clients.fetch.attempts",
             Self::BootstrapAttempts => "clients.bootstrap_attempts",
             Self::BootstrapRetry => "clients.bootstrap_retry_us",
             Self::BackoffCeiling => "backoff_ceiling_us",
             Self::SilenceFloor => "silence_floor_us",
-            Self::Sources | Self::PacketRoom(_) => "dataplane.pools",
+            Self::Sources | Self::PacketRoom(_) | Self::SourceStorage => "dataplane.pools",
             Self::EntryRoom => "body_cap",
             Self::Entries | Self::EntryBytes(_) | Self::EntryStorage => "entries",
             Self::EngineBytes { .. } => "dataplane.engine_bytes",
@@ -349,6 +353,11 @@ impl Valid {
     /// The checked configuration, for the room a start reserves from it ahead of its table and for a case's reads.
     pub(crate) fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// The endpoint's validated shape, for the room a start reserves for its client's request table ahead of its table.
+    pub(crate) fn endpoint(&self) -> &ValidEndpointConfig<ClientRequest> {
+        &self.endpoint
     }
 
     /// The completion table, built from the entries and the caps whose bytes the budget was debited, with what the start goes on with. It consumes the validated value, so one debit stands behind one table. A start builds its table here alone, behind the debit, and its lock over this table.

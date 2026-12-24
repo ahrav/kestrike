@@ -516,7 +516,7 @@ pub use datagram::{
 pub use fetch::{
     Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError,
     FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease, Outcome,
-    OutcomeCounts, Releases, Terminal, Wanted,
+    OutcomeCounts, Releases, ReleasesRoom, Terminal, Wanted,
 };
 pub use frame::{
     AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError, Header, Kind,
@@ -533,7 +533,8 @@ pub use geometry::{
     GeometryRefusal,
 };
 pub use memory::{
-    EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig, sources,
+    EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, SourcesRoom,
+    ValidEndpointConfig, source_room, sources, sources_over,
 };
 pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
@@ -553,7 +554,7 @@ pub(crate) use permit::PutPermits;
 pub use put::{PutConfig, PutReport};
 pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,
-    RequestTable,
+    RequestRoom, RequestTable,
 };
 pub use serve::{
     Chunk, ChunkInput, GetOutcome, GetRow, Manifest, Out, PressureRefusals, ReadEnd, Retained,

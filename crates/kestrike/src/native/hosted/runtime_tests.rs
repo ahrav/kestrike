@@ -26,9 +26,9 @@ use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::lock::Tell;
 use super::runtime::{
-    Failure, Observer, OnLoan, PLANT, Parts, Plant, Polling, PollingRoom, Reserved, Rig, Runtime,
-    Silent, Stage, StageRefusal, StartError, StopReport, Wire, native, placed, reserved, returned,
-    serve, source_slots, spawn, start_over,
+    BodyRoom, Failure, Observer, OnLoan, PLANT, Parts, Plant, Polling, PollingRoom, Reserved, Rig,
+    Runtime, Silent, Stage, StageRefusal, StartError, StopReport, Wire, native, placed, reserved,
+    returned, serve, source_slots, spawn, start_over,
 };
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
@@ -40,6 +40,7 @@ use crate::net::rules::Message;
 use crate::net::{
     ClientError, DatagramError, Datagrams, EndpointConfigError, EntropyError, FRAGMENT_LEN,
     FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received, SourcesError, Status,
+    source_room,
 };
 use crate::storage::{
     CpuSet, EngineBudget, EngineBudgetExceeded, LinuxPlatform, PoolKind, PoolSpec,
@@ -684,9 +685,11 @@ fn link_start(
                 view,
                 releases,
                 arena: sourced,
-                storage: storage(&charged.config),
+                storage: storage(&charged),
             };
-            assert_eq!(source_slots(arena), sources);
+            // The count a start reserves its source slots' room for is the lent arena's own.
+            assert_eq!(arena.config().pool(PoolKind::ReadResponse).count, sources);
+            assert_eq!(source_slots(&charged.config), sources);
             if custody == Custody::RefusedTwice {
                 let early = Charged {
                     config: Config {
@@ -916,14 +919,14 @@ fn a_held_start_reads_started_to_a_second_and_dropped_leaves_a_later_start_free(
 #[cfg(debug_assertions)]
 const RESERVATIONS: usize = 15;
 
-/// The field a start's refusal names where the allocator refuses its reservation `passed`, in the order the first half makes them: `entries` for the ten that grow with the entries, and `clients.caps` for the five behind them, which grow with the client's request slots.
+/// The refusal of a start where the allocator refuses its reservation `passed`, in the order the first half makes them: `EntryStorage` for the ten that grow with the entries, and `SlotStorage` for the five behind them, which grow with the client's request slots.
 #[cfg(debug_assertions)]
-fn grows_with(passed: usize) -> &'static str {
-    if passed < 10 {
-        "entries"
+fn unreserved(passed: usize) -> StartError {
+    StartError::Config(if passed < 10 {
+        ConfigError::EntryStorage
     } else {
-        "clients.caps"
-    }
+        ConfigError::SlotStorage
+    })
 }
 
 /// A start whose storage the allocator refuses is refused as its configuration's, naming the count the refused block grows with, ahead of its polling thread and of every stage, and leaves the process's start unspent. Each of the start's fifteen reservations is refused in turn by the allocator's scripted refusal, armed where the start's first half takes its reservation of the process's one environment, so the calls it lets through are the storage's own: the first half returns the refusal, which fired once, and keeps nothing, by the calling thread's live bytes. With fifteen calls let through, the first half holds its start and no refusal fired, so the fifteen are every allocation the first half makes behind its reservation. A refused start then goes through both halves over a rig that counts its builds, and no polling thread built one. Behind all of them a start of the same process comes up, and its stop releases every stage. The scripted refusal stands in a test build with debug assertions alone.
@@ -947,8 +950,8 @@ fn a_start_whose_storage_the_allocator_refuses_is_refused_unspent_ahead_of_its_t
             reservation
         }
     };
-    let unreserved = Some(StartError::Config(ConfigError::EntryStorage));
     assert_eq!(ConfigError::EntryStorage.field(), "entries");
+    assert_eq!(ConfigError::SlotStorage.field(), "clients.caps");
     for passed in 0..RESERVATIONS {
         let (live, fired) = (
             crate::instrument::live_bytes(),
@@ -957,14 +960,7 @@ fn a_start_whose_storage_the_allocator_refuses_is_refused_unspent_ahead_of_its_t
         let held = reserved(config(), reserve(passed));
         let fired = crate::instrument::refusals() - fired;
         let refused = held.err();
-        let named = refused.as_ref().map(|refused| match refused {
-            StartError::Config(kind) => kind.field(),
-            _ => "no refusal of the configuration",
-        });
-        assert_eq!(named, Some(grows_with(passed)), "reservation {passed}");
-        if passed < 10 {
-            assert_eq!(refused, unreserved, "reservation {passed}");
-        }
+        assert_eq!(refused, Some(unreserved(passed)), "reservation {passed}");
         assert_eq!(
             fired, 1,
             "reservation {passed}: the refusal met the start's storage"
@@ -991,7 +987,7 @@ fn a_start_whose_storage_the_allocator_refuses_is_refused_unspent_ahead_of_its_t
     let refused = start_over(config(), reserve(0), unbuilt).err();
     let fired = crate::instrument::refusals() - fired;
     assert_eq!(fired, 1, "the refusal met the start's storage");
-    assert_eq!(refused, unreserved);
+    assert_eq!(refused, Some(unreserved(0)));
     assert_eq!(
         built.load(Ordering::SeqCst),
         0,
@@ -1109,11 +1105,9 @@ fn a_start_whose_polling_thread_cannot_reserve_its_room_is_refused_unspent_ahead
         Box::new(())
     };
     let refused = hosted_start_observed(config(), scene.latch, prepare, armed).err();
-    let named = refused.as_ref().map(|refused| match refused {
-        StartError::Config(kind) => kind.field(),
-        _ => "no refusal of the configuration",
-    });
-    assert_eq!(named, Some("dataplane.pools"), "{refused:?}");
+    let unsourced = StartError::Config(ConfigError::SourceStorage);
+    assert_eq!(ConfigError::SourceStorage.field(), "dataplane.pools");
+    assert_eq!(refused, Some(unsourced));
     let steps = recorded.lock().unwrap().take();
     let steps = steps.expect("the polling thread built its rig");
     assert_eq!(steps.read(), (0, 0), "no stage was called or released");
@@ -1131,12 +1125,16 @@ fn a_start_whose_polling_thread_cannot_reserve_its_room_is_refused_unspent_ahead
 )]
 #[test]
 fn each_block_of_a_start_s_room_has_the_room_its_count_of_entries_asks() {
+    let endpoint = config()
+        .validate()
+        .expect("the configuration passes its checks");
     let rooms = |entries: u32| {
         let sized = Config {
             entries,
             ..config()
         };
-        storage(&sized).rooms()
+        let reserved = Reserved::of(&sized, endpoint.endpoint());
+        reserved.expect("the start reserves its room").rooms()
     };
     assert_eq!(rooms(1), [1, 1, 2, 3, 1, 1, 1, 1, 1, 1]);
     assert_eq!(rooms(6), [6, 6, 12, 18, 6, 6, 1, 6, 8, 6]);
@@ -1641,9 +1639,12 @@ fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// The room a start from `config` reserves ahead of its bring-up, for a case that runs the runtime's body itself.
-pub(crate) fn storage(config: &Config) -> Reserved {
-    Reserved::of(config).expect("the allocator gives the start its room")
+/// The room the runtime's body fills, as the start from `charged` hands it on, for a case that runs that body itself: the room such a start reserves on its calling thread, less the board's, in whose place the case's own board stands, with the room of the source slots.
+pub(crate) fn storage(charged: &Charged) -> BodyRoom {
+    let reserved = Reserved::of(&charged.config, &charged.endpoint);
+    let reserved = reserved.expect("the start reserves its room");
+    let sources = source_room(source_slots(&charged.config));
+    reserved.split(sources.expect("the source slots' room")).1
 }
 
 /// The room of a polling side of `entries` entries.
@@ -1717,7 +1718,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
             view,
             releases,
             arena,
-            storage: storage(&charged.config),
+            storage: storage(&charged),
         };
         let unlent = || panic!("a refused body lends nothing");
         let mut short = EngineBudget::new(bytes - 1);
@@ -1793,7 +1794,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
             view,
             releases,
             arena,
-            storage: storage(&charged.config),
+            storage: storage(&charged),
         };
         let unlent = || panic!("a refused body lends nothing");
         let mut budget = charged.budget;

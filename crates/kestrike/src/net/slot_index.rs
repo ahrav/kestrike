@@ -1,6 +1,7 @@
 //! Per-request-slot indexes for the client's fetch and upload cores. The cached timer lower bound lets callers rule out due timers in constant time.
 
 use std::cell::Cell;
+use std::collections::TryReserveError;
 
 /// Children per node of the timer index's bound tree; eight `u64` bounds take 64 bytes, one cache line's width.
 const FANOUT: usize = 8;
@@ -388,14 +389,51 @@ pub(super) struct Marks {
     any: Cell<bool>,
 }
 
+/// The room of a set's words, reserved ahead of the set and holding none: what [`Marks::room`] gives and [`Marks::filling`] fills.
+pub(super) struct MarksRoom {
+    words: Vec<Cell<u64>>,
+    /// The words the set holds.
+    count: usize,
+}
+
 impl Marks {
     pub(super) fn charge(slots: u32) -> usize {
         slots.div_ceil(64) as usize * size_of::<Cell<u64>>()
     }
 
+    /// The set over `slots` slots with no member. It allocates its words and ends the process where the allocator refuses them; [`room`](Self::room) and [`filling`](Self::filling) are the same set in two steps, for a caller that must be handed the refusal, and both read one definition of what a fresh set holds.
     pub(super) fn new(slots: u32) -> Self {
+        Self::over(Self::fresh(slots.div_ceil(64) as usize).collect())
+    }
+
+    /// Room for the set over `slots` slots: one reservation, of exactly the set's words.
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of the words, with nothing kept.
+    pub(super) fn room(slots: u32) -> Result<MarksRoom, TryReserveError> {
+        let count = slots.div_ceil(64) as usize;
+        let mut words = Vec::new();
+        words.try_reserve_exact(count)?;
+        Ok(MarksRoom { words, count })
+    }
+
+    /// The set [`new`](Self::new) builds, its words filled into `room`, where they become the set's boxed slice as they stand, so the fill allocates nothing.
+    pub(super) fn filling(room: MarksRoom) -> Self {
+        let MarksRoom { mut words, count } = room;
+        words.extend(Self::fresh(count));
+        Self::over(words.into_boxed_slice())
+    }
+
+    /// The words of a fresh set, which both constructors fill with: `count` of them, no bit set.
+    fn fresh(count: usize) -> impl Iterator<Item = Cell<u64>> {
+        (0..count).map(|_| Cell::new(0))
+    }
+
+    /// The set that holds `words`, which both constructors end in.
+    fn over(words: Box<[Cell<u64>]>) -> Self {
         Self {
-            words: (0..slots.div_ceil(64)).map(|_| Cell::new(0)).collect(),
+            words,
             any: Cell::new(false),
         }
     }
