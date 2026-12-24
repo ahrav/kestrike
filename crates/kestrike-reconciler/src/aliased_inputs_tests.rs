@@ -133,6 +133,30 @@ fn the_load_holds_the_directories_its_walks_passed_until_the_guard_has_compared_
     assert_eq!(held(), own, "the guard closed the load's directories");
 }
 
+/// An input removed between the load and the lock fails the walk behind the lock. `init` and `run` print the
+/// guard's refusal as it displays, so it reads as the binary prints the load's refusal of the same file: the
+/// configuration file's path, the input's name in the load's words and the kernel's error.
+#[test]
+fn a_walk_that_fails_behind_the_lock_reads_as_the_load_s_refusal_behind_the_configuration_s_path() {
+    for (name, words) in [
+        ("config.json", "configuration file"),
+        ("directory.json", "directory file"),
+        ("status.key", "status key file"),
+    ] {
+        let scratch = Scratch::new("aliased-lookup");
+        let path = configured(&scratch, |_, _| {});
+        let service = load(&path).unwrap();
+        fs::remove_file(scratch.path().join(name)).unwrap();
+        let locked = LockedState::open(&scratch.path().join("state")).unwrap();
+        let refused = service.outside(&locked).unwrap_err();
+        let line = format!(
+            "{}: {words}: No such file or directory (os error 2)",
+            path.display()
+        );
+        assert_eq!(refused.to_string(), line, "{name}");
+    }
+}
+
 #[test]
 fn a_key_file_under_the_staged_watermark_s_name_is_refused_ahead_of_the_sweep_and_stays() {
     let scratch = Scratch::new("aliased-init");

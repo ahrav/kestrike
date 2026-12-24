@@ -51,7 +51,7 @@ pub struct Service {
 }
 
 pub(crate) struct Input {
-    /// The configuration field that names the file; `None` for the configuration file.
+    /// The configuration field that names the file; `None` for the configuration file, the first input.
     field: Option<&'static str>,
     path: PathBuf,
     /// `unread` maps a path-walk failure to the `ConfigError` for this input.
@@ -76,9 +76,17 @@ impl Service {
     /// passes one in this call. It takes the directories that `load` held open for the input and closes them
     /// behind the comparison, so the service keeps none of them open, and a later call compares its own walk
     /// alone.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::InState`] for such an input, and [`ConfigError::Lookup`] where this call's walk of an
+    /// input's path fails.
     pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
+        let [config, ..] = &self.inputs;
         for input in &self.inputs {
-            let locked = file::passed(&input.path).map_err(input.unread)?;
+            let unread =
+                |error| ConfigError::Lookup(config.path.clone(), Box::new((input.unread)(error)));
+            let locked = file::passed(&input.path).map_err(unread)?;
             let mut held = input.loaded.lock().unwrap_or_else(PoisonError::into_inner);
             let loaded = std::mem::take(&mut *held);
             let mut passed = loaded.iter().chain(&locked);
@@ -189,6 +197,9 @@ pub enum ConfigError {
     /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
     StatusKeyDigits,
     InState(Option<&'static str>, PathBuf),
+    /// The walk of an input's path failed behind the state directory's lock. It displays as the binary prints
+    /// a refusal of the load: the configuration file's path, then the error the load gives for that input.
+    Lookup(PathBuf, Box<ConfigError>),
 }
 
 impl fmt::Display for ConfigError {
@@ -222,6 +233,7 @@ impl fmt::Display for ConfigError {
                     " stands in the state directory {state}, which the service writes"
                 )
             }
+            Self::Lookup(config, error) => write!(f, "{}: {error}", config.display()),
         }
     }
 }
