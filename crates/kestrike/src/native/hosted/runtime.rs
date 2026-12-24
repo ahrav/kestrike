@@ -21,7 +21,8 @@
 //! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run.
 //! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives, its list of the entries that hold them and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven and its proof accepted by the registration, by a release that ran to its end or a held one that got behind the registration's undo: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
-//! - THE FUNCTION IS STOPPED WHERE A START ENDS: the environment's probe turns the network function's bus mastering on and programs queues of the environment's own hugepage memory into it, and a port's stop alone turns that off. The polling thread claims the function ahead of the bring-up: the inventory is this host's, from this boot, the function stands on `vfio-pci`, and its `config` opens by the judged open. A refused claim refuses the start as the mappings', with no native step and nothing written. Where the bring-up's call returns at or behind this call's entry into the environment's native initialization with no stop of the port proven, the thread asks its stages, once, to show the function's bus mastering off, ahead of what it tells its starter and of the lock's return. Where the start is shown to control the function, by a port of its own environment at the recorded address that reports the ENA driver's name and the recorded MAC, the stages clear the function's bus mastering and read the clear back, as the port's stop does. Where it is not, they write nothing and read the function's command register once, and the function counts as stopped only where that read shows bus mastering off. The thread asks nothing for a start that did not enter that initialization, which probed nothing, and for one that proved its port's stop. Where the function's bus mastering is not shown off, the device may still reach memory the process hands back at its exit, and the start does not return: the polling thread of a start nobody watches parks there for good, so [`start`], [`Runtime::stop`] and the drop of a runtime wait on it without end and no refusal or report leaves the runtime; a start of the client program arms its starter's half of the hold there, [`StarterHold`], and the starter parks where that half drops. A stage's refusal or a stop's report that returns speaks of its own call alone: the call did not enter native initialization, or the function's bus mastering read off, by a proven stop of the port, by the start's own clear read back, or by a read where the start wrote nothing. `Ok` returns a running client. Neither the clear nor the read releases anything.
+//! - THE FUNCTION IS STOPPED WHERE A START ENDS: the environment's probe turns the network function's bus mastering on and programs queues of the environment's own hugepage memory into it, and a port's stop alone turns that off. The polling thread claims the function ahead of the bring-up: the inventory is this host's, from this boot, the function stands on `vfio-pci`, and its `config` opens by the judged open. A refused claim refuses the start as the mappings', with no native step and nothing written. Where the bring-up's call returns at or behind this call's entry into the environment's native initialization with no stop of the port proven, the thread asks its stages, once, to show the function's bus mastering off, ahead of what it tells its starter and of the lock's return. Where the start is shown to control the function, by a port of its own environment at the recorded address that reports the ENA driver's name and the recorded MAC, the stages clear the function's bus mastering and read the clear back, as the port's stop does. Where it is not, they write nothing and read the function's command register once, and the function counts as stopped only where that read shows bus mastering off. The thread asks nothing for a start that did not enter that initialization, which probed nothing, and for one that proved its port's stop. Where the function's bus mastering is not shown off, the device may still reach memory the process hands back at its exit, and the start does not return: the polling thread of a start nobody watches parks there for good, so [`start`], [`Runtime::stop`] and the drop of a runtime wait on it without end and no refusal, no report and no panic leaves the runtime; a start of the client program arms its starter's half of the hold there, [`StarterHold`], and the starter parks where that half drops. A stage's refusal or a stop's report that returns speaks of its own call alone: the call did not enter native initialization, or the function's bus mastering read off, by a proven stop of the port, by the start's own clear read back, or by a read where the start wrote nothing. `Ok` returns a running client. Neither the clear nor the read releases anything.
+//! - AN UNWIND TAKES THE ASKING A REFUSAL TAKES: the polling thread catches an unwind of the bring-up's call with its payload kept, asks as THE FUNCTION IS STOPPED WHERE A START ENDS states, at the same statement and through the same reading, and resumes the same payload only behind an answer that the function is stopped or was not probed. Where the function is in reach it parks, or arms the starter's half of the hold and then resumes, as behind a refusal. So a panic of the polling thread that [`start`] or [`Runtime::stop`] resumes says of the function what a refusal or a report that returns says. An unwind shows no release, so no stop of a port is proven to the thread, and it asks its stages also where a started port's own drop stopped that port inside the unwind: a second clear of a bit that is clear, read back once more. An unwind names no stage either. One behind which no acquisition stage of the bring-up completed ended ahead of the environment's stage and is asked nothing, as a refusal there; every other unwind counts as entered. That asks too much in one window, known and kept: an unwind between the arena's stage and the environment's probed nothing and is asked all the same, which costs one read of the function's command register with no write, since no port of the start holds the function there. A stop of the function that itself unwinds is a stop not shown. It is contained where it is asked and its payload is dropped there, so that panic alone never leaves the polling thread: the panic hook reported it where it was raised, and the thread then parks and never returns, or arms the hold its starter parks on. Where a started port's drop cannot prove its stop, the port asks the supervisor inside the unwind, ahead of the catch, and the parking supervisor holds the thread there. The catch holds in a build whose panics unwind. In a build whose panics abort, and for a panic that escapes a destructor inside an unwind, which aborts as well, the process ends where the panic is raised, with nothing asked, as [`Runtime`] states of a process that ends with no stop.
 //! - THE THREAD'S SLEEP HAS A PERIOD OF ITS OWN: between two turns the thread waits no later than the driver's returned time, and never to that time alone: while it holds a request it turns again within [`OUTSTANDING_PERIOD_US`], and while it holds none within the configuration's `idle_sleep_us`, the period at which an idle runtime services its device. A submit, a cancel and the stop wake it at once. The periods bound what the thread asks of its timed wait; the system's scheduling is not this module's to promise.
 //! - ZERO IS THE PRODUCT'S IDLE SLEEP: the service writes `idle_sleep_us`, which has no default, and zero is the value the product runs at: the polling thread holds one core and never sleeps, the form in which the product's latency is measured. A value above zero costs three things. A request that finds the runtime idle waits for one wake of the sleeping thread ahead of its first turn, whatever the value, since a submit signals the thread. While the thread holds a request it asks its timed wait for no more than the smaller of [`OUTSTANDING_PERIOD_US`] and the value, so that sleep adds up to that much to the time a reply waits to be read, beside the kernel's timer slack; it limits the sleep and bounds no reply's latency, to which a turn's own work, the batches received ahead of the reply, a recovery of the port and the system's scheduling add. And the value itself is the longest sleep an idle runtime asks for between two services of its device.
 //! - THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: no turn reads the port's counts for itself. A turn over a transport that has a port takes the note a call of the counters left at its pickup, behind its starts and ahead of the driver's turn, and a turn that took one reads the clock there: where no read was made yet, or [`PORT_READ_INTERVAL_US`] lie between the instant of the last read and that reading, the turn asks a read, and the same reading dates it; any other note is dropped, and no timer keeps it. A note left behind a turn's pickup, during the driver's turn among them, waits for the next turn that reaches its own pickup. A turn whose drain finds admission closed returns ahead of its pickup, so a close seen at a turn's drain prevents that turn's pickup, and a close that comes behind the drain does not: that turn still takes a note. A stop begins with that close, and behind a stop that has ended no turn runs to take one. The body's loop makes the loan's look at its port once a turn, directly behind the reclaim it makes behind the turn's publication, and a look that finds the port valid makes the read a turn asked, once, with neither the table's lock nor the report's held and with no answer of the turn waiting behind it. The read's six counts and its instant reach the handles in one write under the lock of the turn's report, ahead of the thread's wait, so a snapshot taken behind that look's write holds them; a caller that a completion of the same turn woke can take its snapshot ahead of that write. The request driver, its counters and the transport's trait take no part: the read is the loan's second word, [`OnLoan`]'s, and its values are copied out through [`PortBoard`], which hands them to the shell.
@@ -68,6 +69,7 @@ use crate::net::{
 use crate::storage::device::connect::hold;
 use crate::storage::{
     BufferArena, CpuSet, EngineBudget, EngineBudgetExceeded, LinuxPlatform, Platform, PoolKind,
+    contain,
 };
 
 /// The longest the polling thread waits between two turns while it holds a request, in microseconds. No readiness signal tells the thread that the device holds a datagram, so a reply waits for the next turn: this period bounds that wait from the thread's side, beside the driver's own returned time, which is never later than the request's deadline.
@@ -215,7 +217,7 @@ impl Runtime {
     ///
     /// # Panics
     ///
-    /// With the polling thread's own panic, where it unwound.
+    /// With the polling thread's own panic, where it unwound. The thread resumes a panic of its bring-up's call, which holds the runtime's body, only behind the asking a stop takes: this call panics so only where the network function's bus mastering was shown off, and where it was not it does not return. In a build whose panics abort, the panic ends the process where it is raised, with nothing asked, as [`Runtime`] states.
     pub fn stop(mut self) -> StopReport {
         match self.end() {
             Some(Ok(report)) => report,
@@ -287,15 +289,15 @@ fn probed(refused: &bringup::StartError<Infallible>) -> bool {
     }
 }
 
-/// Whether a start that ended leaves its network function in reach of memory the process hands back at its exit. `probed` is false only for a start known to have ended ahead of its environment's native initialization, by [`probed`]. `release` is the bring-up's release as the start ended with it: a proven stop of the port, by [`proven`], cleared the function's bus mastering and read the clear back. `stop` shows the function's bus mastering off where neither holds it stopped, by the stages' own [`stop_function`](Stages::stop_function): a clear with its read-back where the start is shown to control the function, and one read of the command register, with no write, where it is not. It runs at most once, and not at all for a start that probed nothing or proved its port's stop. The answer is `true` only where the function was probed, no stop of a port is proven and `stop` failed: a clear that is not shown, by a refused write or read, an all-zero read or a read-back that differs, and a function no port of the start holds whose register reads bus mastering on or does not read.
+/// Whether a start that ended leaves its network function in reach of memory the process hands back at its exit. `probed` is false only for a start known to have ended ahead of its environment's native initialization: by [`probed`] for one whose bring-up returned, and by its having completed no stage for one whose bring-up unwound. `release` is the bring-up's release as the start ended with it, and `None` for a start whose bring-up unwound, which shows none: a proven stop of the port, by [`proven`], cleared the function's bus mastering and read the clear back. `stop` shows the function's bus mastering off where neither holds it stopped, by the stages' own [`stop_function`](Stages::stop_function): a clear with its read-back where the start is shown to control the function, and one read of the command register, with no write, where it is not. It runs at most once, and not at all for a start that probed nothing or proved its port's stop. A `stop` that unwinds is contained here, with its payload dropped, and is a stop not shown. The answer is `true` only where the function was probed, no stop of a port is proven and `stop` failed or unwound: a clear that is not shown, by a refused write or read, an all-zero read or a read-back that differs, and a function no port of the start holds whose register reads bus mastering on or does not read.
 ///
-/// THE FUNCTION IS STOPPED WHERE A START ENDS: the polling thread asks this once, where the bring-up's call returns, for a refused start and for a stop alike, so the reading has one copy.
+/// THE FUNCTION IS STOPPED WHERE A START ENDS: the polling thread asks this once, where the bring-up's call returns or unwinds, for a refused start, a stop and an unwound start alike, so the reading has one copy.
 fn in_reach(
     probed: bool,
-    release: &Release<Infallible>,
+    release: Option<&Release<Infallible>>,
     stop: impl FnOnce() -> std::io::Result<()>,
 ) -> bool {
-    probed && !proven(release) && stop().is_err()
+    probed && !release.is_some_and(proven) && !matches!(contain(stop), Ok(Ok(())))
 }
 
 /// The notice of a thread that parks for a start [`in_reach`] answered for: the one line it attempts, at most once, ahead of parking, the polling thread of a start nobody watches and the client program's starter alike. The park stands with no line. The line is the same where no clear was made, because the start was not shown to control the function, and where a clear was made and did not read back.
@@ -532,7 +534,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// # A first program
 ///
-/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes the body of its `main`: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that cannot stand, below `/dev/null`, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives where `kestrike-bind` has written no `mappings` file, as on a host whose network device it has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints the second of those refusals and returns as well. On a refused stage whose release is held in the device's reach, the program keeps its process alive: one function reads that from the refusal's stage, its stages' times and its release. The program panics on every other refusal, the operating system's refusal of the thread among them. Behind a start it keeps the get's answer, stops, and reads the stop's report before it prints anything: where the report's `release` is held and its `outcome` is absent, it keeps its process alive as well. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
+/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes the body of its `main`: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that cannot stand, below `/dev/null`, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives where `kestrike-bind` has written no `mappings` file, as on a host whose network device it has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints the second of those refusals and returns as well. On a refused stage whose release is held in the device's reach, the program keeps its process alive: one function reads that from the refusal's stage, its stages' times and its release. The program panics on every other refusal, the operating system's refusal of the thread among them. Behind a start it keeps the get's answer, stops, and reads the stop's report before it prints anything: where the report's `release` is held and its `outcome` is absent, it keeps its process alive as well. The program catches no panic of `start` or of `stop`: one reaches it only behind a network function shown stopped or a start that did not enter native initialization, as `# Panics` states. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
 ///
 /// ```
 /// use std::net::Ipv4Addr;
@@ -710,7 +712,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     handle.get([0x11; 32], now, deadline).map(|submitted| handle.wait(submitted.ticket));
 ///
 /// // Nothing of the program's own prints or panics between its start and this read of the stop's
-/// // report; `stop` itself panics with the polling thread's panic, where that thread unwound.
+/// // report; `stop` itself panics with the polling thread's panic, where that thread unwound, and
+/// // then only behind a network function shown stopped.
 /// // Where `release` is held and `outcome` is absent, the release is held with the port's stop
 /// // unproven, and the process stays alive.
 /// let report: StopReport = runtime.stop();
@@ -733,6 +736,10 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// # Errors
 ///
 /// `Config` ahead of any native step; `Started` for a second start in the process, also behind a stop; `Stage` for a stage that refused, behind the thread's join and the release.
+///
+/// # Panics
+///
+/// With the polling thread's own panic, where it unwound ahead of the start's word. Behind an unwind of the bring-up's call, which holds the build of the driver, the thread takes the asking a refused stage takes, and it resumes its panic only behind the answer. So a panic of this call says of the network function what a stage's refusal that returns says: the call did not enter native initialization, or the function's bus mastering read off, by a proven stop of the port, by the start's own clear read back or by a read where the start wrote nothing. Where none shows it, this call does not return, as for a refusal. Behind a panic of the bring-up the lock of the mappings' directory stays with the process, and what the unwind passed stays as a held release leaves it. In a build whose panics abort, a panic of the polling thread ends the process where it is raised, with nothing asked and no stop of a port, as [`Runtime`] states of a process that ends with no stop; a panic that escapes a destructor inside an unwind aborts the same way.
 pub fn start(config: Config) -> Result<Runtime, StartError> {
     start_launched(start_reserved(config)?)
 }
@@ -748,6 +755,10 @@ pub(super) fn start_launched(held: HeldStart) -> Result<Runtime, StartError> {
 }
 
 /// [`start`] over the rig `rig` builds on the polling thread, under the reservation of the process's one environment that `reserve` gives: the start's two halves, [`reserved`] and then [`launched`] over what it holds.
+///
+/// # Panics
+///
+/// As [`start`]: with the polling thread's own panic where it unwound ahead of the start's word, behind the asking an unwind of the bring-up takes.
 pub(crate) fn start_over<S, P>(
     config: Config,
     reserve: impl FnOnce() -> Option<Reservation<'static>>,
@@ -804,7 +815,7 @@ where
     })
 }
 
-/// The polling thread: builds the rig, runs the bring-up with the runtime's body under the start's `reservation`, tells the starter once, and returns the release's outcome. Behind a held release the lock of the mappings' directory stays with the process: the port may keep its device. It stays with the process as well where the bring-up, a stage, a hook or the body unwinds: the bring-up then runs no release stage and leaves the port, the pools and the arena held, and this thread's caller outlives the unwind.
+/// The polling thread: builds the rig, runs the bring-up with the runtime's body under the start's `reservation`, tells the starter once, and returns the release's outcome. Behind a held release the lock of the mappings' directory stays with the process: the port may keep its device. It stays with the process as well where the bring-up, a stage, a hook or the body unwinds: the bring-up then runs no release stage and leaves the port, the pools and the arena held, and this thread's caller outlives the unwind. AN UNWIND TAKES THE ASKING A REFUSAL TAKES: an unwind of the bring-up's call is caught here, asked for as a refusal is, and resumed behind the answer, so this function unwinds with the bring-up's own payload only behind a function shown stopped, a start that probed nothing, or the arming of its starter's half of the hold; with no such starter it parks where the function is in reach.
 fn polling<S, P>(
     charged: &Charged,
     reservation: Reservation<'static>,
@@ -843,83 +854,93 @@ where
     #[cfg(not(test))]
     let between = |_: u64| {};
     let wire = rig.wire;
-    let Ended { body, release } = run(
-        &mut rig.stages,
-        &charged.config.dataplane.config(),
-        &rig.mappings,
-        Some(reservation),
-        rig.supervisor,
-        rig.platform,
-        &mut budget,
-        &mut timed,
-        |dataplane, timed| {
-            let Dataplane {
-                transport,
-                view,
-                arena,
-                budget,
-                ..
-            } = dataplane;
-            // The release board is made here for this one driver, so it carries no lease of an earlier client, and it stands in this frame, which outlives the driver that borrows it.
-            let releases = Releases::new(charged.config.clients[0].caps.slots, budget);
-            // THE TRANSPORT IS ON LOAN: it stays this frame's, and its port goes back to the release whatever the driver's construction answers.
-            let mut burst = transport;
-            let served = match &releases {
-                Ok(releases) => {
-                    let lent = || tell.send(Ok(timed.times.clone()));
-                    let parts = Parts {
-                        view,
-                        releases,
-                        arena,
-                    };
-                    let between = |until_us| between(until_us);
-                    let nonce = crate::entropy::os_entropy;
-                    let served = match wire {
-                        Wire::Port => {
-                            let served = serve(
-                                charged,
-                                shell,
-                                OnLoan::port(&mut burst),
-                                parts,
-                                budget,
-                                nonce,
-                                lent,
-                                between,
-                            );
+    // AN UNWIND TAKES THE ASKING A REFUSAL TAKES: an unwind of the bring-up's call is caught with its payload kept, and the same payload resumes below, behind the asking. The assertion of unwind safety covers what this frame reads, behind an unwind, of what the call could write. The native stages' answer reads two members of theirs: their claim of the function's command register, written once, ahead of this call, and their word on whether a port of the start's environment holds the function, a flag a stage writes whole behind the native call that decides it. A flag an unwind left stale chooses between the clear and the read, and neither shows a function stopped that is not: the proof is the register's own reading, the read-back of the clear or the one read, which no half-built stage can give. The stages' times are pushed whole, one behind each completed stage, and are read for emptiness alone. The starter's half of the hold is not the call's to write.
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(
+            &mut rig.stages,
+            &charged.config.dataplane.config(),
+            &rig.mappings,
+            Some(reservation),
+            rig.supervisor,
+            rig.platform,
+            &mut budget,
+            &mut timed,
+            |dataplane, timed| {
+                let Dataplane {
+                    transport,
+                    view,
+                    arena,
+                    budget,
+                    ..
+                } = dataplane;
+                // The release board is made here for this one driver, so it carries no lease of an earlier client, and it stands in this frame, which outlives the driver that borrows it.
+                let releases = Releases::new(charged.config.clients[0].caps.slots, budget);
+                // THE TRANSPORT IS ON LOAN: it stays this frame's, and its port goes back to the release whatever the driver's construction answers.
+                let mut burst = transport;
+                let served = match &releases {
+                    Ok(releases) => {
+                        let lent = || tell.send(Ok(timed.times.clone()));
+                        let parts = Parts {
+                            view,
+                            releases,
+                            arena,
+                        };
+                        let between = |until_us| between(until_us);
+                        let nonce = crate::entropy::os_entropy;
+                        let served = match wire {
+                            Wire::Port => {
+                                let served = serve(
+                                    charged,
+                                    shell,
+                                    OnLoan::port(&mut burst),
+                                    parts,
+                                    budget,
+                                    nonce,
+                                    lent,
+                                    between,
+                                );
+                                #[cfg(test)]
+                                crossed(burst.report(), None);
+                                served
+                            }
+                            // The burst stands in this frame untouched: no datagram of this driver reaches the port, and none of the port's reaches the driver. The silent transport reports the port's receive ring.
                             #[cfg(test)]
-                            crossed(burst.report(), None);
-                            served
-                        }
-                        // The burst stands in this frame untouched: no datagram of this driver reaches the port, and none of the port's reaches the driver. The silent transport reports the port's receive ring.
+                            Wire::Silent => {
+                                let mut silent = Tallied::over(Silent::beside(&burst));
+                                let served = serve(
+                                    charged,
+                                    shell,
+                                    OnLoan::plain(&mut silent),
+                                    parts,
+                                    budget,
+                                    nonce,
+                                    lent,
+                                    between,
+                                );
+                                crossed(burst.report(), Some(silent.tally));
+                                served
+                            }
+                        };
                         #[cfg(test)]
-                        Wire::Silent => {
-                            let mut silent = Tallied::over(Silent::beside(&burst));
-                            let served = serve(
-                                charged,
-                                shell,
-                                OnLoan::plain(&mut silent),
-                                parts,
-                                budget,
-                                nonce,
-                                lent,
-                                between,
-                            );
-                            crossed(burst.report(), Some(silent.tally));
-                            served
-                        }
-                    };
-                    #[cfg(test)]
-                    returned(shell, charged, view, releases);
-                    served
-                }
-                Err(exceeded) => Err((Stage::Memory, Failure::Budget(*exceeded))),
-            };
-            (Returned::Port(burst.into_port()), served)
-        },
-    );
-    // THE FUNCTION IS STOPPED WHERE A START ENDS: the one place where a start ends, refused or stopped, with the release run or held, ahead of what the thread tells and of the lock's return.
-    let probed = body.as_ref().err().is_none_or(probed);
-    let in_reach = in_reach(probed, &release, || {
+                        returned(shell, charged, view, releases);
+                        served
+                    }
+                    Err(exceeded) => Err((Stage::Memory, Failure::Budget(*exceeded))),
+                };
+                (Returned::Port(burst.into_port()), served)
+            },
+        )
+    }));
+    // THE FUNCTION IS STOPPED WHERE A START ENDS: the one place where a start ends, refused, stopped or unwound, with the release run or held, ahead of what the thread tells, of the lock's return and of the resumption of an unwind.
+    let (probed, release) = match &ended {
+        Ok(ended) => (
+            ended.body.as_ref().err().is_none_or(probed),
+            Some(&ended.release),
+        ),
+        // An unwind names no stage and shows no release: it counts as entered unless no stage completed, and no stop of a port is proven to this frame.
+        Err(_) => (!timed.times.is_empty(), None),
+    };
+    let in_reach = in_reach(probed, release, || {
         Stages::<P>::stop_function(&mut rig.stages)
     });
     if in_reach {
@@ -929,6 +950,8 @@ where
             None => hold(HELD_IN_REACH),
         }
     }
+    // The function is shown stopped or was not probed, or the starter's half of the hold is armed: an unwind of the bring-up goes on to the starter with its own payload. The lock stays with the process.
+    let Ended { body, release } = ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     // The release ran, or holds: the stages' native log, where they kept one, goes to the start's observer ahead of what the thread tells.
     (timed.observer).released(Stages::<P>::native_log(&mut rig.stages));
     let failed = match body {

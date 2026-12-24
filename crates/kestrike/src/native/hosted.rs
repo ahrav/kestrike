@@ -1618,7 +1618,9 @@ fn failed_at(refused: &StartError) -> String {
 /// asked to contain, so the process keeps that memory and its locks. An
 /// unwind of the calling thread behind such a start parks it as well,
 /// with no attempt at the end record: a panic of a count, or of
-/// `at_ready`.
+/// `at_ready`, or a panic of the runtime's polling thread inside its
+/// bring-up, which the runtime's start or stop resumes on this thread
+/// behind the arming of the hold.
 /// Where the bring-up's call returns, every other start returns: one
 /// that did not enter its environment's native initialization, one whose
 /// port's stop is proven, and one whose function's bus mastering was
