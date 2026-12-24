@@ -771,6 +771,7 @@ struct Tenure {
     report: crate::storage::volume::report::WarmReport,
     lost: Vec<u8>,
     missing: Vec<u8>,
+    refused: Vec<(u8, String, usize)>,
     removed: bool,
     published: bool,
 }
@@ -912,6 +913,7 @@ fn warm_tenure_on(
         report,
         lost: keys.to_vec(),
         missing: keys.to_vec(),
+        refused: Vec::new(),
         removed: false,
         published: false,
     };
@@ -927,6 +929,10 @@ fn warm_tenure_on(
         let served = match lookup(&mut reader, &key(n), 4) {
             Ok(lease) => {
                 let delivered = read_back(&mut volume, &control, &lease);
+                if delivered.status != ReadStatus::Complete {
+                    let status = format!("{:?}", delivered.status);
+                    tenure.refused.push((n, status, delivered.bytes.len()));
+                }
                 (delivered.status == ReadStatus::Complete).then_some(delivered.bytes)
             }
             Err(LookupError::Missing) => {
@@ -2973,4 +2979,167 @@ fn a_record_sampled_ahead_of_the_second_publication_names_the_suffix_key_once() 
         );
     }
     ENTRIES.with(|entries| entries.set(UNIT_ENTRIES as u32));
+}
+
+fn unit_of(storage: &Storage<TestPlatform>, n: u8) -> Option<u64> {
+    let mut reader = storage.register().expect("premise: a reader registers");
+    let lease = lookup(&mut reader, &key(n), 4).ok()?;
+    let mut facts = Vec::new();
+    storage
+        .slot_facts_into(&mut facts)
+        .expect("premise: a live pool");
+    Some(facts[lease.id().slot_index()].device_unit)
+}
+
+const EVICTABLE: [u8; 6] = [1, 2, 3, 4, 5, 6];
+const REUSER: u8 = 7;
+const LATER: u8 = 8;
+
+fn evicting_first_tenure() -> (Shared, Media, u8) {
+    use crate::storage::evict::Commit;
+    use crate::storage::evict_tests::generous;
+    ENTRIES.with(|entries| entries.set(2 * UNIT_ENTRIES as u32));
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let medium = media(MEDIA);
+    let session = session_at(3, 3).get();
+    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
+    let (mut volume, control) =
+        attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
+    bootstrap(&mut volume, &control);
+    let mut dev = Device { volume, control };
+    let records = fresh_records();
+    let mut host = client(&records);
+    let read = host
+        .read::<ShardRecord>(StoreKey::Shard(shard()))
+        .expect("premise: the shard record reads");
+    let own = Own::of(read.value());
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
+    for n in EVICTABLE {
+        assert!(
+            acknowledged(&storage, &mut dev, n),
+            "premise: the fill of key {n} before the checkpoint is acknowledged"
+        );
+    }
+    let counter = start_pass(&storage);
+    let committed = publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, own, None),
+        (session, counter),
+    );
+    let (_, opened) = open_suffix(
+        &mut host,
+        &mut possible,
+        (committed, own),
+        (&storage, &[]),
+        BOUNDS,
+    )
+    .0
+    .expect("premise: the tenure's suffix is recorded");
+    assert!(opened, "premise: the tenure's suffix log opens");
+    let before: Vec<(u8, u64)> = (EVICTABLE.iter())
+        .map(|&n| {
+            (
+                n,
+                unit_of(&storage, n).expect("premise: the key is resident"),
+            )
+        })
+        .collect();
+    let evicted = (0..8).find_map(|_| {
+        let report = storage.evict_step(&mut generous(), |_, _| true);
+        report.expect("premise: an eviction step").commit
+    });
+    assert!(
+        matches!(evicted, Some(Commit::Evicted { .. })),
+        "premise: the owner evicts one object: {evicted:?}"
+    );
+    landed(&storage, &mut dev);
+    crate::storage::publication_tests::drain(&storage);
+    let gone: Vec<(u8, u64)> = (before.iter().copied())
+        .filter(|(n, _)| unit_of(&storage, *n).is_none())
+        .collect();
+    let [(evicted, unit)] = gone[..] else {
+        panic!("premise: the eviction removed one object: {gone:?}");
+    };
+    assert!(
+        acknowledged(&storage, &mut dev, REUSER),
+        "premise: the fill behind the eviction is acknowledged"
+    );
+    assert_eq!(
+        unit_of(&storage, REUSER),
+        Some(unit),
+        "premise: the fill takes the payload unit the eviction freed"
+    );
+    landed(&storage, &mut dev);
+    drop(dev);
+    (records, medium, evicted)
+}
+
+fn behind_an_eviction() -> (u8, Tenure, Tenure) {
+    let (records, medium, evicted) = evicting_first_tenure();
+    let asked: Vec<u8> = EVICTABLE.into_iter().chain([REUSER]).collect();
+    let plan = Warm {
+        misread: 2,
+        alone: Some(LATER),
+        ..Warm::default()
+    };
+    let second = warm_tenure(&records, &medium, (4, &[]), &asked, plan);
+    let third = warm_tenure(&records, &medium, (5, &[]), &asked, Warm::default());
+    (evicted, second, third)
+}
+
+#[test]
+fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_behind_the_closed_end()
+ {
+    let (evicted, second, third) = behind_an_eviction();
+    assert!(
+        second.published,
+        "premise: the second tenure recorded its suffix and acknowledged its fill"
+    );
+    let mismatch = vec![(evicted, "HeaderMismatch(Key)".to_string(), 0)];
+    for (what, tenure) in [("the second tenure", &second), ("the third tenure", &third)] {
+        assert_eq!(tenure.outcome, MetadataOutcome::Open, "{what}");
+        assert_eq!(
+            (&tenure.lost, &tenure.missing, &tenure.refused),
+            (&vec![evicted, REUSER], &vec![REUSER], &mismatch),
+            "{what}: the evicted object's read ends as a key mismatch with no byte delivered, the fill that took \
+             its unit answers missing, and every other object serves its bytes"
+        );
+    }
+    assert_eq!(
+        (second.report.suffix_tails, third.report.suffix_closed),
+        (1, 1),
+        "the second load takes the two blocks for the tail, and the third counts the closed suffix"
+    );
+}
+
+#[test]
+fn control_with_the_closed_suffix_read_the_eviction_and_the_fill_behind_it_apply() {
+    use crate::storage::recovery::delta_replay::{PLANT, Plant};
+    let (records, medium, evicted) = evicting_first_tenure();
+    let asked: Vec<u8> = EVICTABLE.into_iter().chain([REUSER]).collect();
+    let plan = Warm {
+        misread: 2,
+        alone: Some(LATER),
+        ..Warm::default()
+    };
+    let second = warm_tenure(&records, &medium, (4, &[]), &asked, plan);
+    assert!(second.published, "premise: the second tenure's fill");
+    PLANT.with(|plant| plant.set(Some(Plant::OpenTail)));
+    let third = super::super::sim_tests::inline(|| {
+        warm_tenure(&records, &medium, (5, &[]), &asked, Warm::default())
+    });
+    PLANT.with(|plant| plant.set(None));
+    assert_eq!(
+        (
+            third.outcome,
+            &third.lost,
+            &third.missing,
+            third.refused.len()
+        ),
+        (MetadataOutcome::Open, &vec![evicted], &vec![evicted], 0),
+        "read as an open tail, the eviction's REMOVE and the fill's INSERT apply (Plant::OpenTail fails here)"
+    );
 }
