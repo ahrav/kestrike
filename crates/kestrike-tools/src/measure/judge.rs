@@ -297,10 +297,15 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
 
 fn acknowledged(restart: &Phase, span_end: u128, population: u64) -> HashMap<u64, u64> {
     let mut filled: HashMap<u64, u64> = HashMap::new();
-    let inside = |fill: &&Row| u128::from(fill.end_us()) <= span_end && fill.key() < population;
-    for fill in acked(restart).filter(inside) {
-        let end = filled.entry(fill.key()).or_insert(fill.end_us());
-        *end = (*end).min(fill.end_us());
+    let wrote = |row: &&Row| {
+        matches!(row.op(), Op::Fill | Op::Replace)
+            && row.outcome() == Outcome::Acked
+            && u128::from(row.end_us()) <= span_end
+            && row.key() < population
+    };
+    for write in restart.rows().iter().filter(wrote) {
+        let end = filled.entry(write.key()).or_insert(write.end_us());
+        *end = (*end).min(write.end_us());
     }
     filled
 }

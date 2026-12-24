@@ -1662,3 +1662,38 @@ fn a_targets_file_keeps_the_five_gets_lines_and_a_verdict_of_measure_lines_alone
     assert_eq!(raw.gets_text(), "");
     assert_eq!(raw.text(), judged.text());
 }
+
+#[test]
+fn a_hit_behind_an_acknowledged_replace_of_its_key_in_the_restart_is_no_recovered_hit() {
+    let expect = |seconds: &str| {
+        format!(
+            r#"MEASURE {{"target": "made.first-recovered-hit", "value": {seconds}, "low": {seconds}, "high": {seconds}}}"#
+        )
+    };
+    let origin_load = |made: &Made| {
+        let verdict = made.verdict().expect("judged");
+        let line = verdict
+            .lines()
+            .iter()
+            .find(|line| line.name() == "origin-load");
+        line.expect("the line stands").render("made")
+    };
+    let mut made = made();
+    let before = origin_load(&made);
+    assert_eq!(first_recovered(&made), expect("0.299950"));
+    for unwritten in ["refused", "error"] {
+        made.rows(3)
+            .push(row(7_000_100, 7_299_999, "replace", 3, LARGE, unwritten));
+        assert_eq!(first_recovered(&made), expect("0.299950"), "{unwritten}");
+    }
+    made.rows(3)
+        .push(row(7_000_100, 7_299_999, "invalidate", 3, LARGE, "acked"));
+    assert_eq!(first_recovered(&made), expect("0.299950"));
+    made.rows(3)
+        .push(row(7_000_100, 7_300_000, "replace", 3, LARGE, "acked"));
+    assert_eq!(first_recovered(&made), expect("0.299950"));
+    made.rows(3)
+        .push(row(7_000_100, 7_299_999, "replace", 3, LARGE, "acked"));
+    assert_eq!(first_recovered(&made), expect("0.399950"));
+    assert_eq!(origin_load(&made), before, "a replace answers no miss");
+}
