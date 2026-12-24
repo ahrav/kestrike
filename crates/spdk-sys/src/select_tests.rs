@@ -4325,18 +4325,23 @@ struct Warm {
 const ONE_PATCH: &str =
     "libspdk_env_dpdk.a's member init.o defines spdk_env_init and names ERR_print_errors_fp";
 
+/// Writes at `archive` an archive whose member `init.o` defines `spdk_env_init` under one of the
+/// two patches alone, with a modification time older than every run. An archive that stands
+/// there is written again in its place, so the time of its directory does not move; where none
+/// stands, one is made.
 #[cfg(not(spdk_sys_asan))]
 fn one_patch_archive(scratch: &Path, archive: &Path) {
     use std::time::{Duration, SystemTime};
     let (source, object) = (scratch.join("init.c"), scratch.join("init.o"));
+    let made = scratch.join("one-patch.a");
     std::fs::write(
         &source,
         "void ERR_print_errors_fp(void *);\nint spdk_env_init(void *opts) { ERR_print_errors_fp(opts); return 0; }\n",
     )
     .unwrap();
-    match std::fs::remove_file(archive) {
+    match std::fs::remove_file(&made) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            std::panic!("{}: {error}", archive.display())
+            std::panic!("{}: {error}", made.display())
         }
         _ => {}
     }
@@ -4353,12 +4358,13 @@ fn one_patch_archive(scratch: &Path, archive: &Path) {
         ),
         (
             "ar",
-            [OsStr::new("rcs"), archive.as_os_str(), object.as_os_str()].as_slice(),
+            [OsStr::new("rcs"), made.as_os_str(), object.as_os_str()].as_slice(),
         ),
     ] {
         let made = Command::new(program).args(words).status().unwrap();
         assert!(made.success(), "{program}");
     }
+    std::fs::write(archive, std::fs::read(&made).unwrap()).unwrap();
     let old = SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
     let opened = std::fs::File::options().write(true).open(archive).unwrap();
     opened.set_modified(old).unwrap();
@@ -5302,7 +5308,10 @@ fn archive_rows(lib: &Path) -> String {
 /// two more system libraries, the case's own, under a record that states one patch set and the
 /// rows of the copy's archives as they stand: an archive of one object under the first library's
 /// name gives the record's digest, with no measure stated and with the lane's measure of the
-/// record's rows, and its copy stands in the copies' directory; it gives none once an entry
+/// record's rows, and its copy stands in the copies' directory. Under that measure and that
+/// record, a shared object that appears beside the archive runs the script at the next build,
+/// which hands on no digest, and its removal runs the script again, with the digest: the library
+/// directory is a rerun input under a stated measure as well. The archive gives no digest once an entry
 /// stands beside it under that library's shared object's name, which the linker would take ahead
 /// of the archive, nor where that entry stands with no archive. With neither entry standing, a
 /// record that still holds the archive's row gives no digest, with the lane's measure of the
@@ -5360,7 +5369,29 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
     archive_of(root, &archive, "kestrike_bare_row", "rcs");
     assert!(handed("an archive", false, APPLIED).1, "no copy stands");
     handed("an archive", true, APPLIED);
+    // With that measure stated and the record as it stands, a shared object that appears beside
+    // the staged archive runs the script at the next build, which hands on no digest, and its
+    // removal runs the script again, which hands the digest on.
+    let measure = sha256(&root.join("archive-lines"));
+    let again = |stated: &str| {
+        let built = warm.cargo(&["build"], measure.as_str(), None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        let out = built.script.unwrap().out;
+        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
+        assert!(
+            lines.lines().any(|held| held == line),
+            "{stated:?}: {lines}"
+        );
+        inode(&out.join("link-plan.txt"))
+    };
+    let settled = again(APPLIED);
     let shared = archive.with_extension("so");
+    std::fs::write(&shared, "").unwrap();
+    let appeared = again("");
+    assert_ne!(appeared, settled, "the shared object ran no script");
+    std::fs::remove_file(&shared).unwrap();
+    assert_ne!(again(APPLIED), appeared, "its removal ran no script");
     std::fs::write(&shared, "").unwrap();
     handed("a shared object beside the archive", false, "");
     let rows = archive_rows(&warm.lib);
@@ -5413,16 +5444,19 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
 /// paths, the copies' directory and its output directory, and the first library's archive stands
 /// in the copies' directory byte for byte, as a file of its own and no link to the archive, with
 /// the archive and its copy among the script's rerun inputs. The archive in `lib` is then
-/// exchanged for an older one of another symbol, an archive of another symbol is made in `lib`
-/// under the second library's name, and a further build under the same measure runs no script. A
+/// exchanged for an older one of another symbol, and an archive of another symbol is made in `lib`
+/// under the second library's name, with no build behind them. A
 /// program that needs the two first symbols then links, by `rustc` under the script's own search
 /// paths in their order and its link lines of the two libraries, the first by its copy's name
 /// and the second by the library's, with no Cargo started and with
 /// one path ahead of the script's, a directory of the case's that holds an archive of another
 /// symbol under the first library's name: the link takes the copy that the run read, which its
-/// line names, and finds the second library in the directory handed last. A build script that
+/// line names, and finds the second library in the directory handed last. A further build under
+/// the same measure and the same record then runs the script, since the entries made in `lib`
+/// moved that directory's time, and hands on no digest for the archives as they stand. A build script that
 /// named the library directory under a digest, staged no copy of a system library's archive,
-/// left the first library to the search by its own name or held no copy to its row fails here.
+/// left the first library to the search by its own name, held no copy to its row, or named the
+/// library directory to Cargo with no measure stated alone fails here.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_did_not_read() {
@@ -5522,17 +5556,6 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
     opened.unwrap().set_modified(old).unwrap();
     std::fs::rename(&exchanged, &read).unwrap();
     archive_of(root, &appeared, "kestrike_appeared_row", "rcs");
-    let published = inode(&plan);
-    let again = warm.cargo(
-        &["build"],
-        sha256(&root.join("archive-lines")).as_str(),
-        None,
-    );
-    assert!(
-        again.passed && inode(&plan) == published,
-        "{}",
-        again.stderr
-    );
     let (program, ahead) = (root.join("program.rs"), root.join("ahead"));
     std::fs::write(&program, PROGRAM).unwrap();
     std::fs::create_dir(&ahead).unwrap();
@@ -5559,6 +5582,22 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
         "the link took an archive that the script's run did not read:\n{}",
         String::from_utf8_lossy(&linked.stderr)
     );
+    // The two entries made in `lib` moved that directory's time: a further build under the same
+    // measure and the same record runs the script, which reads the archives as they stand and
+    // hands on no digest.
+    let published = inode(&plan);
+    let measure = sha256(&root.join("archive-lines"));
+    let again = warm.cargo(&["build"], measure.as_str(), None);
+    assert!(again.passed, "{}", again.stderr);
+    assert_ne!(
+        inode(&plan),
+        published,
+        "the entries made in `lib` ran no script"
+    );
+    let lines = again.script.unwrap().out.with_file_name("output");
+    let lines = std::fs::read_to_string(lines).unwrap();
+    let withheld = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
+    assert!(lines.lines().any(|line| line == withheld), "{lines}");
 }
 
 /// An archive of a library that the link takes by a bare name, which appears in the install's
