@@ -729,11 +729,12 @@ fn the_overflow_user_id_read_refuses_a_text_one_byte_over_its_bound_and_a_text_t
 
 #[test]
 fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_directory() {
+    use std::cell::Cell;
     use std::os::unix::fs::FileTypeExt;
     use std::rc::Rc;
 
     use super::fixture::{OpenWatch, data_opened};
-    use super::held_directory::PINNED;
+    use super::held_directory::{PINNED, path_descriptor};
     let base = scratch("lock-directory-overflow-opens");
     let (file, fifo, directory) = (base.join("file"), base.join("fifo"), base.join("directory"));
     fs::write(&file, "65534\n").unwrap();
@@ -743,14 +744,16 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
         drop(super::host::Host::regular(&fifo));
     });
     let seen = [&file, &fifo, &directory].map(|path| {
+        let pin_alone = data_opened(path, || {
+            drop(path_descriptor(path, libc::O_NOFOLLOW));
+        });
         let watch = Rc::new(OpenWatch::on(path));
-        let at_pin = Rc::clone(&watch);
-        PINNED.set(Some(Box::new(move || {
-            at_pin.opened();
-        })));
+        let (at_pin, raised) = (Rc::clone(&watch), Rc::new(Cell::new(None)));
+        let noted = Rc::clone(&raised);
+        PINNED.set(Some(Box::new(move || noted.set(Some(at_pin.opened())))));
         let read = overflow_uid_at(path).map_err(|error| error.kind());
-        let emptied = PINNED.take().is_none();
-        (read, emptied, watch.opened())
+        PINNED.set(None);
+        (read, raised.get() == Some(pin_alone), watch.opened())
     });
     let null = Path::new("/dev/null");
     let device = fs::symlink_metadata(null).map(|found| found.file_type().is_char_device());
@@ -769,8 +772,8 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
             (refused, true, false),
             (refused, true, false)
         ],
-        "(the read, its pin ran the action that empties the watch, an open of the path behind the pin raised an \
-         event) for [a regular file, a FIFO, a directory]"
+        "(the read, its pin ran the action and the watch held there what an `O_PATH` open of the path raises \
+         alone, an open of the path behind the pin raised an event) for [a regular file, a FIFO, a directory]"
     );
     assert!(
         matches!(device, Ok(true)),
