@@ -9,6 +9,9 @@
 //!   another operation, reaches no request.
 //! - Release and destruction close the request's slot on the board. Leases the
 //!   application still holds from that request count as orphans until dropped.
+//! - Refusal marks set the selection order for a peer's free wire slots:
+//!   admission takes the lowest free unmarked slot below the cap, else the
+//!   lowest free marked one. Taking a marked slot clears every mark of its peer.
 //! - Construction charges and allocates the wire slots and takes the board.
 //!   Destruction returns the board for a successor namespace.
 
@@ -282,7 +285,7 @@ struct Wires {
     routes: Box<[u16]>,
     /// The wire slots live requests hold, one bit each. Each peer occupies `words` words starting at word `peer * words`.
     busy: Box<[u64]>,
-    /// `refused` uses the same bit layout as `busy`. Each refusal mark lasts until [`hold`](Self::hold) reuses that slot.
+    /// `refused` uses the same bit layout as `busy`. When [`hold`](Self::hold) takes a marked slot, it clears every refusal mark of that peer.
     refused: Box<[u64]>,
 }
 
@@ -340,9 +343,12 @@ impl Wires {
     }
 
     fn hold(&mut self, peer: PeerId, slot: u16, table: u16) {
-        let at = usize::from(peer.0) * self.words + usize::from(slot) / 64;
+        let row = usize::from(peer.0) * self.words;
+        let at = row + usize::from(slot) / 64;
         self.busy[at] |= 1 << (slot % 64);
-        self.refused[at] &= !(1 << (slot % 64));
+        if self.refused[at] & 1 << (slot % 64) != 0 {
+            self.refused[row..row + self.words].fill(0);
+        }
         self.routes[usize::from(peer.0) * self.width as usize + usize::from(slot)] = table;
     }
 

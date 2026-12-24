@@ -397,3 +397,39 @@ fn a_taken_wire_slot_and_an_ended_session_clear_the_refusal_marks() {
         "the ended session cleared the mark"
     );
 }
+
+/// Taking a marked slot clears refusal marks across all words of that peer's row and preserves other peers' marks. Taking an unmarked slot preserves all refusal marks.
+#[test]
+fn a_taken_marked_wire_slot_clears_every_refusal_mark_of_its_peer_alone() {
+    let releases = Releases::new(260, &mut EngineBudget::new(1 << 22)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(260, 2, 130));
+    let [swept, kept] = [PeerId(0), PeerId(1)];
+    let next = |requests: &mut ClientNamespace<'_, Record>, peer: PeerId| {
+        let (id, wire) = admit(requests, Operation::Get, peer, 130).unwrap();
+        (id, wire, RequestId::from_wire(wire).slot())
+    };
+    for (peer, marked) in [(swept, &[3, 70][..]), (kept, &[3][..])] {
+        let ids: Vec<_> = (0..130).map(|_| next(&mut requests, peer)).collect();
+        for slot in marked {
+            requests.mark_refused(peer, ids[*slot].1);
+        }
+        assert!(requests.release(ids[3].0) && requests.release(ids[70].0));
+    }
+    let (first, _, slot) = next(&mut requests, kept);
+    assert_eq!(slot, 70, "the unmarked slot is taken");
+    assert!(requests.release(first));
+    let (refused, wire, slot) = next(&mut requests, swept);
+    assert_eq!(slot, 3, "the lower of two marked slots is taken");
+    requests.mark_refused(swept, wire);
+    assert!(requests.release(refused));
+    assert_eq!(
+        next(&mut requests, swept).2,
+        70,
+        "taking slot 3 cleared the mark of slot 70 in the row's second word"
+    );
+    assert_eq!(
+        next(&mut requests, kept).2,
+        70,
+        "an unmarked slot taken by this peer and a marked slot taken by another left this peer's mark"
+    );
+}

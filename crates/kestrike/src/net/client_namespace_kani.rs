@@ -14,6 +14,8 @@
 //! fifth step is not checked. Each step is a symbolic admission, by a symbolic peer
 //! under a symbolic wire-slot cap of 0 through 2 and a symbolic operation,
 //! or the release of a symbolic choice among the handles admitted so far.
+//! Each history starts from a symbolic set of refusal marks on both peers'
+//! wire slots.
 
 #[cfg(kani)]
 mod verification {
@@ -77,8 +79,17 @@ mod verification {
         let mut places = [(0, 0); STEPS];
         let mut count = 0;
         let (mut held, mut marked) = ([[false; 2]; 2], [[false; 2]; 2]);
+        for row in 0..2u16 {
+            for slot in 0..2u16 {
+                if kani::any() {
+                    requests.mark_refused(PeerId(row), u64::from(slot) << 48);
+                    marked[usize::from(row)][usize::from(slot)] = true;
+                }
+            }
+        }
         let (mut exhausted, mut by_table, mut by_slots) = (false, false, false);
-        let (mut passed, mut retaken) = (false, false);
+        let (mut passed, mut retaken, mut again) = (false, false, false);
+        let mut lifted = [[false; 2]; 2];
         for _ in 0..STEPS {
             if kani::any() {
                 let pick: usize = kani::any();
@@ -96,6 +107,7 @@ mod verification {
                 requests.mark_refused(peer, u64::from(slot) << 48);
                 if slot < 2 {
                     marked[row][usize::from(slot)] = true;
+                    lifted[row][usize::from(slot)] = false;
                 }
                 continue;
             }
@@ -150,8 +162,12 @@ mod verification {
                     );
                     passed |= free(other) && other < slot;
                     retaken |= marked[row][slot];
+                    again |= lifted[row][slot] && free(other) && marked[row][other];
                     held[row][slot] = true;
-                    marked[row][slot] = false;
+                    if marked[row][slot] {
+                        lifted[row][other] = marked[row][other];
+                        marked[row] = [false; 2];
+                    }
                     places[count] = (row, slot);
                     handles[count] = id;
                     count += 1;
@@ -182,5 +198,9 @@ mod verification {
         kani::cover!(by_slots, "a wire-slot refusal");
         kani::cover!(passed, "an admission that passed over a marked free slot");
         kani::cover!(retaken, "an admission that took a marked slot");
+        kani::cover!(
+            again,
+            "an admission past a marked free slot, on a slot whose mark an admission on that other slot cleared"
+        );
     }
 }

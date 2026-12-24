@@ -821,11 +821,84 @@ fn a_ready_get_and_a_stalled_reads_answers_take_a_peers_pacing_tokens_in_turn() 
     });
 }
 
+fn serving(scene: &Scene<'_, '_>, peer: usize) -> (u32, u32) {
+    let census = scene.owner.peer_census(PeerId(peer as u16));
+    (census.active, census.draining)
+}
+
+/// Client `reader` takes a fragment of a GET of [`NAME`] whose next read `disk` holds, then cancels the GET over a link that loses the CANCEL. Returns the wire slot the owner keeps bound to that GET.
+fn lost_cancel(scene: &mut Scene<'_, '_>, disk: &mut Disk, reader: usize) -> u16 {
+    let now = scene.turn * TURN_US;
+    let given_up = (scene.clients[reader].get(key(NAME), 0, 1 << 20, now, WAIT_US))
+        .expect("the reader admits");
+    let wire = scene.clients[reader]
+        .get_wire(given_up)
+        .expect("a live GET");
+    let mut taken = false;
+    for _ in 0..4_000 {
+        turn(scene, disk);
+        taken |= scene.clients[reader].take(given_up).is_some();
+        if taken && disk.resumed {
+            break;
+        }
+    }
+    assert!(
+        taken && !scene.control.held().is_empty(),
+        "premise: the reader took a fragment and the device holds the GET's next read"
+    );
+    let lost = Faults {
+        loss: 100,
+        ..Faults::default()
+    };
+    scene.nets[reader].borrow_mut().set_faults(1, lost);
+    scene.clients[reader].cancel(given_up);
+    for _ in 0..8 {
+        turn(scene, disk);
+    }
+    assert!(scene.clients[reader].retire(given_up));
+    scene.nets[reader]
+        .borrow_mut()
+        .set_faults(1, Faults::default());
+    assert_eq!(
+        serving(scene, reader),
+        (1, 0),
+        "premise: the CANCEL was lost, so the owner still serves the GET"
+    );
+    RequestId::from_wire(wire).slot()
+}
+
+/// `asked` drives client 1's GET of key 1 for at most 4,000 turns. It stops early when the GET has an outcome and the owner's `(active, draining)` counts for client 1 equal `settled`. It returns the wire slot, the observed outcome, and whether the collected bytes match `payload(1000, 1)`.
+fn asked(
+    scene: &mut Scene<'_, '_>,
+    disk: &mut Disk,
+    settled: (u32, u32),
+) -> (u16, Option<Outcome>, bool) {
+    let now = scene.turn * TURN_US;
+    let id = (scene.clients[1].get(key(1), 0, 1 << 20, now, WAIT_US)).expect("the reader admits");
+    let wire = scene.clients[1].get_wire(id).expect("a live GET");
+    let mut bytes = Vec::new();
+    for _ in 0..4_000 {
+        turn(scene, disk);
+        while let Some(fragment) = scene.clients[1].take(id) {
+            bytes.extend_from_slice(fragment.bytes());
+        }
+        if scene.clients[1].outcome(id).is_some() && serving(scene, 1) == settled {
+            break;
+        }
+    }
+    let end = scene.clients[1].outcome(id);
+    assert!(scene.clients[1].retire(id));
+    (
+        RequestId::from_wire(wire).slot(),
+        end,
+        bytes == payload(1000, 1),
+    )
+}
+
 /// A lost CANCEL leaves the owner serving a wire slot the reader has released. The reader's next GET reuses that slot and ends with `Pressure(RequestPressure)`; the next seven complete on other slots while the owner still serves the original GET.
 #[test]
 fn a_lost_cancel_costs_the_reader_one_refused_get() {
     scene(&PRINCIPALS, |mut scene| {
-        let object = payload(1000, 1);
         publish(&mut scene);
         drive(&mut scene, 40);
         drained(&mut scene);
@@ -833,66 +906,13 @@ fn a_lost_cancel_costs_the_reader_one_refused_get() {
             once: true,
             ..Disk::stopping(&scene, 1)
         };
-        let get = |scene: &mut Scene<'_, '_>, name: u8| {
-            let now = scene.turn * TURN_US;
-            (scene.clients[1].get(key(name), 0, 1 << 20, now, WAIT_US)).expect("the reader admits")
-        };
-        let slot_of = |scene: &Scene<'_, '_>, id: RequestId| {
-            RequestId::from_wire(scene.clients[1].get_wire(id).expect("a live GET")).slot()
-        };
-        let given_up = get(&mut scene, NAME);
-        let bound = slot_of(&scene, given_up);
-        let mut taken = false;
-        for _ in 0..4_000 {
-            turn(&mut scene, &mut disk);
-            taken |= scene.clients[1].take(given_up).is_some();
-            if taken && disk.resumed {
-                break;
-            }
-        }
-        assert!(
-            taken && !scene.control.held().is_empty(),
-            "premise: the reader took a fragment and the device holds the GET's next read"
-        );
-        let lost = Faults {
-            loss: 100,
-            ..Faults::default()
-        };
-        scene.nets[1].borrow_mut().set_faults(1, lost);
-        scene.clients[1].cancel(given_up);
-        for _ in 0..8 {
-            turn(&mut scene, &mut disk);
-        }
-        assert!(scene.clients[1].retire(given_up));
-        scene.nets[1].borrow_mut().set_faults(1, Faults::default());
-        let serving = |scene: &Scene<'_, '_>| {
-            let census = scene.owner.peer_census(PeerId(1));
-            (census.active, census.draining)
-        };
+        let bound = lost_cancel(&mut scene, &mut disk, 1);
+        let ends: Vec<_> = (0..8)
+            .map(|_| asked(&mut scene, &mut disk, (1, 0)))
+            .map(|(slot, end, exact)| (slot == bound, end, exact))
+            .collect();
         assert_eq!(
-            serving(&scene),
-            (1, 0),
-            "premise: the CANCEL was lost, so the owner still serves the GET"
-        );
-        let mut ends = Vec::new();
-        for _ in 0..8 {
-            let id = get(&mut scene, 1);
-            let slot = slot_of(&scene, id);
-            let mut bytes = Vec::new();
-            for _ in 0..4_000 {
-                turn(&mut scene, &mut disk);
-                while let Some(fragment) = scene.clients[1].take(id) {
-                    bytes.extend_from_slice(fragment.bytes());
-                }
-                if scene.clients[1].outcome(id).is_some() && serving(&scene) == (1, 0) {
-                    break;
-                }
-            }
-            ends.push((slot == bound, scene.clients[1].outcome(id), bytes == object));
-            assert!(scene.clients[1].retire(id));
-        }
-        assert_eq!(
-            serving(&scene),
+            serving(&scene, 1),
             (1, 0),
             "premise: the owner served the given-up GET through every later one"
         );
@@ -906,6 +926,101 @@ fn a_lost_cancel_costs_the_reader_one_refused_get() {
             ends,
             [&[refused][..], &[complete; 7][..]].concat(),
             "one GET meets the bound slot, and each later one completes on another slot"
+        );
+    });
+}
+
+/// With refusal marks on both of a reader's wire slots, the next GET takes slot 0, which clears both marks. The owner refuses it on the binding a lost CANCEL left and the reader marks slot 0 again, so each later GET completes on slot 1.
+#[test]
+fn refusal_marks_on_every_wire_slot_cost_the_reader_one_refused_get() {
+    let two = OwnerConfig {
+        caps: Caps {
+            slots: 2,
+            ..OWNER.caps
+        },
+        ..OWNER
+    };
+    crate::net::put_tests::scene_with(two, &PRINCIPALS, |mut scene| {
+        publish(&mut scene);
+        drive(&mut scene, 40);
+        let template = scene.template_id(1);
+        assert!(
+            scene.clients[1].retire(template),
+            "premise: the scene's own GET ended"
+        );
+        drained(&mut scene);
+        let mut disk = Disk {
+            once: true,
+            ..Disk::stopping(&scene, 1)
+        };
+        let before = scene.owner.serve_report().refused_pressure;
+        let bound = lost_cancel(&mut scene, &mut disk, 1);
+        let on_bound = asked(&mut scene, &mut disk, (1, 0));
+        let first = pending_reads(&scene.control);
+        disk = Disk::stopping(&scene, 0);
+        let now = scene.turn * TURN_US;
+        let cancelled =
+            (scene.clients[1].get(key(1), 0, 1 << 20, now, WAIT_US)).expect("the reader admits");
+        let mut share = Vec::new();
+        for _ in 0..4_000 {
+            turn(&mut scene, &mut disk);
+            share = pending_reads(&scene.control);
+            share.retain(|token| !first.contains(token));
+            if !share.is_empty() {
+                break;
+            }
+        }
+        disk.resumed = true;
+        scene.clients[1].cancel(cancelled);
+        for _ in 0..8 {
+            turn(&mut scene, &mut disk);
+        }
+        assert!(scene.clients[1].retire(cancelled));
+        assert_eq!(
+            serving(&scene, 1),
+            (1, 1),
+            "premise: the owner serves the GET whose CANCEL was lost, and the cancelled GET's record drains in the peer's share"
+        );
+        let on_share = asked(&mut scene, &mut disk, (1, 1));
+        let causes = scene.owner.serve_report().refused_pressure;
+        let refused = Some(Outcome::Pressure(Status::RequestPressure));
+        assert_eq!(
+            (
+                bound,
+                [on_bound, on_share],
+                causes.busy - before.busy,
+                causes.peer - before.peer
+            ),
+            (0, [(0, refused, false), (1, refused, false)], 1, 1),
+            "premise: the owner refuses one GET on the bound slot 0 and one on slot 1 for the peer's share"
+        );
+        for token in share {
+            scene.control.release(token);
+        }
+        for _ in 0..4_000 {
+            if serving(&scene, 1) == (1, 0) {
+                break;
+            }
+            turn(&mut scene, &mut disk);
+        }
+        assert_eq!(
+            serving(&scene, 1),
+            (1, 0),
+            "premise: the cancelled GET's read returned and its record left the peer's share"
+        );
+        let ends: Vec<_> = (0..6)
+            .map(|_| asked(&mut scene, &mut disk, (1, 0)))
+            .collect();
+        assert_eq!(
+            serving(&scene, 1),
+            (1, 0),
+            "premise: the owner served the abandoned GET through every later one"
+        );
+        let complete = (1, Some(Outcome::Complete), true);
+        assert_eq!(
+            ends,
+            [&[(0, refused, false)][..], &[complete; 5][..]].concat(),
+            "behind the share's release one GET meets the bound slot 0, and each later one completes on slot 1"
         );
     });
 }
