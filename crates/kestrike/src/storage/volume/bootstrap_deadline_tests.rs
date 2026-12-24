@@ -2406,4 +2406,31 @@ fn the_reserving_double_keeps_a_pick_event_only_while_a_case_asks_for_its_trace(
     );
     ticks(&mut volume, &control, 8);
     assert_eq!(kept(), None, "the events of eight ticks behind the traces");
+
+    let unwound = |act: &mut dyn FnMut()| {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            traced(|| {
+                act();
+                std::panic::resume_unwind(Box::new("an unwinding trace"));
+            })
+        }));
+        assert!(caught.is_err(), "premise: the trace unwound");
+    };
+    unwound(&mut || tick(&mut volume, &control));
+    tick(&mut volume, &control);
+    assert_eq!(
+        kept(),
+        None,
+        "a tick behind an outermost trace that unwound"
+    );
+    let ((), outer) = traced(|| {
+        tick(&mut volume, &control);
+        unwound(&mut || ticks(&mut volume, &control, 3));
+        tick(&mut volume, &control);
+    });
+    assert_eq!(
+        outer.len(),
+        4,
+        "the outer trace holds its ticks ahead of and behind an inner trace that unwound, and none of the inner's: {outer:?}"
+    );
 }

@@ -1856,6 +1856,7 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
 
 struct Unended {
     calls: Vec<&'static str>,
+    readings: usize,
     pauses: Vec<Duration>,
     exits_at: Option<usize>,
     lost_at: Option<usize>,
@@ -1865,6 +1866,7 @@ impl Unended {
     fn new(exits_at: Option<usize>, lost_at: Option<usize>) -> Self {
         Self {
             calls: Vec::new(),
+            readings: 0,
             pauses: Vec::new(),
             exits_at,
             lost_at,
@@ -1875,11 +1877,8 @@ impl Unended {
 impl Watched for Unended {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.calls.push("try_wait");
-        let reading = self
-            .calls
-            .iter()
-            .filter(|call| **call == "try_wait")
-            .count();
+        self.readings += 1;
+        let reading = self.readings;
         let most = 4 * usize::try_from(super::tools::REAP_POLLS).unwrap();
         assert!(
             reading <= most,
@@ -1900,6 +1899,31 @@ impl Watched for Unended {
     fn kill(&mut self) -> io::Result<()> {
         self.calls.push("kill");
         Ok(())
+    }
+}
+
+#[test]
+fn a_poll_s_wait_rounds_up_to_whole_milliseconds_and_stops_at_the_call_s_largest_wait() {
+    use super::tools::poll_ms;
+    let rows = [
+        (Duration::ZERO, 0),
+        (Duration::from_nanos(1), 1),
+        (Duration::from_micros(999), 1),
+        (super::tools::POLL, 5),
+        (Duration::from_micros(5_001), 6),
+        (Duration::from_secs(1), 1_000),
+        (
+            Duration::from_millis(libc::c_int::MAX as u64),
+            libc::c_int::MAX,
+        ),
+        (
+            Duration::from_millis(libc::c_int::MAX as u64 + 1),
+            libc::c_int::MAX,
+        ),
+        (Duration::MAX, libc::c_int::MAX),
+    ];
+    for (wait, most) in rows {
+        assert_eq!(poll_ms(wait), most, "{wait:?}");
     }
 }
 

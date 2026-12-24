@@ -502,9 +502,15 @@ pub(crate) enum PickEvent {
 /// `traced` sets `PICK_EVENTS` to an empty buffer while `act` runs. It returns `act`'s result with the events appended in that span and restores the value `PICK_EVENTS` held at entry.
 #[cfg(test)]
 pub(crate) fn traced<T>(act: impl FnOnce() -> T) -> (T, Vec<PickEvent>) {
-    let outer = PICK_EVENTS.replace(Some(Vec::new()));
+    struct Restored(Option<Vec<PickEvent>>);
+    impl Drop for Restored {
+        fn drop(&mut self) {
+            PICK_EVENTS.set(self.0.take());
+        }
+    }
+    let _restored = Restored(PICK_EVENTS.replace(Some(Vec::new())));
     let done = act();
-    let events = PICK_EVENTS.replace(outer).unwrap_or_default();
+    let events = PICK_EVENTS.take().unwrap_or_default();
     (done, events)
 }
 

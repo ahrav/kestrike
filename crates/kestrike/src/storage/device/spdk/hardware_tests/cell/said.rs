@@ -104,7 +104,7 @@ pub(crate) struct Deferred {
 /// During unwind, a scope shares one stderr poll budget across its entire queue.
 pub(crate) const UNWIND_WAIT: Duration = Duration::from_secs(1);
 
-/// `written_until` shares `wait` across all polls of `out` and limits each write to `PIPE_BUF` bytes. It returns the count of complete lines when all lines are written, a zero-budget poll times out, a poll fails, or a write returns zero or an error.
+/// `written_until` shares `wait` across all polls of `out`. Each write follows a poll that reported an event and carries at most `PIPE_BUF` bytes. A write can block past `wait` if `out` holds less room than the write or another writer takes the available room after the poll. The return value counts the complete lines written.
 pub(crate) fn written_until(out: libc::c_int, lines: &[String], wait: Duration) -> usize {
     let began = Instant::now();
     for (whole, line) in lines.iter().enumerate() {

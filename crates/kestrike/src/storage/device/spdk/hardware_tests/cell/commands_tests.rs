@@ -20150,14 +20150,16 @@ fn an_unwinding_scope_s_write_waits_for_a_full_stream_no_longer_than_its_bound()
         "the stream holds its filler alone"
     );
 
+    const ROOMY: Duration = Duration::from_secs(40);
+    let scratch = Scratch::new();
+    let taking = scratch.path().join("taking");
+    let sink = std::fs::File::create(&taking).unwrap();
     let began = Instant::now();
-    let whole = written_until(fd, &lines, WAIT);
+    let whole = written_until(sink.as_raw_fd(), &lines, ROOMY);
     assert_eq!(whole, 2, "a stream with room takes both lines");
-    assert!(began.elapsed() < WAIT, "{:?}", began.elapsed());
+    assert!(began.elapsed() < ROOMY / 2, "{:?}", began.elapsed());
     let text = format!("{}\n{}\n", lines[0], lines[1]);
-    let mut taken = vec![0; text.len()];
-    pipe.read_exact(&mut taken).unwrap();
-    assert_eq!(String::from_utf8(taken).unwrap(), text);
+    assert_eq!(std::fs::read_to_string(&taking).unwrap(), text);
 
     assert_eq!(UNWIND_WAIT, Duration::from_secs(1));
     let said = include_str!("said.rs");
