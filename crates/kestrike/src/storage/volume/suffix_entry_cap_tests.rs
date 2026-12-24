@@ -124,6 +124,7 @@ use crate::storage::publish_tests::key;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::capture_tests::{drain, finish};
 use crate::storage::recovery::delta::Record;
+use crate::storage::recovery::delta_replay_tests::open_tail;
 use crate::storage::recovery::session_at;
 use crate::storage::store::Key as StoreKey;
 use crate::storage::store::sim::{Arm, Shared};
@@ -2973,4 +2974,44 @@ fn a_record_sampled_ahead_of_the_second_publication_names_the_suffix_key_once() 
         );
     }
     ENTRIES.with(|entries| entries.set(UNIT_ENTRIES as u32));
+}
+
+/// The failure `case` ends in under the replay's planted `OpenTail`, with each load's recovery jobs run on the
+/// calling thread, where the plant is armed.
+fn open_tail_inline(case: fn()) -> String {
+    let was = crate::storage::INLINE_RECOVERY.with(|inline| inline.replace(true));
+    let failed = open_tail(case);
+    crate::storage::INLINE_RECOVERY.with(|inline| inline.set(was));
+    failed
+}
+
+/// Tenures of 64, 41 and 64 slots under the replay's planted `OpenTail`: the third tenure's load reads the first
+/// tenure's suffix over its recorded range, applies the insert of the misread block beside the second tenure's
+/// fill and refuses `Entries`, and the history fails its retention assertion.
+#[test]
+fn control_with_the_closed_suffix_read_the_third_load_refuses_the_entries_the_misread_block_adds() {
+    let failed = open_tail_inline(
+        every_fill_a_successor_of_fewer_slots_acknowledges_behind_a_misread_suffix_block_is_served_after_host_loss,
+    );
+    assert!(
+        failed.contains("a retained entry outside every damage set was lost on host loss")
+            && failed.contains("with no fault, ended Unloadable(Entries) and keys ["),
+        "under the replay's plant OpenTail the third tenure's load refuses `Entries`: {failed}"
+    );
+}
+
+/// The history at the unit capacity behind a misread block, under the replay's planted `OpenTail`: the third
+/// tenure's load reads the first tenure's suffix over its recorded range, counts the unit of the misread block's
+/// entry beside the wide fill's and refuses `Units`, and the history fails its judgment of the third load.
+#[test]
+fn control_with_the_closed_suffix_read_the_third_load_refuses_the_units_the_misread_block_adds() {
+    let failed = open_tail_inline(
+        a_fill_behind_a_misread_suffix_block_whose_unit_would_pass_the_capacity_is_served,
+    );
+    assert!(
+        failed.contains(
+            "the third tenure loads warm at the unit capacity and serves every judged key"
+        ) && failed.contains("left: (Unloadable(Units), 0, 0, ["),
+        "under the replay's plant OpenTail the third tenure's load refuses `Units`: {failed}"
+    );
 }

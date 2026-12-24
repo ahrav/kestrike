@@ -145,6 +145,23 @@ fn loaded_from(
     reader.load()
 }
 
+/// The guard's load of a slot whose journal report is installable and which withheld no slot entry and no journal
+/// entry. The journal's report decides whether a load installs; `whole` reads the slot's damage, the verdict and
+/// the entries alone.
+fn installable(slot: SlotLoad) -> GuardedLoad {
+    assert!(
+        slot.installable(),
+        "the journal's replay is installable: {:?}",
+        slot.suffix
+    );
+    assert_eq!(
+        (slot.slot_withheld, slot.suffix.withheld.len()),
+        (0, 0),
+        "the load withholds no slot entry and no journal entry"
+    );
+    whole(slot)
+}
+
 /// A store that answers nothing for 64 rounds while the device keeps writing: every read returns no value, each
 /// Publish and suffix extension ends unknown, and no write commits. The two unnamed slots fill with the unknown
 /// Publishes and stay possibly named, the set holds at most one pending write per slot and one naming no checkpoint
@@ -552,21 +569,6 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
             "the bump activates the session of the tenure's next attempt, two above the tenure's own"
         );
 
-        // The journal's report decides whether a load installs; `whole` reads the slot's damage, the verdict and the
-        // entries alone.
-        let installable = |slot: SlotLoad| {
-            assert!(
-                slot.installable(),
-                "the journal's replay is installable: {:?}",
-                slot.suffix
-            );
-            assert_eq!(
-                (slot.slot_withheld, slot.suffix.withheld.len()),
-                (0, 0),
-                "the load withholds no slot entry and no journal entry"
-            );
-            whole(slot)
-        };
         let from_late_cut: Vec<_> = entries.into_iter().chain([insert_at_cut]).collect();
         let load = recovered_with_suffix(&store, &layout, &bytes, successor_session);
         assert!(
@@ -914,7 +916,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
     let whole = GuardedLoad::Warm(canonical(expected.clone()));
     let load = recovered_with_suffix(&store, &layout, &bytes, session(5));
     assert!(
-        load.load() == whole,
+        installable(load) == whole,
         "the history at the cap recovers whole"
     );
     let lost_differs = recovered_with_suffix(&store, &layout, &lost, session(5)).load() != whole;
