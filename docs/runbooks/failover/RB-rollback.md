@@ -251,7 +251,8 @@ generations only rise across it. A shard record that names no checkpoint where t
   omits is outside it, unless a report or an unreleased action names its volume (the residual of
   [RB-wave](RB-wave.md), What the code does). So read the owner and the reach on the stored shard records
   ([reading a store record](README.md#reading-a-store-record)) ahead of the send, and escalate the same way a
-  host that owns a shard of `Instance` or `Attached` reach of which `status.json` lists no row.
+  host that owns a shard of `Instance` or `Attached` reach of which `status.json` lists no row, and send no
+  `Rollback` for that host's color until `{escalation_owner}` answers.
   An earlier artifact that reads volume format 4 and names no shard clears only the first list's volume-format
   stop. The second list's stop and the comparison in both directions still apply. Where a shard's row of
   `status.json` reads `Replacing` with `phase` `Issued`, record the row: a create of the present build can have
@@ -529,9 +530,12 @@ generations only rise across it. A shard record that names no checkpoint where t
   halt's reason, or `rebuilding` on a gate that has not rebuilt, fits the first rule and shows nothing of the
   second; the counts of kept owners and of members
   are the readback of `Gate::kept` and `Gate::members` through the controller, `TBD - BLOCKS EXECUTION`. The
-  way on is RB-wave's: its step 8 removals of shards that left the zone, or a directory change that lists
-  shards again, in that step 4's order where a wave is installed, and then this step again from its pre-send
-  checks. The refusal stops no wave that was installed before the command.
+  way on differs by rule, and the escalation holds both while those counts are unread. For the first rule it
+  is RB-wave's: its step 8 removals of shards that left the zone, or a directory change that lists
+  shards again, in that step 4's order where a wave is installed. For the second it is step 8's removals of
+  the owed members that left the zone. Then take this step again from its pre-send
+  checks. Under the first rule a wave that was installed before the command admits nothing while the bound
+  stands; under the second the refusal stops no such wave, which can go on admitting.
 - **Retry or reconcile:** a lost reply: the readback of the command's decision is `TBD - BLOCKS EXECUTION` (the
   published `gate` holds only `state` and `reason`); send the rollback again only once that readback shows it
   neither applied nor remains queued. Repeat the pre-send checks for the rollback sent again.

@@ -544,7 +544,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the host and the shard row and escalate to `{escalation_owner}` before the start. Read the owner and the
   reach on the stored shard records as well ([reading a store record](README.md#reading-a-store-record)), and
   escalate the same way a host that owns a shard of `Instance` or `Attached` reach of which `status.json` lists
-  no row.
+  no row, and send no `Start` for that host's color until `{escalation_owner}` answers.
   `holds.operator` and `complete.reports` are no input of the gate; a host with no report at all holds it
   `rebuilding` through another input. Where the gate does not stop a start, this step is the only stop.
   A retained format-4 shard record of single reach at attempt zero that carries a pending or committed label: do
@@ -1050,8 +1050,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   record names the same owner at the same `(g, E)` with the same standby, and a fresh report of its owner host
   or of its target holds an entry for which the gate's check refuses a retry `inventory`. A record whose owner,
   `(g, E)` or standby differs between the two shard-record reads takes this step's `moved` path
-  (`Gate::retry`) where `gate.state` reads `Held` with `moved`; where it reads `Halted`, or `Held` with another
-  reason, [RB-handoff](RB-handoff.md) step 3 holds that referral until the pair reads so; a change of another field moves nothing, and a record that cannot be read is no proof of a
+  (`Gate::retry`) where `gate.state` reads `Held` with `moved`; where the pair reads `Halted`, `Held` with
+  another reason, `Verifying` or `Admitting`, [RB-handoff](RB-handoff.md) step 3 holds that referral until the pair reads so; a change of another field moves nothing, and a record that cannot be read is no proof of a
   move. Those reads show a possible blocker,
   and no reading shows the refusal itself ([RB-handoff](RB-handoff.md) step 3).
 - **Target proof:** `gate.reason`.
@@ -1277,10 +1277,13 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   run as written: the gate answers the `Abandon` of an unreleased action `Refused` with `inventory`
   (`Gate::refuse`), so RB-emergency-stop step 2 releases nothing and its step 4 account cannot become whole
   while the bound stands. Run RB-emergency-stop step 1 and step 2's wait for the authorization's end, and read
-  the decision of the first `Abandon`: behind an `inventory` decision send no further `Abandon`. Then bring the
+  the decision of the first `Abandon`: behind an `inventory` decision send no further `Abandon` until the
+  removals below are decided. Then bring the
   count to 4,096 or fewer by [step 8](#step-8-record-a-shards-removal-from-the-zone), under its own
   Precondition and proofs, for omitted shards that left the zone and hold no unreleased action: a `Removed` is
-  the one new command the gate decides under the bound. Once an `Abandon`'s decision no longer reads
+  the one new command the gate decides under the bound. Behind an accepted removal that leaves 4,096 or fewer,
+  send the next `Abandon` so that it is queued ahead of the first deploy phase that fits the bound, since that
+  phase takes its commands ahead of its sends, and read its decision. Once an `Abandon`'s decision no longer reads
   `inventory`, the order above goes on from RB-emergency-stop step 2's abandons. Where step 8 cannot bring the
   count down, because the omitted shards are still the zone's, a proof of step 8 fails or the gate refuses the
   removal, the directory change is the one act that clears the bound and no whole account can precede it: keep

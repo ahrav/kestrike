@@ -1311,6 +1311,7 @@ fn copied() -> Tree {
         .collect();
     assert!(documents.contains(RECORD_PATH));
     for path in &documents {
+        assert!(below(path), "{path:?} names no path below the tree's top");
         tree.write(
             &format!("documents/{path}"),
             read(&top().join(path)).as_bytes(),

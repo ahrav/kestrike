@@ -85,7 +85,12 @@ abandoned action is accounted for.
   its commands take into the gate, `ZoneLoop::command`, has no production caller on this tree
   (`failover/zone_loop/deploy.rs`). Under the O-12 assumption the controller then sends no further `Start`,
   `Rollback`, `Handoff`, `Resume` or `Abandon` of its own for the zone and mints no new authorization, until
-  step 4 lets it resume; the abandons of step 2 go out by `{controller_abandon}` alone. An abandon frees its
+  step 4 lets it resume; the abandons of step 2 go out by `{controller_abandon}` alone. One other command can
+  go out under the stop: a `Removed` that [RB-wave](RB-wave.md) step 8's operator sends where RB-wave step 4's
+  order asks for it, under that step's Precondition, proofs and approval and by its own command path, which
+  is `TBD - BLOCKS EXECUTION` (O-12). A `Removed` admits no action; an accepted one can bring the gate back
+  within its bound on omitted shards, and the next deploy phase can then deliver an unreleased handoff again,
+  so the `Abandon` that the order sends next is queued ahead of that phase. An abandon frees its
   action's slot and cancels no request, so one the controller sends by itself adds an action step 4 must account
   for. A stop that leaves one of those commands able to go out is no stop: escalate. Then read the controller's
   action log for every `Abandon` it sent for the zone before the stop that no earlier run of step 4 accounted for,
@@ -212,6 +217,9 @@ abandoned action is accounted for.
   through the loop's caller (`ZoneLoop::deployed`), which has no production caller on this tree:
   `TBD - BLOCKS EXECUTION`. Until that readback exists, a submission for which the controller recorded no
   refusal stays unresolved, and this branch takes it.
+  An `Abandon`'s decision reads `Refused` with `inventory`: the tick was refused whole at the gate's bound on
+  omitted shards (`Gate::refuse`), and the abandon released nothing. Do not repeat it as it stands: follow
+  [RB-wave](RB-wave.md) step 4's order for that cause, which says when the next `Abandon` goes out.
 - **Retry or reconcile:** an `Abandon` is idempotent by action identity; repeat it for an action still listed.
   After the abandons, read the list again: an action admitted since the first reading is abandoned like the
   others.
@@ -315,11 +323,17 @@ abandoned action is accounted for.
   of an action only while its gate holds the action unreleased, with the shard record at the action's tenure
   and no entry of the owner naming the operation (`ZoneLoop::deploy` and `Deploy::resend` in
   `failover/zone_loop/deploy.rs`). `Gate::tick` takes a queued `Abandon` ahead of that phase's sends, so the
-  phase that decides the `Abandon` and each later phase of that gate send none, and a phase reopened behind it
-  sends a copy again only where its rebuild restored the action from a controller's log that still counted it
-  in flight (`Gate::rebuild`). The bound therefore starts at the tick of the deploy phase that decided the
-  `Abandon`, or at the last send of a reopened phase whose rebuild restored the action, whichever is later. The
-  read of that start, the tick of the decision and the log each rebuild took since, is `TBD - BLOCKS EXECUTION`
+  phase whose decision of the `Abandon` reads `Accepted` and each later phase of that gate send none; a
+  `Refused` decision releases nothing and starts no bound. A rebuild that restores the action from a
+  controller's log that still counts it in flight, on a reopened phase's gate or a successor's, makes it
+  unreleased again (`Gate::rebuild`): the action returns to step 2 for a new `Abandon`, and its copies can leave
+  again, a restored first copy that waits behind a hold among them. The bound therefore starts at the tick
+  whose decision of the `Abandon` reads `Accepted` on the last gate that held the action unreleased, and only
+  once the controller's log holds the action no longer, so that no rebuild can restore it. That tick is a
+  reading of the loop's clock in one run of the reconciler, and the owner publishes its status on its own
+  clock: the read that applies the bound orders the two, by a stated bound on their offset that is added to
+  the transit bound or by readings of one clock. The read of that start, the `Accepted` decision's tick, the
+  controller's log and that ordering, is `TBD - BLOCKS EXECUTION`
   with the readbacks of step 2's target proof, and the wait ends by the bound only once that read exists too.
   An action whose owner's report shows the request taken, and an abandoned transfer whose write may be
   submitted, stay held to the three proofs and to the read of the write past the bound.

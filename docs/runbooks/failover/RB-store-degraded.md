@@ -232,13 +232,15 @@
   it reads the same for a pair refused `Contended` at the limit, a row that a withdrawal, a close or a spent
   tenure dropped, and a committed pair whose reply the owner's ring or the client's inbox dropped; and the
   three store counters count the owner's store calls, which none of those moves. A gauge below its limit and
-  counters that stand still therefore show no caller acknowledged. Record the key, the interval, the request field of each call that returned `Ok`
-  and the local error of each call that returned one, keep the
+  counters that stand still therefore show no caller acknowledged. Record the key and the interval. For a
+  caller of the engine client, record the client with the request field of each call that returned `Ok` and
+  the local error of each call that returned one. For a caller of the hosted client, record the service's own
+  name of each submit with its `attempted_us` and its completion's outcome, or that it was cancelled. Keep the
   invalidation unresolved, and escalate to `{escalation_store}`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the gauges before and after; for an INVALIDATE with no acknowledgment at `{store_wait}`, its key,
-  its interval, the request field of each call that returned `Ok` and the local error of each that did not.
+  its interval and the Deviation's record of each call.
 
 ## Store restore
 

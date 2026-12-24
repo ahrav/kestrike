@@ -2149,11 +2149,13 @@
           "The read that shows it is the caller's own, its request fields against `take_invalidated` or its invalidates' completions. No report, status or tool of this tree gives this step's operator a caller's unacknowledged calls: `TBD - BLOCKS EXECUTION`, so this branch opens on the caller's own record alone.",
           "`entries.invalidations` counts the pairs the owner holds now and names no caller, key or request, so it reads the same for a pair refused `Contended` at the limit, a row that a withdrawal, a close or a spent tenure dropped, and a committed pair whose reply the owner's ring or the client's inbox dropped; and the three store counters count the owner's store calls, which none of those moves.",
           "A gauge below its limit and counters that stand still therefore show no caller acknowledged.",
-          "Record the key, the interval, the request field of each call that returned `Ok` and the local error of each call that returned one, keep the invalidation unresolved, and escalate to `{escalation_store}`."]},
+          "For a caller of the engine client, record the client with the request field of each call that returned `Ok` and the local error of each call that returned one.",
+          "For a caller of the hosted client, record the service's own name of each submit with its `attempted_us` and its completion's outcome, or that it was cancelled.",
+          "Keep the invalidation unresolved, and escalate to `{escalation_store}`."]},
   {"case": "a_committed_store_runbook_names_the_owner_s_hold_limit_both_acknowledgment_queues_and_the_caller_s_bounded_resend",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"step": "3", "field": "Evidence"}],
-   "in": ["for an INVALIDATE with no acknowledgment at `{store_wait}`, its key, its interval, the request field of each call that returned `Ok` and the local error of each that did not"]},
+   "in": ["for an INVALIDATE with no acknowledgment at `{store_wait}`, its key, its interval and the Deviation's record of each call"]},
   {"case": "a_committed_store_runbook_names_the_owner_s_hold_limit_both_acknowledgment_queues_and_the_caller_s_bounded_resend",
    "document": "crates/kestrike/src/net/owner.rs",
    "region": [],
@@ -2245,9 +2247,5 @@
    "document": "crates/kestrike/src/net/client.rs",
    "region": [{"written": true}, {"after": "/// The client sends an INVALIDATE for `key`'s versions `low..=high`"}, {"before": "pub fn invalidate("}],
    "in": ["The client sends the frame once; retrying is the caller's.",
-          "until [`Client::take_invalidated`] returns an [`Invalidated`] carrying that request"]},
-  {"case": "a_committed_store_runbook_names_the_owner_s_hold_limit_both_acknowledgment_queues_and_the_caller_s_bounded_resend",
-   "document": "crates/kestrike/src/net/driver/mod.rs",
-   "region": [{"after": "fn acknowledge("}, {"before": "\n    }\n"}],
-   "in": ["(operation.endpoint() == endpoint\n                            && operation.acknowledged_by(&invalidated))"]}
+          "until [`Client::take_invalidated`] returns an [`Invalidated`] carrying that request"]}
 ]}

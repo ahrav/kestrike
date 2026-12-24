@@ -418,9 +418,11 @@
   RB-wave step 4 takes that referral only where the published `gate` pair reads `Held` with `moved`: its
   Precondition asks `gate.state` `Held`, and its `moved` input and RB-wave step 7's proof 2 ask that reason. A
   latched halt and a zone input are read ahead of every retry, and of several resumed actions the pair reads
-  the refusal of the first in admission order (`Gate::advance`), so the pair can read `Halted`, or `Held` with
-  another reason, while the record stands changed. There follow the step the pair names, RB-wave step 5 for the
-  halt or step 4 under the hold's own reason, and keep this step's record open: the action stays unreleased and
+  the refusal of the first in admission order (`Gate::advance`), so the pair can read `Halted`, `Held` with
+  another reason, `Verifying` or `Admitting` while the record stands changed. Under `Halted` or such a `Held`
+  follow the step the pair names, RB-wave step 5 for the
+  halt or step 4 under the hold's own reason; under `Verifying` or `Admitting` follow no other step. In each
+  case keep this step's record open: the action stays unreleased and
   keeps its handoff slot, so send no new `Handoff` and no `Abandon`, and read the pair and the shard record
   again on each tick. The wait ends when the pair reads `Held` with `moved`, which RB-wave step 4 then takes,
   or when a shard-record read names step 2's owner, `(g, E)` and standby again, which returns the retry to this
