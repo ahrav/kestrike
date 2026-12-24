@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::cases::{cases, family_cases};
 use super::family::{argv, inputs};
-use super::reduce::{Item, Items, Names, entries, items, model, prune};
+use super::reduce::{Item, Items, LINES, Names, entries, items, model, prune};
 use super::tables::{MutantRecipeRow, RecipeRow, RunRow};
 use crate::json::{self, Object, Value};
 use crate::measure::sha256::hex;
@@ -859,4 +859,39 @@ fn a_model_whose_read_passes_the_limit_behind_a_smaller_reported_length_is_refus
     });
     let past = "/proc/self/pagemap: the file holds more bytes than its bound";
     assert_eq!(refusal.as_deref(), Some(past));
+}
+
+fn lined(lines: usize) -> String {
+    let blank = "\n".repeat(lines - 3);
+    format!("module stray {{\n  val a = 1\n{blank}}}")
+}
+
+fn split_lines(text: &str) -> Result<usize, String> {
+    let Items { head, found, tail } = items(text, "stray").map_err(|refusal| refusal.0)?;
+    let held: usize = found.iter().map(|item| item.lines.len()).sum();
+    Ok(head.len() + held + tail.len())
+}
+
+#[test]
+fn a_model_of_more_lines_than_the_bound_is_refused_and_the_bound_of_lines_is_split() {
+    let more = format!("stray: the model holds more than {LINES} lines");
+    assert_eq!(split_lines(&lined(LINES)), Ok(LINES));
+    assert_eq!(split_lines(&lined(LINES + 1)), Err(more.clone()));
+    assert_eq!(split_lines(&"\n".repeat(LINES)), Err(more.clone()));
+    let pruned = prune(&lined(LINES + 1), &BTreeSet::new(), "stray", Names::Shared);
+    assert_eq!(pruned.unwrap_err().0, more);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn the_line_table_asks_for_no_more_than_the_bound_of_slices_and_reports_a_refused_reservation() {
+    let text = lined(6_000_000);
+    // The heap limit rejects line-table allocations larger than `LINES * size_of::<&str>()`.
+    let full = LINES * size_of::<&str>();
+    let split = crate::heap::limited(full, || split_lines(&text));
+    let more = format!("stray: the model holds more than {LINES} lines");
+    assert_eq!(split, Err(more));
+    let split = crate::heap::limited(64 * size_of::<&str>(), || split_lines(&lined(100)));
+    let unreserved = "stray: out of memory for the model's lines";
+    assert_eq!(split, Err(unreserved.to_owned()));
 }

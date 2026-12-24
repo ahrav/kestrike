@@ -36,6 +36,9 @@ static QUOTED: LazyLock<Regex> =
 
 const PRUNABLE: [&str; 4] = ["action", "def", "val", "pure def"];
 
+/// [`items`] splits a model of at most `LINES` lines, so its line table holds at most `LINES` slices.
+pub(in crate::quint_check) const LINES: usize = 1 << 18;
+
 #[derive(Debug)]
 pub(in crate::quint_check) struct Item<'t> {
     pub(in crate::quint_check) kind: &'t str,
@@ -115,8 +118,31 @@ fn bare(text: &str, lines: &[&str], case: &str) -> Result<String, Refusal> {
     Ok(out)
 }
 
+/// `table` counts empty input as one line and a trailing `\n` as a final empty line.
+///
+/// # Errors
+///
+/// `table` returns `<case>: the model holds more than <LINES> lines` for a `text` of more than [`LINES`] lines,
+/// before storing the first excess slice. It returns `<case>: out of memory for the model's lines`
+/// if the line table cannot reserve space for another slice.
+fn table<'t>(text: &'t str, case: &str) -> Result<Vec<&'t str>, Refusal> {
+    let refused = |reason: &str| Refusal(format!("{case}: {reason}"));
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        if lines.len() == LINES {
+            return Err(refused(&format!(
+                "the model holds more than {LINES} lines"
+            )));
+        }
+        let reserved = lines.try_reserve(1);
+        reserved.map_err(|_| refused("out of memory for the model's lines"))?;
+        lines.push(line);
+    }
+    Ok(lines)
+}
+
 pub(in crate::quint_check) fn items<'t>(text: &'t str, case: &str) -> Result<Items<'t>, Refusal> {
-    let lines: Vec<&str> = text.split('\n').collect();
+    let lines = table(text, case)?;
     let bared = bare(text, &lines, case)?;
     let missing = |what: &str| Refusal(format!("{case}: the model holds no line that {what}"));
     let last = lines
