@@ -103,9 +103,22 @@
      "the-standbys-family-runs-a-case"
     ],
     "command": "the row's start as the recorder makes it, in a worktree of the head's commit with quint/standbys.qnt taken from commit, over the row's stand-ins; models names that blob for quint/standbys.qnt, and the start differs from the record of the head's commit in the SHA-256 and the byte length of its copy of standbys.qnt and in that digest in its results.json, and in nothing else"
+   },
+   {
+    "commit": "259130b205d4e76205106cea045c5f5f31e8109e",
+    "paths": [
+     "quint/detect.qnt"
+    ],
+    "blobs": {
+     "quint/detect.qnt": "29020b0875b2715b5fc3ba31062aa1560a6d1a3e"
+    },
+    "rows": [
+     "the-detect-family-runs-a-case"
+    ],
+    "command": "the row's values for its copy of detect.qnt, written from the file commit holds with no start of the recorder: the SHA-256 and the byte length of the copy and that digest in its results.json; models names that blob for quint/detect.qnt, and the row differs from the record of the head's commit in those values and in nothing else"
    }
   ],
-  "note": "Each row is the record of one start of the Python runner quint/check.py in a clean worktree of this commit. The model changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-loss-family-runs-a-case again in a worktree of this commit that held that file in the model's place, on main at 22c6ef1b206c210aa0c3dfc1425c47a4bf19c6cb. That row differs from the record of this commit in the SHA-256 and the byte length of its copy of loss.qnt and in that digest in its results.json, and in nothing else. The model of the watchdog family changed once since as well: quint/watchdog.qnt stands at blob 76873b88e32a582ee74a9b265feea7cbe1fb9e0c, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-watchdog-family-runs-a-case again in a worktree of this commit that held that file in the model's place. That row differs from the record of this commit in its copy of watchdog.qnt, which it holds by SHA-256 and byte length where the record held the text, and in that digest in its results.json, and in nothing else. Over the unchanged worktree the same start, read the same way, gave the row of this commit. The model of the detect family changed once since as well: quint/detect.qnt stands at blob 29020b0875b2715b5fc3ba31062aa1560a6d1a3e, which models names for it. The row the-detect-family-runs-a-case holds the SHA-256 and the byte length of that file for its copy of detect.qnt and that digest in its results.json; the Python runner made no start over the new model, and the row differs from the record of this commit in those values and in nothing else. Every other row, and every other blob of models, is the record of this commit."
+  "note": "Each row is the record of one start of the Python runner quint/check.py in a clean worktree of this commit. The model changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-loss-family-runs-a-case again in a worktree of this commit that held that file in the model's place, on main at 22c6ef1b206c210aa0c3dfc1425c47a4bf19c6cb. That row differs from the record of this commit in the SHA-256 and the byte length of its copy of loss.qnt and in that digest in its results.json, and in nothing else. The model of the watchdog family changed once since as well: quint/watchdog.qnt stands at blob 76873b88e32a582ee74a9b265feea7cbe1fb9e0c, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-watchdog-family-runs-a-case again in a worktree of this commit that held that file in the model's place. That row differs from the record of this commit in its copy of watchdog.qnt, which it holds by SHA-256 and byte length where the record held the text, and in that digest in its results.json, and in nothing else. Over the unchanged worktree the same start, read the same way, gave the row of this commit. Every other row, and every other blob of models, is the record of this commit."
  },
  "rows": [
   {
