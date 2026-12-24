@@ -69,6 +69,9 @@ pub fn accept(_: &Object, _: &Trace) -> Result<(), String> {
 /// On Linux, where the jobs have a limit, `write_pooled` installs the handlers of
 /// `process::install_handlers` for the whole process and leaves them installed at its return,
 /// with the signal they recorded. A process calls it once, as each writer's tool does.
+///
+/// The caller is the only waiter of the jobs' children until `write_pooled` returns. It keeps
+/// SIGCHLD at its default disposition or at a handler, with `SA_NOCLDWAIT` clear.
 pub fn write_pooled(
     pool: &Pooled<'_>,
     top: &Path,
