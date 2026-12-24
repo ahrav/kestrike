@@ -536,6 +536,7 @@ fn a_stop_during_a_launch_held_in_execve_kills_the_child_and_writes_one_status_l
         words.extend(["3", "4", text(&leased), "30"]);
         let mut hold = Hold::started(&case, &words, false, err.into());
         lease.awaited(&format!("{leg}: "));
+        let child = only_child(hold.tool.id(), "the tool");
         lease.holds_for(PROMPT);
         if leg == "signal" {
             hold.signal(libc::SIGTERM);
@@ -543,13 +544,25 @@ fn a_stop_during_a_launch_held_in_execve_kills_the_child_and_writes_one_status_l
             hold.stop();
         }
         let line = hold.line_within(PROMPT);
+        let gone = finished(child);
+        lease.holds_for(Duration::ZERO);
         drop(lease);
         let log = case.logged();
         let answer = if leg == "group" { 143 } else { 125 };
         assert_eq!(line, Some(format!("{answer}\n")), "{leg}: {log}");
+        assert!(
+            gone,
+            "{leg}: the child {child} runs at the status line: {log}"
+        );
         hold.stop();
         let code = hold.exit_within(PROMPT).and_then(|status| status.code());
         assert_eq!(code, Some(answer), "{leg}: {log}");
+        let rest = hold.read_within(PROMPT, |_| false);
+        assert_eq!(
+            rest.as_deref(),
+            Some(&b""[..]),
+            "{leg}: the status end closes behind its one line: {log}"
+        );
     }
 }
 
@@ -1342,6 +1355,7 @@ fn a_stop_during_a_launch_signals_the_child_through_its_descriptor_alone_until_t
     let took = began.elapsed();
     let runs = state(leader).is_some_and(|state| state != b'Z');
     let held = lease.breaking();
+    lease.holds_for(Duration::ZERO);
     drop(lease);
     let log = case.logged();
     assert_eq!(line.as_deref(), Some("125\n"), "{took:?}: {log}");
