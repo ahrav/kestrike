@@ -1447,9 +1447,14 @@ when the step's test selection or the nightly pin changes.
   `x86_64-unknown-linux-gnu-native-asan`, holds the header digest of one
   host's `-march=native` build. The portable record holds one header digest,
   taken on Amazon Linux 2023 with GCC 11.5.0 from an install under
-  `/opt/spdk-v25.05.1-asan`. The build takes a runner's digest with the
-  install's prefix replaced by the record's, so the same headers under
-  another prefix have the record's digest; the build of a runner whose
+  `/opt/spdk-v25.05.1-asan`. Where the install's include root is its prefix
+  and `/include`, as the record's is, the build takes a runner's digest with
+  the install's prefix replaced by the record's, so the same headers under
+  another prefix have the record's digest, apart from a prefix that leads a
+  path a header holds as a fixed literal, the exception that
+  `crates/spdk-sys/src/lib.rs` states under "Prerequisite install"; of an
+  install of another layout it compares the digest of the raw bytes. The
+  build of a runner whose
   install's headers digest otherwise fails, naming the record. The record
   holds its target line, header digest and output and no lineage. A
   record's lineage is two lines, `Source` and `Patches`: the pinned SPDK
