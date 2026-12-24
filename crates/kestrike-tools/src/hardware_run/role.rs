@@ -200,7 +200,9 @@ impl<'a> Execution<'a> {
             }
         };
         let host = test_run::Host {
-            uname: kernel.uname(),
+            kernel: kernel.release().clone(),
+            architecture: kernel.machine().clone(),
+            processors: crate::cpuinfo::online().map(std::num::NonZeroUsize::get),
             cpu,
         };
         if let Err(stop) = self.prepared.run.open(&fallback, host) {
@@ -306,7 +308,11 @@ impl<'a> Execution<'a> {
             Ok(executable) => executable,
             Err(stop) => return Err(self.halted(stop).into()),
         };
-        let recorded = self.recorded("executable");
+        let mut recorded = self.recorded("executable");
+        let spelled = self.prepared.run.executable().cloned();
+        if let (Value::Object(named), Some(spelled)) = (&mut recorded, spelled) {
+            named.insert("path", Value::String(spelled));
+        }
         self.section().insert("executable", recorded);
         self.cases(&executable)?;
         let credited = self.first_failure().is_none() && self.terminated().is_none();
