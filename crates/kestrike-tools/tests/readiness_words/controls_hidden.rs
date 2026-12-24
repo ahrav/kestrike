@@ -1165,6 +1165,11 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
             "[]",
         ),
         (
+            "first-item.md",
+            "1. Item.\n\n    See [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
             "tenth.md",
             "10. Item.\n\n    See [the step](RB-x.md#the-gate-holds).\n",
             "[]",

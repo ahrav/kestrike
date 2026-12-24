@@ -1193,7 +1193,9 @@ fn retire_codes() {
     });
 }
 
-fn counted(sources: &Value, places: &dyn Fn(&str) -> Box<dyn Fn(&str) -> usize>) {
+type Places = Box<dyn Fn(&str) -> usize>;
+
+fn counted(sources: &Value, places: &dyn Fn(&str) -> Places) {
     let Value::Object(sources) = sources else {
         panic!("the counts are no object");
     };
