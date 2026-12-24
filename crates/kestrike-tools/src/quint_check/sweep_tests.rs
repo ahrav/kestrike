@@ -260,6 +260,8 @@ fn held<T>(
 /// deadline expires before the worker reports every result, the panic message names the test.
 const FIFO_READS: Duration = Duration::from_secs(10);
 
+const FIFO_START: Duration = Duration::from_secs(10);
+
 #[test]
 fn a_source_that_is_a_fifo_fails_before_its_read() {
     let scratch = Scratch::new("source-blob-fifo");
@@ -280,44 +282,19 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
     assert_eq!(made, 0, "{}", io::Error::last_os_error());
     #[cfg(target_os = "linux")]
     let mut at_fifo = crate::control_text::roots_tests::watched(&path);
-    let (sent, received) = mpsc::channel();
     let top = scratch.0.clone();
     let into = scratch.0.join("staged");
     fs::create_dir(&into).unwrap();
     let empty = into.clone();
-    let worker = std::thread::spawn(move || {
-        let _ = sent.send(Err(Instant::now()));
-        let reads = [
+    let case = "a_source_that_is_a_fifo_fails_before_its_read";
+    let reads = answered_within(&path, case, move || {
+        [
             source_blob(&top, "fifo.qnt"),
             read_blob(&top, "fifo.qnt", recorded),
             read_bytes(&top, "fifo.qnt").map(|bytes| format!("{} bytes", bytes.len())),
             staged(&top, "fifo.qnt", &into).map(|()| "staged".to_owned()),
-        ];
-        let _ = sent.send(Ok(reads));
+        ]
     });
-    let started = match received.recv_timeout(FIFO_READS) {
-        Ok(Err(started)) => started,
-        other => {
-            panic!("a_source_that_is_a_fifo_fails_before_its_read: no worker start: {other:?}")
-        }
-    };
-    let left = (started + FIFO_READS).saturating_duration_since(Instant::now());
-    let reads = match received.recv_timeout(left) {
-        Ok(Ok(reads)) => reads,
-        Err(mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
-            Err(payload) => std::panic::resume_unwind(payload),
-            Ok(()) => panic!("a_source_that_is_a_fifo_fails_before_its_read: no reads"),
-        },
-        other => {
-            let released = released(&path, &worker);
-            panic!(
-                "a_source_that_is_a_fifo_fails_before_its_read: the reads of fifo.qnt gave no result \
-                 within {FIFO_READS:?} of the worker's start ({other:?}); the worker ended within \
-                 {FIFO_RELEASE:?} of the release: {released}"
-            );
-        }
-    };
-    worker.join().unwrap();
     let refused = Err("fifo.qnt: not a regular file".to_owned());
     assert_eq!(
         reads,
@@ -350,11 +327,17 @@ pub(super) fn answered_within<T: Send + 'static>(
     state: &str,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> T {
-    let (sent, received) = mpsc::channel();
+    let (started, starts) = mpsc::channel();
+    let (answered, answers) = mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let _ = sent.send(work());
+        let _ = started.send(Instant::now());
+        let _ = answered.send(work());
     });
-    match received.recv_timeout(FIFO_READS) {
+    let Ok(start) = starts.recv_timeout(FIFO_START) else {
+        panic!("{state}: the worker gave no start within {FIFO_START:?}");
+    };
+    let left = (start + FIFO_READS).saturating_duration_since(Instant::now());
+    match answers.recv_timeout(left) {
         Ok(result) => {
             worker.join().unwrap();
             result
@@ -366,8 +349,8 @@ pub(super) fn answered_within<T: Send + 'static>(
         Err(mpsc::RecvTimeoutError::Timeout) => {
             let released = released(source, &worker);
             panic!(
-                "{state}: the worker gave no result within {FIFO_READS:?}; the worker ended \
-                 within {FIFO_RELEASE:?} of the release: {released}"
+                "{state}: the worker gave no result within {FIFO_READS:?} of its start; the \
+                 worker ended within {FIFO_RELEASE:?} of the release: {released}"
             );
         }
     }
@@ -524,11 +507,6 @@ fn a_staged_copy_holds_the_source_bytes_and_refuses_a_link() {
     );
 }
 
-/// On source refusal, `restaged` preserves the staged copy byte for byte as the directory's sole
-/// entry. On success, `restaged` replaces the destination entry with a regular file containing
-/// the source bytes. If the entry was a symlink, its target retains its bytes. If
-/// `model.qnt.restaging` exists, `restaged` returns an error and preserves the bytes of both
-/// `model.qnt.restaging` and `model.qnt`.
 #[test]
 fn a_staged_name_of_more_than_one_file_name_is_refused_before_any_copy() {
     let scratch = Scratch::new("staged-name");
@@ -558,6 +536,11 @@ fn a_staged_name_of_more_than_one_file_name_is_refused_before_any_copy() {
     }
 }
 
+/// On source refusal, `restaged` preserves the staged copy byte for byte as the directory's sole
+/// entry. On success, `restaged` replaces the destination entry with a regular file containing
+/// the source bytes. If the entry was a symlink, its target retains its bytes. If
+/// `model.qnt.restaging` exists, `restaged` returns an error and preserves the bytes of both
+/// `model.qnt.restaging` and `model.qnt`.
 #[test]
 fn a_refused_source_leaves_the_earlier_copy_as_it_stood() {
     let scratch = Scratch::new("restaged-refused");
