@@ -5931,6 +5931,67 @@ fn a_standing_failure_is_reported_ahead_of_the_refusal_of_a_pass_armed_interrupt
     );
 }
 
+/// The check of a start behind a clean stop reads the older interrupted starts of the cycle, and a record of
+/// one of them that does not read refuses the judgment, as a record of the history that was not read does. With
+/// the record of start 1 as its owner left it, the same check of the same start prints the standing verdict.
+#[test]
+fn an_older_interrupted_start_s_record_that_does_not_read_withholds_the_result_of_a_check_behind_a_clean_stop()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, filled, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let filled = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        filled
+    });
+    assert_eq!(
+        filled,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| ());
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    cycle.ended(2);
+    let latest = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &latest);
+    let name = record_name("instant", 1);
+    let (third, (read, unread), _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
+        let read = check(exercise);
+        // Bytes that are no text stand under the name of the owner's record of start 1.
+        state::publish(dir, &name, &[0xff, 0xfe]).unwrap();
+        (read, check(exercise))
+    });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    let standing = tagged(&read.1, "RESULT").expect("a standing RESULT line");
+    assert_eq!(
+        (read.0, &standing["ok"]),
+        (0, &json!(true)),
+        "premise: with the record of start 1 read, the check of start 3 prints the standing verdict: {}",
+        read.1
+    );
+    assert_eq!(
+        unread,
+        (1, String::new()),
+        "the record of start 1 does not read: the check of start 3 prints no line"
+    );
+    let report = cycle.report(3);
+    let why = report["no_result"].as_str().unwrap_or_default();
+    assert!(
+        result_of(&report).is_null() && why.contains(&name),
+        "the report of start 3 holds no result and names the record that was not read: {report}"
+    );
+}
+
 /// A hit with other bytes that an earlier recovery's `reuse` recorded fails the check of a later start that
 /// stands behind a clean stop and was given no instant: `check` reads the reuse records of the cycle ahead of
 /// its pass-through of the standing check's lines. The same history under a reuse record that names no key
