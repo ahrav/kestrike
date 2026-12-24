@@ -18,11 +18,11 @@ use super::commands_tests::{
     Clocked, Held, KEYS, Raised, SPAN, acts, based, delta_region, header, opening, remote, unhooked,
 };
 use super::instants::{
-    ASK_PERIOD_US, ASKED, Checkpoint, Given, Instant, Loaded, Record, Want, Watch, ask_for,
-    watching,
+    ASK_PERIOD_US, ASKED, Checkpoint, Given, Instant, Loaded, Record, Turn, Want, Watch, ask_for,
+    turned, watching,
 };
 use super::instants_tests::captured;
-use super::ops::{Link, PLANT, Plant};
+use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::{LANE_ENDS, SERVICING, Tenured, VETTED, WINDOW};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::passes::{IDLE, Pass, Passing, Removal};
@@ -31,6 +31,7 @@ use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint, ShardRecord};
 use crate::failover::retire::Target;
 use crate::host::lane::hold::{self, LaneHook, Point, Stage};
 use crate::host::lane::{Done, Job, Lane, Publish};
+use crate::storage::VolumeReport;
 use crate::storage::checkpoint::tests::{SESSION, layout};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
 use crate::storage::device::sim::{SimControl, Stage as Device};
@@ -173,14 +174,15 @@ struct Seen<'s> {
 }
 
 /// The writes and the reads of checkpoint units that the simulated device was handed, and the first block of the
-/// unit it was last handed to write. While `withheld` stands, the device executes no read of a checkpoint unit
-/// that it is handed from then on.
+/// unit it was last handed to write. While `withheld` stands, the device executes the first `spared` reads of a
+/// checkpoint unit that it is handed from then on, and no further one.
 #[derive(Default)]
 struct Handed {
     written: AtomicU64,
     read: AtomicU64,
     last: AtomicU64,
     withheld: AtomicBool,
+    spared: AtomicU64,
 }
 
 impl Seen<'_> {
@@ -243,8 +245,13 @@ fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<Handed>) {
                         units.last.store(start, Ordering::Release);
                     }
                     if withholding && !written {
-                        control.hold(token);
-                        withheld.push(token);
+                        let spare = |left: u64| left.checked_sub(1);
+                        let spared =
+                            (units.spared).try_update(Ordering::AcqRel, Ordering::Acquire, spare);
+                        if spared.is_err() {
+                            control.hold(token);
+                            withheld.push(token);
+                        }
                     }
                 }
             }
@@ -543,7 +550,8 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
             "{word}: a checkpoint of the tenure"
         );
         // The device, which no hook writes for, shows the stage: the unit writes and the read-backs it was handed
-        // for the pass. A unit whose read-back is still to stage shows one read fewer than writes.
+        // for the pass. A unit whose read-back is still to stage shows one read fewer than writes. At `walk-done`
+        // the device shows only that it was handed no unit, which a pass that walks or encodes leaves as well.
         match instant {
             Instant::WalkDone => assert_eq!(written, 0, "{word}: no unit is written"),
             Instant::UnitWritten => assert_eq!(written, 1, "{word}: unit 0 alone is written"),
@@ -767,6 +775,71 @@ fn a_unit_whose_read_back_is_pending_holds_no_pass_at_unit_written() {
         "the hold stands once unit 0 read back: {held:?}"
     );
     assert_eq!(pass(&held).unit, Some(0), "{held:?}");
+}
+
+#[test]
+fn the_last_unit_s_pending_read_back_holds_no_pass_at_units_verified() {
+    const WAIT: Duration = Duration::from_millis(100);
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let instant = Instant::UnitsVerified;
+    let ran = armed(
+        &setup,
+        &mut rig,
+        &mut doubled,
+        Scene::of(instant),
+        |_, seen| {
+            let idle = seen.handed();
+            // The stage behind the fill spans two units. From here the device executes the first read of a
+            // checkpoint unit that it is handed, unit 0's, and no further one: the read-back of the stage's last
+            // unit stays pending.
+            seen.units.spared.store(1, Ordering::Release);
+            seen.units.withheld.store(true, Ordering::Release);
+            answered(seen.dir, Want::Pass)?;
+            let begun = Reading::now();
+            while seen.handed() != (idle.0 + 2, idle.1 + 2) {
+                if begun.elapsed() > SPAN {
+                    let handed = seen.handed();
+                    return Err(format!(
+                        "the device was not handed the read-back of unit 1: {handed:?} behind {idle:?}"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let pending = answered(seen.dir, Want::Record)?;
+            std::thread::sleep(WAIT);
+            let still = answered(seen.dir, Want::Record)?;
+            let handed = seen.handed();
+            seen.units.withheld.store(false, Ordering::Release);
+            let shows = |record: &Record| held_at(record, instant);
+            let held = recorded(seen.dir, shows, "of the hold")?;
+            Ok((idle, [pending, still], handed, held, seen.handed()))
+        },
+    );
+    let (idle, pending, handed, held, later) = ran.done;
+    for record in &pending {
+        let pass = pass(record);
+        assert_eq!(
+            (pass.stage.as_str(), pass.unit, pass.held, pass.reached),
+            (Instant::UnitWritten.word(), Some(0), false, false),
+            "the last unit is written and its read-back is pending, so the pass stands at no hold: {record:?}"
+        );
+    }
+    assert_eq!(
+        handed,
+        (idle.0 + 2, idle.1 + 2),
+        "the pass staged no unit behind the pending read-back"
+    );
+    assert!(
+        held_at(&held, instant) && pass(&held).reached,
+        "the hold stands once the last unit read back: {held:?}"
+    );
+    assert_eq!(
+        later, handed,
+        "the withheld read was the stage's last: the device is handed no unit between it and the hold"
+    );
 }
 
 #[test]
@@ -2067,6 +2140,133 @@ fn a_watch_installed_over_a_standing_one_unwinds_the_lane_s_job_that_the_replace
         cfg!(debug_assertions),
         "a build with debug assertions refuses a second watch on one thread"
     );
+}
+
+#[test]
+fn a_pass_instant_s_hold_is_recorded_on_no_turn_that_is_ending_or_whose_stop_its_read_sees() {
+    // An owner-thread stage and a lane stage, each under a watch whose turns the case drives.
+    for instant in [Instant::WalkDone, Instant::PublishSubmitted] {
+        let word = instant.word();
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let storage = crate::storage::owner_fixture::storage(8);
+        let watch = Watch::of(&dir, &base, (1, KEYS), Some(instant), Box::new(|| ())).unwrap();
+        let watching = watching(watch);
+        let (stops, now, holds) = (Cell::new(false), Cell::new(0), Cell::new(0));
+        let mark = format!("\"instant\":\"{word}\"");
+        // The publisher counts the records of a hold at the instant's stage.
+        let publish = |name: &str, bytes: &[u8]| {
+            if std::str::from_utf8(bytes).is_ok_and(|line| line.contains(&mark)) {
+                holds.set(holds.get() + 1);
+            }
+            super::super::cell::state::publish(&dir, name, bytes)
+        };
+        // One turn of the watch, one ask period behind the last, and the record that stands behind it.
+        let (stopped, named) = (|| stops.get(), || Some(checkpoint(1)));
+        let turn = |ending: bool| {
+            now.set(now.get() + ASK_PERIOD_US);
+            turned(|| Turn {
+                now_us: now.get(),
+                acts: Counts::default(),
+                report: VolumeReport::default(),
+                table_commands: 0,
+                named: &named,
+                storage: &storage,
+                session: checkpoint(1).session,
+                ending,
+                stopped: &stopped,
+                dir: &dir,
+                publish: &publish,
+            });
+            Record::read(&dir, &base, 1).unwrap()
+        };
+        let ask = |want| ask_for(&dir, &base, 1, want).unwrap();
+        let stated = |record: &Option<Record>| {
+            let record = record.as_ref().expect("a record of the tenure");
+            (record.instant.clone(), record.ask, held_at(record, instant))
+        };
+        // The tenure's first Publish committed and the idle pass is held. An ending turn lets no pass go for an
+        // ask; the next turn does.
+        assert!(shown(Stage::Idle, 1));
+        let let_go = ask(Want::Pass);
+        assert!(
+            turn(true).is_none(),
+            "{word}: an ending turn lets no pass go"
+        );
+        assert!(shown(Stage::Idle, 1), "{word}: the idle pass stays held");
+        assert_eq!(stated(&turn(false)).1, Some(let_go), "{word}");
+        assert!(!shown(Stage::Idle, 1), "{word}: the pass is let go");
+        // The pass reaches its stage: on this thread through the pass's hook, or on a lane thread through the
+        // lane's, whose call returns at the release.
+        let lane = hold::LANE.take().expect("the lane's hook of the watch");
+        let (told, heard) = std::sync::mpsc::channel();
+        if instant == Instant::WalkDone {
+            assert!(
+                shown(Stage::WalkDone, 1),
+                "{word}: the pass holds at its stage"
+            );
+            drop((lane, told));
+        } else {
+            std::thread::spawn(move || {
+                let mut lane = lane;
+                let _ = told.send(unwound(&mut lane));
+            });
+        }
+        // An ending turn answers an ask for the record, which states the hold once it stands, and publishes no
+        // record of the hold.
+        let begun = Reading::now();
+        let asked = loop {
+            let asked = ask(Want::Record);
+            let answer = stated(&turn(true));
+            if answer == (ASKED.to_owned(), Some(asked), true) {
+                break asked;
+            }
+            assert!(begun.elapsed() < SPAN, "{word}: no hold stands: {answer:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(
+            holds.get(),
+            0,
+            "{word}: an ending turn publishes no record of the hold"
+        );
+        // A turn whose stop the hold's read sees publishes none either, and the first turn behind it that
+        // neither ends nor is stopped publishes it, once.
+        stops.set(true);
+        turn(false);
+        assert_eq!(
+            holds.get(),
+            0,
+            "{word}: a stopped turn publishes no record of the hold"
+        );
+        stops.set(false);
+        let recorded = stated(&turn(false));
+        turn(false);
+        assert_eq!(
+            (recorded, holds.get()),
+            ((word.to_owned(), Some(asked), true), 1),
+            "{word}: the hold is recorded once, by a turn that serves on"
+        );
+        // An ending turn does no release; the next turn does, and the lane's hook returns to its job.
+        let release = ask(Want::Release);
+        assert_eq!(
+            stated(&turn(true)),
+            (word.to_owned(), Some(asked), true),
+            "{word}: an ending turn releases no hold"
+        );
+        assert_eq!(
+            stated(&turn(false)),
+            (ASKED.to_owned(), Some(release), false),
+            "{word}: the release is done on a turn that serves on"
+        );
+        if instant != Instant::WalkDone {
+            assert_eq!(
+                heard.recv_timeout(SPAN),
+                Ok(false),
+                "{word}: the release wakes the lane's hold"
+            );
+        }
+        drop(watching);
+    }
 }
 
 #[test]

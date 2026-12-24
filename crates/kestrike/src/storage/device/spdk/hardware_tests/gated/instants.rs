@@ -27,7 +27,8 @@
 //!   tenure's stop and the host loop's exit predicate as its last step ahead of its record. A stop behind that
 //!   read meets a parked owner. A pass instant parks no thread of the owner's turn (SERVES-THROUGH of `passes`):
 //!   the watch writes the record of its hold once and the owner serves on, and behind a publication that failed
-//!   it tries that record no further.
+//!   it tries that record no further. It writes no record of a hold on a turn that is ending or whose stop the
+//!   hold's own read sees, and on an ending turn it lets no pass go and releases none.
 //! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, and a hold reads, at
 //!   its decision, the tenure's stop and the host loop's exit predicate. A watch submits no command, completes
 //!   none and changes no slot. The predicate's read of a lost volume withdraws the storage's readiness, as the
@@ -1110,6 +1111,10 @@ impl Watch {
 
     /// Under a pass instant, each turn follows an invalidation in flight to the turn its removal's record enters
     /// the journal, and publishes the record of a hold at the instant's stage once. The owner's turn goes on.
+    /// On a turn that is ending, or whose stop the hold's own read sees as its last step ahead of the record, it
+    /// publishes no record of the hold, as a held instant's hold parks no owner there: such a hold is recorded
+    /// by no turn of its tenure, which ends with the hold. A stop behind that read leaves the record in place, so
+    /// the record does not show that the owner serves on.
     /// Behind a publication that failed, of this record or of an earlier one, the watch tries that hold's record
     /// no further: [`Watch::published`] tells the failure once for the hold, and no later turn tries or tells it.
     fn passing(&mut self, turn: &Turn<'_>) {
@@ -1126,6 +1131,10 @@ impl Watch {
         let Some((journal, _)) = self.sampled(turn) else {
             return;
         };
+        let stopped = (turn.stopped)();
+        if stopped || turn.ending {
+            return;
+        }
         // `published` returns false only behind a failed publication, of this record or of an earlier one, and
         // the watch then tries this hold's record no further: the record is published or given up either way.
         self.published(turn, Cause::Held(instant), journal);
@@ -1232,7 +1241,9 @@ impl Watch {
     /// rename and its asker can read it; where none stands, the asker ends at its limit. A missing answer does
     /// not show that the want was not done, and a visible answer is not confirmed as durable. An ask for a pass that
     /// cannot be let go yet stands unanswered until a later look, and so does an ask where the try of the capture
-    /// mutex fails. An answer is written and synced on the owner's thread, inside the turn, so a tenure that is
+    /// mutex fails, and an ask for a pass or for a release on a turn that is ending, whose want the watch does not
+    /// do. An answer on an ending turn states the pass as the hooks hold it, a hold that stands among it. An
+    /// answer is written and synced on the owner's thread, inside the turn, so a tenure that is
     /// asked pays one publication of its record a look.
     pub(super) fn asked(&mut self, turn: &Turn<'_>) {
         if turn.now_us.saturating_sub(self.looked_us) < ASK_PERIOD_US {
@@ -1247,6 +1258,10 @@ impl Watch {
             return;
         };
         if ask.ask > self.done {
+            // An ending turn lets no pass go and releases none: the tenure takes no further request behind it.
+            if turn.ending && ask.want != Want::Record {
+                return;
+            }
             let wanted =
                 (self.pass.as_mut()).is_none_or(|pass| pass.wanted(ask.want, || named(turn)));
             if !wanted {
