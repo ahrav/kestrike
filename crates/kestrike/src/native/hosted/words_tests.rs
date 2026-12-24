@@ -873,6 +873,8 @@ fn a_reply_that_passes_the_frame_is_answered_by_a_short_failed_line() {
 /// ONE LINE EACH WAY bounds what a start keeps: puts are answered until the fact that keeps them stands at the frame's length, and each put behind that is refused with `check:frame` ahead of its submit. The refused put, one the owner would publish, leaves the fact and the published objects at their size and its object out of the cache, and the status reads `check:frame`.
 ///
 /// The case rejects a service that goes on taking puts behind a status that no longer reads, whose kept history then grows with every put an asker sends.
+///
+/// The object's absence is read on each side of the refused put, by a get that is asked afresh while one ends `Pressure`. The owner holds a put that ended at its limit until that put's own deadline passes there, and until then it refuses a get in that put's wire slot under pressure, which is a get's result and no fault. Every get of one read stands under one deadline, 30 seconds from the read's start, and a read that is still refused there fails the case. The read ahead of the refused put shows the object absent and returns once the owner has let the last put go, so the refused put is one the owner would publish; the read behind it then finds the object of a put that was sent.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -898,20 +900,29 @@ fn a_put_behind_a_history_that_fills_the_frame_is_refused_ahead_of_its_submit() 
     let kept = (service.facts["put"].len(), service.published.len());
     assert!((FRAME..FRAME + 64).contains(&kept.0), "{kept:?}");
     assert!((1..=kept.0 / 16).contains(&kept.1), "{kept:?}");
-    // An object of another cycle, which no put above named: refused, it is not in the cache.
+    // An object of another cycle, which no put above named.
+    let unput = Object::put(SEED, 9, 0);
+    let read = || {
+        let deadline_us = handle.now_us() + 30_000_000;
+        loop {
+            assert!(
+                handle.now_us() < deadline_us,
+                "the owner's pressure ends inside the read's bound"
+            );
+            let get = handle.get(unput.key(), handle.now_us(), deadline_us);
+            let Taken::Done(get) = handle.wait(get.expect("the table takes the get").ticket) else {
+                panic!("the get ends");
+            };
+            if get.outcome() != Outcome::Pressure {
+                break get.outcome();
+            }
+        }
+    };
+    assert_eq!(read(), Outcome::Missing, "no put above named the object");
+    // Refused, the put leaves its object out of the cache.
     assert_eq!(put(&mut service, 9, 0, 30_000), refused);
     assert_eq!((service.facts["put"].len(), service.published.len()), kept);
-    let unput = Object::put(SEED, 9, 0);
-    let get = handle.get(unput.key(), handle.now_us(), handle.now_us() + 30_000_000);
-    let Taken::Done(get) = handle.wait(get.expect("the table takes the get").ticket) else {
-        panic!("the get ends");
-    };
-    assert_eq!(
-        get.outcome(),
-        Outcome::Missing,
-        "the refused put was not sent"
-    );
-    drop(get);
+    assert_eq!(read(), Outcome::Missing, "the refused put was not sent");
     assert_eq!(framed(step(&mut service, &handle, "status")), refused);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
