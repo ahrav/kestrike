@@ -1158,6 +1158,35 @@ fn world_with_b() -> Shared {
     restart_tests::store(shard_record(), volume)
 }
 
+#[test]
+fn an_end_whose_lookup_is_the_instance_that_another_host_s_row_names_refuses_and_writes_nothing() {
+    let owner = shard_record().owner;
+    for (row, refused) in [
+        (instance_of(owner), Some(ReconcileError::Conflict)),
+        (instance_of(b_host()), None),
+    ] {
+        let store = world_with_b();
+        rewrite_volume(&store, |volume| {
+            let unbound = |event: &&mut AttachmentEvent| event.host != c_host();
+            for event in volume.events.iter_mut().filter(unbound) {
+                event.instance = None;
+            }
+        });
+        let mut steps = steps(&store);
+        let read = witness_of(&mut steps, &store, owner).unwrap();
+        let before = volume_now(&store);
+        let rows = [Peer {
+            host: b_host(),
+            instance: row,
+        }];
+        let gate = StandbyGate::qualified();
+        let lookup = Some(instance_of(owner));
+        let ended = steps.end_deposed(&gate, &read, lookup, &rows, &shown());
+        assert_eq!(ended.err(), refused, "B's row names {row:?}");
+        assert_eq!(volume_now(&store) == before, refused.is_some(), "{row:?}");
+    }
+}
+
 fn witness_of(steps: &mut Steps, store: &Shared, host: Host) -> Result<Deposition, ReconcileError> {
     let record = shard_now(store);
     let gate = StandbyGate::qualified();

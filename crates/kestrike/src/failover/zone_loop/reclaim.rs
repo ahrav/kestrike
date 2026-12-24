@@ -439,8 +439,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let peers = tick.view.directory.peers();
             let surveyed = listing(tick.view, volume).unwrap_or(UNREAD);
             let sighted = tick.fresh.get(&volume).into_iter().flatten();
-            if foreign(held, &peers, sighted.chain(surveyed)) {
+            if foreign(held, &peers, sighted.clone().chain(surveyed)) {
                 return (Verdict::Alarm(Reason::Foreign), None);
+            }
+            if sighted.clone().any(|id| InstanceId::new(id).is_none()) {
+                return (Verdict::Wait(Reason::Unlisted), None);
             }
             let ended = (self.deposed(gate, &record, host, &peers)).and_then(|witness| {
                 let ended = (self.reconciler).end_deposed(gate, &witness, lookup, &peers, surveyed);

@@ -1707,8 +1707,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     }
                     // A fenced write requires room in `held` for the fence's mark.
                     let unpaired = host == tenure.owner && held.enrolled(host).is_none();
+                    let elsewhere = |own| held_elsewhere(held, fenced.peers, (host, seq), own);
                     if unpaired
-                        || owner_shares_instance(held, host, fenced.peers)
+                        || own.is_some_and(elsewhere)
                         || unrecorded(held, fenced.peers, fenced.listing.iter())
                         || !mark_room(held, (standby, host), own, fenced.peers, fenced.listing)
                     {

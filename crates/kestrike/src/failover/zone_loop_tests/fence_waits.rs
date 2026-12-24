@@ -719,3 +719,116 @@ fn an_end_behind_a_long_refusal_leaves_the_detach_a_whole_bound_of_its_own() {
         );
     }
 }
+
+#[test]
+fn a_listing_that_reads_on_every_second_survey_restarts_no_bound() {
+    for (second, ended) in [(false, false), (false, true), (true, false), (true, true)] {
+        let row = format!("ended {ended}, second host {second}");
+        let mut case = Case::new(second, ended);
+        let (host, standby) = (case.host, case.standby);
+        let (fence_us, tick_us) = (case.bounds.fence_us(), case.bounds.config().tick_us);
+        let cause = match ended {
+            true => Wait::DetachLingers,
+            false => Wait::StandbyUnlisted,
+        };
+        case.hold(cause, true);
+        let from = case.cell.now_us;
+        let mut seen = Vec::new();
+        while case.cell.now_us <= from + fence_us + 6 * tick_us {
+            case.hold(Wait::ListingUnread, seen.len() % 2 == 1);
+            let at = case.cell.now_us;
+            let (_, outcomes) = nominated_tick(&mut case.cell, standby, FRESH_US);
+            seen.push((at, outcomes));
+        }
+        let first = first_at(&seen, alarmed(host, Reason::Fence));
+        let first = first.unwrap_or_else(|| panic!("{row}: no alarm"));
+        assert!(
+            first + tick_us >= from + fence_us && first <= from + fence_us + 2 * tick_us,
+            "{row}: the alarm at {first}, the wait from {from}"
+        );
+        for (at, outcomes) in &seen {
+            let stands = outcomes.iter().any(alarmed(host, Reason::Fence));
+            assert_eq!(stands, *at >= first, "{row}: at {at}");
+        }
+    }
+}
+
+#[test]
+fn a_survey_that_cannot_read_the_shard_keeps_each_wait_s_clock_and_counts_no_line() {
+    use super::actuate::shard;
+    for (second, ended) in [(false, false), (false, true), (true, false), (true, true)] {
+        let row = format!("ended {ended}, second host {second}");
+        let mut case = Case::new(second, ended);
+        let (host, standby) = (case.host, case.standby);
+        let (fence_us, tick_us) = (case.bounds.fence_us(), case.bounds.config().tick_us);
+        let cause = match ended {
+            true => Wait::DetachLingers,
+            false => Wait::StandbyUnlisted,
+        };
+        case.hold(cause, true);
+        let from = case.cell.now_us;
+        let (half, past) = (from + fence_us / 2, from + fence_us + 3 * tick_us);
+        let mut seen = Vec::new();
+        while case.cell.now_us <= past + 2 * tick_us {
+            let at = case.cell.now_us;
+            let unread = [half, past].iter().any(|&of| at <= of && of < at + tick_us);
+            let key = unread.then_some(Key::Shard(shard(1)));
+            case.cell.faults.borrow_mut().unread = key;
+            let (_, outcomes) = nominated_tick(&mut case.cell, standby, FRESH_US);
+            seen.push((at, unread, outcomes));
+        }
+        assert_eq!(
+            seen.iter().filter(|(_, unread, _)| *unread).count(),
+            2,
+            "{row}"
+        );
+        for (at, unread, outcomes) in &seen {
+            let stands = outcomes.iter().any(alarmed(host, Reason::Fence));
+            if at + tick_us < from + fence_us {
+                assert!(!stands, "{row}: ahead of the bound at {at}");
+            } else if *at >= from + fence_us + 2 * tick_us {
+                assert_eq!(stands, !unread, "{row}: at {at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_end_waits_where_a_listing_of_the_same_tick_holds_an_identifier_that_is_no_instance_id() {
+    let mut case = Case::new(false, true);
+    let (owner, standby) = (case.host, case.standby);
+    let third = free_host(&case.cell, &[]);
+    attach(&mut case.cell, third);
+    let row = |host: Host| instance(host.get()).as_str().to_owned();
+    let rows = vec![
+        row(owner),
+        row(standby),
+        row(third),
+        "unreadable".to_owned(),
+    ];
+    let answers = &mut case.cell.fixture.world.faults.answers;
+    answers.entry(volume(1)).or_default().push_back(Ok(rows));
+    let (survey, outcomes) = nominated_tick(&mut case.cell, standby, FRESH_US);
+    let steps = &survey.plan().steps;
+    let of = |host: Host, end: bool| {
+        steps.iter().position(|step| match *step {
+            Step::Detach { host: of, .. } => !end && of == host,
+            Step::End { host: of, .. } => end && of == host,
+            _ => false,
+        })
+    };
+    let (detach, end) = (of(owner, false), of(third, true));
+    assert!(detach.is_some() && detach < end, "{steps:?}");
+    let run = outcomes
+        .iter()
+        .find(|of| Some(of.step) == end.map(|at| steps[at]));
+    assert_eq!(
+        run.unwrap().verdict,
+        Verdict::Wait(Reason::Unlisted),
+        "{outcomes:?}"
+    );
+    assert!(case.cell.volume(1).live(third).is_some());
+    let (_, outcomes) = nominated_tick(&mut case.cell, standby, FRESH_US);
+    assert!(case.cell.volume(1).ended(third), "{outcomes:?}");
+    assert_eq!(detach_calls(&case.cell, owner), 1);
+}

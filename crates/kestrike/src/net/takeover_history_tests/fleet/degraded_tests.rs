@@ -6165,3 +6165,72 @@ fn a_drawn_cycles_report_of_a_shape_no_run_plays_fails_the_unscripted_rule_ahead
     let at = "the scenario refuses the shape: Reconcilers(3)".to_owned();
     assert_eq!(failed_at(&wide), (oracles::UNSCRIPTED, at));
 }
+
+#[test]
+fn an_overdue_line_is_logged_only_for_a_host_the_plan_names_as_waiting_and_in_its_order() {
+    use super::degraded::Logged;
+    use super::reconcile::Stepped;
+    use crate::failover::records::Host;
+    use crate::failover::zone_loop::actuate::{Reason, Verdict};
+    use crate::failover::zone_loop::plan::Step;
+    use crate::net::ownership::Shard;
+    let shard = |number| Shard::new(number).unwrap();
+    let host = |number| Host::new(number).unwrap();
+    let release = |number, of| Step::ReleaseAttach {
+        shard: shard(number),
+        host: host(of),
+    };
+    let end = |number, of| Step::End {
+        shard: shard(number),
+        host: host(of),
+        fenced: true,
+    };
+    let row = |step, verdict| Stepped {
+        round: 7,
+        actor: 6,
+        step,
+        verdict,
+    };
+    let fence = |step| row(step, Verdict::Alarm(Reason::Fence));
+    let waits = vec![end(1, 11), release(1, 12), release(2, 13)];
+    let planned = row(end(1, 11), Verdict::Wait(Reason::Moved));
+    let (ends, releases) = ((Kind::End, 1), (Kind::ReleaseAttach, 1));
+    let of_two = (Kind::ReleaseAttach, 2);
+    for (name, behind, logged) in [
+        ("no line", vec![], vec![]),
+        (
+            "each wait",
+            waits.iter().map(|&step| fence(step)).collect(),
+            vec![ends, releases, of_two],
+        ),
+        ("one wait", vec![fence(release(2, 13))], vec![of_two]),
+        ("a host with no wait", vec![fence(release(1, 13))], vec![]),
+        (
+            "another alarm",
+            vec![row(release(1, 12), Verdict::Alarm(Reason::Foreign))],
+            vec![],
+        ),
+        (
+            "one line twice",
+            vec![fence(release(1, 12)), fence(release(1, 12))],
+            vec![releases],
+        ),
+        (
+            "out of order",
+            vec![fence(release(2, 13)), fence(release(1, 12))],
+            vec![of_two],
+        ),
+    ] {
+        let mut tick = Logged {
+            steps: vec![(Kind::End, 1)],
+            refused: Vec::new(),
+            fenced: Vec::new(),
+            waits: waits.clone(),
+        };
+        let mut rows = vec![planned];
+        rows.extend(behind);
+        tick.overdue(&rows);
+        assert_eq!(tick.refused, logged, "{name}");
+        assert_eq!(tick.steps, [(Kind::End, 1)], "{name}");
+    }
+}

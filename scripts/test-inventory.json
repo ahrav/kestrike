@@ -3507,7 +3507,11 @@
             "failover::zone_loop::tests::fence_waits::a_second_host_s_refused_detach_alarms_fence_at_the_bound_once_the_nomination_has_lapsed",
             "failover::zone_loop::tests::fence_waits::an_end_behind_a_long_refusal_leaves_the_detach_a_whole_bound_of_its_own",
             "host::standby_tests::a_takeover_refused_for_an_attach_of_the_wait_completes_once_that_host_is_fenced",
-            "failover::reconcile_tests::a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_row"
+            "failover::reconcile_tests::a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_row",
+            "failover::zone_loop::tests::fence_waits::a_listing_that_reads_on_every_second_survey_restarts_no_bound",
+            "failover::reconcile_deposition_tests::an_end_whose_lookup_is_the_instance_that_another_host_s_row_names_refuses_and_writes_nothing",
+            "failover::zone_loop::tests::fence_waits::a_survey_that_cannot_read_the_shard_keeps_each_wait_s_clock_and_counts_no_line",
+            "failover::zone_loop::tests::fence_waits::an_end_waits_where_a_listing_of_the_same_tick_holds_an_identifier_that_is_no_instance_id"
           ]
         },
         "inspect_cli": {
