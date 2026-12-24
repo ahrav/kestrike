@@ -826,9 +826,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         verdict: Verdict,
     ) -> Verdict {
         let verdict = self.barred(gate, tick, (shard, records), verdict);
-        let detached = self.fence_detached(shard, records) || self.abandoned.contains_key(&shard);
+        let pages = self.pages(shard, records);
         match verdict {
-            Verdict::Wait(_) if detached || self.fence_lingers(tick, shard, records) => {
+            Verdict::Wait(_) if pages || self.fence_lingers(tick, shard, records) => {
                 Verdict::Alarm(Reason::Fence)
             }
             verdict => verdict,
@@ -846,12 +846,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         records: &ShardRecords,
     ) -> Verdict {
         self.fence_restaged(gate, tick, (shard, target), records);
-        let detached = self.fence_detached(shard, records) || self.abandoned.contains_key(&shard);
-        let verdict = match detached || self.fence_overdue(tick, shard, records) {
+        let pages = self.pages(shard, records);
+        let verdict = match pages || self.fence_overdue(tick, shard, records) {
             true => Verdict::Alarm(Reason::Fence),
             false => Verdict::Wait(Reason::Unconfirmed),
         };
         self.barred(gate, tick, (shard, records), verdict)
+    }
+
+    fn pages(&self, shard: Shard, records: &ShardRecords) -> bool {
+        self.fence_detached(shard, records)
+            || self.abandoned.contains_key(&shard)
+            || closed_by_takeover(records)
     }
 
     /// SHARD-BARRIER ahead of the fence: when the tick's survey row or fresh sightings of the fence's displaced volume
