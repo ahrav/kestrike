@@ -380,7 +380,9 @@ end, and at or after that end. The run reports each tick's end to the loop
 tick it last observed. The end is the reading the run takes behind
 the tick's publish, the print of its lines and the line on a slow publish,
 ahead of its wait. An end for another tick than the last complete
-listing's changes nothing, and a second end for one tick changes nothing.
+listing's changes nothing, and a second end for one listing changes
+nothing. A second complete listing of one numbered tick takes the first
+end reported behind it.
 A tick's own length therefore leaves
 its listing inside the gap. A zone whose every tick runs over prints the
 overrun line on every tick and the gap line on none, and its loss evidence
