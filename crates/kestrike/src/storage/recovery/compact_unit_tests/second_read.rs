@@ -1,0 +1,512 @@
+use super::super::checkpoint::{HELD, Reread};
+use super::super::checkpoint_tests::{no_suffix, routing};
+use super::super::{LoadCause, LoadRefusal};
+use super::*;
+use crate::failover::records::Layout;
+use crate::failover::serving::State;
+use crate::host::fallback::{Account, Verdict, decide};
+use crate::storage::MetadataOutcome;
+
+type Unit = Box<[u8; UNIT_LEN]>;
+
+fn decode_in(write: BlockWrite, units: usize, slot_units: u32) -> SlotDecode {
+    let prefix = Layout {
+        slot_units,
+        ..no_suffix()
+    };
+    SlotDecode::new(
+        (Crc32c::detect(), write),
+        checkpoint(CAPTURE),
+        units as u32,
+        READER,
+        limits(),
+        routing(4),
+        (prefix, 0, &[]),
+    )
+    .unwrap()
+}
+
+fn decode_of(slot: &Slot) -> SlotDecode {
+    decode_in(slot.write, slot.units.len(), units_of_rows(&slot.entries))
+}
+
+fn land(decode: &mut SlotDecode, first: usize, units: &[Unit]) {
+    let bytes = units.iter().flat_map(|unit| unit.iter().copied()).collect();
+    let job = decode.window(first as u32, units.len() as u32, bytes);
+    settle(decode, Some(job));
+}
+
+fn land_twice(decode: &mut SlotDecode, at: usize, first: &[Unit], second: &[Unit]) {
+    land(decode, at, first);
+    let again = Reread::Units {
+        first: at as u32,
+        count: first.len() as u32,
+    };
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    land(decode, at, second);
+    assert_eq!(
+        decode.take_reread(|_, _| true),
+        None,
+        "one second read a window"
+    );
+}
+
+fn finish(decode: SlotDecode) -> SlotLoad {
+    assert!(decode.done());
+    decode.finish().expect("no helper failed")
+}
+
+fn torn_at(unit: &Unit, at: usize) -> Unit {
+    let mut torn = unit.clone();
+    torn[at] ^= 1;
+    torn
+}
+
+fn chunk_torn(unit: &Unit) -> Unit {
+    torn_at(unit, UNIT_LEN - 1)
+}
+
+fn header_torn(unit: &Unit) -> Unit {
+    torn_at(unit, 0)
+}
+
+fn charged_slot(write: BlockWrite) -> Slot {
+    let rows = 4 * CHARGED;
+    Slot::whole(write, &one_tenure(rows, sized), &fixed(write, rows, 0))
+}
+
+fn other_rows(count: usize) -> Vec<CaptureEntry> {
+    let entries = (0..count).map(|at| entry(200 + at, SESSION, 60_000, sized(at)));
+    entries.collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Image {
+    Right,
+    Torn,
+    TornElsewhere,
+    Another,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ruled {
+    Loads(Image),
+    Failed,
+    Unread,
+}
+
+fn ruled(first: Image, second: Image) -> Ruled {
+    match first {
+        _ if first != second => Ruled::Unread,
+        Image::Right | Image::Another => Ruled::Loads(first),
+        Image::Torn | Image::TornElsewhere => Ruled::Failed,
+    }
+}
+
+#[test]
+fn every_pair_of_reads_of_a_compact_unit_ends_as_the_unit_rule_gives() {
+    let images = [
+        Image::Right,
+        Image::Torn,
+        Image::TornElsewhere,
+        Image::Another,
+    ];
+    for write in BOTH {
+        let slot = charged_slot(write);
+        assert_eq!(slot.units.len(), 5, "{write:?}");
+        let other = other_rows(capacity(write, 0));
+        let another = sealed(write, CAPTURE, 2, &data_payload(&rows_of(&other), 0));
+        let image = |image: Image| match image {
+            Image::Right => slot.units[2].clone(),
+            Image::Torn => chunk_torn(&slot.units[2]),
+            Image::TornElsewhere => torn_at(&slot.units[2], UNIT_LEN - 2),
+            Image::Another => another.clone(),
+        };
+        let [beside, span] = [slot.spans[0].clone(), slot.spans[1].clone()];
+        assert_eq!(beside.end, span.start, "{write:?}");
+        for (first, second) in images.iter().flat_map(|a| images.map(|b| (*a, b))) {
+            let case = format!("{write:?}, {first:?} then {second:?}");
+            let mut decode = decode_of(&slot);
+            land(&mut decode, 0, &slot.units[..1]);
+            let torn = chunk_torn(&slot.units[1]);
+            let reads = [first, second].map(|at| [torn.clone(), image(at)]);
+            land_twice(&mut decode, 1, &reads[0], &reads[1]);
+            assert_eq!(decode.released(), 2, "{case}: one read of two issues");
+            land(&mut decode, 3, &slot.units[3..4]);
+            land(&mut decode, 4, &slot.units[4..]);
+            assert_eq!(decode.released(), 4, "{case}");
+            let load = finish(decode);
+            let mut kept = slot.entries[..beside.start].to_vec();
+            let (failed, unread) = match ruled(first, second) {
+                Ruled::Loads(Image::Right) => {
+                    kept.extend_from_slice(&slot.entries[span.clone()]);
+                    (vec![1], vec![])
+                }
+                Ruled::Loads(_) => {
+                    kept.extend_from_slice(&other);
+                    (vec![1], vec![])
+                }
+                Ruled::Failed => (vec![1, 2], vec![]),
+                Ruled::Unread => (vec![1], vec![2]),
+            };
+            kept.extend_from_slice(&slot.entries[span.end..]);
+            let stands = (load.verdict, load.installable());
+            assert_eq!(stands, (Ok(()), unread.is_empty()), "{case}");
+            let (damage, load) = damaged(load);
+            assert_eq!((damage.failed, damage.unread), (failed, unread), "{case}");
+            assert_eq!(load, GuardedLoad::Warm(canonical(kept)), "{case}");
+        }
+    }
+}
+
+fn held_by(load: &SlotLoad) -> bool {
+    let refusal = load.verdict.expect_err("the load refuses");
+    let damage = load.damage.as_ref().expect("the load names damage");
+    let verdict = decide(&Account {
+        outcome: MetadataOutcome::Unloadable(refusal),
+        cause: load.cause,
+        unread_units: damage.unread.len() as u32,
+        unread_blocks: 0,
+        authority: State::Serving,
+        identity: true,
+        covered: true,
+        cold_root: true,
+        spent: false,
+    });
+    matches!(verdict, Verdict::Hold(_))
+}
+
+#[test]
+fn a_unit_behind_the_rows_past_its_window_s_room_counts_once_in_the_pass_of_its_read() {
+    for write in BOTH {
+        let full = capacity(write, ALL);
+        let room = 3 * CHARGED;
+        let entries = one_tenure(2 * full + 1, |_| 2048);
+        let plan = [(ALL, full), (ALL, full), (ALL, 1)];
+        let slot = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
+            if at == 0 {
+                set(payload, 0, room as u64);
+                set(payload, 8, room as u64);
+            }
+        });
+        let torn = [
+            chunk_torn(&slot.units[3]),
+            torn_at(&slot.units[3], UNIT_LEN - 2),
+        ];
+        let read = |last: &Unit| [slot.units[1].clone(), slot.units[2].clone(), last.clone()];
+        for (what, second, lost) in [
+            ("alike", &torn[0], (vec![3], vec![])),
+            ("on other bytes", &torn[1], (vec![], vec![3])),
+        ] {
+            let case = format!("{write:?}, two reads that fail {what}");
+            HELD.set(Some(Vec::new()));
+            let mut decode = decode_in(write, 4, 4);
+            land(&mut decode, 0, &slot.units[..1]);
+            land_twice(&mut decode, 1, &read(&torn[0]), &read(second));
+            assert_eq!(decode.released(), 2, "{case}");
+            let load = finish(decode);
+            let held = HELD.take().unwrap();
+            let whole = (1, 0, room);
+            let rest = (2, room - full, 2 * full - room);
+            assert_eq!(held, [(0, 0, 0), whole, whole, rest], "{case}");
+            let (damage, load) = damaged(load);
+            assert_eq!((damage.failed, damage.unread), lost, "{case}");
+            assert!(cold(&load), "{case}: the slot passes its charge");
+        }
+    }
+}
+
+fn marked(write: BlockWrite, unit: &Unit, at: usize, form: u8) -> Unit {
+    let mut payload = logical(write, unit);
+    (payload[4], payload[6]) = (form, 1);
+    sealed(write, CAPTURE, at, &payload)
+}
+
+#[test]
+fn a_read_that_names_another_form_in_one_unit_leaves_no_form_behind_where_the_other_read_differs() {
+    for write in BOTH {
+        let entries = one_tenure(3 * CHARGED, sized);
+        let present = twin(write, &entries);
+        let compact = Slot::whole(write, &entries, &fixed(write, entries.len(), 0));
+        assert_eq!((present.len(), compact.units.len()), (4, 4), "{write:?}");
+        for (form, units) in [(1, &present), (0, &compact.units)] {
+            let case = format!("{write:?}, a unit that names form {form}");
+            let other = marked(write, &units[2], 2, form);
+            let read = |first: &Unit, second: &Unit| {
+                let mut decode = decode_in(write, 4, 4);
+                land(&mut decode, 0, &units[..2]);
+                land_twice(
+                    &mut decode,
+                    2,
+                    std::slice::from_ref(first),
+                    std::slice::from_ref(second),
+                );
+                land(&mut decode, 3, &units[3..]);
+                finish(decode)
+            };
+            let torn = chunk_torn(&units[2]);
+            for (what, first, second) in [("first", &other, &units[2]), ("second", &torn, &other)] {
+                let load = read(first, second);
+                assert_eq!(
+                    load.verdict,
+                    Ok(()),
+                    "{case}: the {what} read names the other form"
+                );
+                let (damage, _) = damaged(load);
+                assert_eq!(
+                    (damage.first, &damage.failed[..], &damage.unread[..]),
+                    (UnitDamage::Unread { unit: 2 }, &[][..], &[2][..]),
+                    "{case}: {what}"
+                );
+            }
+
+            let load = read(&other, &other);
+            assert_eq!(
+                load.verdict,
+                Err(LoadRefusal::StaleWrite),
+                "{case}, control"
+            );
+            assert_eq!(load.cause, Some(LoadCause::Saved), "{case}, control");
+            let (damage, _) = damaged(load);
+            assert_eq!(
+                (&damage.failed[..], &damage.unread[..]),
+                (&[2][..], &[][..]),
+                "{case}, control: two reads that return the unit of the other form alike"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_first_read_of_unit_0_that_contradicts_the_named_count_leaves_no_mark_where_the_second_read_opens_it()
+ {
+    for write in BOTH {
+        let slot = charged_slot(write);
+        let mut payload = logical(write, &slot.units[0]);
+        payload[16..20].copy_from_slice(&9u32.to_le_bytes());
+        let other = sealed(write, CAPTURE, 0, &payload);
+        let read = |first: &Unit, second: &Unit| {
+            let mut decode = decode_of(&slot);
+            land_twice(
+                &mut decode,
+                0,
+                std::slice::from_ref(first),
+                std::slice::from_ref(second),
+            );
+            for at in 1..slot.units.len() {
+                land(&mut decode, at, &slot.units[at..at + 1]);
+            }
+            finish(decode)
+        };
+        let load = read(&other, &slot.units[0]);
+        assert_eq!(
+            (load.verdict, load.installable()),
+            (Ok(()), false),
+            "{write:?}"
+        );
+        let (damage, _) = damaged(load);
+        assert_eq!(
+            (damage.first, &damage.failed[..], &damage.unread[..]),
+            (UnitDamage::Unread { unit: 0 }, &[][..], &[0][..]),
+            "{write:?}"
+        );
+        let load = read(&other, &other);
+        assert_eq!(
+            load.verdict,
+            Err(LoadRefusal::StaleWrite),
+            "{write:?}, control"
+        );
+        let (damage, _) = damaged(load);
+        let units = UnitDamage::Units {
+            recorded: 9,
+            named: 5,
+        };
+        assert_eq!(
+            (damage.first, damage.failed),
+            (units, vec![0]),
+            "{write:?}, control"
+        );
+    }
+}
+
+#[test]
+fn a_misread_of_a_unit_of_the_other_encoding_leaves_the_slot_s_cause_to_the_units_two_reads_confirm()
+ {
+    for write in BOTH {
+        let slot = charged_slot(write);
+        let every: Vec<u32> = (0..slot.units.len() as u32).collect();
+        let others: Vec<u32> = every.iter().copied().filter(|&unit| unit != 2).collect();
+        let torn = chunk_torn(&slot.units[2]);
+        let read = |first: &Unit, second: &Unit| {
+            let named = slot.units.len();
+            let mut decode = decode_in(write.other(), named, named as u32);
+            for at in 0..named {
+                let (first, second) = match at {
+                    2 => (first, second),
+                    _ => (&slot.units[at], &slot.units[at]),
+                };
+                land_twice(
+                    &mut decode,
+                    at,
+                    std::slice::from_ref(first),
+                    std::slice::from_ref(second),
+                );
+            }
+            damaged(finish(decode)).0
+        };
+        let alike = read(&slot.units[2], &slot.units[2]);
+        assert_eq!(
+            (&alike.failed[..], &alike.unread[..], alike.cause()),
+            (&every[..], &[][..], LoadCause::Limit),
+            "{write:?}, control"
+        );
+        for (what, first, second) in [
+            ("torn then whole", &torn, &slot.units[2]),
+            ("whole then torn", &slot.units[2], &torn),
+        ] {
+            let damage = read(first, second);
+            assert_eq!(
+                (&damage.failed[..], &damage.unread[..], damage.cause()),
+                (&others[..], &[2][..], LoadCause::Limit),
+                "{write:?}, {what}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_contradiction_between_decoded_units_holds_the_checkpoint_beside_a_unit_whose_two_reads_differ()
+{
+    for write in BOTH {
+        let least = capacity(write, 0);
+        let rows = 4 * CHARGED;
+        let entries = one_tenure(rows, sized);
+        let last = rows - 3 * least + 2;
+        let plan = [(0, least), (0, least - 2), (0, least), (0, last)];
+        let slot = Slot::whole(write, &entries, &plan);
+        let read = |first: &Unit| {
+            let mut decode = decode_of(&slot);
+            land(&mut decode, 0, &slot.units[..1]);
+            land(&mut decode, 1, std::slice::from_ref(first));
+            if let Some(again) = decode.take_reread(|_, _| true) {
+                assert_eq!(again, Reread::Units { first: 1, count: 1 }, "{write:?}");
+                land(&mut decode, 1, &slot.units[1..2]);
+            }
+            for at in 2..slot.units.len() {
+                land(&mut decode, at, &slot.units[at..at + 1]);
+            }
+            finish(decode)
+        };
+        let torn = chunk_torn(&slot.units[1]);
+        for (what, first, unread) in [
+            ("each unit opens on its one read", &slot.units[1], vec![]),
+            ("unit 1 fails once and then opens", &torn, vec![1]),
+        ] {
+            let case = format!("{write:?}: {what}");
+            let load = read(first);
+            assert_eq!(
+                (load.verdict, load.cause),
+                (Err(LoadRefusal::StaleWrite), Some(LoadCause::Saved)),
+                "{case}"
+            );
+            assert_eq!(held_by(&load), !unread.is_empty(), "{case}");
+            let (damage, _) = damaged(load);
+            assert_eq!(
+                (&damage.failed[..], &damage.unread),
+                (&[][..], &unread),
+                "{case}"
+            );
+        }
+    }
+}
+
+fn copied(decode: &mut SlotDecode, first: usize, units: &[Unit]) -> Work {
+    let mut copy = decode.spare();
+    copy.reserve_exact(units.len() * UNIT_LEN);
+    units
+        .iter()
+        .for_each(|unit| copy.extend_from_slice(&unit[..]));
+    decode.window(first as u32, units.len() as u32, copy)
+}
+
+#[test]
+fn a_window_that_waits_for_its_second_read_beside_a_window_that_holds_its_rest_peaks_within_the_charge()
+ {
+    let mask = ALL & !(1 << 5) & !(1 << 6);
+    for write in BOTH {
+        let least = capacity(write, 0);
+        let data = (2..)
+            .take_while(|&d| (d - 1) * least < d * CHARGED)
+            .last()
+            .unwrap();
+        let rows = data * CHARGED;
+        let mut plan = vec![(mask, least); data - 1];
+        plan.push((mask, rows - (data - 1) * least));
+        let entries = one_tenure(rows, |_| 2048);
+        let slot = Slot::whole(write, &entries, &plan);
+        let named = slot.units.len() as u32;
+        let charged = SlotDecode::bytes((named, named), &limits(), 1, (2, UNIT_LEN)).unwrap();
+        let waiting = size_of::<(u32, (Option<UnitDamage>, u32))>() + 512;
+        let live = crate::instrument::live_bytes();
+        crate::instrument::reset_peak();
+        let mut decode = SlotDecode::new(
+            (Crc32c::detect(), write),
+            checkpoint(CAPTURE),
+            named,
+            READER,
+            limits(),
+            routing(1),
+            (
+                Layout {
+                    slot_units: named,
+                    ..no_suffix()
+                },
+                0,
+                &[],
+            ),
+        )
+        .unwrap();
+        let job = copied(&mut decode, 0, &slot.units[..1]);
+        settle(&mut decode, Some(job));
+        for at in (1..slot.units.len() - 1).step_by(2) {
+            let case = format!("{write:?}, units {at} and {}", at + 1);
+            let job = copied(&mut decode, at, &slot.units[at..at + 1]);
+            decode.landed(run(job));
+            let torn = chunk_torn(&slot.units[at + 1]);
+            let held = crate::instrument::live_bytes();
+            let job = copied(&mut decode, at + 1, std::slice::from_ref(&torn));
+            decode.landed(run(job));
+            let again = Reread::Units {
+                first: at as u32 + 1,
+                count: 1,
+            };
+            assert_eq!(decode.pending_reread(), Some(again), "{case}");
+            let waits = crate::instrument::live_bytes().wrapping_sub(held);
+            assert!(
+                waits <= UNIT_LEN + waiting,
+                "{case}: the waiting window holds {waits} heap bytes beside a spare buffer and its failed check"
+            );
+            assert_eq!(decode.take_reread(|_, _| true), Some(again), "{case}");
+            let job = copied(&mut decode, at + 1, std::slice::from_ref(&torn));
+            decode.landed(run(job));
+            settle(&mut decode, None);
+            assert_eq!(decode.released(), at + 2, "{case}");
+        }
+        for at in decode.released()..slot.units.len() {
+            let job = copied(&mut decode, at, &slot.units[at..at + 1]);
+            settle(&mut decode, Some(job));
+        }
+        let load = finish(decode);
+        let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+        let (damage, _) = damaged(load);
+        assert_eq!(
+            (damage.failed.len(), damage.unread.len()),
+            (data / 2, 0),
+            "{write:?}"
+        );
+        assert!(
+            peak <= charged,
+            "{write:?}: {peak} heap bytes at the peak beside {charged} charged for two held windows"
+        );
+    }
+}
