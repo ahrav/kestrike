@@ -342,10 +342,9 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Precondition:** a restore is planned, or step 1 found a withdrawn client.
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`.
-- **Action:** on each of them, in one shell on its host that keeps descriptor 9 open until this Action's last
-  line there, take the unit's lock: `exec 9>>{hold_file} && flock --nonblock 9 && echo locked`. Go on only
-  behind `locked`. Where the line prints none, another run holds the lock: make no act on the unit, write
-  nothing, and take the lock again until it prints `locked` or the Timeout has passed (the Deviation).
+- **Action:** on each of them, in one shell on its host, take the unit's lock:
+  `exec 9>>{hold_file} && flock --nonblock 9 && echo locked`. Go on only behind `locked`. Where the line
+  prints none, take the lock again until the Timeout has passed (the Deviation).
 
   The hold's rule. `{hold_file}` is the lock of the unit `kestrike-reconciler` of its host and the record of
   that unit's holds. Every run of this Action, every run of this step's Rollback, every start that a hold
@@ -358,26 +357,27 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
     standing writes what `systemctl is-enabled kestrike-reconciler` and `systemctl is-active kestrike-reconciler`
     print, the unit's own state ahead of the holds; a run that finds a hold standing writes `-` for both and
     changes no earlier line.
-  - `held <run> <time> <enabled> <active>` is the reading behind a disable and a stop.
-  - `end <run> <time> <returned or left> <enabled> <active>` is the Rollback's result for the unit, written
+  - `held <run> <time> <enabled> <active>` is the reading behind a disable and a stop, and
+    `end <run> <time> <returned or left> <enabled> <active>` the Rollback's result for the unit, written
     behind its last act.
 
   A hold stands from its `hold` line until the `end` line of its run, so a reader finds a hold ended only
   behind the rollback's last enable and start. A file that cannot be read whole, or that holds a line of
   another form, stands as a hold: nothing is enabled and nothing started, a run of this Action writes
-  `unknown` for both values of its `hold` line, and the run escalates to `{escalation_store}` with the file. A
+  `unknown` for both values of its `hold` line, and whoever finds it escalates to `{escalation_store}` with the
+  file. A
   `hold` line that no `held` line of its run follows shows a run that was cut ahead of its stop: whoever
   finds it under the lock makes the disable and the stop below and writes the `held` line of that run.
 
   Under the lock, read the file, `cat -- {hold_file}`, and write this run's `hold` line. Then, on a unit
   that reads `enabled`, `sudo systemctl disable kestrike-reconciler`. The `disable` removes the unit's link
-  under `multi-user.target.wants`, prints `Removed` with the link's path and syncs nothing: a power cut ahead
-  of the file system's own write of the removal can leave the link in place, and the boot behind it starts
-  the unit. Write the removal out, `sync -f /etc/systemd/system`, which syncs the file system of the directory
+  under `multi-user.target.wants`, prints `Removed` with the link's path and syncs nothing, so a power cut
+  can leave the link in place for the next boot. Write the removal out, `sync -f /etc/systemd/system`, which
+  syncs the file system of the directory
   that holds the link's directory, and read `systemctl is-enabled kestrike-reconciler` once more, which
-  prints `disabled`. A disabled unit still starts where a person starts it or where another unit that starts
-  names it in `Wants=` or `Requires=`, and a run of the program that was started outside the unit is not the
-  unit's to stop. So read the other start paths: `systemctl list-dependencies --reverse kestrike-reconciler`, which
+  prints `disabled`. A disabled unit still starts where a person starts it or another unit names it in
+  `Wants=` or `Requires=`, and a run started outside the unit is not the unit's.
+  So read the other start paths: `systemctl list-dependencies --reverse kestrike-reconciler`, which
   prints the unit alone where no loaded unit pulls it in, and
   `grep -rl kestrike-reconciler /etc/systemd/system /run/systemd/system /usr/lib/systemd/system`, which
   prints the unit's own file alone where no unit file names it, loaded or not. Behind that, on every unit of
@@ -405,9 +405,8 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   (the Deviation). A start that takes no lock, by a person or by another unit, and that lands behind this
   later read, or that leaves the unit in none of those four states at it, is caught by no read of this step.
 - **Expected invariant:** under a standing hold each unit reads `disabled` and inactive, and stays stopped
-  until the reopen step, across a boot of its host. No holder of the lock enables or starts a unit beside a
-  standing hold, and the rollback that ends the last hold returns the unit to its state ahead of the first.
-  Each watermark file keeps every mark its service raised.
+  until the reopen step, across a boot of its host; the rollback that ends the last hold returns the unit to
+  its state ahead of the first; each watermark file keeps every mark its service raised.
 - **Timeout:** `TimeoutStopSec` of the unit (300 s).
 - **Deviation:** a unit already exited 3: leave it stopped. A reconciler whose configuration names the table
   cannot be shown stopped: the fleet is not shown closed (step R3). The same statement goes for a unit whose
@@ -427,7 +426,8 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   `systemctl is-enabled kestrike-reconciler` prints `enabled`. Behind that, a unit that line reads `active`,
   `activating` or `reloading`: `sudo systemctl start kestrike-reconciler`, since the stop ended a run, or a
   start the unit had pending (`Restart=always` leaves the unit `activating` between two runs), and
-  `systemctl is-active kestrike-reconciler` prints `active` while that run goes on. A unit that line reads `inactive`, `failed` or
+  `systemctl is-active kestrike-reconciler` prints `active` while that run goes on. A unit that line reads
+  `inactive`, `failed` or
   `deactivating` gets no start: it shows no run for the rollback to return, also where a stop of this step
   ended a run that started behind the line. A unit that line reads `unknown` gets neither act: escalate to
   `{escalation_store}` with the file. Behind the last act on the unit, write this run's `end` line, with

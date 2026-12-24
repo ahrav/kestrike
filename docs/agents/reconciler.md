@@ -1745,7 +1745,8 @@ signal read that row again (`ps -ww -o pid,user,lstart,args -p <pid>`),
 and only where its start time and its arguments equal the listed ones send
 it `SIGTERM` (`kill -TERM <pid>`), which `run` takes as a stop behind its
 tick in progress. Then list the processes again: take nothing over while
-such a process remains or while the listing cannot be read. Then bring that host's `watermark`, as its
+such a process remains or while the listing cannot be read. Then bring
+that host's `watermark`, as its
 last run left it, into the new host's state directory, owned by the
 service's user with mode 0600 in a directory of mode 0700, and run no
 `init`: `init` records an empty watermark, and a run over an empty watermark
