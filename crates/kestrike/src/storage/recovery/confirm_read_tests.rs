@@ -594,6 +594,62 @@ fn a_block_of_the_other_encoding_that_its_later_reads_dispute_is_unread() {
 }
 
 #[test]
+fn a_block_of_the_other_encoding_behind_an_earlier_hole_in_a_read_of_its_own_takes_its_own_second_read()
+ {
+    let (entries, units, written) = removals(2);
+    let hole = chunk_torn(&written[0]);
+    let record = Record::Remove {
+        identity: identity_of(&entries[1]),
+        cause: Cause::Evict,
+    };
+    let sealed = packed_sectored_at(block(1), 1, std::slice::from_ref(&record))[0].to_vec();
+    let mut torn = sealed.clone();
+    torn[UNIT_LEN / 2] ^= 1;
+    let ahead: [&[u8]; 2] = [&hole[..], &hole[..]];
+    for (what, second, other, unread) in [
+        ("alike", &sealed, &[1][..], &[][..]),
+        ("torn on its second read", &torn, &[][..], &[1][..]),
+    ] {
+        let behind: [&[u8]; 2] = [&sealed, second];
+        let reads: [(u64, &[&[u8]]); 2] = [(0, &ahead), (1, &behind)];
+        let (load, issues) = read_by_read(&units, (0, 2), &reads);
+        assert_eq!(issues, [2, 2], "{what}: each read is issued twice");
+        assert_eq!(
+            (&load.suffix.other[..], &load.suffix.unread[..]),
+            (other, unread),
+            "{what}"
+        );
+        assert!(!load.installable(), "{what}");
+    }
+}
+
+#[test]
+fn unit_0_whose_second_read_fails_another_check_than_its_first_is_unread_and_raises_unreadable() {
+    let (entries, units) = hundred();
+    let mut decode = decode_over(units.len(), no_suffix(), &[]);
+    land(&mut decode, 1, &units[1..]);
+    land(&mut decode, 0, &[chunk_torn(&units[0])]);
+    let again = Reread::Units { first: 0, count: 1 };
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    land(&mut decode, 0, &[header_torn(&units[0])]);
+    assert_eq!(decode.take_reread(|_, _| true), None);
+    assert!(decode.done());
+    let load = decode.finish().expect("no helper failed");
+    assert!(!load.installable());
+    let (damage, load) = damaged(load);
+    assert_eq!(damage.alarm(), LoadRefusal::Unreadable);
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[][..], &[0][..])
+    );
+    assert_eq!(
+        load,
+        GuardedLoad::Warm(canonical(entries)),
+        "unit 0 holds the counts and no row"
+    );
+}
+
+#[test]
 fn a_replay_runs_once_whatever_the_second_reads_return() {
     let (entries, units, written) = removals(1);
     let unwritten: [&[u8]; 2] = [&[0; UNIT_LEN], &[0; UNIT_LEN]];
