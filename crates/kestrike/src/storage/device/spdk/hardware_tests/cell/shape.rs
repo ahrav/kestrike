@@ -509,13 +509,13 @@ pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
 }
 
 /// Admission requires `read_ops >= shape.concurrency` and a successful [`charged`] result of at most
-/// `ENGINE_BUDGET` bytes, the budget of each rig's attach.
+/// `shape.attach_budget()` bytes.
 ///
 /// # Errors
 ///
 /// Every error starts with `REFUSED`.
 pub(crate) fn dry_checked(shape: &Shape, arena: Arena) -> Result<(), String> {
-    held(shape, ENGINE_BUDGET, arena)
+    held(shape, shape.attach_budget(), arena)
 }
 
 /// `held` applies the checks of [`dry_checked`] with an attach budget of `budget` bytes.
