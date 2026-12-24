@@ -52,8 +52,10 @@ fn a_rename_the_kernel_refuses_moves_nothing() {
     std::fs::write(&from, "staged").unwrap();
     let device = |path: &Path| std::fs::metadata(path).map(|status| status.dev()).ok();
     let near = device(&scratch.0).expect("the scratch directory's device");
-    let apart = APART.iter().map(Path::new);
-    let apart = apart.find(|other| device(other).is_some_and(|other| other != near));
+    let apart = APART
+        .iter()
+        .map(Path::new)
+        .find(|other| device(other).is_some_and(|other| other != near));
     if let Some(other) = apart {
         let other = Scratch::within(other, "rename-noreplace-apart");
         assert_ne!(device(&other.0), Some(near), "a second file system");

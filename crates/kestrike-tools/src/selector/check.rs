@@ -2636,8 +2636,11 @@ impl TestPrefixes {
     /// Within `module`, the library target builds the tests `kept` selects. `builds` returns true
     /// for the remaining tests, which the dedicated target builds.
     fn builds(&self, name: &Text) -> bool {
-        let whole = text!(name, "::") == self.module;
-        (whole || name.starts_with(&self.module)) && !self.kept(name)
+        name.starts_with(&self.module) && !self.kept(name)
+    }
+
+    fn names_tree(&self, name: &Text) -> bool {
+        text!(name, "::") == self.module
     }
 
     fn library_lacks(&self, module: &Text) -> bool {
@@ -5049,7 +5052,9 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
             let moved = if path.last() == Some(&"modules") {
                 routings.iter().any(|routing| routing.library_lacks(&name))
             } else {
-                routings.iter().any(|routing| routing.builds(&name))
+                routings
+                    .iter()
+                    .any(|routing| routing.builds(&name) || routing.prefixes.names_tree(&name))
             };
             if moved {
                 problems.push(text!(

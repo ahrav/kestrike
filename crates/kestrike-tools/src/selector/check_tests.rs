@@ -7536,9 +7536,13 @@ fn the_bare_name_of_a_tree_of_cell_unit_is_a_name_the_target_builds() {
     assert_eq!(trees, roots);
     for (tree, root) in super::CELL_UNIT.iter().zip(roots) {
         let prefixes = tree.prefixes();
-        assert!(prefixes.builds(&Text::from(root)), "{root}");
+        assert!(prefixes.names_tree(&Text::from(root)), "{root}");
+        assert!(!prefixes.builds(&Text::from(root)), "{root}");
         let beside = format!("{root}_beside");
-        assert!(!prefixes.builds(&Text::from(beside.as_str())), "{beside}");
+        assert!(
+            !prefixes.names_tree(&Text::from(beside.as_str())),
+            "{beside}"
+        );
         for (list, path) in lists {
             let scratch = Top::new();
             scratch.edit(INVENTORY, |inventory| push_name(inventory, path, root));

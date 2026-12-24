@@ -1940,7 +1940,8 @@ and the control's under `evidence/tsan/tsan-control/`.
 
 Four things the runtime does at a process's start, at a thread's start and
 at a process's exit change what a test reads, and the tests carry their fit
-to it, with no skip beside the filters. The entry of 2026-12-24 under
+to it, with no skip added beside the filters. The entry of 2026-12-24 on
+the cases that ThreadSanitizer's runtime ended, failed or reported on, under
 "Tests" in `docs/DECISIONS.md` gives each reason.
 
 - At each thread's start the runtime reads the thread's attributes with
