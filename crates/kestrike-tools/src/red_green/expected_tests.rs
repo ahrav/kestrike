@@ -1513,7 +1513,7 @@ fn an_outcome_reads_the_same_under_a_padded_reset_and_under_the_8_bit_csi() {
     let opening = format!("test {TEST} ... ");
     let samples = b":           0.36 ns/iter (+/- 0.00)";
     let text = |bytes: &[u8]| Text::from_os(OsStr::from_bytes(bytes));
-    let rows: [(&[u8], &[u8], &[u8]); 10] = [
+    let rows: [(&[u8], &[u8], &[u8]); 11] = [
         (opening.as_bytes(), b"FAILED\x1b[m\x0f$<2>", b"\0"),
         (opening.as_bytes(), b"ok\x1b[m\x0f$<2>", b"\0"),
         (b"", b"FAILED\x1b[m\x0f$<2>", b"\0"),
@@ -1528,6 +1528,7 @@ fn an_outcome_reads_the_same_under_a_padded_reset_and_under_the_8_bit_csi() {
         (opening.as_bytes(), b"bench\x1b[m\x0f$<2>", b"\0"),
         (opening.as_bytes(), b"\x9b36mbench\x9b0m\x1b(B", b"\0"),
         (opening.as_bytes(), b"\x9b36mbench\x9b0m", b"\0"),
+        (opening.as_bytes(), b"\x1b[36mbench\x1b[0m\x1b(B", b"\0"),
     ];
     for (at, (opening, outcome, wanted)) in rows.into_iter().enumerate() {
         let sampled: &[u8] = if at < 7 { b"" } else { samples };

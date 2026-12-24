@@ -502,11 +502,11 @@ fn sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone() {
 #[cfg(target_os = "linux")]
 pub(crate) fn rerun(launcher: Command, module: &str, name: &str, start: &str) {
     let (test, output, start) = reran(launcher, module, name, start);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = decoded(&output.stdout);
     assert!(
         output.status.success(),
         "the child's case passes:\n{}",
-        reported(&test, &stdout, &String::from_utf8_lossy(&output.stderr))
+        reported(&test, &stdout, &decoded(&output.stderr))
     );
     assert!(
         stdout.contains("test result: ok. 1 passed; 0 failed;"),
@@ -532,8 +532,8 @@ pub(crate) fn rerun_failed(
     start: &str,
 ) -> (String, String, String) {
     let (test, output, start) = reran(launcher, module, name, start);
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stdout = decoded(&output.stdout);
+    let stderr = decoded(&output.stderr);
     let report = reported(&test, &stdout, &stderr);
     assert_eq!(
         output.status.code(),
@@ -565,8 +565,8 @@ pub(crate) fn quiet(filter: &str, own: &str, cases: &[&str]) {
     let mut child = Command::new(std::env::current_exe().expect("the test executable"));
     child.args([filter, "--skip", own]).env_remove(CAPTURE);
     let output = bounded(child, RERUN);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = decoded(&output.stdout);
+    let stderr = decoded(&output.stderr);
     let report = reported(own, &stdout, &stderr);
     assert!(output.status.success(), "the child's cases pass:\n{report}");
     let summaries: Vec<&str> = stdout
@@ -608,6 +608,19 @@ fn reran(
     let start = Start::of(&mut launcher, start);
     let output = bounded(launcher, RERUN);
     (test, output, start)
+}
+
+pub(crate) fn decoded(stream: &[u8]) -> String {
+    let mut text = String::new();
+    for chunk in stream.utf8_chunks() {
+        text.push_str(chunk.valid());
+        match chunk.invalid() {
+            [] => {}
+            [0x9b] => text.push_str("\u{1b}["),
+            _ => text.push(char::REPLACEMENT_CHARACTER),
+        }
+    }
+    text
 }
 
 /// The report of the test `test`: its standard output and its standard error, each a block of
@@ -1034,6 +1047,16 @@ fn red_green_frames_the_outcome_libtest_writes_under_a_padded_reset_and_under_th
             "{name}: {kept:?}"
         );
         assert!(!kept.contains(&Text::from("FAILED")), "{name}: {kept:?}");
+        let report = reported(&child, &decoded(&output.stdout), &decoded(&output.stderr));
+        let relayed = unframed(report.as_bytes(), &Text::from("a::parent"), STREAMS[0]);
+        assert!(
+            relayed.contains(&Text::from(PRINTED)),
+            "{name}: {relayed:?}"
+        );
+        assert!(
+            !relayed.contains(&Text::from("FAILED")),
+            "{name}: {relayed:?}"
+        );
     }
 }
 
