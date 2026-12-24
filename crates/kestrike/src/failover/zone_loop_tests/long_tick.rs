@@ -381,6 +381,9 @@ fn a_late_listing_starts_its_own_run_or_dwell_anew_and_leaves_the_other_listing_
         service.fixture.world.faults.late = (false, false);
         let (third, _) = service.tick(0);
         assert_eq!(health(&third, 1), lost, "{late:?}");
+        let dwell_us = if late.0 { 0 } else { 2 * TICK };
+        assert_eq!(stopped_us(&service), dwell_us, "{late:?}");
+        service.tick(0);
         assert_eq!(stopped_us(&service), dwell_us + TICK, "{late:?}");
     }
 }

@@ -647,6 +647,7 @@ pub struct InstanceMemory {
     /// The tick of the last complete listing, which a failed listing keeps.
     counted: Option<u64>,
     dwelt_us: u64,
+    late: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -703,7 +704,13 @@ impl InstanceMemory {
             last: None,
             counted: None,
             dwelt_us: 0,
+            late: false,
         }
+    }
+
+    /// Marking the last complete listing late gives the next listing zero microseconds of dwell credit.
+    pub fn late(&mut self) {
+        self.late = self.last.is_some();
     }
 
     /// Keeps the first `ended_us` reported for the tick of the last complete listing. [`gap_origin`] then returns
@@ -725,6 +732,7 @@ impl InstanceMemory {
         tick: u64,
         now_us: u64,
     ) -> Result<(), Unlisted> {
+        let late = std::mem::take(&mut self.late);
         let Ok(listed) = listing.and_then(|rows| tracked_rows(directory, rows)) else {
             self.hosts.clear();
             self.last = None;
@@ -736,7 +744,10 @@ impl InstanceMemory {
         let mut kept = std::mem::take(&mut self.hosts);
         match last {
             Some(last) => {
-                let credit_us = now_us.saturating_sub(last.at_us).min(gap_us);
+                let credit_us = match late {
+                    true => 0,
+                    false => now_us.saturating_sub(last.at_us).min(gap_us),
+                };
                 self.dwelt_us = self.dwelt_us.saturating_add(credit_us);
             }
             None => {

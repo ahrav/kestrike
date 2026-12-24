@@ -574,7 +574,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let (unanswered, dropped) = self.intake(&directory, sources, now_us);
         let instances = sources.instances(zone);
-        if InstanceSource::late(sources) {
+        let late = InstanceSource::late(sources);
+        if late {
             let cleared = (self.instances).observe(&directory, Err(Unlisted), tick, now_us);
             debug_assert!(cleared.is_err());
         }
@@ -582,6 +583,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let instances = (self.instances)
             .observe(&directory, listed, tick, now_us)
             .is_ok();
+        if late {
+            self.instances.late();
+        }
         let volumes = sources.volumes(zone);
         let late = VolumeSource::late(sources);
         if late {
