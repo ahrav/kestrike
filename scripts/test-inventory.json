@@ -2277,6 +2277,7 @@
             "failover::zone_loop::tests::silent::a_standby_whose_entry_stops_reads_silent_past_the_bound_behind_its_last_accepted_entry",
             "failover::zone_loop::tests::silent::a_standby_whose_host_is_itself_silent_reads_unknown_and_its_return_starts_the_bound_again",
             "failover::zone_loop::tests::silent::a_standby_with_no_wait_entry_reads_silent_past_the_bound_and_protected_once_the_entry_returns",
+            "failover::zone_loop::tests::silent::a_standby_with_no_wait_entry_reads_silent_past_the_bound_on_a_host_whose_agent_restarts_each_100_s",
             "failover::zone_loop::tests::silent::a_survey_with_no_instance_listing_keeps_the_run_and_reads_no_standby_silent",
             "failover::zone_loop::tests::silent::an_owner_that_reads_unhealthy_on_one_survey_ends_the_run",
             "failover::zone_loop::tests::silent::an_owner_that_reads_unknown_on_one_survey_ends_the_run",

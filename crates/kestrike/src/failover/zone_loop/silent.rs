@@ -139,9 +139,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             let (holder, volume) = (records.record.owner, records.record.active);
             let boot = (self.reports.latest(standby)).map(|report| report.writer.boot);
-            let named = (holder, standby, volume, enrolled, boot);
+            let named = (holder, standby, volume, enrolled);
+            let waited = self.reports.waited(standby, held.shard, volume);
+            let rebooted =
+                |run: &Run| run.boot != boot && waited.is_some_and(|at_us| at_us >= run.stood_us);
             let run = run.filter(|run| {
-                (run.owner, run.standby, run.volume, run.enrolled, run.boot) == named
+                (run.owner, run.standby, run.volume, run.enrolled) == named && !rebooted(run)
             });
             let owner = owner_of(holder);
             match (owner, verdict(standby)) {
@@ -158,7 +161,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             let run = run.filter(|run| now_us.saturating_sub(run.stood_us) <= fresh_us);
             let since_us = run.map_or(now_us, |run| run.since_us);
-            let waited = self.reports.waited(standby, held.shard, volume);
             let taken_us = self.reports.taken_us(standby).unwrap_or(0);
             let past = taken_us.saturating_sub(since_us.max(waited.unwrap_or(0))) > bound_us;
             let stood = Run {

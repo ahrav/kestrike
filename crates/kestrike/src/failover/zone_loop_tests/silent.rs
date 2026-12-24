@@ -680,13 +680,32 @@ fn a_report_key_that_changes_between_two_surveys_ends_the_run() {
 fn a_new_boot_of_the_standby_s_host_starts_a_new_bound() {
     let mut fixture = zone(1);
     designate_all(&fixture);
-    fixture.stopped.insert((3, 1));
     for at in 0..=20 {
         if at == 10 {
+            fixture.stopped.insert((3, 1));
             fixture.reboot(3);
         }
         let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
         let expected = match at < 20 {
+            true => (PROTECTED, 0, false),
+            false => (SILENT, 1, true),
+        };
+        assert_eq!(row, expected, "{at}0 s");
+    }
+}
+
+#[test]
+fn a_standby_with_no_wait_entry_reads_silent_past_the_bound_on_a_host_whose_agent_restarts_each_100_s()
+ {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    for at in 0..=30 {
+        if at > 0 && at % 10 == 0 {
+            fixture.reboot(3);
+        }
+        let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
+        let expected = match at < 10 {
             true => (PROTECTED, 0, false),
             false => (SILENT, 1, true),
         };
