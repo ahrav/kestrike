@@ -634,15 +634,20 @@ configuration file itself. Behind the lock on the state directory they
 opened, and ahead of their first write there, they walk each input's path
 as the kernel resolves it, a component at a time and through each link's
 target, and compare every directory in which the walk looks a name up with
-the locked directory, by device and inode number. They hold the same walk
-as the load made it while it held the file open, and refuse where either
+the locked directory, by device and inode number. Beside it they hold the
+walk by which the load opened the file, each of whose directories the load
+keeps open until the comparison, so that its numbers still name it there,
+and refuse where either
 walk passes the state directory: a file in it, a file in a directory below
 it, as `<state>/sub/directory.json`, whose walk looks the name `sub` up in
 it, a link in it to a file outside, a path that goes through a link that
 stands in it, and a link that named a file there at the load. They compare
 the load's walks first: where the load's walk of an input passed the state
 directory, the line is the one above, also where a walk behind the lock
-fails. `init` and `run` also refuse an input whose path passes a symbolic
+fails. In every other case a walk that fails behind the lock prints the
+load's line for that input behind the configuration file's path, as
+`/etc/kestrike-reconciler/config.json: directory file: No such file or directory (os error 2)`.
+`init` and `run` also refuse an input whose path passes a symbolic
 link that stands on procfs, as `/proc/self`, `/proc/<pid>/cwd` and
 `/proc/<pid>/fd/<n>` are, since such a link can name an object and no path.
 The line is the load's line for that input, as
