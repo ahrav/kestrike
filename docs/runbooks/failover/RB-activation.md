@@ -1018,7 +1018,7 @@ the deployment runs on AArch64.
   since that start seals the schema that the unit sealed there before. Two reads on `{reconciler_host}` show
   it, and either is enough. The first is the file's digest against a recorded one: a record of this entry
   covers the start, as above. The second serves a zone that ran before this entry, which holds no record. It
-  is the line of the unit's last run that published a sealed status, the last `status_schema=<n>` line that
+  is the line of the unit's last run that published a sealed status, the last `status_schema=` line that
   `journalctl -u kestrike-reconciler` holds, beside the line that the file at the path printed as `path=`
   prints with `schema`, where the two are equal. A run that ended ahead of its first sealed status printed no
   line and sealed nothing, so the line of the run ahead of it stands. The second read shows the schema and not
