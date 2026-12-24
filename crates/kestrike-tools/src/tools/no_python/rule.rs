@@ -412,30 +412,43 @@ pub fn valued(
         kept(&mut stops, count, room)?;
     }
     let (mut squares, mut braces) = (Vec::new(), Vec::new());
-    for index in (0..count).rev() {
-        let from = |stops: &[usize], at: usize| stops.get(at).copied().unwrap_or(count);
-        stops[index] = match kind(index) {
+    // `next` holds the entry of the piece behind `index`, which every piece but a mark of
+    // the search takes. The loop counts down by hand and reads the list only where a group
+    // ends: the build script compiles this file with no optimization, and every build runs
+    // the loop over each piece of a source it reads that declares a constant.
+    let (mut index, mut next) = (count, count);
+    while index > 0 {
+        index -= 1;
+        let behind = |stops: &[usize], close: usize| match close + 1 < count {
+            true => stops[close + 1],
+            false => count,
+        };
+        next = match kind(index) {
             b'=' | b';' => index,
             b']' => {
                 kept(&mut squares, index, room)?;
-                from(&stops, index + 1)
+                next
             }
-            b'[' => squares.pop().map_or(count, |close| from(&stops, close + 1)),
+            b'[' => match squares.pop() {
+                Some(close) => behind(&stops, close),
+                None => count,
+            },
             b'}' => {
                 kept(&mut braces, index, room)?;
-                from(&stops, index + 1)
+                next
             }
             b'{' => {
                 let close = braces.pop();
                 let called = index >= 2 && kind(index - 1) == b'!' && kind(index - 2) == b'a';
                 match (called, close) {
                     (false, _) => index,
-                    (true, Some(close)) => from(&stops, close + 1),
+                    (true, Some(close)) => behind(&stops, close),
                     (true, None) => count,
                 }
             }
-            _ => from(&stops, index + 1),
+            _ => next,
         };
+        stops[index] = next;
     }
     Some(stops)
 }
@@ -980,10 +993,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     continue;
                 }
                 if stops.is_none() {
-                    let kind = |index: usize| match at(index) {
-                        Some(Piece::Mark(byte)) => byte,
-                        Some(Piece::Word(_)) => b'a',
-                        _ => 0,
+                    let kind = |index: usize| match pieces[index].1 {
+                        Piece::Mark(byte) => byte,
+                        Piece::Word(_) => b'a',
+                        Piece::Text(..) => 0,
                     };
                     stops = Some(valued(pieces.len(), kind, &mut room)?);
                 }
