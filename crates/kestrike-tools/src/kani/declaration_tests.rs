@@ -255,7 +255,8 @@ fn each_broken_comparison_list_budget_weight_or_closure_is_refused_by_name() {
         reason,
         format!(
             "{harness} is in neither compared nor argument_only: run `bash scripts/rust-lane.sh \
-             kani-compare {harness}`, which runs `{run} compare-without.json`, then `{run} \
+             kani-compare {harness}`, which runs `{run} compare-without.json` and, where that \
+             run's status is outside 125, 129, 130, 137 and 143, `{run} \
              compare-with.json --cbmc-args --max-field-sensitivity-array-size 128`, and has `bash \
              scripts/tool.sh judge-kani compare` compare the two runs; then list the harness in \
              compared, or in argument_only only with the figures of a run without the arguments \

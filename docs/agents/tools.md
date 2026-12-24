@@ -1348,9 +1348,14 @@ standard error and exit 2; a failed write to standard output exits 120.
 
 The judgment's codes: 0 credited, 1 an outcome mismatch, 2 a tool failure, 3 an interrupted run. A
 judgment that cannot read a manifest or another committed input ends with code 2 and still writes its
-report and a receipt, which binds each input it can read. The
-judge reads each evidence file once, refuses a link at an evidence name and a file above its bound, and
-reads a FIFO, a socket or a device as no regular file from its status, ahead of any open. The bound is
+report and a receipt, which binds each input it can read. A
+judgment keeps the first read of each evidence name that succeeds, an absent name included, so the
+receipt binds the bytes the judgment read; a name whose read was refused or failed is read again at
+the next call, and `compare` reads each of its files once through the same reader and keeps none. The
+reader refuses a symbolic link at the name itself, while the evidence directory and the directories
+above it may be links. It refuses a file whose opened descriptor reports a length above the bound, and
+reads a FIFO, a socket, a device or a directory as no regular file from its status, ahead of any open.
+The bound is
 1 GiB; `compare` holds each `compare-<arm>.argv` to 6 MiB and each `compare-<arm>.exit` to 64 bytes.
 
 The judge's reader is `read_file` of `crates/kestrike-tools/src/kani/evidence.rs`. It reads one name of
@@ -1395,6 +1400,10 @@ not name. The replay names each of those two functions after a harness the listi
 that source, the first and the second name of the recorded listing, and gives each SHA-256 a blob
 holds of a source's recorded text the SHA-256 of the renamed text; a row that reads such a blob
 takes stated difference 19.
+The refusal of a declared harness that stands in neither comparison list says that the lane runs the
+second arm where the first arm's status is outside 125, 129, 130, 137 and 143, where the recorded
+text says that the lane runs both; the one recorded row that holds the refusal takes stated
+difference 20.
 The made checkout's `scripts/tool.sh` starts the binary that the launcher built on the crate's own
 checkout: the cases start `bash scripts/tool.sh judge-kani -h` there once ahead of the rows, so the
 crate's test run needs the pinned toolchain and writes that checkout's `target/tools`.

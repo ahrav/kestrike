@@ -1203,11 +1203,15 @@ when the step's test selection or the nightly pin changes.
   starts, and then runs `bash scripts/tool.sh judge-kani compare`. The judge
   checks the run without the argument first, and compares the two runs'
   exports only where both records pass. The
-  harness meets the comparison when every check reported under the argument
+  harness meets the comparison when both exports give it the status
+  `Success`, every check reported under the argument
   appears without it with the same function, category, description, place
   and status, the only checks missing under the argument are unwinding
   assertions that succeeded without it, and the covers, their statuses and
-  the unreachable count are the same. The change then lists the harness in
+  the unreachable count are the same. Checks that are equal in function,
+  category, description, place and status are compared by their count in
+  each export, so a check reported twice under the argument and once
+  without it counts as one check added. The change then lists the harness in
   `compared` of `verification/kani/expected.json`, or in `argument_only`
   with the figures of a run without the argument that ran out of memory or
   time. The judge refuses a declared harness that is in neither list or in

@@ -1017,6 +1017,12 @@ fn shown(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+const CONDITIONED: u8 = 20;
+const SECOND_ARM: (&str, &str) = (
+    "compare-without.json`, then `",
+    "compare-without.json` and, where that run's status is outside 125, 129, 130, 137 and 143, `",
+);
+
 const USAGE: u8 = 14;
 const USAGE_EDITS: [(&str, &str); 3] = [
     ("\n                     ", "\n                  "),
@@ -1194,6 +1200,7 @@ fn stated(
     }
     let mut differs_in_words = false;
     let mut renamed = false;
+    let mut conditioned = false;
     let mut turned = |bytes: &[u8]| -> Vec<u8> {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return bytes.to_vec();
@@ -1207,6 +1214,10 @@ fn stated(
                 renamed = true;
                 text = text.replace(from, to);
             }
+        }
+        if text.contains(SECOND_ARM.0) {
+            conditioned = true;
+            text = text.replace(SECOND_ARM.0, SECOND_ARM.1);
         }
         if let Some(rewritten) = os_words(&text) {
             differs_in_words = true;
@@ -1273,6 +1284,9 @@ fn stated(
     }
     if renamed {
         taken.push(3);
+    }
+    if conditioned {
+        taken.push(CONDITIONED);
     }
     if let Some(Some(Entry::File { bytes, .. })) = expected.written.get_mut(RECEIPT) {
         let mut receipt = shown(bytes);
@@ -1622,7 +1636,7 @@ replays! {
     rows_of_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape: "test_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape", 2, [(4, 1), (16, 1), (17, 1), (18, 1), (19, 1)];
     rows_of_boundary_a_manifest_that_configures_kani: "boundary_a_manifest_that_configures_kani", 3, [(4, 2), (16, 2), (17, 2), (18, 2), (19, 2)];
     rows_of_boundary_a_kani_name_outside_the_source_rule: "boundary_a_kani_name_outside_the_source_rule", 4, [(4, 3), (16, 3), (17, 3), (18, 3), (19, 3)];
-    rows_of_boundary_a_declaration_the_loader_refuses: "boundary_a_declaration_the_loader_refuses", 9, [(3, 1), (16, 2), (17, 1)];
+    rows_of_boundary_a_declaration_the_loader_refuses: "boundary_a_declaration_the_loader_refuses", 9, [(3, 1), (16, 2), (17, 1), (20, 1)];
     rows_of_boundary_an_installation_identity_refuses: "boundary_an_installation_identity_refuses", 4, [];
     rows_of_boundary_an_identity_the_judgment_refuses: "boundary_an_identity_the_judgment_refuses", 6, [(4, 5), (16, 5), (17, 5), (18, 5), (19, 5)];
     rows_of_boundary_the_lane_runs_its_commands_in_order: "boundary_the_lane_runs_its_commands_in_order", 33, [(4, 3), (16, 16), (17, 4), (18, 3), (19, 3)];

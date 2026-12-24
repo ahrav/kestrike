@@ -286,7 +286,8 @@ fn check_comparison(declared: &Value, harnesses: &BTreeMap<String, Harness>) -> 
         );
         return Err(tool_failure(format!(
             "{neither} is in neither compared nor argument_only: run `bash scripts/rust-lane.sh \
-             kani-compare {neither}`, which runs `{run} compare-without.json`, then `{run} \
+             kani-compare {neither}`, which runs `{run} compare-without.json` and, where that \
+             run's status is outside 125, 129, 130, 137 and 143, `{run} \
              compare-with.json --cbmc-args {}`, and has `bash scripts/tool.sh judge-kani compare` compare the two \
              runs; then list the harness in compared, or in argument_only only with the figures of a run \
              without the arguments that ran out of memory or time",
