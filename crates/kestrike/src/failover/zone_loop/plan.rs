@@ -2006,7 +2006,7 @@ impl<'a> Zone<'a> {
                 continue;
             };
             let shown = entry.instance.and_then(|bound| self.shows(records, bound));
-            let relisted = volume.deposed(host).is_some() && shown == Some(true);
+            let relisted = volume.marked(host).is_some() && shown == Some(true);
             let releases = volume.pinned(host, seq).is_some() && shown == Some(false);
             if entry.kind == EventKind::Attach {
                 if nominated && !self.defers(records, host) {
@@ -2166,7 +2166,7 @@ impl<'a> Zone<'a> {
             if !visited.insert(host) {
                 continue;
             }
-            let Some((_, instance)) = volume.deposed(host) else {
+            let Some((_, instance)) = volume.marked(host) else {
                 continue;
             };
             let detach = Step::Detach { shard, host };

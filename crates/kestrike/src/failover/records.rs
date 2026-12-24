@@ -1898,10 +1898,14 @@ impl VolumeRecord {
     /// TAKEOVER-FENCE: `deposed` returns `(seq, instance)` for `host`'s `Ended` entry when `host`'s latest event is
     /// the takeover-fence mark immediately following the entry and `pinned(host, seq)` returns `Some`.
     pub(crate) fn deposed(&self, host: Host) -> Option<(u32, InstanceId)> {
+        (self.marked(host)).filter(|&(seq, _)| self.pinned(host, seq).is_some())
+    }
+
+    pub(crate) fn marked(&self, host: Host) -> Option<(u32, InstanceId)> {
         let (latest, _) = self.latest(host)?;
         let (seq, entry) = self.latest_entry(host)?;
         let marked = seq != latest && entry.kind == EventKind::Ended;
-        (marked && self.pinned(host, seq).is_some()).then_some((seq, entry.instance?))
+        marked.then_some((seq, entry.instance?))
     }
 
     /// TAKEOVER-FENCE: `held` qualifies for preemption when `held.attach` identifies the live attach for `held.host`

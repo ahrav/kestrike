@@ -480,3 +480,151 @@ fn a_new_tenure_of_the_owner_on_the_same_attach_starts_the_held_end_s_clock_anew
     assert_eq!(case.cell.volume(1).live(case.host), seq, "the same attach");
     alarm_within(&seen, case.host, (from, &case));
 }
+
+#[test]
+fn an_overdue_end_that_a_transfer_makes_stale_counts_no_fence_for_the_former_owner() {
+    use crate::failover::records::ShardRecord;
+    let mut case = Case::new(false, false);
+    let (owner, standby) = (case.host, case.standby);
+    case.hold(Wait::StandbyUnlisted, true);
+    let (_, seen) = past_the_bound(&mut case, true);
+    assert!(first_at(&seen, alarmed(owner, Reason::Fence)).is_some());
+    case.hold(Wait::StandbyUnlisted, false);
+    let entry = super::takeover_fence::nomination(&case.cell, FRESH_US);
+    let survey = case.cell.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    let end = |step: &Step| matches!(*step, Step::End { host, .. } if host == owner);
+    assert!(survey.plan().steps.iter().any(end));
+    super::takeover_fence::plant_shard(&case.cell, |record: &mut ShardRecord| {
+        (record.owner, record.standby) = (standby, None);
+        record.attempts += 1;
+    });
+    let outcomes = case.cell.actuate(&survey);
+    let run = outcomes.iter().find(|of| end(&of.step)).unwrap();
+    assert!(matches!(run.verdict, Verdict::Wait(_)), "{run:?}");
+    assert!(
+        !outcomes.iter().any(alarmed(owner, Reason::Fence)),
+        "{outcomes:?}"
+    );
+}
+
+#[test]
+fn an_overdue_end_whose_volume_write_landed_unanswered_counts_no_fence_on_that_tick() {
+    use crate::storage::store::sim::Arm;
+    let mut case = Case::new(false, false);
+    let owner = case.host;
+    case.hold(Wait::StandbyUnlisted, true);
+    past_the_bound(&mut case, true);
+    case.hold(Wait::StandbyUnlisted, false);
+    let effects = case.cell.faults.borrow().effects();
+    case.cell.faults.borrow_mut().at = Some((effects + 1, Arm::Timeout { commit: false }));
+    let (_, outcomes) = nominated_tick(&mut case.cell, case.standby, FRESH_US);
+    assert!(
+        case.cell.volume(1).ended(owner),
+        "the End's volume write landed"
+    );
+    assert!(
+        !outcomes.iter().any(alarmed(owner, Reason::Fence)),
+        "{outcomes:?}"
+    );
+}
+
+#[test]
+fn a_marked_host_that_lists_again_behind_the_drop_of_its_pair_alarms_fence() {
+    let mut case = Case::new(false, false);
+    let (owner, standby) = (case.host, case.standby);
+    run(&mut case.cell, Some(standby), TICKS, |cell| {
+        cell.volume(1).fenced(owner)
+    });
+    super::takeover_fence::plant_shard(&case.cell, |record| {
+        (record.owner, record.standby) = (standby, None);
+        record.attempts += 1;
+    });
+    plant_volume(&case.cell, 1, |held| {
+        held.pairs.retain(|pair| pair.host != owner);
+    });
+    let held = case.cell.volume(1);
+    assert!(held.fenced(owner) && held.deposed(owner).is_none());
+    assert_eq!(held.latest_entry(owner).unwrap().1.kind, EventKind::Ended);
+    attachments(&mut case.cell).push(instance(owner.get()).as_str().to_owned());
+    let (_, outcomes) = case.cell.tick();
+    assert!(
+        outcomes.iter().any(alarmed(owner, Reason::Fence)),
+        "{outcomes:?}"
+    );
+}
+
+#[test]
+fn a_second_shard_that_names_the_volume_counts_its_own_bound() {
+    use super::actuate::shard;
+    use super::takeover_fence::nominating;
+    use crate::failover::records::ShardRecord;
+    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
+    let mut cell = Cell::new(6, 2);
+    cell.run_until(80, |cell| {
+        let named = cell.shard(1).standby;
+        named.is_some_and(|host| cell.volume(1).enrolled(host).is_some())
+    });
+    let record = cell.shard(1);
+    let owner = record.owner;
+    cell.drops = false;
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    plant_volume(&cell, 1, |held| {
+        held.shard = None;
+        while held.events.len() < MAX_EVENTS {
+            held.push(EventKind::Detach, planted(77), ERA).unwrap();
+        }
+    });
+    let (fence_us, tick_us) = (cell.bounds.fence_us(), cell.bounds.config().tick_us);
+    let tick = |cell: &mut Cell, records: &[ShardRecord]| {
+        let survey = cell.survey_of(|number| {
+            let own = records.iter().filter(|record| {
+                record
+                    .standby
+                    .is_some_and(|standby| standby.get() == number)
+            });
+            own.map(|record| nominating(record, FRESH_US)).collect()
+        });
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        outcomes
+    };
+    let alarmed = |outcomes: &[Outcome], number: u32| {
+        let of = |held: &Outcome| {
+            held.verdict == Verdict::Alarm(Reason::Fence)
+                && matches!(held.step, Step::End { shard: at, host, .. } if (at, host) == (shard(number), owner))
+        };
+        outcomes.iter().any(of)
+    };
+    let near = cell.now_us + fence_us - 4 * tick_us;
+    while cell.now_us < near {
+        assert!(!alarmed(&tick(&mut cell, &[record]), 1));
+    }
+    let key = Key::Shard(shard(2));
+    let mut store = cell.store().clone();
+    let expect = store.0.borrow().current(&key).unwrap().version;
+    let second = ShardRecord {
+        shard: shard(2),
+        standby: Some(third),
+        ..record
+    };
+    let value = second.encoded(&key).unwrap();
+    let written = store.write(&key, &Write::Exact { expect, value });
+    assert!(matches!(written, Written::Committed(_)), "{written:?}");
+    let from = cell.now_us;
+    let (mut first, mut own) = (None, None);
+    while cell.now_us <= from + fence_us + 2 * tick_us {
+        let at = cell.now_us;
+        let outcomes = tick(&mut cell, &[record, second]);
+        first = first.or(alarmed(&outcomes, 1).then_some(at));
+        own = own.or(alarmed(&outcomes, 2).then_some(at));
+    }
+    assert!(
+        first.is_some_and(|at| at <= from + 6 * tick_us),
+        "{first:?}"
+    );
+    assert_eq!(own, Some(from + fence_us), "the second shard, from {from}");
+}

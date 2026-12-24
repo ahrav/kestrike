@@ -83,10 +83,17 @@ pub(crate) type Clean = BTreeMap<(VolumeId, u32), Kept>;
 
 pub(crate) type Confirmed = BTreeMap<(VolumeId, u32), Shard>;
 
-/// Each `(volume, seq)` entry pairs the owner-fence shard with the `Sent` value that `fence_due` consults.
-pub(crate) type Deposing = BTreeMap<(VolumeId, u32), (Shard, Sent)>;
+/// A displaced host's entry under one tenure of its shard record: the shard, the target, the volume and the entry's
+/// sequence number.
+pub(crate) type Waiting = (Shard, Target, VolumeId, u32);
 
-pub(crate) type Nominated = BTreeMap<(VolumeId, u32), (Target, Shard, u64)>;
+pub(crate) type Deposing = BTreeMap<Waiting, Sent>;
+
+pub(crate) type Nominated = BTreeMap<Waiting, (u64, bool)>;
+
+fn waiting(record: &ShardRecord, seq: u32) -> Waiting {
+    (record.shard, Target::of(record), record.active, seq)
+}
 
 fn unread(view: &ZoneView, shard: Shard) -> bool {
     let mut listed = view.shards.iter().filter(|held| held.shard == shard);
@@ -442,7 +449,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return match ended {
                 Ok(()) => {
                     self.confirmed.insert((volume, seq), shard);
-                    self.deposing.remove(&(volume, seq));
+                    self.deposing.remove(&waiting(&record, seq));
                     if host != record.owner {
                         tick.ended.insert((shard, host));
                     }
@@ -631,7 +638,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (_, verdict) => verdict,
         };
         if event.instance.is_some_and(settling) {
-            let verdict = self.fencing(tick, fenced, (volume, seq, shard), Reason::Settling);
+            let verdict = self.fencing(tick, fenced, waiting(&record, seq), Reason::Settling);
             return (contradicted(verdict), None);
         }
         let surveyed = |at: u32, bound: InstanceId| at == seq && Some(bound) == event.instance;
@@ -673,7 +680,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Ok(ids) = &listed {
             self.saw(&mut tick.fresh, volume, ids);
         }
-        let entry = (volume, seq, shard);
+        let entry = waiting(&record, seq);
         let unreadable = |ids: &[String]| ids.iter().any(|id| InstanceId::new(id).is_none());
         match listed {
             Err(Unlisted) => {
@@ -726,7 +733,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.detached.insert((volume, instance), sent);
         (self.detach_turns).insert((volume, instance), (shard, tick.now_us));
         if fenced {
-            self.deposing.entry((volume, seq)).or_insert((shard, sent));
+            self.deposing.entry(entry).or_insert(sent);
         }
         if !gone {
             self.request(volume, seq, shard, tick.now_us);
@@ -737,7 +744,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             DetachReply::Unknown => (Verdict::Wait(Reason::Unknown), Reclaim::DetachUnknown),
         };
-        match marked || (fenced && self.fence_due(tick, (volume, seq))) {
+        match marked || (fenced && self.fence_due(tick, entry)) {
             true => (Verdict::Alarm(Reason::Fence), Some(reclaim)),
             false => (verdict, Some(reclaim)),
         }
@@ -787,7 +794,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Moved), None);
         };
         let fenced = takes_mark(records, host);
-        let entry = (volume, seq, shard);
+        let entry = waiting(&record, seq);
         let Some(survey) = listing(tick.view, volume) else {
             self.unread(volume);
             return (self.fencing(tick, fenced, entry, Reason::Unlisted), None);
@@ -932,7 +939,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         tick: &Tick<'_>,
         fenced: bool,
-        (volume, seq, shard): (VolumeId, u32, Shard),
+        entry: Waiting,
         reason: Reason,
     ) -> Verdict {
         if !fenced {
@@ -944,8 +951,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             at_us: reached,
             returned_us: Some(reached),
         };
-        self.deposing.entry((volume, seq)).or_insert((shard, sent));
-        match self.fence_due(tick, (volume, seq)) {
+        self.deposing.entry(entry).or_insert(sent);
+        match self.fence_due(tick, entry) {
             true => Verdict::Alarm(Reason::Fence),
             false => Verdict::Wait(reason),
         }
@@ -954,7 +961,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `overdue_steps` returns each step of `awaited` whose host has waited `ZoneBounds::fence_us`. A live entry's wait
     /// starts at the first survey that awaits its end under the shard record's current target. An ended entry's wait
     /// starts at the return of its first detach request, or at the first survey that awaits it before a request.
-    pub(super) fn overdue_steps(&mut self, tick: &Tick<'_>, awaited: &[Step]) -> Vec<Step> {
+    pub(super) fn overdue_steps(
+        &mut self,
+        tick: &Tick<'_>,
+        awaited: &[Step],
+        raced: &BTreeSet<(Shard, Host)>,
+    ) -> Vec<Step> {
         let floor = tick.started_us.saturating_add(self.bounds.config().tick_us);
         let entry = |step: &Step| {
             let (Step::End { shard, host, .. }
@@ -966,36 +978,34 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let records = records(tick.view, shard)?;
             let (seq, held) = records.active.latest_entry(host)?;
             let live = held.kind == EventKind::Attach;
-            let at = (records.record.active, seq);
-            Some((*step, (shard, Target::of(&records.record)), at, live))
+            let raced = raced.contains(&(shard, host));
+            Some((*step, waiting(&records.record, seq), live, raced))
         };
         let awaited: Vec<_> = awaited.iter().filter_map(entry).collect();
-        self.nominated.retain(|at, (_, shard, _)| {
-            awaited.iter().any(|(.., of, live)| of == at && *live) || unread(tick.view, *shard)
+        self.nominated.retain(|at, _| {
+            awaited.iter().any(|(_, of, live, _)| of == at && *live) || unread(tick.view, at.0)
         });
-        self.deposing.retain(|(_, seq), (shard, _)| {
+        self.deposing.retain(|&(shard, _, _, seq), _| {
             let owned = |held: &ShardRecords| {
                 let owner = held.record.owner;
-                let own = held.active.event(*seq).map(|event| event.host) == Some(owner);
+                let own = held.active.event(seq).map(|event| event.host) == Some(owner);
                 own || held.active.live(owner).is_none()
             };
-            records(tick.view, *shard).is_none_or(owned)
-                || awaited.iter().any(|(_, (of, _), ..)| of == shard)
+            records(tick.view, shard).is_none_or(owned)
+                || awaited.iter().any(|(_, of, ..)| of.0 == shard)
         });
         let first = tick.surveyed_us.max(floor);
         let mut overdue = Vec::new();
-        for (step, (shard, target), at, live) in awaited {
+        for (step, at, live, raced) in awaited {
             let due = match live {
                 true => {
-                    let held = self.nominated.entry(at).or_insert((target, shard, first));
-                    if held.0 != target {
-                        *held = (target, shard, first);
-                    }
-                    tick.surveyed_us.saturating_sub(held.2) >= self.bounds.fence_us()
+                    let (from, before) = self.nominated.entry(at).or_insert((first, false));
+                    let again = std::mem::replace(before, raced);
+                    let waited = tick.surveyed_us.saturating_sub(*from);
+                    waited >= self.bounds.fence_us() && (again || !raced)
                 }
                 false => {
-                    let entry = (at.0, at.1, shard);
-                    let verdict = self.fencing(tick, true, entry, Reason::Moved);
+                    let verdict = self.fencing(tick, true, at, Reason::Moved);
                     verdict == Verdict::Alarm(Reason::Fence)
                 }
             };
@@ -1004,13 +1014,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         overdue
     }
 
-    fn fence_due(&self, tick: &Tick<'_>, entry: (VolumeId, u32)) -> bool {
+    fn fence_due(&self, tick: &Tick<'_>, entry: Waiting) -> bool {
         let floor = tick.started_us.saturating_add(self.bounds.config().tick_us);
         let bound = self.bounds.fence_us();
-        let from = self
-            .deposing
-            .get(&entry)
-            .and_then(|(_, sent)| sent.returned_us);
+        let from = (self.deposing.get(&entry)).and_then(|sent| sent.returned_us);
         from.is_some_and(|from| tick.surveyed_us.saturating_sub(from.max(floor)) >= bound)
     }
 
@@ -1052,13 +1059,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         match (self.reconciler).mark_deposed(gate, &witness, peers, &listings, timing) {
             Ok(()) => {
                 self.clean.remove(&(volume, seq));
-                self.deposing.remove(&(volume, seq));
+                self.deposing.remove(&waiting(record, seq));
                 (Verdict::Advance, None)
             }
             Err(ReconcileError::Conflict) => {
                 self.telemetry.events.failed(ReconcileError::Conflict);
-                let entry = (volume, seq, record.shard);
-                (self.fencing(tick, true, entry, Reason::Moved), None)
+                (
+                    self.fencing(tick, true, waiting(record, seq), Reason::Moved),
+                    None,
+                )
             }
             Err(error) => (self.failed(error), None),
         }

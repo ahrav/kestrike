@@ -960,6 +960,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // excluding `Step::Replace`.
         let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
         let mut overdue: BTreeMap<(Shard, Host), usize> = BTreeMap::new();
+        let mut raced = BTreeSet::new();
         let steps = &survey.plan().steps;
         let admitted = self.keep_refusals(view, &*effects);
         self.keep_rejections(view);
@@ -1081,6 +1082,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             );
             // A shard's yielding steps can run after its `Replace` step. Each makes its own reads of the records
             // it writes, so the `Replace` step's verdict stops none of them.
+            let open = matches!(verdict, Verdict::Wait(Reason::Unknown | Reason::Moved));
+            if ran && open && matches!(step, Step::End { .. }) {
+                raced.extend(lane(&step));
+            }
             match lane(&step) {
                 Some(lane) if verdict == Verdict::Alarm(Reason::Fence) => {
                     let first = overdue.entry(lane).or_insert(at);
@@ -1128,7 +1133,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
         }
         let verdict = Verdict::Alarm(Reason::Fence);
-        for step in self.overdue_steps(&tick, &survey.plan().awaited) {
+        for step in self.overdue_steps(&tick, &survey.plan().awaited, &raced) {
             let alarmed = |of: &Outcome| of.verdict == verdict && lane(&of.step) == lane(&step);
             let ended = |of: &Outcome| of.verdict == Verdict::Advance && ends(&of.step, &step);
             let mut rows = outcomes.iter().flatten().chain(&lines);
@@ -1760,7 +1765,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             None => listed.contains(shard),
         });
         self.deposing
-            .retain(|(volume, seq), (shard, _)| match by_shard.get(shard) {
+            .retain(|(shard, _, volume, seq), _| match by_shard.get(shard) {
                 Some(held) => held.volume == *volume && kept(held, *seq),
                 None => listed.contains(shard),
             });
@@ -1975,7 +1980,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for fencing in self.fences.values_mut() {
             fencing.stamp(now_us, tick_us);
         }
-        for (_, sent) in self.deposing.values_mut() {
+        for sent in self.deposing.values_mut() {
             sent.returned_us.get_or_insert(now_us.max(sent.at_us));
         }
     }
