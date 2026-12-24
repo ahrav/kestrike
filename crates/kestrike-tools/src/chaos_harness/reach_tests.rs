@@ -1014,9 +1014,15 @@ fn a_command_that_closes_its_streams_and_runs_on_is_killed_at_the_deadline() {
         "id",
         r#"echo "$$" > "$STAND/pid"; exec > /dev/null 2>&1; exec /usr/bin/sleep 600"#,
     );
+    let started = std::time::Instant::now();
     let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
+    let elapsed = started.elapsed();
     let cause = "reach: id ran past the probe's 2 s\n";
     assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause));
+    assert!(
+        elapsed >= Duration::from_secs(2) && elapsed < Duration::from_millis(3500),
+        "the probe ended {elapsed:?} after its start, under a deadline of 2 s"
+    );
     assert!(childless(), "the probe left a command unreaped");
     assert!(
         absent(&stand.file("pid")),
