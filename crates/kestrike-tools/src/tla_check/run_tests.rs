@@ -274,12 +274,14 @@ pub(in crate::tla_check) enum Reader {
 impl HeldClock {
     fn read(&self, reader: Reader) -> Instant {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let real = Instant::now();
+        let mut real = Instant::now();
         let origin = *state.origin.get_or_insert(real);
         if state.seen.is_none() && state.expired.is_none() {
+            let open = real < self.budget && (self.gate)();
+            real = Instant::now();
             if real >= self.budget {
                 state.expired = Some(real);
-            } else if (self.gate)() {
+            } else if open {
                 state.seen = Some(real);
             }
         }
@@ -305,6 +307,21 @@ fn the_held_clock_takes_no_gate_behind_its_budget() {
     let state = clock.state.lock().unwrap();
     assert!(state.seen.is_none(), "the gate opened behind the budget");
     assert!(state.expired.is_some());
+    let budget = Instant::now() + Duration::from_millis(50);
+    let late = HeldClock {
+        gate: Box::new(move || {
+            let left = budget.saturating_duration_since(Instant::now());
+            thread::sleep(left + Duration::from_millis(1));
+            true
+        }),
+        shifts: [Duration::ZERO; 2],
+        budget,
+        state: Mutex::default(),
+    };
+    late.read(Reader::Supervisor);
+    let state = late.state.lock().unwrap();
+    assert!(state.seen.is_none(), "a gate that answers past the budget");
+    assert!(state.expired.is_some_and(|expired| expired >= budget));
 }
 
 thread_local! {
@@ -427,14 +444,14 @@ fn the_holder_fixture_ends_only_a_process_that_carries_the_case_token() {
         ("owned", token.clone()),
     ] {
         sole_waiter();
-        let holder = Command::new("/usr/bin/sleep")
-            .arg("30")
+        let holder = Command::new("/usr/bin/env")
+            .args(["--default-signal=TERM", "--", "/usr/bin/sleep", "30"])
             .env_clear()
             .env("PATH", &carried)
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
-        let holder = Started::of(holder);
+        let mut holder = Started::of(holder);
         let id = holder.held().id();
         let stamp = scratch.0.join(format!("{arm}.pid"));
         new_file(&stamp, format!("{id}\n").as_bytes()).unwrap();
@@ -454,7 +471,10 @@ fn the_holder_fixture_ends_only_a_process_that_carries_the_case_token() {
         } else {
             libc::SIGKILL
         };
-        let status = holder.kept().wait().unwrap();
+        let child = holder.child.as_mut().expect("the fixture holds its child");
+        let status = process::exited_within(child, REAP, None).unwrap();
+        let status = status.unwrap_or_else(|| panic!("{arm}: the holder outlives its signal"));
+        drop(holder.kept());
         assert_eq!(status.signal(), Some(taken), "{arm}");
     }
 }
