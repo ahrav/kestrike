@@ -2362,6 +2362,13 @@ enum Beside {
 
 const LATER_LINE: &str = "a line another process appends\n";
 
+fn no_inputs() -> crate::soak::InForce {
+    crate::soak::InForce::acceptance(crate::soak::Given {
+        value: false,
+        given: false,
+    })
+}
+
 /// Each row follows `soak_bound`'s call order: it calls `claimed` only if `receipted` succeeds. The rows run in a child
 /// process because one row spawns `/bin/sh` while its fixture is live.
 fn refused_runs_behind_a_receipt() {
@@ -2479,7 +2486,7 @@ fn refused_runs_behind_a_receipt() {
         fs::create_dir(&outside).unwrap();
         let receipt = outside.join("receipt");
         let passed = receipted(&host, &mut setup.lock, |locked| {
-            locked.open_receipt(&receipt).map(drop)
+            locked.open_receipt(&receipt, &no_inputs()).map(drop)
         })
         .map(drop);
         fs::write(&receipt, EARLIER_RECEIPT).unwrap();
@@ -2488,7 +2495,7 @@ fn refused_runs_behind_a_receipt() {
         let other = (beside == Beside::Run).then(|| DeviceClaim::acquire(&host, &nvme).unwrap());
         let opened = Cell::new(false);
         let refused = receipted(&host, &mut setup.lock, |locked| {
-            let open = locked.open_receipt(&receipt);
+            let open = locked.open_receipt(&receipt, &no_inputs());
             opened.set(open.is_ok());
             if beside == Beside::Appender {
                 let appended = std::process::Command::new("/bin/sh")
@@ -2588,7 +2595,7 @@ fn a_receipt_opened_through_the_callback_s_lock_is_compared_with_the_store_held_
     let refused = receipted(&host, &mut setup.lock, |locked| {
         fs::rename(&store, &aside).unwrap();
         fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
-        locked.open_receipt(&receipt)
+        locked.open_receipt(&receipt, &no_inputs())
     })
     .map(drop);
     let stand_in = store_files(&state);
@@ -2611,5 +2618,41 @@ fn a_receipt_opened_through_the_callback_s_lock_is_compared_with_the_store_held_
     assert!(
         before.is_some() && after == before,
         "the held store's records keep their bytes"
+    );
+}
+
+#[test]
+fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_s_remedy_stands_on_a_second_line() {
+    use super::bound::soak_status;
+    use crate::failover::records::Reach;
+    use crate::storage::MetadataOutcome;
+    let receipt = Path::new("receipts/soak");
+    assert_eq!(soak_status(Ok(None), receipt), (0, None));
+    assert_eq!(
+        soak_status(
+            Ok(Some((SoakFailure::Inconclusive, Reach::Shared))),
+            receipt
+        ),
+        (1, Some("kestrike-soak: Inconclusive".to_owned()))
+    );
+    let stale = SoakFailure::Metadata {
+        outcome: MetadataOutcome::StaleSession,
+    };
+    let (status, diagnostic) = soak_status(Ok(Some((stale, Reach::Shared))), receipt);
+    let diagnostic = diagnostic.unwrap();
+    let lines: Vec<&str> = diagnostic.lines().collect();
+    assert_eq!(status, 1);
+    assert_eq!(lines.len(), 2, "{diagnostic}");
+    assert_eq!(
+        lines[0],
+        "kestrike-soak: Metadata { outcome: StaleSession }"
+    );
+    assert!(
+        lines[1].starts_with("kestrike-soak: a valid root slot holds a session at or above"),
+        "{diagnostic}"
+    );
+    assert_eq!(
+        soak_status(Err("arena: refused".to_owned()), receipt),
+        (2, Some("kestrike-soak: arena: refused".to_owned()))
     );
 }

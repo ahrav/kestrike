@@ -861,7 +861,11 @@ read the process held; the refusal, its cause and its retention account stay wit
 (`Unbrought::refused_load`). Where the fallback's one attempt ends with the clear not committed (the drop writer's
 refusal before any request, a write the store denies, a hold behind the verdict), the held final status comes back
 in `Unbrought::unpublished` for the supervisor's hand-over, and its entry reads `unloadable` as a held load's does;
-an unanswered write, a log write that failed behind the commit and a regression put no held status out. The entry
+an unanswered write, a log write that failed behind the commit and a regression put no held status out. Where the
+attempt itself unwinds, `settle` (module `host::incarnation`) ends the incarnation `Rerun(Unwound)` and puts no held
+status out either, and the gated owner of the cell rig names the fallback `unknown` in its open record; the attempt
+records no drop, also where its clear committed. A next incarnation that passes its restart's own checks takes the
+cold bootstrap where the clear committed, and the warm load again where the record still names the checkpoint. The entry
 of an incarnation that opens cold behind the drop, at a higher `E` of the dropping tenure's generation and owner,
 reads no `unloadable`, serves an empty index, which refills from the origin, and reads the dropped load's
 `entries.load_refusal` and `entries.load_cause` beside its cold open while the volume's recovery status holds the
@@ -1190,9 +1194,11 @@ The code tells a volume of another format from a damaged one by the root pair:
   lost at a submit the driver refuses for the loss, and where the driver reports a loss it latched behind a
   submit it accepted or behind a pick; a closed table keeps its closed admission and records a loss its driver
   reports at a pick or ahead of its stop request apart from that admission. The table also records a loss
-  where its loss query behind an accepted submit, behind a pick or ahead of its stop request unwinds, where a
-  pick unwinds and where a Report's identity check unwinds. A loss query or a pick that unwound goes on into
-  the table's caller behind that record, and a table whose record holds a loss asks its driver for none at a
+  where a submit's driver call unwinds, where its loss query behind an accepted submit, behind a pick or ahead
+  of its stop request unwinds, where a pick or the read of its drained answer unwinds and where a Report's
+  identity check unwinds; behind a pick that unwinds behind its pushes the table takes each completion the pick
+  pushed, as behind a pick that returns, before the unwind goes on. A loss query or a pick that unwound goes on
+  into the table's caller behind that record, and a table whose record holds a loss asks its driver for none at a
   later pick or stop request. The calls that hold the volume
   exclusively consume it: the start of each tick, each pick, each submit the driver accepted, a Report or a
   preempt the driver refused, the confirming read's completion behind its authority sample, a Report's
@@ -1217,10 +1223,10 @@ The code tells a volume of another format from a damaged one by the root pair:
   consumed a loss, the
   verdict, the fallback's loss check and a shared query answer from it and ask the table nothing, and the start
   of each later tick still asks the table. A tick, a close or a housekeeping call that unwinds, in a driver
-  call or in its loss query, leaves the volume lost and its readiness withdrawn, and so does a shared query,
-  a reclaim's query behind a preempt the driver accepted, and a loss read between turns (the verdict's, the
-  fallback's loss check, a naming read's renewal, a replay step's and a format's) that unwinds in the
-  driver's loss query. A loss
+  call or in its loss query, leaves the volume lost and its readiness withdrawn, or closed where the close had
+  closed it, and so does a shared query, a reclaim's query behind a preempt the driver accepted, and a loss read between turns (the verdict's, the
+  fallback's loss check, a naming read's renewal, a replay step's, a format's and a joined write's flush) that
+  unwinds in the driver's loss query. A loss
   the driver has not
   latched is not observed where no such call unwinds, and a later report
   or command can meet a loss that the confirming read's pick did not. The attach writes nothing.
