@@ -3361,8 +3361,8 @@ ahead of it and one that it reads itself as the last line of the status end, and
 code: the tool answers a named stop with 125 or with 128 plus a signal's number. The trap returns to no line of the script, so the
 script keeps no record of a signal. Outside POSIX mode Bash runs a trap inside
 `read`, so the script turns POSIX mode off at its entry
-(`set +o posix`) and ends with 2 where it stays on. The
-script removes a function named `exec` at its entry (`unset -f exec`), so each move and close of a
+(`builtin set +o posix`) and ends with 2 where it stays on. The
+script removes a function named `exec` at its entry (`builtin unset -f exec`), so each move and close of a
 descriptor is the builtin's. At its entry the script also unsets 42 names: the 41 it assigns
 behind that point and `holder_PID`, which Bash assigns at each `coproc holder`.
 Among them are `status` and `line`,
