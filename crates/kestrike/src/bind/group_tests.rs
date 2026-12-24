@@ -3,7 +3,8 @@
 //! the device's `iommu_group` link still names the group the guard holds. A
 //! link retargeted to another group, removed or made non-numeric during the
 //! status request refuses the guard at the step `group`, with the group
-//! device named `<group>` or `noiommu-<group>`.
+//! device named `<group>` or `noiommu-<group>`. And what a host reads of
+//! a function's own protection by an IOMMU from that name.
 
 use std::cell::Cell;
 use std::fs::{self, File};

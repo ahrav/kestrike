@@ -16,6 +16,12 @@
 //! `/dev/vfio/noiommu-<group>` in no-IOMMU mode, checked by the device
 //! number of the file it opened, and only a group the kernel reports viable
 //! with no container set.
+//!
+//! The same two names tell what stands behind a function. VFIO names the
+//! group device `noiommu-<group>` for a function it serves with no IOMMU
+//! behind it, and `<group>` for one in an IOMMU's group, so a hardware
+//! case that must not start a function outside an IOMMU reads the name
+//! ahead of its start.
 
 use std::fs::{self, File};
 use std::io;
@@ -96,17 +102,7 @@ impl Host {
     pub(crate) fn guard_group(&self, kernel: &impl Kernel, bdf: &str) -> Result<File, GroupError> {
         let unverifiable = GroupError::Unverifiable;
         let group = self.iommu_group(bdf).ok_or(unverifiable("group"))?;
-        let mut named = Vec::new();
-        for name in [group.clone(), format!("noiommu-{group}")] {
-            let number = self.sys.join("class/vfio").join(&name).join("dev");
-            match self.kernel(&number).and_then(fs::read_to_string) {
-                Ok(text) => named.push((name, device_number(&text).ok_or(unverifiable("node"))?)),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => return Err(unverifiable("node")),
-            }
-        }
-        let [(name, (major, minor))] =
-            <[_; 1]>::try_from(named).map_err(|_| unverifiable("node"))?;
+        let (name, (major, minor)) = self.group_device(&group).ok_or(unverifiable("node"))?;
         let guard = kernel
             .open_group(&self.dev.join("vfio").join(name))
             .map_err(|error| {
@@ -142,8 +138,30 @@ impl Host {
     /// whatever unit stands for another device. `None` where the class, the
     /// function's group or its one group device cannot be read.
     #[cfg(test)]
-    pub(crate) fn under_iommu(&self, _bdf: &str) -> Option<bool> {
-        self.guest_iommu()
+    pub(crate) fn under_iommu(&self, bdf: &str) -> Option<bool> {
+        if !self.guest_iommu()? {
+            return Some(false);
+        }
+        let group = self.iommu_group(bdf)?;
+        let (name, _) = self.group_device(&group)?;
+        Some(name == group)
+    }
+
+    /// The one group device sysfs names for the IOMMU group `group`, with
+    /// its device number: `<group>` in IOMMU mode or `noiommu-<group>` in
+    /// no-IOMMU mode. `None` where sysfs names neither or both, or a `dev`
+    /// file is unreadable or malformed.
+    fn group_device(&self, group: &str) -> Option<(String, (u32, u32))> {
+        let mut named = Vec::new();
+        for name in [group.to_owned(), format!("noiommu-{group}")] {
+            let number = self.sys.join("class/vfio").join(&name).join("dev");
+            match self.kernel(&number).and_then(fs::read_to_string) {
+                Ok(text) => named.push((name, device_number(&text)?)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        <[_; 1]>::try_from(named).ok().map(|[device]| device)
     }
 
     /// The decimal IOMMU group number sysfs links `bdf` to; `None` when a

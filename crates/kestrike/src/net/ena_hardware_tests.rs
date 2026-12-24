@@ -36,12 +36,14 @@
 //! refuses there, against that case's design, the release holds no port
 //! and the process ends with the function probed and never stopped. In
 //! no-IOMMU mode a process's exit is no proof that a function's DMA
-//! stopped, so all three failed-start cases start only on a host whose
-//! kernel lists an IOMMU unit. On a host whose kernel lists none, or whose
-//! class cannot be read, each fails ahead of its record's read and of the
-//! environment's start, with no function probed. Each test process must
-//! then exit with status 0. The recovery test resets the device and runs
-//! only with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
+//! stopped, so all three failed-start cases start only where the host
+//! shows the recorded function itself under an IOMMU: its kernel lists an
+//! IOMMU unit, and the function's own VFIO group is that kind's and no
+//! no-IOMMU group. Where the host shows the function under none, or the
+//! reading cannot be made, each fails behind its record's read and ahead
+//! of the environment's start, with no function probed. Each test process
+//! must then exit with status 0. The recovery test resets the device and
+//! runs only with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
 //!
 //! Every other case on a device starts through the shared runner, which
 //! calls the bring-up itself under a configuration that admits a host with
@@ -882,7 +884,9 @@ const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
 /// A client's start of `config` over `mappings` whose body hands the
 /// transport back, under a supervisor that panics on containment. Nothing
 /// here shows the function's bus mastering off where the start ends, so a
-/// case starts through this only behind [`under_an_iommu`].
+/// case starts through this only behind [`under_an_iommu`], which starts
+/// it only where the host shows the recorded function itself under an
+/// IOMMU.
 fn started<C: CallerStage<TestPlatform>>(
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
@@ -918,16 +922,16 @@ fn started<C: CallerStage<TestPlatform>>(
 /// bus mastering on, to the process's end, since the driver's close at an
 /// exit through the C library's exit stops nothing, and in no-IOMMU mode a
 /// process's exit is no proof that a function's DMA stopped. The case
-/// therefore starts through [`view_start`], and so only on a host with an
-/// IOMMU. On a host whose kernel lists none, or whose class cannot be
-/// read, it fails ahead of its record's read and of the environment's
-/// start, with nothing probed, and shows nothing of the release.
+/// therefore starts through [`view_start`], and so only where the host
+/// shows the recorded function under an IOMMU. Where the host shows it
+/// under none, or the reading cannot be made, the case fails behind its
+/// record's read and ahead of the environment's start, with nothing
+/// probed, and shows nothing of the release.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_view_refuses_releases_everything_and_exits_clean() {
-    let listed = crate::bind::Host::system().guest_iommu();
-    let Ended { body, release } = view_start(listed, |refused| {
-        let (mappings, lock) = mappings();
+    let (mappings, lock) = mappings();
+    let Ended { body, release } = view_start(protected(&mappings), |refused| {
         started(refused, &mappings, lock, &mut ())
     });
     let error = body.expect_err("the view refuses a reserve of every receive buffer");
@@ -1019,16 +1023,16 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 /// library's exit frees its queues and stops nothing, and in no-IOMMU mode
 /// a process's exit is no proof that a function's DMA stopped. The case
 /// therefore starts through
-/// [`port_attach_start`], and so only on a host with an IOMMU. On a host
-/// whose kernel lists none, or whose class cannot be read, it fails ahead
-/// of its record's read and of the environment's start, with nothing
-/// probed, and shows nothing of the release.
+/// [`port_attach_start`], and so only where the host shows the recorded
+/// function under an IOMMU. Where the host shows it under none, or the
+/// reading cannot be made, the case fails behind the read of the host's
+/// record and ahead of the environment's start, with nothing probed, and
+/// shows nothing of the release.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
-    let listed = crate::bind::Host::system().guest_iommu();
-    port_attach_start(listed, |config| {
-        let (mut altered, _) = mappings();
+    let (mut altered, _) = mappings();
+    port_attach_start(protected(&altered), |config| {
         let eni = altered.eni.as_mut().expect("the inventory records an ENI");
         let (bdf, recorded) = (eni.eni.bdf.clone(), eni.eni.mac);
         eni.eni.mac[5] ^= 1;
@@ -1116,19 +1120,21 @@ impl CallerStage<TestPlatform> for Unwinds {
 /// refuses stops its port only where the port attached, so a port's
 /// attach that refuses there, against that case's design, leaves it none.
 /// `start` runs with every role's configuration under which a host with no
-/// IOMMU is refused, and only where `listed`, the host's reading of its
-/// kernel's IOMMU class, is a unit. The first case's process ends with its
+/// IOMMU is refused, and only where `protected`, the host's reading of the
+/// recorded function ([`protected`]), shows it under an IOMMU. The first
+/// case's process ends with its
 /// function configured and never stopped, and the second's, as the third's
 /// behind such an attach, with its function probed and never stopped, and
 /// in no-IOMMU mode a process's exit is no proof that the function's DMA
-/// stopped. So where the class lists no unit or cannot be read, nothing
+/// stopped. So where the host shows the function under none, or the
+/// reading cannot be made, nothing
 /// starts: no environment, and so no probe of the function. The
 /// configuration holds the same rule at the arena's registration, which
 /// also reads the VFIO mode and stands ahead of the port's attach; the
 /// arena of the warm cycle's process-kill rig registers only under an
 /// IOMMU for the same reason.
 fn under_an_iommu<R>(
-    listed: Option<bool>,
+    protected: Option<bool>,
     start: impl FnOnce(&DataplaneConfig<'_>) -> R,
 ) -> Option<R> {
     let config = DataplaneConfig {
@@ -1137,27 +1143,47 @@ fn under_an_iommu<R>(
         },
         ..config(CLIENT_PORT, &[])
     };
-    (listed == Some(true)).then(|| start(&config))
+    (protected == Some(true)).then(|| start(&config))
 }
 
-/// The unwind case starts nothing where the kernel lists no IOMMU unit or
-/// the class is unreadable: the gate returns nothing and its start does
-/// not run. Where the kernel lists one the start runs once, with a
-/// configuration that refuses a host with no IOMMU. A gate that ran its
-/// start on a refused host and dropped the result would return nothing
-/// there too, so each row counts the start's runs. The port-attach case
-/// and the view case start through the same gate, so all three
-/// failed-start cases start only on a host whose kernel lists an IOMMU
-/// unit: none of their processes is certain to stop a port ahead of its
-/// exit, and in no-IOMMU mode an exit is no proof that a function's DMA
-/// stopped. The refusal is the gate's own: every role's configuration,
-/// which the file's other cases start from, admits a host with no IOMMU.
+/// Whether the host shows the recorded network function of `mappings`
+/// under an IOMMU, read ahead of the environment's start: the argument of
+/// [`under_an_iommu`]. The rule is the registration's, which admits the
+/// IOMMU posture only where the kernel lists an IOMMU unit and VFIO runs
+/// outside its no-IOMMU mode ([`crate::native::DmaMode`]). That check reads
+/// the environment's I/O address mode and so stands behind the probe, so
+/// the gate reads the same two facts of the function itself, by the bind
+/// module's reading of its group ([`crate::bind::Host::under_iommu`]): a
+/// unit that stands for another device shows nothing of a function in a
+/// no-IOMMU group.
+///
+/// # Panics
+///
+/// Where the record holds no network function.
+fn protected(mappings: &Mappings) -> Option<bool> {
+    let eni = mappings.eni.as_ref().expect("the inventory records an ENI");
+    crate::bind::Host::system().under_iommu(&eni.eni.bdf)
+}
+
+/// The unwind case starts nothing where the host shows its function under
+/// no IOMMU or the reading cannot be made: the gate returns nothing and
+/// its start does not run. Where the host shows the function under one,
+/// the start runs once, with a configuration that refuses a host with
+/// no IOMMU. A gate that ran its start on a refused host and dropped
+/// the result would return nothing there too, so each row counts the
+/// start's runs. The port-attach case and the view case start through the
+/// same gate, so all three failed-start cases start only where the host
+/// shows the recorded function under an IOMMU: none of their processes
+/// is certain to stop a port ahead of its exit, and in no-IOMMU mode an
+/// exit is no proof that a function's DMA stopped. The refusal is the
+/// gate's own: every role's configuration, which the file's other cases
+/// start from, admits a host with no IOMMU.
 #[test]
 fn the_unwind_case_starts_only_under_an_iommu() {
-    for listed in [Some(false), None] {
+    for protected in [Some(false), None] {
         let mut runs = 0;
-        let started = under_an_iommu(listed, |_| runs += 1);
-        assert_eq!((started, runs), (None, 0), "{listed:?}: nothing starts");
+        let started = under_an_iommu(protected, |_| runs += 1);
+        assert_eq!((started, runs), (None, 0), "{protected:?}: nothing starts");
     }
     let mut runs = 0;
     let admits = under_an_iommu(Some(true), |config| {
@@ -1177,20 +1203,23 @@ fn the_unwind_case_starts_only_under_an_iommu() {
 }
 
 /// The start of the case whose port's attach refuses, on a host whose
-/// reading of its kernel's IOMMU class is `listed`: `start` runs through
+/// reading of the recorded function is `protected`: `start` runs through
 /// [`under_an_iommu`], and where that gate starts nothing the case fails
 /// here, with `start` not run.
-fn port_attach_start<R>(listed: Option<bool>, start: impl FnOnce(&DataplaneConfig<'_>) -> R) -> R {
-    under_an_iommu(listed, start)
-        .expect("the port-attach case starts only on a host whose kernel lists an IOMMU unit")
+fn port_attach_start<R>(
+    protected: Option<bool>,
+    start: impl FnOnce(&DataplaneConfig<'_>) -> R,
+) -> R {
+    under_an_iommu(protected, start)
+        .expect("the port-attach case starts only where the host shows its function under an IOMMU")
 }
 
-/// The port-attach case's start runs once where the kernel lists an IOMMU
-/// unit, with a configuration that refuses a host with no IOMMU. Where the
-/// kernel lists none, or the class is unreadable, the case fails at its
-/// gate and its start does not run. A port-attach case that started from
-/// every role's configuration, which admits such a host, or that started
-/// on any host, fails here.
+/// The port-attach case's start runs once where the host shows its
+/// function under an IOMMU, with a configuration that refuses a host with
+/// no IOMMU. Where the host shows the function under none, or the reading
+/// cannot be made, the case fails at its gate and its start does not
+/// run. A port-attach case that started from every role's configuration,
+/// which admits such a host, or that started on any host, fails here.
 #[test]
 fn the_port_attach_case_starts_only_under_an_iommu() {
     let mut runs = 0;
@@ -1203,38 +1232,38 @@ fn the_port_attach_case_starts_only_under_an_iommu() {
         (false, 1),
         "the start runs once, under a configuration that refuses a host with no IOMMU"
     );
-    for listed in [Some(false), None] {
+    for protected in [Some(false), None] {
         let mut runs = 0;
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            port_attach_start(listed, |_| runs += 1);
+            port_attach_start(protected, |_| runs += 1);
         }));
-        assert!(failed.is_err(), "{listed:?}: the case fails at its gate");
-        assert_eq!(runs, 0, "{listed:?}: nothing starts");
+        assert!(failed.is_err(), "{protected:?}: the case fails at its gate");
+        assert_eq!(runs, 0, "{protected:?}: nothing starts");
     }
 }
 
 /// The start of the case whose view refuses, on a host whose reading of
-/// its kernel's IOMMU class is `listed`: `start` runs through
+/// the recorded function is `protected`: `start` runs through
 /// [`under_an_iommu`], with the gate's configuration and, on it, a reserve
 /// of every receive buffer, which the view's stage refuses. Where that
 /// gate starts nothing the case fails here, with `start` not run.
-fn view_start<R>(listed: Option<bool>, start: impl FnOnce(&DataplaneConfig<'_>) -> R) -> R {
-    under_an_iommu(listed, |config| {
+fn view_start<R>(protected: Option<bool>, start: impl FnOnce(&DataplaneConfig<'_>) -> R) -> R {
+    under_an_iommu(protected, |config| {
         start(&DataplaneConfig {
             reserve: RECEIVE,
             ..*config
         })
     })
-    .expect("the view case starts only on a host whose kernel lists an IOMMU unit")
+    .expect("the view case starts only where the host shows its function under an IOMMU")
 }
 
-/// The view case's start runs once where the kernel lists an IOMMU unit,
-/// with a configuration that refuses a host with no IOMMU and reserves
-/// every receive buffer. Where the kernel lists none, or the class is
-/// unreadable, the case fails at its gate and its start does not run. A
-/// view case that started from every role's configuration with its
-/// reserve raised, which admits such a host, or that started on any host,
-/// fails here.
+/// The view case's start runs once where the host shows its function
+/// under an IOMMU, with a configuration that refuses a host with no
+/// IOMMU and reserves every receive buffer. Where the host shows the
+/// function under none, or the reading cannot be made, the case fails
+/// at its gate and its start does not run. A view case that started from
+/// every role's configuration with its reserve raised, which admits such
+/// a host, or that started on any host, fails here.
 #[test]
 fn the_view_case_starts_only_under_an_iommu() {
     let mut runs = 0;
@@ -1248,13 +1277,13 @@ fn the_view_case_starts_only_under_an_iommu() {
         "the start runs once, under a configuration that refuses a host with no IOMMU and \
          reserves every receive buffer"
     );
-    for listed in [Some(false), None] {
+    for protected in [Some(false), None] {
         let mut runs = 0;
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            view_start(listed, |_| runs += 1);
+            view_start(protected, |_| runs += 1);
         }));
-        assert!(failed.is_err(), "{listed:?}: the case fails at its gate");
-        assert_eq!(runs, 0, "{listed:?}: nothing starts");
+        assert!(failed.is_err(), "{protected:?}: the case fails at its gate");
+        assert_eq!(runs, 0, "{protected:?}: nothing starts");
     }
 }
 
@@ -1272,23 +1301,22 @@ fn the_view_case_starts_only_under_an_iommu() {
 /// process group left running and the witnesses that the case's entry in
 /// the hardware manifest declares.
 /// The case starts through [`under_an_iommu`], so it runs to that exit only
-/// on a host with an IOMMU. On a host whose kernel lists none it fails
-/// ahead of the environment's start, with nothing probed, and shows nothing
-/// of the exit.
+/// where the host shows the recorded function under an IOMMU. Where the
+/// host shows it under none, or the reading cannot be made, the case fails
+/// ahead of the environment's start, with nothing probed, and shows
+/// nothing of the exit.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_callers_check_unwinds_leaves_a_process_that_exits_clean() {
-    let listed = crate::bind::Host::system().guest_iommu();
+    let (mappings, lock) = mappings();
+    let lock = &*lock;
     let mut caller = Unwinds::default();
-    let (unwound, _mappings) = under_an_iommu(listed, |config| {
-        let (mappings, lock) = mappings();
-        let lock = &*lock;
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = under_an_iommu(protected(&mappings), |config| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             started(config, &mappings, lock, &mut caller)
-        }));
-        (unwound, mappings)
+        }))
     })
-    .expect("the unwind case starts only on a host whose kernel lists an IOMMU unit");
+    .expect("the unwind case starts only where the host shows its function under an IOMMU");
     let panic = unwound.expect_err(
         "the check's panic leaves the call; a start that returns, as one refused at its \
          registration, shows nothing of the exit",
