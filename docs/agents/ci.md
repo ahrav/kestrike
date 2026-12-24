@@ -32,8 +32,8 @@ Pull requests and pushes to `main` run, in dependency order:
    `contract.txt` in the evidence and fails without the case's passing
    line there; the workspace receipt binds that file, and credit reads
    the line from it again, so a completed receipt whose `contract.txt`
-   lacks the line is refused. The lane's last step, the lab step for
-   the owner binary's package, is stated at the end of this item. Cargo starts each test binary of the suite
+   lacks the line is refused. The lab step for the owner binary's
+   package, which follows the contract case, is stated at the end of this item. Cargo starts each test binary of the suite
    through the tool `peak-rss`, by the path of the tools' binary that
    the step `tool` built, `target/tools/<host>/debug/kestrike-tools`,
    and its `run` records the binary's peak resident
