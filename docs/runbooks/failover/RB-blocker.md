@@ -391,7 +391,7 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
   owner's poll admits a registration under an ended key, as the restart does, and where its read of the volume
   record returned nothing it admits every listed pair, since an unread record is no observation of the
   registrants (`poll` in `failover/poll.rs`). A registrant the poll admitted unread is not yet judged: a later
-  poll that reads the record judges it.
+  poll that reads the record judges it while that poll still reads the withdrawing Report.
 - **Timeout:** none.
 - **Deviation:** a holder, or a registrant outside those pairs; for a withdrawn tenure whose store reads fail
   (`entries.store.unavailable` rises), a registrant outside them is the unread case of the invariant and no
@@ -403,9 +403,12 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
   retired one, a role read that unwinds, and a role read that fails on a store client that has withdrawn, which
   ends the process as a rerun (`wait` and `wait_with` in `host/serve.rs`). That rerun runs the restart again, its Report #1 judges the holder, and the entry then
   reads that rerun's check, which step 3 routes. A tenure withdrawn `unheld` keeps its poll's cadence, with a
-  Report and a listing read for each poll, until one retires or deposes (POST-WITHDRAWAL-POLL in
-  `failover/poll.rs`), so a later poll judges a holder that appears; the rest of this Deviation reads its
-  outcomes. The stop and restart of an owner process is `TBD - BLOCKS EXECUTION`. Escalate to
+  listing read for each poll, until a poll retires or deposes (POST-WITHDRAWAL-POLL in `failover/poll.rs`). Its
+  authority submits no further Report unless a deposing command status owes one (the `pending` case below), so
+  its polls read the withdrawing Report for less than one serving window from that Report's submission and no
+  Report after it. No later poll of that tenure judges a holder that appears on the device, which the read of
+  this step's Action alone shows; the
+  rest of this Deviation reads its outcomes. The stop and restart of an owner process is `TBD - BLOCKS EXECUTION`. Escalate to
   `{escalation_owner}` with the read. For the parked restart, read the shard record again while the entry stands
   as well as behind a report that lacks it: the park stays through a role read that returns a retired role, so a
   standing entry does not show what the record names. A later report with no such entry has one of three
