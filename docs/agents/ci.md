@@ -3591,9 +3591,12 @@ the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
 them, and the `workspace` job runs them with every case of the crate once its
 workflow is enabled. The pre-push hook runs them for a push that changes a
-path at or under `crates/kestrike/src/` or a file under
-`crates/kestrike-tools/tests/cell_start_scan/`, as
-[the pre-push checks](#pre-push-checks) list.
+path at or under the cell's directory, a file under
+`crates/kestrike-tools/tests/cell_start_scan/` or
+`crates/kestrike/src/exact_child.rs`, as
+[the pre-push checks](#pre-push-checks) list. A change to another source
+under `crates/kestrike/src/` selects no row of the hook, so its writer runs
+the command by hand before the push.
 
 ## Lane admission
 
@@ -5119,17 +5122,19 @@ require:
   change at or under the cases'
   directory `crates/kestrike-tools/tests/cell_start_scan/` runs them at any
   tip; at a tip that lacks the cases the filter matches no case, and the
-  weakened-test scan blocks the removal. A change at or under
-  `crates/kestrike/src/`, which holds the cell's directory and
-  `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
-  runs them
+  weakened-test scan blocks the removal. A change at or under the cell's
+  directory, or to `crates/kestrike/src/exact_child.rs`, the cache crate's
+  guarded spawner, runs them
   at a tip that holds `crates/kestrike-tools/tests/cell_start_scan/mod.rs`.
+  A change to another source under `crates/kestrike/src/` selects no row, so
+  its writer runs the command by hand before the push.
   The package and its `tools` test executable compile again at each tip, whose
   worktree has a new path and new file times, so the first row of a tip that runs
   that executable builds it into `target/tools` from that worktree, and a later
   row of the same tip with the same settings runs what that build left; the
   entries of 2026-12-15 and 2026-12-24 under "Tooling" of `docs/DECISIONS.md`
-  record the time of the row's command and the reason it runs. On a
+  record the time of the row's command, the reason it runs and the reason
+  its trigger stays at those paths. On a
   host other than Linux the row
   prints that the hook runs the cases on Linux alone and runs nothing.
 
@@ -5206,7 +5211,10 @@ case's base select the row. Add a new input to the row and its selection case.
 The cell start scan's row runs the `tools` test
 executable alone. Its lists hold its cases' directory
 `crates/kestrike-tools/tests/cell_start_scan/` and what those cases read from
-the tree: the cache crate's source directory `crates/kestrike/src/`. Its cases
+the tree: the cell's directory
+`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and the file
+`crates/kestrike/src/exact_child.rs`. The library case reads every other Rust
+source under `crates/kestrike/src/`, which the row's lists leave out. Its cases
 take `scratch_root` from
 `crates/kestrike-tools/tests/scratch_support.rs` and `fresh` from
 `crates/kestrike-tools/tests/pre_push_checks/push.rs`, neither of which this

@@ -34,7 +34,8 @@ fn library() -> PathBuf {
 const CELL: &str = "storage/device/spdk/hardware_tests/cell/";
 
 fn cell() -> PathBuf {
-    library().join(CELL)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike/src/storage/device/spdk/hardware_tests/cell")
 }
 
 fn source(path: &Path) -> Result<String, String> {

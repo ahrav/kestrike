@@ -549,23 +549,17 @@ fn a_cell_start_scan_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/tests/cell_start_scan/mod.rs",
         "crates/kestrike-tools/tests/cell_start_scan/scan.rs",
     ];
-    let library = "crates/kestrike/src";
-    let cell = "storage/device/spdk/hardware_tests/cell";
-    let declared = format!("const CELL: &str = \"{cell}/\";");
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
     let cases = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cell_start_scan/mod.rs"),
     )
     .expect("the module of the scan's cases reads");
-    let joined = library
+    let joined = cell
         .strip_prefix("crates/")
-        .expect("the library's directory stands under crates/");
+        .expect("the cell's directory stands under crates/");
     assert!(
         cases.contains(&format!("\"../{joined}\"")),
-        "the library case reads {library}"
-    );
-    assert!(
-        cases.contains(&declared) && cases.contains("library().join(CELL)"),
-        "the directory case reads {library}/{cell}"
+        "the directory case reads {cell}"
     );
     let spawner = "crates/kestrike/src/exact_child.rs";
     let joined = spawner
@@ -576,12 +570,9 @@ fn a_cell_start_scan_input_runs_its_cases_at_a_tip_that_holds_them() {
         "the spawner's case reads {spawner}"
     );
     let inputs = [
-        library.to_owned(),
-        format!("{library}/{cell}"),
-        format!("{library}/{cell}/tools.rs"),
-        format!("{library}/{cell}/binding/kinds_tests.rs"),
-        format!("{library}/bind/tool_tests.rs"),
-        format!("{library}/mod.rs"),
+        cell.to_owned(),
+        format!("{cell}/tools.rs"),
+        format!("{cell}/binding/kinds_tests.rs"),
         spawner.to_owned(),
     ];
     for path in own.iter().copied().chain(inputs.iter().map(String::as_str)) {
@@ -602,10 +593,9 @@ fn a_cell_start_scan_input_runs_its_cases_at_a_tip_that_holds_them() {
         assert_eq!(selected(path, unheld), [], "{path}");
     }
     for path in [
-        "crates/kestrike/src.orig/mod.rs",
-        "crates/kestrike/Cargo.toml",
-        "crates/kestrike/tests/lease.rs",
-        "crates/kept-threads/src/child.rs",
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/cell_other.rs",
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/warm_cycle.rs",
+        "crates/kestrike/src/exact_child_tests.rs",
         "crates/kestrike-tools/tests/cell_start_scan.rs.orig",
         "docs/agents/ci.md",
     ] {

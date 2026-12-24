@@ -269,8 +269,15 @@ Beside the section, three rules hold:
   `crates/kestrike-tools/tests/cell_start_scan/` or
   `crates/kestrike/src/`, run
   `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`.
-  The pre-push hook runs those cases on Linux on the pushed tips that need
-  them. Where the hook skips them, as on a host other than Linux, and the tip
+  The cases read the sources' syntax and fail on a process start, a fork or
+  an unshare that has no credit and no row;
+  [the cell start scan](docs/agents/ci.md#the-cell-start-scan) states the
+  credits, so read it before you add such a start and when a case fails.
+  The pre-push hook runs those cases on Linux for a change under the cases'
+  directory, under `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`
+  or to `crates/kestrike/src/exact_child.rs`, on the pushed tips that need
+  them, and for no other source under `crates/kestrike/src/`: run the command
+  yourself there. Where the hook skips them, as on a host other than Linux, and the tip
   holds the cases, run the command on the same tree on Linux before pushing.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
