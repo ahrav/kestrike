@@ -3620,15 +3620,20 @@ texts, lists, maps, `true`, `false` and `null`, and no number. The form is the w
 `crates/kestrike-tools/src/selector/catalog_form.rs`:
 it names the first record out of order or the first line that differs, and
 its refusal prints one line of `jq`,
-`LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json`.
+`LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json`,
+and says to run it with `HOME` set, for that one call, to a directory that holds no `.jq`, and
+otherwise neither to run it nor to install its output: a definition of `sort_by/1` in such a file
+replaces the built-in while `jq` exits 0, and the line can then drop a record.
 Run that line only where the refusal of that same file prints it: write its
 output into a separate new file that takes the catalog's place once `jq` has
 exited 0, never onto its own input and with no option that sorts keys, and
 run `check` again behind the replacement. Where `check` refuses a value
 with no line (a member that a record holds twice, a number, or a lone
 surrogate), repair it by hand in the changed text and run no `jq` on it:
-`jq` keeps a number as the file spells it, writes a lone surrogate as another character, keeps the
-last of two members of one name and exits 0. Beyond such a
+the line is the cure only where `jq` writes every value as the layout does, and it need not for
+these. The rule's text names what a `jq` can do with a number and with a lone surrogate: keep the
+number as the file spells it, and write the surrogate as another character.
+`jq` keeps the last of two members of one name and exits 0. Beyond such a
 repair, lay no part of the file out by hand.
 
 That rule runs `check` as well for a list of further changes. In the next
