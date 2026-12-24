@@ -3410,12 +3410,19 @@ impl Grounds {
 
     fn shared(share: crate::storage::HostShare) -> Self {
         let read = u64::from(FLEET_READ_BLOCKS) * IO_UNIT as u64;
-        let admitted = share.bytes / u64::from(fleet::ROLES_MAX) >= read + IO_UNIT as u64;
+        let roles = u64::from(share.owners.max(fleet::ROLES_MAX));
+        let admitted = share.bytes / roles >= read + IO_UNIT as u64;
         let len = if admitted { read as u32 } else { 0 };
-        let before = crate::storage::volume_fixture::MAINTENANCE_LEN.replace(len);
-        let grounds = Self::over(crate::storage::warm_sim::storage_shared(1, share));
-        crate::storage::volume_fixture::MAINTENANCE_LEN.set(before);
-        grounds
+        let _before = ReadLen(crate::storage::volume_fixture::MAINTENANCE_LEN.replace(len));
+        Self::over(crate::storage::warm_sim::storage_shared(1, share))
+    }
+}
+
+struct ReadLen(u32);
+
+impl Drop for ReadLen {
+    fn drop(&mut self) {
+        crate::storage::volume_fixture::MAINTENANCE_LEN.set(self.0);
     }
 }
 

@@ -387,13 +387,7 @@ where
         host::incarnation::begin(
             (&gate, &standby),
             &announce,
-            (
-                &inputs,
-                super::super::suffix_bounds(),
-                &fleet_instance,
-                execution,
-                vet,
-            ),
+            (&inputs, &fleet_instance, execution, vet),
             sources,
             device,
             Box::new(clock),

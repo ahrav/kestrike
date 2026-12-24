@@ -131,10 +131,11 @@ pub(crate) fn prefix() -> u64 {
 }
 
 /// `Regioned` holds the `REGION` value that [`regioned`] replaced, and its drop restores that value.
-pub(crate) struct Regioned(Option<u64>);
+#[must_use]
+pub(crate) struct Regioned(Option<u64>, std::marker::PhantomData<*const ()>);
 
 pub(crate) fn regioned(blocks: u64) -> Regioned {
-    Regioned(REGION.replace(Some(blocks)))
+    Regioned(REGION.replace(Some(blocks)), std::marker::PhantomData)
 }
 
 impl Drop for Regioned {

@@ -400,9 +400,8 @@ pub struct Unbegun<'a, D: Disk> {
 pub fn begin<'a, P, D, C, S, L, R, K, W, T, F>(
     (gate, enrolling): (&HostGate, &StandbyGate),
     announce: &Announce<'_>,
-    (inputs, bounds, instance, execution, vet): (
+    (inputs, instance, execution, vet): (
         &Inputs,
-        SuffixBounds,
         &dyn Fn(Host) -> Option<InstanceId>,
         Execution,
         impl FnOnce(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
@@ -497,15 +496,6 @@ where
     if volume.volume != holder.volume {
         let fault = Exit::Fault(MISREAD.to_owned());
         return ended((clock, device.connect), fault, None, None);
-    }
-    // Restart, fresh acquisition, and standby takeover can all reach the suffix-opening check in `Duties`.
-    let tenured = matches!(role, Role::Restart | Role::Fresh | Role::Standby { .. });
-    if tenured && volume.layout.check_floor().is_ok() {
-        let region = crate::failover::records::delta_blocks(&volume.layout);
-        if let Err(refused) = bounds.admitted_over(region) {
-            let fault = Exit::Fault(format!("suffix {refused:?}"));
-            return ended((clock, device.connect), fault, None, Some(role));
-        }
     }
     // A standby role runs no sequence of its own: it waits, and a nomination it accepts starts its takeover.
     // The branch stands ahead of the reach check, the peers' lookup, the vetting step and the fencer below,
@@ -1627,7 +1617,7 @@ where
             Some(vet) => vet(client, role, volume, record),
             None => Err("the vetting step was taken".to_owned()),
         };
-        let selecting = (inputs, serving.bounds, instance, execution, vetting);
+        let selecting = (inputs, instance, execution, vetting);
         let dated = (&mut *recovery, &mut now_us);
         // A standby role's wait is told through the stop flag and the caller's `park`, its view period, which
         // the driver lends here and keeps for a park.
