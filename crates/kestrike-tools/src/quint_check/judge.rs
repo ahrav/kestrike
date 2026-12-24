@@ -10,6 +10,7 @@ use regex::Regex;
 
 use super::case::property_repr;
 use super::session_argv::{SAMPLES, STEPS};
+use super::session_cases::reach_action;
 use super::{Case, Command, Dispatch, Expected, Refusal, forms};
 use crate::json::{Integer, Object, Value};
 use crate::text::{is_line_break, newlines};
@@ -140,6 +141,7 @@ patterns! {
     BACK = r"\ABack to state (\d+)(?:\.|: (<.+>))?\z";
     EDGE = &format!(r"\A(?:\s|\p{{Cc}}|\p{{Cf}})*{EDGE_OPENS}");
     PEER = r#"peer \|-> "(\w+)""#;
+    ACT = r#"act \|-> "(\w+)""#;
     FRAME = r"frame\s*\|->\s*";
     SOME = r"\A\[\s*Some\s*\|->\s*";
     ERROR = "(?i)error";
@@ -516,13 +518,17 @@ fn events<'l>(
         let block = states.get(&at);
         let block = block
             .ok_or_else(|| Refused::Key(format!("the trace holds no state {}", counted(&at))))?;
-        let event = LAST.captures(block).map_or("", |last| first(last));
-        let whole = record(event);
-        let alone = event[whole.len()..].trim().is_empty();
-        found.push(if alone { whole } else { "" });
+        found.push(event(block).unwrap_or(""));
         number = Integer::sum([&at, &Integer::from(1u64)]);
     }
     Ok(found)
+}
+
+fn event(block: &str) -> Option<&str> {
+    let event = first(LAST.captures(block)?);
+    let whole = record(event);
+    let alone = event[whole.len()..].trim().is_empty();
+    Some(if alone { whole } else { "" })
 }
 
 const MISMATCH: [&str; 3] = [
@@ -630,6 +636,16 @@ fn frame(event: &str) -> Result<Option<&str>, ()> {
     }
 }
 
+fn named<'e>(event: &'e str, field: &Regex) -> Option<&'e str> {
+    let mut strings = Strings::new(event);
+    let mut found = field.captures_iter(event);
+    let whole = found.find(|held| {
+        let held = held.get_match();
+        strings.field(held.start()) == Some(1) && ends(event, held.end())
+    });
+    whole.map(first)
+}
+
 fn peers<'e>(events: &[&'e str], own: &[&str], framed: &[&str]) -> BTreeSet<&'e str> {
     let stands = |event: &str, mark: &str| {
         let mut strings = Strings::new(event);
@@ -645,16 +661,8 @@ fn peers<'e>(events: &[&'e str], own: &[&str], framed: &[&str]) -> BTreeSet<&'e 
         let kinds = frame.unwrap_or(event);
         own && framed.iter().all(|mark| stands(kinds, mark))
     };
-    let peer = |event: &&'e str| {
-        let mut strings = Strings::new(event);
-        let mut named = PEER.captures_iter(event);
-        named.find(|peer| {
-            let found = peer.get_match();
-            strings.field(found.start()) == Some(1) && ends(event, found.end())
-        })
-    };
     let events = events.iter().filter(marked);
-    events.filter_map(peer).map(first).collect()
+    events.filter_map(|event| named(event, &PEER)).collect()
 }
 
 fn listed(names: &BTreeSet<&str>) -> String {
@@ -717,6 +725,7 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
 /// For a replay that passes every other check, `judge` returns [`Refused::Mismatch`] when a line of `log` starts with `test <name> ... ` or is libtest's notice `test <name> has been running for over <n> seconds`, and `<name>` differs from the test of the case's command.
 /// For such a replay, `judge` returns [`Refused::Mismatch`] if `log` contains a libtest count line (`running <n> test` or `running <n> tests`, optionally followed by ` (shuffle seed: <seed>)`) but neither of the two test-name formats above occurs.
 /// For a TLC case, if `log` contains a line starting with `Parsing file `, the first such line must match `Parsing file <module>.tla` or `Parsing file <directory>/<module>.tla`, with `<module>` equal to the `--main` argument. A violation yields [`Refused::Mismatch`] for an otherwise valid case.
+/// For a session reach witness in `session_cases::ACTS`, `judge` returns [`Refused::Mismatch`] if the final trace state binds `session_last` but its top-level `act` is missing or differs from the witness action.
 pub fn judge(
     dispatch: &Dispatch,
     case: &Case,
@@ -1111,6 +1120,19 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
         }
         Some(trace)
     };
+    if let (Some(trace), Some((witness, action))) = (&trace, reach_action(case)) {
+        let last = trace.states.values().next_back();
+        let act = last
+            .and_then(|block| event(block))
+            .map(|event| named(event, &ACT));
+        if let Some(act) = act.filter(|act| *act != Some(action)) {
+            let shown = act.map_or_else(
+                || "no action".into(),
+                |act| format!("the action {}", quoted(act)),
+            );
+            refuse! { Mismatch, name, "the event of the violation's last state names {shown}, and the case's witness {witness} names the action {action}" }
+        }
+    }
     if f.lasso {
         let Some(trace) = trace.filter(|_| !invariant) else {
             return Err(Refused::Mismatch(NO_LASSO.into()));
