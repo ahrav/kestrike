@@ -1413,10 +1413,10 @@
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "2"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
    "in": ["A view that lands `LISTING_HOLD_US` less the listing deadline, or longer, behind its listing's adoption leaves that listing unjudged.",
-          "Confirm that `detach_settle_us` exceeds `LISTING_HOLD_US` by the largest difference of the two clocks' rates over the settle time plus the longest lag of a provider's answer",
+          "Confirm that `detach_settle_us` exceeds `LISTING_HOLD_US` by the largest difference of the two clocks' rates over the settle time plus the longest lag of a provider's answer and the longest landing delay of an earlier request.",
           "A settle time just above the floor has no such margin, and the default `DETACH_SETTLE_US` of 300 s has 180 s."]},
   {"case": "a_committed_activation_confirms_the_margin_of_the_settle_time_over_the_listing_hold",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "2"}, {"after": "**Deviation:**"}, {"before": "- **Retry or reconcile:**"}],
-   "in": ["or no stated bound on the clocks' rates and on the provider's lag fits inside `detach_settle_us` less `LISTING_HOLD_US`: the gate stays closed."]}
+   "in": ["or no stated bound on the clocks' rates, on the provider's lag and on a request's landing delay fits inside `detach_settle_us` less `LISTING_HOLD_US`: the gate stays closed."]}
 ]}

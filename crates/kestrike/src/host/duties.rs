@@ -442,7 +442,6 @@ pub struct Duties<'l, S, L, P: Platform> {
     listing_at: u64,
     /// The last listing with its adoption time and stamp.
     listed: Option<(Vec<String>, u64, u64)>,
-    listed_on_serving_clock: u64,
     /// The sequence stamp, advanced at each listing adoption and each view submission.
     stamp: u64,
     /// A listing call completed.
@@ -567,7 +566,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             peers: None,
             listing_at: 0,
             listed: None,
-            listed_on_serving_clock: 0,
             stamp: 0,
             listing_returned: false,
             unlisted: false,
@@ -783,7 +781,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let listed = (self.listed.as_ref())
             .filter(|(_, at, _)| now.saturating_sub(*at) <= self.periods.listing_us)
-            .map(|(listed, _, stamp)| (listed.clone(), self.listed_on_serving_clock, *stamp));
+            .cloned();
         let unlisted = listed.is_none() && self.listing_returned;
         let stamp = self.stamp + 1;
         let snapshot = (owner.poll_report(), listed, stamp);
@@ -919,7 +917,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.plane = Some(plane);
                 self.listing_returned = true;
                 self.stamp += 1;
-                self.listed_on_serving_clock = owner.serving_now(now);
                 self.listed = listed
                     .ok()
                     .filter(|_| now.saturating_sub(sent_at) <= self.periods.listing_deadline_us)

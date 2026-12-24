@@ -26,7 +26,7 @@ use crate::failover::withhold::{W_US, Withhold};
 use crate::failover::zone_loop::config::DETACH_SETTLE_US;
 use crate::host::fencer_tests::fencer_of;
 use crate::host::lane::tests::bounds;
-use crate::host::lane::{Lane, Plane};
+use crate::host::lane::{Done, Lane, Plane};
 use crate::host::serve::loop_tests::{ROUND_US, Stage, staged, staged_ahead, staged_over};
 use crate::host::serve::tests::{host_over, warm_volume_certified};
 use crate::host::{Exit, HostGate, Rerun};
@@ -735,6 +735,15 @@ fn stalled_view(
     lists_again: bool,
     bump: bool,
 ) -> Stalled {
+    stalled_view_adopted_behind_a_pause(0, (age_us, mark, stall), lists_again, bump)
+}
+
+fn stalled_view_adopted_behind_a_pause(
+    pause_us: u64,
+    (age_us, mark, stall): (u64, GoneMark, Stall),
+    lists_again: bool,
+    bump: bool,
+) -> Stalled {
     let (store, media) = warm_volume_certified(1);
     b_entry(&store, EventKind::Attach);
     staged_over((store, media), |mut stage| {
@@ -749,6 +758,8 @@ fn stalled_view(
             stage.media.clone(),
         );
         let judged_at = Cell::new(None::<u64>);
+        let pausing = Cell::new(false);
+        let mut sampled_ahead_of_the_pause = None::<u64>;
         let stalling = Cell::new(false);
         let mut gone = false;
         let mut last_turn = 0;
@@ -756,6 +767,9 @@ fn stalled_view(
         let mut cause = None;
         let (served, _) = stage.serve_until(
             |rounds, turn, _| {
+                if pausing.replace(false) {
+                    rounds.skip.set(rounds.skip.get() + pause_us);
+                }
                 let (Some(at), true) = (judged_at.get(), stalling.get()) else {
                     return;
                 };
@@ -771,6 +785,25 @@ fn stalled_view(
                     return Some(Exit::Stopped);
                 }
                 let idle = duties.open == Open::Opened && duties.viewing.is_none();
+                let adopted = idle && duties.listed.is_some() && duties.plane.is_some();
+                if pause_us > 0 && adopted && sampled_ahead_of_the_pause.is_none() {
+                    sampled_ahead_of_the_pause = Some(now);
+                    pausing.set(true);
+                    duties.listing_at = u64::MAX;
+                    return None;
+                }
+                if let Some(sampled) =
+                    sampled_ahead_of_the_pause.filter(|_| judged_at.get().is_none())
+                {
+                    let plane = duties.plane.take().expect("no listing is in flight");
+                    let listed = (duties.listed.as_ref()).map(|(listed, ..)| listed.clone());
+                    let done = Done::Listing {
+                        plane,
+                        listed: Ok(listed.expect("an adopted listing")),
+                        sent_at: sampled,
+                    };
+                    assert_eq!(duties.adopt(owner, done, sampled), None);
+                }
                 if judged_at.get().is_none()
                     && idle
                     && let Some((_, adopted_at, _)) = duties.listed
@@ -872,6 +905,20 @@ fn a_view_that_lands_the_hold_behind_its_listing_s_adoption_leaves_that_listing_
                 "{stall:?} {mark:?} at {age_us}"
             );
         }
+    }
+}
+
+#[test]
+fn a_listing_dequeued_behind_an_owner_pause_is_held_from_the_clock_sample_ahead_of_the_pause() {
+    let pause_us = 5 * ROUND_US;
+    for mark in [GoneMark::AtTheRead, GoneMark::BeforeTheRead] {
+        let row = (TEST_HOLD_US, mark, Stall::TurnsStop);
+        let row = stalled_view_adopted_behind_a_pause(pause_us, row, false, false);
+        assert_eq!(
+            (row.exit, row.cause, row.stalled_views_listing),
+            (Exit::Stopped, None, Enumeration::Unlisted),
+            "{mark:?}: the view lands the hold behind the sample that the listing's deadline was judged at"
+        );
     }
 }
 
