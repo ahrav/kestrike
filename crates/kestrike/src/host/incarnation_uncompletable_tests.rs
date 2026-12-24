@@ -635,8 +635,8 @@ fn the_park_over_such_a_record_takes_another_shard_s_name_at_its_first_read_and_
 /// link side holds the cell from the park's first role read on, which returns the name, so the cell takes no
 /// publication of the name's status, and the stop is set in the first call of the park. The park hands the
 /// name's status back as one the cell did not take, for its caller to hand over. A park that kept the first
-/// status's acceptance would hand it back as taken, and its caller would hand nothing over. The park's role and
-/// its two statuses are those the incarnation gives it behind either ground.
+/// status's acceptance would hand it back as taken, and its caller would hand nothing over. The park reads no
+/// field of its statuses, and this read returns the retired role, so the named ground stands for both.
 #[test]
 fn the_park_hands_the_name_s_status_back_unpublished_where_the_cell_took_the_refusal_s_alone() {
     use crate::storage::store::sim::{Point as At, hooked};

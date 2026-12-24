@@ -32,9 +32,8 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   `Exit::Held`, except for `Unheld` and some coverage refusals, which park (`host/recover.rs`). It ends by a rerun
   after the fault cleared, by the named standby's takeover, by the fresh-host attach to the retained volume, or by
   a replacement on control-plane evidence of actual volume loss (DEVICE-FAILURE-HOLD). While a restart holds
-  (`Exit::Held`) and
-  the shard record names a standby on another host, the host's health bit reads false, so the standby's detector
-  reads a declared failure and can take the shard over once (HOST-HEALTH in `host/agent.rs`).
+  (`Exit::Held`) and the shard record names a standby on another host, the host's health bit reads false, so the
+  standby's detector reads a declared failure and can take the shard over once (HOST-HEALTH in `host/agent.rs`).
 - A **park** (`Exit::Retire`, `Exit::Refused`, `Exit::Retired`) keeps the process running with no device,
   rereading its role; it leaves when its role changes, when a role read fails on a withdrawn store client
   (`Rerun::Records`) or on a stop request (`host/exit.rs`). A restart sequence can park on `Exit::Retire` without
@@ -49,7 +48,7 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   its refusal every status period, so its host's health bit stays true and the host stays nameable for its
   other shards; that park also leaves when its record passes both of the restart's last record checks again
   ([A record that no host can complete on](#a-record-that-no-host-can-complete-on)).
-- A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly`, `Named` and the
+- A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly` and the
   host-local refusals but `Retained`.
 
 A takeover refusal never reads `next = hold`: it reads `next = restart` if its check is `Check::Restart` or the
@@ -2491,19 +2490,20 @@ period. Its first read that returns the restart role, with this host still the r
 the volume active, over a shard record that passes both checks ends the park `Rerun::RoleChanged`
 (`host/exit.rs`), and the next incarnation runs the restart over the repaired record. Verify on a report issued
 more than one view period and `STALE_US` after the rewrite, since the agent seals the park's entry until its last
-parked status is that old (`seal` in `host/agent.rs`): the owner's entry no longer reads phase parked with that
-check, and reads `serving` once the restart's bring-up is live. An entry that still reads parked with that check
-shows that the record still fails a check, or that the park's role reads fail on a usable client. No entry of the
-owner, with `producer-missing` for its role, shows that no fresh entry credits the role: the parked process
-ended, the park holds the status of another shard's name, or the next incarnation has published no entry yet.
-The parked status keeps the host's health bit true while the park stands and after its process ended, so no
+parked status is `STALE_US` old (`seal` in `host/agent.rs`): the owner's entry no longer reads phase parked with
+that check, and reads `serving` once the restart's bring-up is live. An entry that still reads parked with that
+check shows that the record still fails a check, that the park's role reads fail on a usable client, or that they
+return a retired role, as over a volume record that came to name another shard behind the park's first read. No
+entry of the owner, with `producer-missing` for its role, shows that no fresh entry credits the role: the parked
+process ended, the park holds the status of another shard's name, or the next incarnation has published no entry
+yet. The parked status keeps the host's health bit true while the park stands and after its process ended, so no
 standby is nominated for the shard on the host's silence; escalate to `{escalation_owner}` where the entry stays
 parked or the role stays missing. A role read that fails on a withdrawn client, as behind a repair that keeps the
 capture, ends the park: the parked entry leaves the reports, and the health bit follows the agent's silence rule
-on the statuses of the reruns. A record repaired while the volume record
-names another shard does not end the park: that pair
-reads as a retired role, which keeps the park, and the park ends when the name leaves. Where the name stood at
-the park's first role read, the park publishes a parked status with no entry for as long as the name stands.
+on the statuses of the reruns. A record repaired while the volume record names another shard does not end the
+park: that pair reads as a retired role, which keeps the park, and the park ends when the name leaves. Where the
+name stood at the park's first role read, the park publishes a parked status with no entry for as long as the
+name stands.
 
 ## A recovery attempt that runs too long
 
