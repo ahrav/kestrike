@@ -2547,7 +2547,22 @@ impl Gate {
         };
         let mut moved = taken.iter();
         let moved = moved.any(|shard| engaged || self.kept.contains(shard));
-        self.changed = halted && (moved || (engaged && self.watched(observation).any(graded)));
+        let shown =
+            engaged && (self.watched(observation).any(graded) || self.ended_taken(observation));
+        self.changed = halted && (moved || shown);
+    }
+
+    fn ended_taken(&self, observation: &Observation<'_>) -> bool {
+        let ended = match self.refused {
+            true => &self.omitted,
+            false => &self.began.ended,
+        };
+        (self.actions.iter())
+            .filter(|admitted| ended.contains(&admitted.action.id.bytes()))
+            .any(|admitted| {
+                let read = grade(&admitted.action, observation, &self.bounds);
+                matches!(read, Grade::Unhealthy(Reason::Takeover))
+            })
     }
 
     fn changes(&self, observation: &Observation<'_>) -> BTreeSet<Shard> {
@@ -2592,7 +2607,7 @@ impl Gate {
                 admitted.against(observation, &self.bounds);
             }
         }
-        let engaged = self.engaged() || !ended.is_empty();
+        let engaged = self.engaged() || !ended.is_empty() || !self.omitted.is_empty();
         let watched = (self.watched(observation))
             .map(|admitted| admitted.action.id)
             .collect();
@@ -2688,7 +2703,7 @@ impl Gate {
                 }
             }
         }
-        None
+        (self.ended_taken(observation)).then_some(Reason::Takeover)
     }
 
     /// The first zone-wide halt input of the tick: a held replacement, an owner change no transfer of the gate
@@ -2738,6 +2753,7 @@ impl Gate {
         let acted = |shard: Shard| self.acted(observation, shard);
         let mut shards = observation.shards.iter();
         (self.watched(observation).find_map(unhealthy))
+            .or_else(|| (self.ended_taken(observation)).then_some(Reason::Takeover))
             .or_else(|| shards.find_map(|fact| shard_halt(fact, &acted)))
             .or_else(|| self.host_halt(observation))
     }
