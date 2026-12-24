@@ -561,7 +561,10 @@ fn the_cargo_a_comparison_starts_inherits_none_of_the_options_the_script_turns_o
     );
     assert_eq!(step.code, Some(1), "{step:?}");
     fixture.assert_judged("compared\n", "inherited options");
-    let inherited = env_dump(&dump).get("BASHOPTS").cloned().unwrap_or_default();
+    let inherited = env_dump(&dump)
+        .get("BASHOPTS")
+        .cloned()
+        .expect("the stand-in cargo inherited a BASHOPTS");
     let on: Vec<&str> = inherited
         .split(':')
         .filter(|option| OFF.contains(option))
