@@ -30,6 +30,27 @@ set +m
 unset -f exec
 # Clearing `TMOUT` lets `read` wait past an inherited timeout.
 TMOUT=
+# The status reads and the stop traps compare `status` and `line` as strings:
+# empty for a missing answer, `0` for success. A startup file's integer
+# attribute turns an empty value into `0`.
+# Bash assigns `holder_PID` at each `coproc holder` and reads `TMOUT` at each
+# `read`. Through a name reference, the coprocess's ID goes into another
+# variable, and another variable's value bounds each `read`.
+if [[ -R TMOUT || -R answer || -R archive || -R bash || -R batch_seconds || -R campaign ||
+  -R checkout || -R commit || -R family || -R first || -R firsts || -R flags || -R here ||
+  -R holder || -R holder_PID || -R host || -R last || -R line || -R lines || -R long ||
+  -R long_set || -R messages || -R name || -R out || -R processors || -R profile ||
+  -R profiles || -R reach || -R recovery || -R report || -R restarted || -R restarts || -R root ||
+  -R scratch || -R sites || -R state || -R status || -R stop || -R tool_seconds || -R tools ||
+  -R width || -R workers || -R xargs ]] ||
+  ! builtin unset -v answer archive bash batch_seconds campaign checkout commit family first \
+    firsts flags here holder holder_PID host last line lines long long_set messages name out \
+    processors profile profiles reach recovery report restarted restarts root scratch sites \
+    state status stop tool_seconds tools width workers xargs 2> /dev/null; then
+  trap "" PIPE XFSZ
+  builtin printf '%s\n' "measure.sh: a name that the script assigns is a name reference or a read-only variable" >&2 2> /dev/null || :
+  exit 2
+fi
 
 family=$1
 state=$2
@@ -132,23 +153,28 @@ stop=
 report=
 status=
 line=
+# The stop trap uses a reported nonzero status as its exit code. A reported
+# 0 selects the signal exit code.
 trap 'trap "" HUP INT TERM
 (builtin printf H >&"$stop") 2> /dev/null || :
-status=
+[[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
 exit "${status:-129}"' HUP
 trap 'trap "" HUP INT TERM
 (builtin printf I >&"$stop") 2> /dev/null || :
-status=
+[[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
 exit "${status:-130}"' INT
 trap 'trap "" HUP INT TERM
 (builtin printf T >&"$stop") 2> /dev/null || :
-status=
+[[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
 exit "${status:-143}"' TERM
 trap 'trap : HUP INT TERM
-[[ -z "$answer" ]] || rm -rf -- "$answer" || :' EXIT
+[[ -z "$answer" ]] || command rm -rf -- "$answer" || :' EXIT
 # `mktemp` runs with HUP, INT and TERM ignored, so a signal to the script's
 # group leaves it to print the name of the directory it made.
 answer=$(trap "" HUP INT TERM; mktemp -d --tmpdir measure.XXXXXXXXXX)
@@ -169,22 +195,35 @@ coproc holder {
 # with 125.
 { exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
   exec {stop}> /dev/null {report}< /dev/null
-while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
+status=
+line=
+# PIPE and XFSZ keep their inherited actions until a status read has ended,
+# so `2> /dev/null` sends Bash's own error line of a failed read to the null
+# device.
+while IFS= builtin read -r -u "$report" status 2> /dev/null && [[ -z $status ]]; do :; done
+# With PIPE and XFSZ ignored, a write of the missing-status line to a pipe
+# whose read ends are closed, or to a file at its size limit, returns an
+# error; `|| :` lets the script continue.
+# `2> /dev/null` behind `>&2` sends Bash's own write-error message to the
+# null device, so when a stop signal interrupts a blocked write of the
+# missing-status message, the stop trap runs.
+[[ -n $status ]] || trap "" PIPE XFSZ
+[[ -n $status ]] || builtin printf '%s\n' "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
+# When `status` differs from 0, the script sets HUP, INT and TERM to ignored
+# before descriptor cleanup, preserving `${status:-125}` as the exit status.
+[[ $status == 0 ]] || trap "" HUP INT TERM
 exec {stop}>&- {report}<&-
 stop=
 report=
-[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
-[[ $status == 0 ]] || {
-  trap "" HUP INT TERM
-  exit "${status:-125}"
-}
-if ! mapfile -t lines < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
-  echo "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2 || :
+[[ $status == 0 ]] || exit "${status:-125}"
+if ! builtin mapfile -t lines 2> /dev/null < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
+  trap "" PIPE XFSZ
+  builtin printf '%s\n' "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2 2> /dev/null || :
   trap "" HUP INT TERM
   exit 125
 fi
 campaign=${lines[0]}
-rm -rf -- "$answer"
+command rm -rf -- "$answer"
 answer=
 trap - EXIT HUP INT TERM
 
@@ -257,18 +296,21 @@ done > "$scratch/batches.list"
 # seconds later.
 trap 'trap "" HUP INT TERM
 (builtin printf H >&"$stop") 2> /dev/null || :
-status=
+[[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
 exit "${status:-129}"' HUP
 trap 'trap "" HUP INT TERM
 (builtin printf I >&"$stop") 2> /dev/null || :
-status=
+[[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
 exit "${status:-130}"' INT
 trap 'trap "" HUP INT TERM
 (builtin printf T >&"$stop") 2> /dev/null || :
-status=
+[[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
 exit "${status:-143}"' TERM
 exec {out}>&1
 coproc holder {
@@ -284,15 +326,16 @@ coproc holder {
 }
 { exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
   exec {stop}> /dev/null {report}< /dev/null
-while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
+status=
+line=
+while IFS= builtin read -r -u "$report" status 2> /dev/null && [[ -z $status ]]; do :; done
+[[ -n $status ]] || trap "" PIPE XFSZ
+[[ -n $status ]] || builtin printf '%s\n' "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
+[[ $status == 0 ]] || trap "" HUP INT TERM
 exec {stop}>&- {report}<&-
 stop=
 report=
-[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
-[[ $status == 0 ]] || {
-  trap "" HUP INT TERM
-  exit "${status:-125}"
-}
+[[ $status == 0 ]] || exit "${status:-125}"
 coproc holder {
   trap "" QUIT
   unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
@@ -305,15 +348,16 @@ coproc holder {
 }
 { exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
   exec {stop}> /dev/null {report}< /dev/null
-while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
+status=
+line=
+while IFS= builtin read -r -u "$report" status 2> /dev/null && [[ -z $status ]]; do :; done
+[[ -n $status ]] || trap "" PIPE XFSZ
+[[ -n $status ]] || builtin printf '%s\n' "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
+[[ $status == 0 ]] || trap "" HUP INT TERM
 exec {stop}>&- {report}<&- {out}>&-
 stop=
 report=
-[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
-[[ $status == 0 ]] || {
-  trap "" HUP INT TERM
-  exit "${status:-125}"
-}
+[[ $status == 0 ]] || exit "${status:-125}"
 trap - HUP INT TERM
 cat "$scratch/violations.txt" >&2
 

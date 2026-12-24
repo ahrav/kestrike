@@ -3,7 +3,8 @@
 //! the store client's durable watermark in a locked state directory ([`state`]), and runs the loop ([`run`]) over
 //! the zone's read sources ([`sources`]) until a stop signal ([`signal`]), publishing each tick's status
 //! ([`status`]). Beside the service, one command makes reads only and writes nothing: [`verdict`] calls the zone's
-//! volume listing once and prints the loop's verdict for each listed volume. The operator's guide is
+//! volume listing once and prints the loop's verdict for each listed volume, and [`process`] runs it over the
+//! process's boot clock and standard streams for the binary. The operator's guide is
 //! `docs/agents/reconciler.md`.
 //!
 //! STANDBY-GATE: the reconciler's standby, census, replacement and flip steps take a `StandbyGate` or an
@@ -29,6 +30,7 @@ pub mod cli;
 pub mod config;
 pub mod directory;
 pub mod file;
+pub mod process;
 pub mod run;
 pub mod signal;
 pub mod sources;

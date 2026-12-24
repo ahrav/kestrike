@@ -1,8 +1,9 @@
-//! The `failover` module's unit tests: the crate's module tree compiled
-//! under `cfg(test)` with the test harness, keeping the tests the tree hands
-//! to `failover_unit_test!` and dropping the ones it hands to
-//! `library_unit_test!`, which the library's test target keeps, and to
-//! `net_unit_test!`, which `net_unit` keeps.
+//! The unit tests of the `failover` and `host` modules: the crate's module
+//! tree compiled under `cfg(test)` with the test harness, keeping the tests
+//! the tree hands to `failover_unit_test!` and dropping the ones it hands to
+//! `library_unit_test!`, which the library's test target keeps, to
+//! `net_unit_test!`, which `net_unit` keeps, and to `storage_unit_test!`,
+//! which `storage_unit` keeps.
 //!
 //! The dropped tests' fixtures compile here without the tests that use
 //! them, so the target allows the dead code and the unused imports and

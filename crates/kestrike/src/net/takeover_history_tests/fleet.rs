@@ -1220,6 +1220,10 @@ impl Config {
         Self::repair(root, Scenario::ImpairedBrief)
     }
 
+    pub(crate) fn impaired_reread(root: u64) -> Self {
+        Self::repair(root, Scenario::ImpairedReread)
+    }
+
     pub(crate) fn stall(root: u64) -> Self {
         Self::repair(root, Scenario::Stall)
     }
@@ -1521,7 +1525,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v108-a-supervisor-core-numbers-each-run-and-a-host-s-agent-receives-the-statuses-its-incarnations-publish";
+    b"fleet-v109-a-successor-of-a-hold-carries-the-held-label-and-a-drawn-stall-charges-a-takeover-of-each-shard-its-host-holds";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -2858,9 +2862,10 @@ struct Cell {
     /// The coverage pages the seeded shard record declares.
     pages: u16,
     recoveries: Vec<Recovered>,
-    /// Each tenure of the shard that a crash of its host dropped while its bring-up ran, before its client session
-    /// opened (`Fleet::lose_host`): it entered no activation in the shard's history and reached no sweep, so the
-    /// retained-set check counts no sweep due from it ([`Retention::activations`]).
+    /// Each tenure whose bring-up ended before its client session opened, by its host's crash
+    /// (`Fleet::lose_host`) or by a committed takeover that deposed it (`Fleet::take_over`). Such a tenure admitted
+    /// nothing and reaches no sweep: the retained-set check counts no activation of it (`Retention::activations`),
+    /// so it asks no sweep of it.
     dropped_rising: Vec<Tenure>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
