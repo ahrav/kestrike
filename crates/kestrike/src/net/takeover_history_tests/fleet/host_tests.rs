@@ -6261,6 +6261,53 @@ fn a_held_entry_put_back_for_want_of_a_free_slot_keeps_its_mark_of_a_refusal_tha
     }
 }
 
+/// A process's first hold that stands behind a rerun exit is a refusal that recurred, as the rule of the rerun
+/// arm's field states ([`Fleet::held_rerun_rounds`]): the queue ran the incarnation that holds, so the hold keeps
+/// no host loop open. On a seeded fleet under the arm, with s3's device stalled, the queue takes one entry of
+/// the owner's process as it is written for an exit that names a rerun ([`Fleet::queue_rerun`]): a first
+/// refusal, unmarked, of a process that holds nothing. The entry's turn runs the incarnation, which holds over
+/// the stalled device, and the arm queues its next incarnation where the hold is recorded. The queue reads that
+/// entry marked ([`Fleet::recurred`]) and no first refusal open ([`Fleet::refused_first`]). A turn that withheld
+/// the mark from a process that held nothing ahead of it would read the entry unmarked and a first refusal
+/// open, and fails the last assertion.
+#[test]
+fn a_first_hold_behind_a_rerun_exit_is_queued_as_a_refusal_that_recurred() {
+    use super::volumes::Device;
+    let config = Config::stall(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = hosts::FAULTED;
+    let member = fleet.cells[at].holder;
+    let process = (at, member);
+    fleet.hosts[member].up = hosts::Up::Running;
+    fleet.held_rerun_rounds = Some(HELD_RERUN_ROUNDS);
+    on_one_slot(&mut fleet, member, |fleet, live, slots| {
+        fleet.cells[at].device = Device::Stalled;
+        assert_eq!(fleet.refused.len(), 0, "the seeded queue");
+        fleet.refuse_first(process, (fleet.round, true));
+        // What the queue reads of the process: whether it holds the shard, its one entry's mark of a refusal
+        // that recurred, and whether a first refusal stands open.
+        let reads = |fleet: &Fleet<'_>| {
+            let queued: Vec<(usize, usize)> = fleet.refused.keys().copied().collect();
+            assert_eq!(queued, [process], "the queue's one entry");
+            (
+                fleet.cells[at].held.iter().any(|(of, _)| *of == member),
+                fleet.recurred.contains(&process),
+                fleet.refused_first(),
+            )
+        };
+        assert_eq!(reads(fleet), (false, false, true), "a rerun exit's entry");
+        fleet.round += 1;
+        assert_eq!(fleet.refused_due(), Some((at, member, true)));
+        let ran = fleet.rerun_refused(live, slots, (at, member, true));
+        assert_eq!(ran, Ok(()));
+        assert_eq!(
+            reads(fleet),
+            (true, true, false),
+            "the first hold, inside the queue's rerun, is a refusal that recurred"
+        );
+    });
+}
+
 /// A fresh activation's retry whose marker carries the saturated round never comes due, as the entry of a held
 /// restart at a count past the last round does not. On a seeded fleet a flip of s3's record makes its first
 /// activation due, the replacement is installed as a first activation installs it, and the owner's activation

@@ -2752,6 +2752,45 @@ fn the_attempts_a_record_consumed_sum_its_rises_and_count_a_new_generation_from_
     );
 }
 
+/// The figure lines read the attempts consumed as the sum of the rises from the version at the stall
+/// ([`consumed_from`]), over a record that changes generation behind its stall and ends below its count at the
+/// stall. A copy of the standing stall history's report is edited as the case of the outcome read past a rule
+/// edits one: s3's record takes one more version, of the next generation with one attempt, and the shard reports
+/// that count. The record's versions then read, as generation and attempts, (3, 4), (3, 5), (3, 5), (3, 5),
+/// (3, 6), (3, 7), (3, 7), (3, 7), (3, 7) and (4, 1), and four versions stood when the stall began, so the
+/// version at the stall counts 5. The third line of [`rerun_figures`] reads 3 attempts consumed. A line that read
+/// the shard's reported count less the count at the stall would take 5 from 1, which underflows.
+#[test]
+fn the_figure_lines_read_the_attempts_consumed_as_the_sum_of_the_rises_across_a_new_generation() {
+    use crate::net::ownership::ShardGeneration;
+    let mut report = passing(&Config::stall(1));
+    let versions = &mut report.evidence.histories[FAULTED].1;
+    let last = *versions.last().expect("a version of s3's record");
+    let generation = ShardGeneration::new(last.generation.get() + 1);
+    versions.push(ShardRecord {
+        generation: generation.expect("a next generation"),
+        attempts: 1,
+        ..last
+    });
+    report.shards[FAULTED].attempts = 1;
+    let counts: Vec<(u64, u32)> = (history(&report, S3).iter())
+        .map(|version| (version.generation.get(), version.attempts))
+        .collect();
+    let standing = [4, 5, 5, 5, 6, 7, 7, 7, 7].map(|attempts| (3, attempts));
+    let edited: Vec<(u64, u32)> = standing.into_iter().chain([(4, 1)]).collect();
+    let stalls = report.volumes.stall_versions.iter();
+    let began: Vec<(u32, usize)> = stalls.map(|&(of, from, _)| (of, from)).collect();
+    assert_eq!(
+        (counts, began),
+        (edited, vec![(S3, 4)]),
+        "premise: the edited record's versions, and the four that stood when its stall began"
+    );
+    // By hand: behind the stall's start the count rises by 1 and by 1 in generation 3, and the next counts 1 from zero.
+    let lines = rerun_figures("an edited report", &report, FAULTED);
+    let consumed = ", consumed Some(3) attempts from its stall ";
+    assert!(lines[2].contains(consumed), "{}", lines[2]);
+}
+
 /// The outcome read with rules passed over ([`hosts::expected_past`]) names the first rule that fails and is not
 /// passed over, and with no rule named it is the outcome every credit reads ([`hosts::expected`]). The standing
 /// stall history's report passes. Two edits of a copy fail one rule each, as the standing cases of those rules

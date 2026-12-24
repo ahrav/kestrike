@@ -4129,7 +4129,10 @@ struct Fleet<'c> {
     /// its host is not paused, which comes later where a recovery sweep or a takeover ahead of it in the pass
     /// takes rounds, and a turn that finds no free tenure slot runs no incarnation. Two paths mark a hold as a
     /// refusal that recurred ([`Fleet::recurred`]), and a marked hold keeps no host loop open, a due retry of an
-    /// activation with no free tenure slot aside, which this doc states below.
+    /// activation with no free tenure slot aside, which this doc states below. A returned host's restart that
+    /// holds is a second exception: it takes the return's marker ([`Fleet::returning`]) again at each rerun,
+    /// whether or not its entry is marked, and the settle phase of the drawn cycles starts only once no entry
+    /// carries that marker, as [`Fleet::returns_done`] states.
     /// [`Fleet::rerun_refused`] marks a hold recorded inside the incarnation that a turn of the queue ran, also
     /// where it is the process's first hold behind a rerun exit. [`Fleet::activate_fresh`] marks an activation's
     /// retry as it starts, ahead of its result, so a hold of that retry which is queued as the activation's next
