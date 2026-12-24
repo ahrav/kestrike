@@ -171,6 +171,11 @@ fn a_restart_parked_for_want_of_a_holder_publishes_its_refusal_each_status_perio
         assert_eq!(issued.take(), at_stop, "standby {standby}, second {second}");
         assert_eq!(commands(&world.registry), issues, "standby {standby}");
         assert_eq!(
+            ran.recorder.take(),
+            two_role_reads(&holder),
+            "standby {standby}, second {second}, named {named}: the store requests behind the stop"
+        );
+        assert_eq!(
             shard_now(&world.store).attempts,
             attempts,
             "second {second}"
@@ -237,6 +242,14 @@ fn names_another_shard(store: &Shared) {
         shard: Some(another),
         ..held
     });
+}
+
+fn two_role_reads(holder: &Holder) -> Vec<Request> {
+    let pair = [
+        Request::Read(Key::Volume(holder.volume)),
+        Request::Read(Key::Shard(inputs().shard())),
+    ];
+    [pair.clone(), pair].concat()
 }
 
 fn names_another(store: &Shared) -> bool {
@@ -524,6 +537,11 @@ fn the_successor_of_a_takeover_that_found_nobody_holding_parks_on_its_refusal_an
             "{rows} rows"
         );
         assert_eq!(commands(&world.registry), ["report", "report"]);
+        assert_eq!(
+            ran.recorder.take(),
+            two_role_reads(&holder),
+            "{rows} rows: the store requests behind the stop"
+        );
         assert_eq!(shard_now(&world.store), record, "{rows} rows: no bump");
         let parked = unheld_parked(&holder, run(3));
         let turns_taken = turns.borrow().len();
