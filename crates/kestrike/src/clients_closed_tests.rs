@@ -220,8 +220,9 @@ fn workspace_members(manifest: &str) -> Vec<&str> {
 /// # Errors
 ///
 /// A finding when the root manifest's members differ from `crates/*`, when
-/// the root manifest holds a `[package]` table, or when a member's
-/// `[package]` table contains no `name = "..."` line.
+/// the root manifest holds a `[package]` table, when a member's
+/// `[package]` table contains zero or multiple `name = "..."` lines, or when two members
+/// hold one package name.
 pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String> {
     let root = &files["Cargo.toml"];
     let listed = workspace_members(root);
@@ -233,7 +234,7 @@ pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String>
     if root.lines().any(|line| line.trim() == "[package]") {
         return Err("Cargo.toml: a [package] table, whose targets the guard does not read".into());
     }
-    let mut found = BTreeMap::new();
+    let mut found: BTreeMap<String, String> = BTreeMap::new();
     for (path, text) in files {
         let Some(dir) = path.strip_suffix("/Cargo.toml") else {
             continue;
@@ -246,7 +247,11 @@ pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String>
             let [name] = names.as_slice() else {
                 return Err(format!("{path}: {} package names", names.len()));
             };
-            found.insert((*name).to_owned(), dir.to_owned());
+            if let Some(first) = found.insert((*name).to_owned(), dir.to_owned()) {
+                return Err(format!(
+                    "{path}: the package name {name}, which {first}/Cargo.toml holds too"
+                ));
+            }
         }
     }
     Ok(found)
@@ -1012,4 +1017,16 @@ path = "src/main.rs"
             ("build-dependencies", "table-form"),
         ]
     );
+}
+
+#[test]
+fn two_members_that_hold_one_package_name_fail_the_census_by_both_manifests() {
+    let files = workspace();
+    let own = files["crates/kestrike/Cargo.toml"].clone();
+    let twin = planted(files, &[("crates/twin/Cargo.toml", own.as_str())]);
+    let finding = "crates/twin/Cargo.toml: the package name kestrike, which \
+                   crates/kestrike/Cargo.toml holds too";
+    assert_eq!(members(&twin), Err(finding.to_owned()));
+    assert_eq!(dependency_findings(&twin, DEPENDENCIES), [finding]);
+    assert_eq!(form_findings(&twin, OPTIONAL), [finding]);
 }
