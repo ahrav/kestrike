@@ -9,7 +9,10 @@
 //! the key: it follows every active out-of-line declaration whose
 //! candidates stand outside `src`, with a `path` or without one, gated on
 //! `test` or not. It follows no `include!`, reads no file that no
-//! declaration names, and exempts no name, directory or path.
+//! declaration names, and exempts no name, directory or path of its own.
+//! The corpus filter, the scan's rule for test files, omits a file by its
+//! name, outside `src` as under it; the reader reads such a file and does
+//! not follow its declarations.
 //!
 //! A key outside `src` is the file's place against `src`: one or more `..`
 //! and then names. The reader reads a file only under that one key. A key
@@ -41,6 +44,9 @@
 //! loads by a `path` and another by its name, since the module map merges
 //! the two lookups of such a file's children and takes the one file it
 //! finds where a child's path names a file under one lookup alone; at a
+//! declaration outside every `test` gate whose key outside `src` the
+//! corpus filter omits, since a build without `test` compiles that file
+//! and the module map says nothing of a plain declaration; at a
 //! declaration whose key stands outside `src` and that writes a `..`
 //! behind a name, in its own `path` or behind the name or `path` of an
 //! inline module around it: the module map resolves such a path by its
@@ -133,6 +139,14 @@ fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
             let Some(text) = text else { continue };
             read = true;
             if excluded(key) {
+                // The corpus omits the file by its name. A build without `test`
+                // compiles it where the declaration stands outside every `test`
+                // gate, and the scan would then pass it unread.
+                assert!(
+                    declaration.test_gated,
+                    "{}: module {} names {key}, which the corpus filter omits, outside a `test` gate",
+                    declaration.site, declaration.name
+                );
                 continue;
             }
             match followed.insert(key.clone(), declaration.by_path) {
@@ -169,6 +183,9 @@ struct Named {
     /// Whether the declaration carries a `path`: the lookup mode of the
     /// file it names, as the module map holds a file's modes.
     by_path: bool,
+    /// Whether the declaration's own attributes, an inline module around
+    /// it or its file leave it out of every build without `test`.
+    test_gated: bool,
     keys: Vec<String>,
 }
 
@@ -272,6 +289,7 @@ fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
             site,
             name: declaration.external.name.clone(),
             by_path: declaration.external.path.is_some(),
+            test_gated: declaration.test_gated,
             keys,
         })
     };

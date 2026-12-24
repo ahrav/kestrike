@@ -190,13 +190,13 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// the root that writes a `..` behind a name, past a directory that no
 /// key names; a declaration `mod r#mod;` of a followed file, whose flat
 /// file has its child under `mod/` where the module map would take the
-/// file beside it; a
-/// link at a file or at a
+/// file beside it; a plain declaration outside every `test` gate whose
+/// file the corpus filter omits by its name; a link at a file or at a
 /// directory on the way, and at the package's directory, which a key that
-/// leaves the package does not name; and a file that is no text. A reader that passed
-/// any of them by would return a corpus that the scan judges with no
-/// failure, and one that ended only at an include joined to a file under
-/// the root returns a corpus for the last three includes.
+/// leaves the package does not name; and a file that is no text. A reader
+/// that passed any of them by would return a corpus that the scan judges
+/// with no failure, and one that ended only at an include joined to a file
+/// under the root returns a corpus for the last three includes.
 #[test]
 fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let ghost = format!("{}mod ghost;\n", raises("entry"));
@@ -219,6 +219,8 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let held =
         "#[path = \"../../benches\"]\nmod held {\n    mod kept;\n    declare! { mod hidden; }\n}\n";
     let kept_below = raises("kept");
+    let ungated = format!("{}mod tests;\n", raises("entry"));
+    let omitted = raises("tests");
     let raw = format!("{}mod r#mod;\n", raises("entry"));
     let flat = format!("{}mod leaf;\n", raises("flat"));
     let leaf = raises("leaf");
@@ -232,7 +234,7 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     );
     let macros =
         "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module";
-    let rows: [(&[(&str, &str)], &str); 13] = [
+    let rows: [(&[(&str, &str)], &str); 14] = [
         (
             &[(ENTRY, &ghost)],
             "../benches/tool/entry.rs:2:5: module ghost names no file outside the source root",
@@ -292,6 +294,13 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
             ],
             "../benches/tool/entry.rs: a file outside the source root declares `mod r#mod;`",
         ),
+        (
+            &[
+                (ENTRY, &ungated),
+                ("crates/app/benches/tool/tests.rs", &omitted),
+            ],
+            "../benches/tool/entry.rs:2:5: module tests names ../benches/tool/tests.rs, which the corpus filter omits, outside a `test` gate",
+        ),
     ];
     let ended = rows.map(|(files, _)| {
         let root = workspace(files);
@@ -303,6 +312,17 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
         ended.each_ref().map(Option::as_deref),
         rows.map(|(_, ends)| Some(ends))
     );
+    // Under a `test` gate the same declaration is the followed file's own
+    // test module, which the corpus filter omits as it does under the root:
+    // a reader that ended at every omitted key would refuse it.
+    let gated_tests = format!("{}#[cfg(test)]\nmod tests;\n", raises("entry"));
+    let root = workspace(&[
+        (ENTRY, &gated_tests),
+        ("crates/app/benches/tool/tests.rs", &omitted),
+    ]);
+    let gated_end = refusal(&root);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(gated_end, None);
     let root = workspace(&[]);
     let (far, held) = (root.join(FAR), root.join("crates/other/held.rs"));
     fs::rename(&far, &held).unwrap();
