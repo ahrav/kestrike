@@ -203,36 +203,36 @@ the deployment runs on AArch64.
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
 | Step 11's launch records | Step 11 | 903 | the read of a host's launch record |
 | Step 11's format sets | Required access | 12 | the release descriptor, the executables and the command that prints the sets, with their access |
-| Step 11's format sets | Step 11 | 1077 | the read of a release's listed sets and of a build's declared set |
+| Step 11's format sets | Step 11 | 1079 | the read of a release's listed sets and of a build's declared set |
 | Step 11's reconciler builds | Required access | 12 | the reconciler's builds and sets, and the read of a report-sealing build's revision, with their access |
 | Step 11's reconciler builds | Step 11 | 906 | the read of each zone's reconciler build and the set it declares |
 | Step 11's reconciler builds | Step 11 | 969 | the read of the reconciler's running build, its executables and their sets |
-| Step 11's gate and controller evidence | Step 11 | 1109 | the evidence that each send carries the builds this step read |
-| Step 11's gate and controller evidence | Step 11 | 1136 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
-| Step 11's gate and controller evidence | Step 11 | 1163 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
-| Step 11's gate and controller evidence | Step 11 | 1171 | the evidence that the checked builds hold through the tick that decides the queued command |
-| Step 11's gate and controller evidence | Step 11 | 1173 | the evidence that the shard record read holds until the sending step's hold ends |
-| Step 11's gate and controller evidence | Step 11 | 1180 | the evidence that the shard record read holds until a move has ended |
-| Step 11's executables | Step 11 | 1122 | the read that binds a deployed build's digest to its source revision |
+| Step 11's gate and controller evidence | Step 11 | 1111 | the evidence that each send carries the builds this step read |
+| Step 11's gate and controller evidence | Step 11 | 1138 | the controller's evidence that a sent descriptor equals, in every field, the descriptor the gate installed |
+| Step 11's gate and controller evidence | Step 11 | 1165 | the controller's evidence of a restart's target, and the read of a restarted owner's executable |
+| Step 11's gate and controller evidence | Step 11 | 1173 | the evidence that the checked builds hold through the tick that decides the queued command |
+| Step 11's gate and controller evidence | Step 11 | 1175 | the evidence that the shard record read holds until the sending step's hold ends |
+| Step 11's gate and controller evidence | Step 11 | 1182 | the evidence that the shard record read holds until a move has ended |
+| Step 11's executables | Step 11 | 1124 | the read that binds a deployed build's digest to its source revision |
 | Step 11's executables | Step 11 | 991 | the read of the evaluator's readers for the status schema an executable seals |
-| Step 11's descriptor reads | Step 11 | 1184 | the reads of the descriptor, the comparison record and the deployment evidence |
-| Step 12's digest revisions | Step 12 | 1287 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
-| Step 12's time source | Step 12 | 1458 | the read of a host's time source and its leap-second policy (check 12.6) |
+| Step 11's descriptor reads | Step 11 | 1186 | the reads of the descriptor, the comparison record and the deployment evidence |
+| Step 12's digest revisions | Step 12 | 1289 | the read that binds an executable's digest to its source revision (checks 12.1 and 12.14) |
+| Step 12's time source | Step 12 | 1460 | the read of a host's time source and its leap-second policy (check 12.6) |
 | Step 12's clock contract | Required access | 12 | the access to step 12's reads on each host (its architecture and daemon, the writer's reading, each executable's revision and repair, the segment's evidence, the bounds' sources and the preflight's reads) and to their reread at step 13's signature; checks 12.1 to 12.3 and 12.7 to 12.14 wait on it as well |
 | Step 12's clock contract | Required access | 12 | the access to each owner reader's reading, the read of the objects the paths resolve to, each host's time source, the contract records across the lineage and the maintainers' decision (checks 12.2 to 12.9) |
-| Step 12's clock contract | Step 12 | 1451 | the read of the contract's record across the lineage (check 12.5) |
-| Step 12's clock contract | Step 12 | 1452 | the read of that record for the writers' time namespaces (check 12.5) |
-| Step 12's clock contract | Step 12 | 1473 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
-| Step 12's clock contract | Step 12 | 1486 | the read of a source for a daemon's declared values (check 12.8) |
-| Step 12's clock contract | Step 12 | 1500 | the read of a source for a host's suspends (check 12.9) |
-| Step 12's preflight reads | Step 12 | 1403 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
-| Step 12's preflight reads | Step 12 | 1416 | the read of an owner reader's own reading (check 12.3) |
+| Step 12's clock contract | Step 12 | 1453 | the read of the contract's record across the lineage (check 12.5) |
+| Step 12's clock contract | Step 12 | 1454 | the read of that record for the writers' time namespaces (check 12.5) |
+| Step 12's clock contract | Step 12 | 1475 | the read of the maintainers' decision on the rate-error bound (check 12.7) |
+| Step 12's clock contract | Step 12 | 1488 | the read of a source for a daemon's declared values (check 12.8) |
+| Step 12's clock contract | Step 12 | 1502 | the read of a source for a host's suspends (check 12.9) |
+| Step 12's preflight reads | Step 12 | 1405 | the read of the objects the probe's paths and an owner's paths resolve to (check 12.2) |
+| Step 12's preflight reads | Step 12 | 1418 | the read of an owner reader's own reading (check 12.3) |
 | Step 12's owner hosts | Required access | 12 | the access to the read of the hosts that run or can start an owner process |
-| Step 12's owner hosts | Step 12 | 1512 | the read of the hosts that run or can start an owner process (check 12.10) |
-| Step 12's segment evidence | Step 12 | 1527 | the evidence that binds the segment's path and the marker device (check 12.11) |
-| Step 12's architecture condition | Step 12 | 1541 | a reader that trusts a reading on AArch64 (check 12.12) |
-| Step 12's architecture condition | Step 12 | 1563 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
-| Step 12's architecture condition | Step 12 | 1573 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
+| Step 12's owner hosts | Step 12 | 1514 | the read of the hosts that run or can start an owner process (check 12.10) |
+| Step 12's segment evidence | Step 12 | 1529 | the evidence that binds the segment's path and the marker device (check 12.11) |
+| Step 12's architecture condition | Step 12 | 1543 | a reader that trusts a reading on AArch64 (check 12.12) |
+| Step 12's architecture condition | Step 12 | 1565 | a reading of the daemon's writer in machine order on x86-64 (check 12.13) |
+| Step 12's architecture condition | Step 12 | 1575 | the commit of a reader that refuses a read spanning a daemon restart (check 12.14) |
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -1014,19 +1014,21 @@ the deployment runs on AArch64.
   runs or can be started. It is also the one read of the schema of a file that answers `schema` with
   `unknown command`: take it ahead of an install that replaces a running file of such a build, or record ahead
   of that install that the replaced file is no rollback target under this entry.
-  A zone that ran before this entry holds no record. There a stopped unit's file counts as having run only by
-  four readings on `{reconciler_host}`, which are weaker than a digest. The path printed as `path=` is the
-  shipped `/usr/local/bin/kestrike-reconciler`, and `realpath` prints the same path for it, so that no link
-  stands among its components. `stat -c %Z` of that file reads below the start of the unit's last run, which
-  `systemctl show -p ExecMainStartTimestamp -p ExecMainStatus --timestamp=unix kestrike-reconciler` prints with
-  that run's exit status, each time a count of whole seconds since the Unix epoch on that host's wall clock.
-  And the exit status reads below 200: the service manager ends a start that never executed the file with one
-  of its own statuses, which begin at 200. An empty start, as a stopped unit that is not enabled prints, a
-  failed reading, a status of 200 or above and a step of the wall clock between the two times that cannot be
-  ruled out each leave the start a first start. The four readings show neither a replaced directory above the
-  file nor a mount over the path: where the host's change record does not rule those out, the start is a first
-  start. Behind a start made on the four readings, take the running-file record, so that each later start goes
-  by the digest.
+  One start needs no reader check: a start of the executable that this unit last ran on its state directory,
+  since that start seals the schema that the unit sealed there before. Two reads on `{reconciler_host}` show
+  it, and either is enough. The first is the file's digest against a recorded one: a record of this entry
+  covers the start, as above. The second serves a zone that ran before this entry, which holds no record. It
+  is the line of the unit's last run that published a sealed status, the last `status_schema=<n>` line that
+  `journalctl -u kestrike-reconciler` holds, beside the line that the file at the path printed as `path=`
+  prints with `schema`, where the two are equal. A run that ended ahead of its first sealed status printed no
+  line and sealed nothing, so the line of the run ahead of it stands. The second read shows the schema and not
+  the file: the unit sealed that schema on this host and the file seals it, and it covers the reader alone, as
+  a waived check does. A run of a build that prints no such line leaves none, so the read does not show that
+  no such run sealed another schema behind that line. The second read is unmade where the journal holds no
+  such line, as behind a long run whose line the journal dropped, where the file answers `schema` with
+  `unknown command`, and where the two lines differ. A unit for which neither read holds stays held: its start
+  is a first start and takes the check. Behind a start made on the second read, take the running-file record,
+  so that each later start goes by the digest.
   The entry holds a file by keeping it from the path the unit starts. A file that stands at that path with no
   record, placed outside this entry, can be started with no responder: by the restart of a unit that waits
   between two runs, by an exit of a running service outside 2 to 4, and by a boot of an enabled unit. This step
@@ -1250,7 +1252,7 @@ the deployment runs on AArch64.
   schema is unread; the `status_schema=` line of the zone's running invocation with the two replies of its
   read, or the words that the running schema is unread; whether the check was waived; the evaluator's reader
   as shown, or the words that it was not shown; and each install and each start that was held. For a status
-  reader entry, also the record or the four readings by which each start was or was not a first start, kept in
+  reader entry, also the record or the two lines by which each start was or was not a first start, kept in
   both cases, the SHA-256 of the file at the unit's path behind the install and ahead of each start, each
   running-file record taken, the SHA-256 of the build's alarm catalog or the words that it was not read, the
   words that the shard record read was not made, and the step that asked for the entry.

@@ -802,8 +802,9 @@
   among them, starts the file that the unit's `ExecStart=` names as it stands on disk. Immediately ahead of
   each such start, hold that file to the status reader entry of
   [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares):
-  where a record of the entry covers the file, by its SHA-256 or, in a zone with no record, by the entry's four
-  readings, the start goes on, and every other start takes the entry first. Where the entry holds the start,
+  where a record of the entry covers the file by its SHA-256, or the entry's second read shows that the file
+  seals the schema of the unit's last run that published a sealed status, the start goes on, and every other
+  start takes the entry's check first. Where the entry holds the start,
   start nothing, stop a unit that waits for its restart, and escalate to `{escalation_owner}` with the entry's
   record; a repair that this step made ahead of the entry stays as it was made. The entry adds to the read of
   step R1's evidence and replaces none of it, and it reads nothing of the restarts that the unit makes by

@@ -1016,7 +1016,13 @@ waived only where both schemas are read and equal: the schema read from
 that executable and the schema the running service seals, read from the
 running invocation's line as the paragraph above states. A waived check
 covers the reader alone: it reads no alarm catalog at an equal schema, and
-two builds of one schema can carry two catalogs. An executable
+two builds of one schema can carry two catalogs. A start of the executable
+that a stopped unit last ran on its state directory is no first start,
+since it seals the schema the unit sealed there before: the status reader
+entry of RB-activation step 11 shows such a start by the file's SHA-256
+against a recorded one, or by the unit's last `status_schema=` line in the
+journal beside the line the file prints with `schema`, and a unit for
+which neither read holds stays held. An executable
 that answers `schema` with `unknown command` and exit 2 is of a build
 earlier than the command, and its schema is unread from the file. The one
 other read of such a file's schema is made while it runs: the SHA-256 of
