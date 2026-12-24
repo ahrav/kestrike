@@ -283,7 +283,6 @@ pub const MUTANTS: [ModelMutant; 53] = [
     mutant("takeover-unnamed-standby", "NamedStandbyTakesOver", &[
         (NAMED, "val named = true"),
         ("bumpHolds(r, s) and s.standby == r.to", "bumpHolds(r, s)"),
-        OWNER_ALONE,
     ]),
     mutant("takeover-preempts-unrecorded-holder", "NoPreemptOfForeignKey", &[
         (TAKEOVER_HOLDER, "val recordedHolder = holding and holder != q.key"),
@@ -379,6 +378,15 @@ pub const TAKEOVER_STEP: Schedule = Schedule {
 /// The case for `FENCED_REACH.0` uses `prefixed` to run `takeoverStep` after the prefix, at a bound of the prefix's
 /// length plus the limit.
 pub const FENCED_REACH: (&str, usize) = ("witnessSupersededPreempt", 12);
+/// The mutant that admits an unnamed standby, with its recipe from `reclaimInit`: the end of `h3` that `endRead`
+/// decided lands behind `h3`'s designation, the fence takes `h1` and `h2`, `h3`'s entry reaches gone, and `h2`,
+/// which the record does not name, submits its CAS behind the fence of both other hosts.
+#[rustfmt::skip]
+pub const UNNAMED_STANDBY: (&str, [&str; 14]) = ("takeover-unnamed-standby", [
+    "endRead(3)", "nameStandby(\"h3\")", "fenceEnd(\"h1\")", "fenceMark(\"h1\")", "fenceEnd(\"h2\")",
+    "fenceMark(\"h2\")", "endWrite(3)", "reportPoll", "dropPair(3)", "detachRequest(3)", "detachDone(3)",
+    "markGone(3)", "takeoverStart(\"h2\")", "decideAny",
+]);
 /// The mutants whose violation lies past the takeover schedule's bound once the fence takes both other hosts. Each
 /// searches `takeoverStep` for [`FENCED_TURNS`] turns behind the fresh owner's activation and the fence of `h1`
 /// and `h3`.

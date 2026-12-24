@@ -159,6 +159,12 @@ pub(super) fn cases(
             cases.push(behind_fence(f, &["h1", "h3"], FENCED_TURNS)?);
             continue;
         }
+        if name == UNNAMED_STANDBY.0 {
+            let recipe = UNNAMED_STANDBY.1.map(String::from);
+            f.extra = RECLAIM_INIT.into();
+            cases.push(violated(directed(f, &recipe), recipe.len() + 1)?);
+            continue;
+        }
         cases.push(Case::try_from(scheduled(f, schedule(name)))?);
     }
     cases.extend(reclaim_cases(
