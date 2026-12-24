@@ -129,6 +129,7 @@ pub(crate) struct Fixture {
     /// The waits that publish nothing, by host number and shard: each is a waiting process that does not run, so
     /// the host's reports hold no wait entry for the shard.
     pub(crate) stopped: std::collections::BTreeSet<(u64, u32)>,
+    pub(crate) unhealthy: std::collections::BTreeSet<u64>,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
 }
@@ -193,6 +194,7 @@ impl Fixture {
             suspects: BTreeMap::new(),
             waiting: false,
             stopped: std::collections::BTreeSet::new(),
+            unhealthy: std::collections::BTreeSet::new(),
             writers,
             elapsed: 0,
         }
@@ -211,6 +213,9 @@ impl Fixture {
         };
         state.build.digest = self.digests.get(&number).copied();
         state.detector.self_suspect_us = self.suspects.get(&number).copied();
+        if self.unhealthy.contains(&number) {
+            state.health = Some(crate::failover::report::Health::Unhealthy);
+        }
         self.elapsed += REPORT_PERIOD_US;
         // A host seals one entry a volume: an entry of `entries` stands in place of the wait's for its shard and
         // volume.

@@ -158,6 +158,27 @@ fn an_owner_lost_inside_the_bound_or_behind_it_moves_no_slot_and_the_takeover_co
 }
 
 #[test]
+fn an_unhealthy_owner_beside_a_standby_with_no_wait_entry_moves_no_slot_and_the_takeover_commits() {
+    let mut cell = designated(6);
+    let record = cell.shard(1);
+    let standby = record.standby.unwrap();
+    cell.fixture.unhealthy.insert(record.owner.get());
+    cell.fixture.stopped.insert((standby.get(), 1));
+    for at in 0..15 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!(state_of(survey.plan(), 1), PROTECTED, "tick {at}");
+        assert_eq!(
+            (kinds(&survey), named, slot),
+            (vec![], Some(standby), Some(standby)),
+            "tick {at}"
+        );
+    }
+    assert_eq!(take_over(&cell, 1), standby);
+    cell.run_until(20, Cell::designated);
+    assert_eq!(cell.shard(1).owner, standby);
+}
+
+#[test]
 fn a_deposed_owner_s_host_named_behind_a_takeover_is_succeeded_behind_the_bound() {
     let mut cell = designated(6);
     let deposed = cell.shard(1).owner;

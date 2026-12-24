@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::evidence::Pair;
 use crate::failover::records::{Host, Reach, VolumeId};
+use crate::failover::report::Health;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::Observation;
@@ -89,15 +90,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 .is_ok()
         };
         runs.retain(|shard, _| listed(shard));
-        let verdict = |host: Host| {
+        let seen = |host: Host| {
             let at = (view.hosts)
                 .binary_search_by_key(&host, |seen| seen.entry.host)
                 .ok()?;
-            Some(view.hosts[at].verdict)
+            Some(&view.hosts[at])
+        };
+        let verdict = |host: Host| seen(host).map(|seen| seen.verdict);
+        let unhealthy = |host: Host| {
+            let report = seen(host).and_then(|seen| seen.report.as_ref());
+            report.is_some_and(|report| report.host.health == Some(Health::Unhealthy))
         };
         let owner_of = |host: Host| match owner_unread {
             true => Some(HostEvidence::Live),
-            false => verdict(host),
+            false => verdict(host).filter(|_| !unhealthy(host)),
         };
         let stands = |(verdict, host): (Option<HostEvidence>, Host)| match verdict {
             Some(HostEvidence::Live) => true,
