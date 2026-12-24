@@ -27,7 +27,9 @@ enum script {
 	REFAILED_SYNC,
 	DIRECT,
 	RESET,
-	EARLY
+	EARLY,
+	WITHHELD,
+	READY
 };
 
 #define RESET_FAILS (script == REFAILED || script == REFAILED_SYNC)
@@ -94,6 +96,9 @@ static void answer(const struct spdk_nvme_cmd *cmd)
 		}
 		break;
 	case SPDK_NVME_OPC_SET_FEATURES:
+		if (script == WITHHELD && (cmd->cdw10 & 0xff) == SPDK_NVME_FEAT_HOST_IDENTIFIER) {
+			return;
+		}
 		if ((cmd->cdw10 & 0xff) == SPDK_NVME_FEAT_NUMBER_OF_QUEUES) {
 			result = cmd->cdw11;
 		}
@@ -288,9 +293,11 @@ static void refailed(void)
 	if (attached == NULL) {
 		stop("the attach");
 	}
-	refail = 1;
-	if (spdk_nvme_ctrlr_reset(attached) == 0) {
-		stop("a reset that succeeded");
+	if (script != READY) {
+		refail = 1;
+		if (spdk_nvme_ctrlr_reset(attached) == 0) {
+			stop("a reset that succeeded");
+		}
 	}
 	held = 1;
 	if (given[0] != (void *)(uintptr_t)regs->asq || given[1] != (void *)(uintptr_t)regs->acq ||
@@ -306,9 +313,10 @@ static void refailed(void)
 		rc = spdk_nvme_detach_poll_async(detach);
 		step();
 	}
-	printf("detach behind a failed reset: result %d, kept %ld, %d ring frees, %d while enabled or "
+	printf("detach behind a %s: result %d, kept %ld, %d ring frees, %d while enabled or "
 	       "ready, %d unmaps, %d detaches\n",
-	       rc, spdk_nvme_kept_ctrlr_count ? (long)spdk_nvme_kept_ctrlr_count() : -1L, ring_frees,
+	       script == READY ? "ready attach" : "failed reset", rc,
+	       spdk_nvme_kept_ctrlr_count ? (long)spdk_nvme_kept_ctrlr_count() : -1L, ring_frees,
 	       frees_enabled, unmaps, detaches);
 }
 
@@ -316,7 +324,8 @@ int main(int argc, char **argv)
 {
 	static const char *const NAMES[] = {"silent", "unstopped", "disabled", "late",
 					    "unready", "ahead", "queue", "refailed",
-					    "refailed-sync", "direct", "reset", "early"};
+					    "refailed-sync", "direct", "reset", "early",
+					    "withheld", "ready"};
 	struct spdk_env_opts env = {.opts_size = sizeof(env)};
 	struct spdk_nvme_transport_id trid = {};
 	struct spdk_nvme_ctrlr_opts opts;
@@ -327,9 +336,9 @@ int main(int argc, char **argv)
 	union spdk_nvme_vs_register vs = {.raw = 0};
 	int rc = -EAGAIN, round;
 
-	for (round = 0; round < 12 && (argc != 2 || strcmp(argv[1], NAMES[round]) != 0); round++) {
+	for (round = 0; round < 14 && (argc != 2 || strcmp(argv[1], NAMES[round]) != 0); round++) {
 	}
-	if (round == 12) {
+	if (round == 14) {
 		stop("its argument");
 	}
 	script = round;
@@ -386,7 +395,7 @@ int main(int argc, char **argv)
 	if (rc != 0) {
 		stop("the connect's end");
 	}
-	if (RESET_FAILS) {
+	if (RESET_FAILS || script == READY) {
 		refailed();
 		return 0;
 	}
@@ -476,6 +485,21 @@ fn a_failure_ahead_of_the_write_of_the_admin_queue_addresses_frees_as_the_pinned
         ran("ahead"),
         "connect refused: kept 0, 0 ring frees, 0 while enabled or ready, 1 unmaps, 1 detaches, \
          ASQ unwritten, CC.EN 0, CSTS.RDY 1\n"
+    );
+}
+
+#[test]
+fn a_controller_that_withholds_the_host_identifier_completion_is_kept_with_its_rings_and_its_device()
+ {
+    assert_eq!(ran("withheld"), KEPT);
+}
+
+#[test]
+fn a_detach_of_a_ready_controller_takes_the_shutdown_notification_and_frees_the_controller() {
+    assert_eq!(
+        ran("ready"),
+        "detach behind a ready attach: result 0, kept 0, 2 ring frees, 2 while enabled or ready, 1 \
+         unmaps, 1 detaches\n"
     );
 }
 
