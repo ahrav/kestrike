@@ -3129,6 +3129,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let read = read.as_ref().map_err(|&error| error)?;
         let record = self.client.read::<ShardRecord>(Key::Shard(shard));
         let record = record.as_ref().map_err(|&error| error)?;
+        if !record.value().storable() {
+            return Err(ReconcileError::Conflict);
+        }
         let retired = read.value().state >= VolumeState::Retired;
         if record.value().active == volume || (!retired && named(record.value(), volume)) {
             return Err(ReconcileError::Named);
@@ -3205,6 +3208,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let volume = request.volume;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        if !record.value().storable() {
+            return Err(ReconcileError::Conflict);
+        }
         if record.value().active == volume {
             return Err(ReconcileError::Named);
         }
