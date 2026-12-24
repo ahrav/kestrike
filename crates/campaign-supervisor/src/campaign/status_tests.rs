@@ -2048,6 +2048,64 @@ fn failure_groups_join_watchdogs_by_build_and_profile_and_split_one_place_by_bui
 }
 
 #[test]
+fn a_panic_whose_reason_names_no_file_line_and_column_keeps_a_group_of_its_own() {
+    let cause = text("infrastructure truncated, stop unavailable");
+    let get = text("get");
+    let build = "1".repeat(64);
+    let long = format!("the run panicked at {}x.rs:1:1: boom", "d/".repeat(130));
+    let alone: Vec<Text> = [
+        "the run panicked at an unknown location: boom",
+        "the run panicked at an unknown location: another payload",
+        "the run panicked at : boom",
+        "the run panicked at : another payload",
+        "the run panicked at src/x.rs:1: boom",
+        "the run panicked at src/x.rs:1: another payload",
+        "the run panicked at src/x.rs:a:1: boom",
+        "the run panicked at src/x.rs:1:: boom",
+        "the run panicked at :1:1: boom",
+        long.as_str(),
+        long.as_str(),
+    ]
+    .into_iter()
+    .map(text)
+    .collect();
+    let joined = [
+        text("the run panicked at src/x.rs:1:1: boom"),
+        text("the run panicked at src/x.rs:1:1: another payload"),
+        text("the run panicked at src/x.rs:1:1"),
+    ];
+    let ids: Vec<String> = (0..alone.len() + joined.len())
+        .map(|n| format!("{n:02}-0001"))
+        .collect();
+    let members = alone
+        .iter()
+        .chain(&joined)
+        .zip(&ids)
+        .map(|(reason, id)| Member {
+            reason: Some(reason),
+            build: Digest::parse(&build),
+            ..member(id, FindingKind::Panic, None, &cause, 600, &get, 0)
+        });
+    let groups = serde_json::to_value(failure_groups(members)).unwrap();
+    let groups = groups.as_array().unwrap();
+    assert_eq!(groups.len(), alone.len() + 1, "{groups:#?}");
+    for (group, id) in groups.iter().zip(&ids).take(alone.len()) {
+        assert_eq!(group["findings"], json!([id]));
+        assert_eq!(
+            json!([group["place"], group["build"], group["reason"]]),
+            json!([null, null, null]),
+            "{group}"
+        );
+    }
+    let last = &groups[alone.len()];
+    assert_eq!(last["findings"], json!(ids[alone.len()..]));
+    assert_eq!(
+        json!([last["place"], last["build"], last["reason"]]),
+        json!(["src/x.rs:1:1", build, joined[0]])
+    );
+}
+
+#[test]
 fn overlong_orphan_history_is_held_by_every_read_only_listing() {
     let case = Case::new();
     let store = Store::open(&case.state).unwrap();

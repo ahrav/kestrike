@@ -250,6 +250,84 @@ fn a_watchdog_group_joined_by_its_build_is_keyed_by_its_build_and_profile() {
 }
 
 #[test]
+fn a_row_that_lacks_a_join_fact_or_holds_an_overlong_one_is_keyed_by_its_first_finding() {
+    let one = "1".repeat(64);
+    let row = |kind: &str, finding: &str| {
+        json!({"kind": kind, "identity": null, "cause": null, "build": one,
+               "reason": "a line", "findings": [finding], "profiles": ["get"],
+               "runs": [0], "unresolved": 1})
+    };
+    let with = |mut row: Value, member: &str, value: Value| {
+        row[member] = value;
+        row
+    };
+    let long = "p".repeat(4_000);
+    for (kind, lacking) in [
+        (
+            "watchdog",
+            with(row("watchdog", "a-0001"), "profiles", json!([])),
+        ),
+        ("panic", row("panic", "a-0001")),
+        ("panic", with(row("panic", "a-0001"), "place", json!(""))),
+        ("panic", with(row("panic", "a-0001"), "place", json!(long))),
+        (
+            "abort",
+            with(row("abort", "a-0001"), "place", json!("src/x.rs:1:1")),
+        ),
+        (
+            "watchdog",
+            with(row("watchdog", "a-0001"), "place", json!("src/x.rs:1:1")),
+        ),
+    ] {
+        let mut later = lacking.clone();
+        later["findings"] = json!(["b-0001"]);
+        let earlier = Sample::of(&snapshot(
+            json!({"observed_ms": 1, "failure_groups": [lacking.clone()]}),
+        ));
+        assert_eq!(
+            *earlier.identities,
+            BTreeSet::from([format!("{}:{kind}#a-0001", kind.len())]),
+            "{lacking}"
+        );
+        let signals = detect(
+            &snapshot(json!({"failure_groups": [lacking, later]})),
+            std::slice::from_ref(&earlier),
+        );
+        let groups = of(&signals, "failure-group");
+        let new: Vec<_> = groups
+            .iter()
+            .filter(|signal| signal.title.starts_with("NEW"))
+            .flat_map(|signal| signal.subjects.clone())
+            .collect();
+        assert_eq!(new, ["b-0001"], "{kind}");
+        for signal in groups {
+            assert!(
+                signal
+                    .detail
+                    .contains("finding(s) with one failure identity across"),
+                "{}",
+                signal.detail
+            );
+        }
+    }
+
+    let many: Vec<Value> = (0..300)
+        .map(|n| {
+            let place = format!("{}{n:04}.rs:1:1", "d/".repeat(2_000));
+            with(row("panic", &format!("{n:04}-0001")), "place", json!(place))
+        })
+        .collect();
+    let sample = Sample::of(&snapshot(json!({"failure_groups": many})));
+    assert_eq!(sample.identities.len(), 300);
+    let line = serde_json::to_string(&sample).unwrap();
+    assert!(
+        (line.len() as u64) < crate::history::LINE_BYTES / 8,
+        "{} bytes",
+        line.len()
+    );
+}
+
+#[test]
 fn a_failure_group_is_new_unless_history_holds_its_kind_identity_or_finding() {
     let unnamed = |finding: &str| {
         json!({"kind": "watchdog", "identity": null, "cause": "watchdog", "findings": [finding],

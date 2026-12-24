@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::history::Sample;
 use crate::outcome::{Domain, Outcome};
 use crate::parallel;
-use crate::snapshot::{Controller, Job, JobState, Snapshot};
+use crate::snapshot::{Controller, Job, JobState, Join, Snapshot};
 use crate::source::shell_quote;
 
 /// How urgent a signal is. Declaration order is most severe first, so the
@@ -256,19 +256,21 @@ fn failure_groups(context: &Context) -> Vec<Signal> {
         .filter_map(|group| {
             let domain = kind_domain(&group.kind)?;
             let new = previous.is_some_and(|sample| !sample.identities.contains(&group.key()));
-            let build = group.build.as_deref().filter(|_| group.identity.is_none());
-            let place = build.and(group.place.as_deref());
-            let cause = match place {
-                Some(place) => format!("{} at {place}", group.kind),
-                None => group.cause.as_deref().unwrap_or(&group.kind).to_owned(),
+            let named = || group.cause.as_deref().unwrap_or(&group.kind).to_owned();
+            let (cause, shared, joined) = match group.join() {
+                Join::Place { build, place } => (
+                    format!("{} at {place}", group.kind),
+                    format!("at one place of build {build}"),
+                    true,
+                ),
+                Join::Profile { build, .. } => {
+                    (named(), format!("of one profile of build {build}"), true)
+                }
+                Join::Identity(_) | Join::Finding(_) => {
+                    (named(), "with one failure identity".to_owned(), false)
+                }
             };
-            let shared = match (build, place) {
-                (Some(build), Some(_)) => format!("at one place of build {build}"),
-                (Some(build), None) => format!("of one profile of build {build}"),
-                (None, _) => "with one failure identity".to_owned(),
-            };
-            let first = build
-                .and(group.reason.as_deref())
+            let first = (group.reason.as_deref().filter(|_| joined))
                 .map(|reason| format!("; the first reads `{reason}`"))
                 .unwrap_or_default();
             let at = group

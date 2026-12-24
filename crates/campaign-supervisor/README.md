@@ -2093,9 +2093,13 @@ first error line in its reason.
 
 `campaign status` joins findings that hold no failure identity into one
 failure group where their artifact records name one build: `panic`
-findings at one place, and `watchdog` findings of one profile. Such a
-group carries `build`, `reason` and, for a crash, `place`; the three are
-null in every other group.
+findings whose reason names one place of the form
+`<file>:<line>:<column>`, and `watchdog` findings of one profile. Such a
+group carries `build`, `reason` and, for a `panic` group, `place`; the
+three are null in every other group. A `panic` finding whose reason
+names `an unknown location` or no such place, a finding whose record
+names no build and a finding of any other kind keep a group of their
+own, and a finding with an identity stays in its identity group.
 
 `campaign collect --state "$STATE"` frees space. It removes empty probe
 directories and redundant finished admission probes whose reservation and

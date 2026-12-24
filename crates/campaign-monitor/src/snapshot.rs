@@ -537,23 +537,54 @@ pub struct FailureGroup {
     pub unresolved: u64,
 }
 
+pub enum Join<'a> {
+    Identity(&'a str),
+    Place { build: &'a str, place: &'a str },
+    Profile { build: &'a str, profile: &'a str },
+    Finding(&'a str),
+}
+
+/// A build and its nonempty place or profile fit when their combined byte
+/// length is at most `JOINED`.
+const JOINED: usize = 512;
+
 impl FailureGroup {
+    pub fn join(&self) -> Join<'_> {
+        fn first(names: &[String]) -> &str {
+            names.first().map_or("", String::as_str)
+        }
+        if let Some(identity) = &self.identity {
+            return Join::Identity(identity);
+        }
+        if let Some(build) = self.build.as_deref() {
+            let fits =
+                |rest: &str| !rest.is_empty() && build.len().saturating_add(rest.len()) <= JOINED;
+            let profile = first(&self.profiles);
+            match (self.kind.as_str(), self.place.as_deref()) {
+                ("panic", Some(place)) if fits(place) => return Join::Place { build, place },
+                ("watchdog", None) if fits(profile) => return Join::Profile { build, profile },
+                _ => {}
+            }
+        }
+        Join::Finding(first(&self.findings))
+    }
+
     pub fn key(&self) -> String {
         use std::fmt::Write as _;
-        let mut key = String::with_capacity(self.kind.len() + 128);
-        write!(key, "{}:{}", self.kind.len(), self.kind).expect("writing to a String succeeds");
-        let first = |names: &[String]| names.first().map_or(String::new(), String::clone);
-        let (marker, build, rest) = match (&self.identity, &self.build, &self.place) {
-            (Some(identity), _, _) => ('=', None, identity.clone()),
-            (None, Some(build), Some(place)) => ('@', Some(build), place.clone()),
-            (None, Some(build), None) => ('%', Some(build), first(&self.profiles)),
-            (None, None, _) => ('#', None, first(&self.findings)),
+        let (marker, build, rest) = match self.join() {
+            Join::Identity(identity) => ('=', None, identity),
+            Join::Place { build, place } => ('@', Some(build), place),
+            Join::Profile { build, profile } => ('%', Some(build), profile),
+            Join::Finding(finding) => ('#', None, finding),
         };
-        key.push(marker);
+        let length = self.kind.len() + build.map_or(0, str::len) + rest.len() + 48;
+        let mut key = String::with_capacity(length);
+        write!(key, "{}:{}{marker}", self.kind.len(), self.kind)
+            .expect("writing to a String succeeds");
         if let Some(build) = build {
             write!(key, "{}:{build}", build.len()).expect("writing to a String succeeds");
         }
-        key.push_str(&rest);
+        key.push_str(rest);
         key
     }
 }

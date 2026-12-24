@@ -1168,14 +1168,15 @@ impl<'a> Member<'a> {
     }
 }
 
-/// `place` reads the reason line `the run panicked at <place>: <payload>` and returns the
-/// text before the first `": "` in the claim, or the whole claim if the delimiter is absent.
+const PLACE: usize = 256;
+
 fn place(reason: &Text) -> Option<&str> {
-    let claim = reason
-        .as_str()
-        .strip_prefix("the run panicked at ")
-        .filter(|claim| !claim.is_empty())?;
-    Some(claim.split_once(": ").map_or(claim, |(place, _)| place))
+    let claim = reason.as_str().strip_prefix("the run panicked at ")?;
+    let place = claim.split_once(": ").map_or(claim, |(place, _)| place);
+    let (rest, column) = place.rsplit_once(':')?;
+    let (file, line) = rest.rsplit_once(':')?;
+    let number = |digits: &str| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    (place.len() <= PLACE && !file.is_empty() && number(line) && number(column)).then_some(place)
 }
 
 /// One failure group: findings of one `kind` and full `identity`; `panic`
