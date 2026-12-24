@@ -2411,6 +2411,31 @@ fn a_write_job_of_one_size_that_can_move_more_than_a_pass_s_whole_blocks_is_refu
             "a bound of {bound:?} bytes"
         );
     }
+    let first = (503_808, 1_048_576);
+    assert_eq!(
+        span / 503_808,
+        2131,
+        "whole blocks of a pass of the first size"
+    );
+    assert_eq!(
+        span % 1_048_576,
+        0,
+        "the second and larger size divides the span"
+    );
+    let at = rated(first, 8428);
+    assert_eq!(fit(&at), Ok(()), "2,107 writes a second: 2,131 blocks");
+    let rate = option_of(&at, "write", "rate").expect("a rate");
+    assert_eq!(
+        rate, "530761728",
+        "half of 2,107 writes a second of 503,808 bytes"
+    );
+    assert_eq!(
+        unfit(&rated(first, 8429)),
+        "sizes: writes of 503808 bytes leave a remainder of the span of 1073741824 bytes, and \
+         the write job of that size can move a block past the 1073614848 bytes of a pass's \
+         whole blocks in 2001 ms",
+        "2,108 writes a second: 1,074,191,476 bytes, 2,132 blocks of the first and smaller size"
+    );
     assert_eq!(
         fit(&rated((524_288, 1_048_576), 1_000_000)),
         Ok(()),
