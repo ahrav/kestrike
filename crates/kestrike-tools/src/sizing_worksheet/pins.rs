@@ -1,8 +1,8 @@
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
 use std::ops::Range;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::WORKSHEET;
@@ -12,6 +12,7 @@ use crate::json::{self, Object, Value};
 use crate::plants::files::strerror;
 use crate::python::hexdigest;
 use crate::text::{Text, text};
+use crate::verify_receipts::{Link, open_nowait};
 
 /// The acceptance record's path under the checkout's top.
 pub const ACCEPTANCE: &str = "verification/measurement/acceptance.json";
@@ -36,13 +37,15 @@ impl Record {
     ) -> Result<Option<Self>, Refusal> {
         let place = top.join(path);
         let named = Text::from(what);
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(&place)
-        {
+        let file = match open_nowait(&place, Link::Followed) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && fs::symlink_metadata(&place)
+                        .is_err_and(|lookup| lookup.kind() == io::ErrorKind::NotFound) =>
+            {
+                return Ok(None);
+            }
             Err(error) => {
                 return Err(Refusal::refused(text!(
                     what,
