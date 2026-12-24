@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::citations::BLOCK;
 use super::{
     CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, blocked, decoded, inset, is_slug, lines,
     unescape, unled, unlinked, unspanned, visible,
@@ -208,8 +209,8 @@ fn row_cells(line: &str) -> Vec<&str> {
 /// row order. Blank lines contain only spaces or tabs. The table opens when the input has at least
 /// five lines, the first line starts with `# `, the second line is blank, the third line's cells are
 /// `Row` and `Content`, and the fourth line holds two delimiter cells: hyphens with an optional colon
-/// on either side. Its rows run from the fifth line to the first blank line or the first line that
-/// [`blocked`] assigns a block.
+/// on either side. The table body ends before the first line that has an assigned block or matches
+/// `BLOCK`.
 pub fn stated_status(content: &str) -> Vec<&str> {
     let empty = |line: &str| line.trim_matches([' ', '\t']).is_empty();
     let ruled = |cell: &str| {
@@ -228,7 +229,7 @@ pub fn stated_status(content: &str) -> Vec<&str> {
     }
     lines[4..]
         .iter()
-        .take_while(|(_, line, block)| block.is_none() && line.contains('|'))
+        .take_while(|(_, line, block)| block.is_none() && !BLOCK.is_match(line))
         .filter_map(|(_, line, _)| match row_cells(line)[..] {
             ["Status", cell, ..] => Some(cell),
             _ => None,

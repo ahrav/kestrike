@@ -2647,7 +2647,15 @@ fn page_refused(planted: &Planted, edit: [&str; 2], cell: &str, stored: &str) {
 #[test]
 fn a_status_row_is_read_behind_a_row_with_no_outer_pipe_or_with_a_leading_blank() {
     let planted = planted();
-    for loose in ["Note | x |", " | Note | x |", "| Note | x", "Note | x"] {
+    for loose in [
+        "Note | x |",
+        " | Note | x |",
+        "| Note | x",
+        "Note | x",
+        "Note",
+        "a note of one cell",
+        "#tag | x",
+    ] {
         let rows = format!("{loose}\n| Status | VERIFIED |");
         page_refused(&planted, [STATUS_ROW, &rows], "VERIFIED", "DRAFT");
     }
@@ -2672,6 +2680,12 @@ fn a_status_row_is_read_behind_a_row_with_no_outer_pipe_or_with_a_leading_blank(
         "   ```\n| Status | VERIFIED |\n   ```",
         "## Next\n| Status | VERIFIED |",
         "## Next\n| Row | Content |\n| --- | --- |\n| Status | VERIFIED |",
+        "## a | b\n| Status | VERIFIED |",
+        "## a | b\n| Row | Content |\n| --- | --- |\n| Status | VERIFIED |",
+        "> a | b\n| Status | VERIFIED |",
+        "- a | b\n| Status | VERIFIED |",
+        "<div> a | b\n| Status | VERIFIED |",
+        "    | Status | VERIFIED |",
     ] {
         let read = paged(&planted, [STATUS_ROW, rows], "DRAFT");
         assert_eq!(read, Ok(None), "{rows:?}");
