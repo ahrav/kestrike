@@ -14,7 +14,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use rustix::fs::OFlags;
 
 use crate::chaos_receipt_replay::streams::{polling, watchable};
-use crate::process_support::Pinned;
+use crate::process_support::{Pinned, Stat};
 use crate::restart::own_proc;
 use crate::rust_lane::scanned;
 use crate::scratch_support::scratch_root;
@@ -123,6 +123,14 @@ fn state(pid: u32) -> Option<u8> {
     let record = fs::read(format!("/proc/{pid}/stat")).ok()?;
     let close = record.iter().rposition(|&byte| byte == b')')?;
     record.get(close + 2).copied()
+}
+
+fn finished(pid: u32) -> bool {
+    let id = libc::pid_t::try_from(pid).expect("a process id fits pid_t");
+    match Stat::read(id) {
+        Ok(record) => record.is_none_or(|record| record.state == b'Z'),
+        Err(_) => false,
+    }
 }
 
 fn described(tool: u32, child: u32) -> bool {
@@ -598,7 +606,7 @@ fn a_child_that_outlasts_its_stop_signal_gets_sigkill_at_the_tool_s_bound() {
     );
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(143));
-    let ended = within(PROMPT, || state(member).is_none_or(|state| state == b'Z'));
+    let ended = within(PROMPT, || finished(member));
     assert!(ended, "the group's member {member} outlives the SIGKILL");
 }
 
@@ -860,7 +868,7 @@ fn a_group_member_that_outlives_its_leader_ends_before_the_status_line() {
     );
     let began = Instant::now();
     hold.stop();
-    let ended = within(PROMPT, || state(leader).is_none_or(|state| state == b'Z'));
+    let ended = within(PROMPT, || finished(leader));
     let runs = state(member).is_some_and(|state| state != b'Z');
     assert!(
         ended && runs,
@@ -868,7 +876,7 @@ fn a_group_member_that_outlives_its_leader_ends_before_the_status_line() {
     );
     let line = hold.line_within((ESCALATE + REAP + PROMPT).saturating_sub(began.elapsed()));
     let took = began.elapsed();
-    let gone = state(member).is_none_or(|state| state == b'Z');
+    let gone = finished(member);
     assert_eq!(line.as_deref(), Some("143\n"), "{took:?}");
     assert!(
         gone,
@@ -973,7 +981,7 @@ fn a_direct_child_that_the_tool_s_sigkill_ends_reads_125() {
         took >= ESCALATE - LOOK,
         "the SIGKILL came {took:?} after the stop"
     );
-    let gone = state(child).is_none_or(|state| state == b'Z');
+    let gone = finished(child);
     assert!(gone, "the child {child} outlives the SIGKILL");
     hold.stop();
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
@@ -1034,7 +1042,7 @@ fn a_signal_to_the_tool_during_a_group_s_drain_gets_the_stop_s_code() {
         let mut draining = false;
         within(PREMISE, || {
             draining = state(leader) == Some(b'Z') && pauses(tool);
-            draining || !runs()
+            draining || finished(member)
         });
         let (running, log) = (runs(), case.logged());
         assert!(
@@ -1053,7 +1061,7 @@ fn a_signal_to_the_tool_during_a_group_s_drain_gets_the_stop_s_code() {
             Some(format!("{code}\n")),
             "the signal {signal} with {ignored:?} ignored: {log}"
         );
-        let gone = state(member).is_none_or(|state| state == b'Z');
+        let gone = finished(member);
         assert!(
             gone,
             "the member {member} outlives the tool's answer: {log}"
@@ -1188,7 +1196,7 @@ fn a_member_that_outlives_the_group_sigkill_of_a_cut_launch_ends_before_the_stat
     holder.signal(libc::SIGCONT);
     let line = hold.line_within(REAP + PROMPT);
     drop(lease);
-    let gone = state(init).is_none_or(|state| state == b'Z');
+    let gone = finished(init);
     let log = case.logged();
     assert!(
         held,
@@ -1309,7 +1317,7 @@ fn a_wait_that_fails_behind_the_stop_keeps_the_deadline_of_the_sigkill() {
         took >= ESCALATE - LOOK,
         "the SIGKILL came {took:?} after the stop"
     );
-    let gone = state(child).is_none_or(|state| state == b'Z');
+    let gone = finished(child);
     assert!(gone, "the child {child} outlives the SIGKILL");
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125));
@@ -1395,7 +1403,7 @@ fn a_byte_on_the_stop_end_names_the_signal_of_the_answer() {
         hold.name(bytes);
         let line = hold.line_within(PROMPT);
         assert_eq!(line, Some(format!("{code}\n")), "{bytes:?}");
-        let gone = state(child).is_none_or(|state| state == b'Z');
+        let gone = finished(child);
         assert!(gone, "{bytes:?}: the child {child} runs at the answer");
         assert!(
             hold.hung_up_within(PROMPT),
@@ -1514,7 +1522,7 @@ fn a_direct_child_that_the_start_returns_running_into_a_cut_reads_125() {
     let log = case.logged();
     assert!(!early, "premise: the start held its child in execve: {log}");
     assert_eq!(line.as_deref(), Some("125\n"), "the child {child}: {log}");
-    let gone = state(child).is_none_or(|state| state == b'Z');
+    let gone = finished(child);
     assert!(gone, "the child {child} outlives the cut");
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125), "{log}");
@@ -1553,7 +1561,8 @@ fn a_cut_launch_whose_group_sigkill_fails_reads_125() {
     let (mut hold, lease, leader) = cut(&case, err.into(), |_| {});
     hold.name(b"T");
     let line = hold.line_within(PROMPT);
-    let record = state(leader);
+    let id = libc::pid_t::try_from(leader).expect("a process id fits pid_t");
+    let reaped = matches!(Stat::read(id), Ok(None));
     let waits = hold.exit_within(Duration::ZERO).is_none();
     drop(lease);
     let log = case.logged();
@@ -1571,8 +1580,8 @@ fn a_cut_launch_whose_group_sigkill_fails_reads_125() {
         waits,
         "premise: the tool waits for the close of its stop end: {log}"
     );
-    assert_eq!(
-        record, None,
+    assert!(
+        reaped,
         "the tool answers with the leader {leader} unreaped: {log}"
     );
     hold.stop();
@@ -2069,7 +2078,7 @@ fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_l
     let opened = within(PREMISE, || held.opened());
     assert!(opened, "premise: the member {member} reads the FIFO");
     let child = case.written("started");
-    let ended = within(PREMISE, || state(member).is_none_or(|state| state == b'Z'));
+    let ended = within(PREMISE, || finished(member));
     let runs = state(child).is_some_and(|state| state != b'Z');
     let resumed = tool.resumed();
     assert!(
@@ -2078,7 +2087,7 @@ fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_l
          ended {ended}, runs {runs}, resumed {resumed}"
     );
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
-    let gone = state(child).is_none_or(|state| state == b'Z');
+    let gone = finished(child);
     let log = case.logged();
     assert_eq!(line.as_deref(), Some("0\n"), "{log}");
     assert!(gone, "the child {child} runs at the status line: {log}");
@@ -2117,7 +2126,7 @@ fn a_failed_wait_whose_state_reads_fail_still_sends_sigkill_at_the_tool_s_bound(
         took >= ESCALATE - LOOK,
         "the answer came {took:?} after the stop"
     );
-    let gone = state(child).is_none_or(|state| state == b'Z');
+    let gone = finished(child);
     assert!(gone, "the child {child} outlives the tool's answer: {log}");
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125), "{log}");
