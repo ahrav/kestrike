@@ -52,7 +52,39 @@ pub(crate) struct Stall {
 }
 
 thread_local! {
-    pub(crate) static STALL: RefCell<Option<Stall>> = const { RefCell::new(None) };
+    static STALL: RefCell<Option<Stall>> = const { RefCell::new(None) };
+}
+
+#[must_use = "the held attach case disarms when the guard drops"]
+pub(crate) struct Armed(std::marker::PhantomData<*const ()>);
+
+impl Armed {
+    pub(crate) fn hold(stall: Stall) -> Self {
+        let before = STALL.with(|armed| armed.borrow_mut().replace(stall));
+        assert!(before.is_none(), "a held attach case is armed already");
+        Self(std::marker::PhantomData)
+    }
+
+    pub(crate) fn observed(self) -> Option<Stall> {
+        STALL.with(|armed| armed.borrow_mut().take())
+    }
+}
+
+impl Drop for Armed {
+    fn drop(&mut self) {
+        STALL.with(|armed| drop(armed.borrow_mut().take()));
+    }
+}
+
+pub(crate) fn armed() -> bool {
+    STALL.with(|armed| armed.borrow().is_some())
+}
+
+pub(crate) fn refuse_armed(entry: &str) {
+    assert!(
+        !armed(),
+        "a held attach case is armed, and {entry} stands for a run that stops no loop"
+    );
 }
 
 fn with<T>(read: impl FnOnce(&mut Stall) -> T) -> Option<T> {

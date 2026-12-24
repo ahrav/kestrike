@@ -1,4 +1,4 @@
-use super::held_attach::{Land, STALL, Stall};
+use super::held_attach::{Armed, Land, Stall};
 use super::*;
 use crate::host::Exit;
 
@@ -28,10 +28,10 @@ struct Row {
 }
 
 fn armed(root: u64, stall: Stall) -> Row {
-    STALL.with(|armed| *armed.borrow_mut() = Some(stall));
+    let case = Armed::hold(stall);
     let report = run(&two_loops(root)).expect("a run that ends");
     let credit = report.credit();
-    let stall = STALL.with(|armed| armed.borrow_mut().take());
+    let stall = case.observed();
     Row {
         stall: stall.expect("the armed case"),
         report,
@@ -118,4 +118,34 @@ fn an_attach_stopped_ahead_of_its_spend_ends_no_owner_behind_a_stuck_entry_s_gon
         judged(root, Form::Stuck, false);
         judged(root, Form::Stuck, true);
     }
+}
+
+#[test]
+#[should_panic(expected = "a held attach case is armed")]
+fn a_shared_run_refuses_an_armed_held_attach_case() {
+    let _case = Armed::hold(stall_of(0, Form::Stuck, Land::Unset, false));
+    let _ = run_shared(&two_loops(1));
+}
+
+#[test]
+#[should_panic(expected = "a held attach case is armed")]
+fn a_replay_refuses_an_armed_held_attach_case() {
+    let config = two_loops(1);
+    let recording = Recording {
+        identity: config.identity(),
+        tape: Vec::new(),
+    };
+    let _case = Armed::hold(stall_of(0, Form::Stuck, Land::Unset, false));
+    let _ = replay(&config, &recording);
+}
+
+#[test]
+fn a_held_attach_case_disarms_when_its_run_unwinds() {
+    let unwound = std::panic::catch_unwind(|| {
+        let _case = Armed::hold(stall_of(0, Form::Stuck, Land::Unset, false));
+        assert!(super::held_attach::armed());
+        panic!("the run unwinds");
+    });
+    assert!(unwound.is_err());
+    assert!(!super::held_attach::armed());
 }
