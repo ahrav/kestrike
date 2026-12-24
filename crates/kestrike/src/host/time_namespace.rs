@@ -38,7 +38,9 @@ pub struct Source<'p>(Kind<'p>);
 
 #[derive(Debug, Clone, Copy)]
 enum Kind<'p> {
-    Root(&'p Path),
+    Proc(&'p Path),
+    #[cfg(test)]
+    Tree(&'p Path),
     /// [`check`] takes this scripted result in place of a read of `self/ns`.
     #[cfg(any(test, kani))]
     Given(Result<Identity, io::ErrorKind>),
@@ -47,7 +49,7 @@ enum Kind<'p> {
 impl Source<'static> {
     /// `host` names `/proc`, whose `self` entry identifies the calling process.
     pub fn host() -> Self {
-        Self(Kind::Root(Path::new("/proc")))
+        Self(Kind::Proc(Path::new("/proc")))
     }
 
     #[cfg(any(test, kani))]
@@ -67,11 +69,14 @@ impl Source<'static> {
     }
 }
 
+#[cfg(test)]
 impl<'p> Source<'p> {
-    /// The measurement cell uses its caller's `proc` root; host roles use [`Source::host`].
-    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn at(proc: &'p Path) -> Self {
-        Self(Kind::Root(proc))
+        Self(Kind::Proc(proc))
+    }
+
+    pub(crate) fn tree(root: &'p Path) -> Self {
+        Self(Kind::Tree(root))
     }
 }
 
@@ -101,7 +106,12 @@ impl fmt::Display for Refused {
 
 pub fn check(source: &Source<'_>) -> Result<(), Refused> {
     let read = match source.0 {
-        Kind::Root(proc) => identity(proc).map_err(|error| error.kind()),
+        #[cfg(not(kani))]
+        Kind::Proc(root) => identity(root, true).map_err(|error| error.kind()),
+        #[cfg(kani)]
+        Kind::Proc(_) => Err(io::ErrorKind::Unsupported),
+        #[cfg(test)]
+        Kind::Tree(root) => identity(root, false).map_err(|error| error.kind()),
         #[cfg(any(test, kani))]
         Kind::Given(given) => given,
     };
@@ -112,22 +122,41 @@ pub fn check(source: &Source<'_>) -> Result<(), Refused> {
     }
 }
 
-fn identity(proc: &Path) -> io::Result<Identity> {
+#[cfg(not(kani))]
+fn identity(root: &Path, procfs: bool) -> io::Result<Identity> {
     use std::io::ErrorKind;
-    use std::os::unix::fs::MetadataExt;
-    let ns = proc.join("self/ns");
-    let time = ns.join("time");
-    match std::fs::metadata(&time) {
-        Ok(meta) => return Ok(Identity::Inode(meta.ino())),
+    use std::os::fd::AsFd;
+    let ns = std::fs::File::open(root.join("thread-self/ns"))?;
+    if procfs && crate::bind::local_fs::type_of(ns.as_fd())? != libc::PROC_SUPER_MAGIC {
+        return Err(ErrorKind::Unsupported.into());
+    }
+    match entry(&ns, c"time", true) {
+        Ok(inode) => return Ok(Identity::Inode(inode)),
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    match std::fs::symlink_metadata(&time) {
-        Ok(_) => return Err(ErrorKind::InvalidData.into()),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+    for listed in [c"time", c"time_for_children"] {
+        match entry(&ns, listed, false) {
+            Ok(_) => return Err(ErrorKind::InvalidData.into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
-    std::fs::symlink_metadata(ns.join("uts")).map(|_| Identity::Single)
+    entry(&ns, c"mnt", false).map(|_| Identity::Single)
+}
+
+#[cfg(not(kani))]
+fn entry(ns: &std::fs::File, name: &std::ffi::CStr, follow: bool) -> io::Result<u64> {
+    use std::os::fd::AsRawFd;
+    let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
+    let mut found = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    // SAFETY: the borrow keeps `ns` open through the call, `name` ends in a NUL byte, and `found` is writable for
+    // one `stat` record.
+    if unsafe { libc::fstatat(ns.as_raw_fd(), name.as_ptr(), found.as_mut_ptr(), flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstatat` returned zero, so `found` contains an initialized `stat` record.
+    Ok(unsafe { found.assume_init() }.st_ino)
 }
 
 #[cfg(test)]

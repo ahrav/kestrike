@@ -468,7 +468,7 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// [`Restart::run`]: crate::failover::restart::Restart::run
 /// [`Fresh::run`]: crate::failover::fresh::Fresh::run
 pub fn recover<'a, P, D, C, S, L, R, K>(
-    _gate: &HostGate,
+    (_gate, time): (&HostGate, &time_namespace::Source<'_>),
     (role, reached): (Role, Reached),
     (inputs, peers): (&Inputs, &[Peer]),
     sources: Sources<'_, S, L, R, K>,
@@ -485,6 +485,11 @@ where
     R: single_reach::HoldSource + single_reach::HoldRecords,
     K: ControlPlane,
 {
+    if let Err(refused) = time_namespace::check(time) {
+        let exit = Exit::Rerun(Rerun::TimeNamespace);
+        let cause = Cause::TimeNamespace(refused);
+        return Recovery::Ended(unsequenced(fencer, clock, exit, Some(cause)));
+    }
     let Sources {
         client,
         local,

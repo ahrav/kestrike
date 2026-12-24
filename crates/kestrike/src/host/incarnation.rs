@@ -584,7 +584,7 @@ where
     let selected = (role, reached);
     let dated = (&mut *recovery, started);
     match recover(
-        gate,
+        (gate, time),
         selected,
         (inputs, &peers),
         sources,

@@ -155,7 +155,7 @@ where
     )
     .expect("nvme is recorded as single-reach");
     recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (role, Reached::of(&record, execution_bytes())),
         (inputs, &[]),
         Sources {
@@ -395,7 +395,7 @@ fn a_shared_record_over_a_single_reach_driver_runs_todays_restart_whose_ready_wa
     let clock = ZeroClock;
     let fencer = Fencer::new(&gate, move || Ok((disk, own)), limits(), &arena, &clock);
     let recovery = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (Role::Restart, Reached::of(&record, execution_bytes())),
         (&inputs(), &[]),
         Sources {
@@ -538,7 +538,7 @@ fn a_refused_single_reach_fencer_answers_each_later_start_with_its_attach_error(
         }
         assert_eq!(fencer.refused_attach(), Some(&kept));
         let recovery = recover(
-            &gate,
+            (&gate, &Source::INITIAL),
             (Role::Restart, Reached::of(&record, execution_bytes())),
             (&inputs(), &[]),
             Sources {
@@ -613,7 +613,7 @@ fn a_refused_single_reach_fencer_refuses_a_fresh_admission_ahead_of_the_bump() {
         let started = fencer.start(record.reach);
         assert_eq!(started, Err(Start::Attach(kept.clone())));
         let recovery = recover(
-            &gate,
+            (&gate, &Source::INITIAL),
             (Role::Fresh, Reached::of(&record, execution_bytes())),
             (&inputs(), &[]),
             Sources {
@@ -991,7 +991,7 @@ fn shared_dispatch_over(
         .borrow()
         .commit_count(&crate::storage::store::Key::Shard(shard()));
     let recovery = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (role, Reached::of(&selector, execution_bytes())),
         (&inputs(), &[]),
         Sources {
@@ -1998,7 +1998,7 @@ fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
     let log = fresh_tests::Log::default();
     let mut local = fresh_tests::holding(&log, crate::failover::assignment_tests::record());
     let recovery = recover(
-        &gate,
+        (&gate, &Source::INITIAL),
         (
             Role::Restart,
             Reached::of(&shard_now(&store), execution_bytes()),
@@ -2057,7 +2057,7 @@ fn an_invalid_configuration_refused_by_the_fresh_admission_parks_with_no_bump() 
         )
         .expect("a single-reach mapping");
         let recovery = recover(
-            &gate,
+            (&gate, &Source::INITIAL),
             (Role::Fresh, Reached::of(&record, execution_bytes())),
             (&inputs(), &[]),
             Sources {
@@ -2717,7 +2717,7 @@ fn lent_recovery(
     let reached = Reached::of(&shard_now(&store), execution_bytes());
     let run = AssertUnwindSafe(|| {
         recover(
-            &gate,
+            (&gate, &Source::INITIAL),
             (role, reached),
             (&inputs(), &[]),
             Sources {

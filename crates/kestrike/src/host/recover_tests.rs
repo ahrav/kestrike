@@ -1,3 +1,4 @@
+use super::cause::Cause;
 use super::fencer::{Fencer, Release};
 use super::fencer_tests::{commands, connected, fencer_of, shared_table, stop};
 use super::inputs::peers;
@@ -5,6 +6,7 @@ use super::inputs_tests::inputs_of;
 use super::recover::{
     Reached, Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role,
 };
+use super::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use super::{Exit, HostGate, Inputs, Refusal, Rerun};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::Peer;
@@ -341,7 +343,7 @@ where
     let mut local = fresh_tests::holding(&log, (identity.local)());
     let fencer = fencer_of(disk, identity.pair, arena, clock);
     recover(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (Role::Restart, reached),
         (&inputs_of(identity.host), &[]),
         Sources {
@@ -392,7 +394,7 @@ pub(super) fn recovered_on<'a>(
     };
     let fencer = fencer_of(disk, pair, arena, clock);
     recover(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (role, reached_over(store)),
         (&inputs(), &[]),
         Sources {
@@ -940,7 +942,7 @@ where
 {
     let (mut client, recorder) = traced_client(store);
     let recovery = recover(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (role, reached_over(store)),
         (&inputs(), peers),
         Sources {
@@ -1957,7 +1959,7 @@ fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_r
                 let disk = super::fencer_tests::host(&registry, pair, 1).0;
                 let fencer = fencer_of(disk, pair, &arena, &clock);
                 let recovery = recover(
-                    &HostGate::qualified(),
+                    (&HostGate::qualified(), &Source::INITIAL),
                     (read, reached_over(&store)),
                     (&inputs(), &[]),
                     Sources {
@@ -3073,5 +3075,111 @@ fn a_waiting_role_connects_nothing_and_ends_unwound_beside_a_connector_whose_dro
             Some((Exit::Rerun(Rerun::Unwound), None, None)),
             "{unwinds:?}"
         );
+    }
+}
+
+struct Recovered {
+    ended: Option<(Exit, Option<Cause>, Option<RecoveryRefusal>, bool)>,
+    calls: Vec<(bool, Key)>,
+    commands: Vec<&'static str>,
+    connected: bool,
+    attempts: RecoveryStatus,
+}
+
+fn recovered_under(time: &Source<'_>, role: Role) -> Recovered {
+    let (store, mut local) = owned(role == Role::Fresh);
+    let (registry, pair) = match role {
+        Role::Fresh => (shared_table(Vec::new()), fresh_tests::own()),
+        _ => (own_holds(), own()),
+    };
+    let (disk, control) = super::fencer_tests::host(&registry, pair, 1);
+    let arena = arena_with(16, 9);
+    let (driving, ticking) = (
+        super::fencer_tests::Driving::new(&control, []),
+        Ticking::default(),
+    );
+    let clock: &dyn crate::storage::ServingClock = match role {
+        Role::Fresh => &driving,
+        _ => &ticking,
+    };
+    let connected = std::cell::Cell::new(false);
+    let connect = || {
+        connected.set(true);
+        Ok((disk, pair))
+    };
+    let fencer = Fencer::new(&HostGate::qualified(), connect, limits(), &arena, clock);
+    let (mut client, recorder) = traced_client(&store);
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    let recovery = recover(
+        (&HostGate::qualified(), time),
+        (role, reached_over(&store)),
+        (&inputs(), &[]),
+        Sources {
+            client: &mut client,
+            local: &mut local,
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        fencer,
+        Box::new(ZeroClock),
+        (&mut attempts, 7),
+    );
+    let ended = match recovery {
+        Recovery::Tenure(_) => None,
+        Recovery::Ended(ended) => {
+            let unconnected = matches!(ended.device, Release::Unconnected);
+            Some((ended.exit, ended.cause, ended.refusal, unconnected))
+        }
+        Recovery::Waits => panic!("the role waits"),
+    };
+    Recovered {
+        ended,
+        calls: super::wait_tests::keyed(&recorder),
+        commands: commands(&registry),
+        connected: connected.get(),
+        attempts,
+    }
+}
+
+#[test]
+fn a_recovery_in_the_initial_time_namespace_starts_its_attempt_and_acquires_its_tenure() {
+    for role in [Role::Fresh, Role::Restart] {
+        for time in [Source::INITIAL, Source::SINGLE] {
+            let recovered = recovered_under(&time, role);
+            assert_eq!(recovered.ended, None, "{role:?}");
+            assert!(recovered.connected && !recovered.calls.is_empty());
+            assert!(!recovered.commands.is_empty(), "{role:?}");
+            assert_ne!(recovered.attempts, RecoveryStatus::NO_ATTEMPT);
+        }
+    }
+}
+
+#[test]
+fn a_recovery_outside_the_initial_time_namespace_ends_ahead_of_its_attempt_its_store_and_its_device()
+ {
+    let other = Refused::Other {
+        inode: PROC_TIME_INIT_INO + 1,
+    };
+    let unread = Refused::Unverified {
+        kind: std::io::ErrorKind::PermissionDenied,
+    };
+    let sources = [
+        (Source::reading(PROC_TIME_INIT_INO + 1), other),
+        (
+            Source::unreadable(std::io::ErrorKind::PermissionDenied),
+            unread,
+        ),
+    ];
+    for role in [Role::Fresh, Role::Restart] {
+        for (time, refused) in sources {
+            let recovered = recovered_under(&time, role);
+            let exit = Exit::Rerun(Rerun::TimeNamespace);
+            let cause = Some(Cause::TimeNamespace(refused));
+            assert_eq!(recovered.ended, Some((exit, cause, None, true)), "{role:?}");
+            assert!(!recovered.connected, "{role:?}: no connect");
+            assert_eq!(recovered.calls, Vec::new(), "{role:?}: no store request");
+            assert!(recovered.commands.is_empty(), "{role:?}: no command");
+            assert_eq!(recovered.attempts, RecoveryStatus::NO_ATTEMPT, "{role:?}");
+        }
     }
 }
