@@ -316,15 +316,29 @@ mod program {
     /// value changed reads the header's number for that word's member, the
     /// budget's being the last check a start makes of its record: each of
     /// the six reaches its own member, and the whole line's record passes
-    /// every check. Under another holder's lock, and with a lock's entry
-    /// that is open to others, the service refuses ahead of its removals.
+    /// every check. Where a service is up, the hosted program's by its
+    /// lock or this program's by its own, the start is refused with every
+    /// entry as it stood, and so it is with a lock's entry that is open to
+    /// others.
     #[test]
     fn a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand() {
         let scene = Scene::made();
         let words = scene.words(&scene.key);
-        let said = |number: u32| format!("c_client: the start returned {number}\n");
-        assert_eq!(ran(client(), &words), (Some(1), String::new(), said(109)));
-        assert_eq!(entries(&scene.state), ["c_client.lock"]);
+        let ended = |text: &str| (Some(1), String::new(), format!("c_client: {text}\n"));
+        let held = |name: &str| {
+            let lock = fs::File::open(scene.state.join(name)).expect("the lock's entry");
+            lock.lock().expect("the lock is taken");
+            lock
+        };
+        keyed(&scene.state.join("bind.lock"), "", 0o600);
+        scene.seeded();
+        let hosted = held("bind.lock");
+        let up = ended("a hosted service holds the state directory's lock");
+        assert_eq!(ran(client(), &words), up);
+        scene.kept(&["bind.lock", "end"], "a hosted service is up");
+        drop(hosted);
+        assert_eq!(ran(client(), &words), ended("the start returned 109"));
+        assert_eq!(entries(&scene.state), ["bind.lock", "c_client.lock"]);
         let line = "RELOAD first=109 reload=ok second=109 stop=none held=none\n";
         let reloaded = (Some(1), line.to_owned(), String::new());
         assert_eq!(ran(reload(), &words), reloaded);
@@ -338,18 +352,24 @@ mod program {
         ];
         for (word, value, number) in members {
             let run = ran(client(), &valued(&words, word, value));
-            assert_eq!(run, (Some(1), String::new(), said(number)), "{word}");
+            assert_eq!(
+                run,
+                ended(&format!("the start returned {number}")),
+                "{word}"
+            );
         }
-        let lock = fs::File::open(scene.state.join("c_client.lock")).expect("the lock's entry");
-        lock.lock().expect("the lock is taken");
-        fs::write(scene.state.join("end"), "").expect("a record stands");
-        let held = "c_client: the state directory's lock is held, or is no closed file\n";
-        let held = (Some(1), String::new(), held.to_owned());
-        assert_eq!(ran(client(), &words), held);
-        assert_eq!(entries(&scene.state), ["c_client.lock", "end"]);
-        drop(lock);
-        keyed(&scene.state.join("c_client.lock"), "", 0o644);
-        assert_eq!(ran(client(), &words), held);
+        scene.seeded();
+        let own = held("c_client.lock");
+        let closed = ended("the state directory's lock is held, or is no closed file");
+        assert_eq!(ran(client(), &words), closed);
+        scene.kept(
+            &["bind.lock", "c_client.lock", "end"],
+            "this program's service is up",
+        );
+        drop(own);
+        let entry = scene.state.join("c_client.lock");
+        keyed(&entry, "", 0o644);
+        assert_eq!(ran(client(), &words), closed);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 

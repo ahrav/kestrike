@@ -7,20 +7,23 @@
  *   c_client serve <the words of `kestrike-client serve`>
  *   c_client stop --state <dir> -- <the service manager's stop of the unit>
  *
- * `serve` builds the record from its words, takes the lock of its state
- * directory, on the entry `c_client.lock`, at one try, removes the records
- * `end` and `ready` and the socket `requests` there, reads the free hugepages
- * of the words' page size, starts the runtime, reads them again, publishes
- * `ready`, listens on `requests`, prints its `READY` line and, where
- * NOTIFY_SOCKET names the service manager's socket, sends `READY=1` there; it
- * reads no other variable. It then answers the request words of
- * `kestrike-client` (`fill`, `put`, `get`, `miss`, `concurrent-gets`,
- * `status`), one line each way for each connection, until SIGTERM or SIGINT,
- * stops the runtime, reads the free hugepages a third time, publishes `end`
- * and prints its `END` line. It ends at 0 only where it reported ready, its
- * listener did not fail, the stop held no stage, the second count is lower
- * than the first and than the third, which is not above the first, and its
- * `end` record was published.
+ * `serve` builds the record from its words, looks that no service of the
+ * hosted program holds the state directory's lock, takes its own, on the
+ * entry `c_client.lock`, at one try, removes the records `end` and `ready`
+ * and the socket `requests` there, reads the free hugepages of the words'
+ * page size, starts the runtime, reads them again, publishes `ready`, listens
+ * on `requests`, prints its `READY` line and, where NOTIFY_SOCKET names the
+ * service manager's socket, sends `READY=1` there; it reads no other
+ * variable. It then answers the request words of `kestrike-client` (`fill`,
+ * `put`, `get`, `miss`, `concurrent-gets`, `status`), one line each way for
+ * each connection, until SIGTERM or SIGINT, stops the runtime, reads the free
+ * hugepages a third time, publishes `end` and prints its `END` line. It ends
+ * at 0 only where it reported ready, its listener did not fail, the stop held
+ * no stage, the second count is lower than the first and than the third,
+ * which is not above the first, the hugepage directory's page size is the
+ * words', so that the counts read the pool the start takes from, and its
+ * `end` record was published. Each of the two lines is written only where
+ * standard output takes it inside two seconds.
  *
  * `stop` runs the words behind `--`, waits for the service's exit on the state
  * directory's lock, which a `serve` holds from ahead of its first removal to
@@ -991,6 +994,24 @@ static int locked(int state, int how)
 	       fchmod(lock, 0600) == 0 && flock(lock, how) == 0;
 }
 
+/*
+ * Whether no service of the hosted program is up on the held state directory
+ * `state`. That program holds a lock of the directory's entry `bind.lock`
+ * from ahead of its first removal to its exit, so a lock taken here and given
+ * back at once shows none; an entry that does not stand is no such start's.
+ * The lock is given back because the library's start takes the same entry's
+ * where the mappings stand in the state directory.
+ */
+static int unserved(int state)
+{
+	int lock = openat(state, "bind.lock", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+	int free = lock < 0 ? errno == ENOENT : flock(lock, LOCK_EX | LOCK_NB) == 0;
+
+	if (lock >= 0)
+		close(lock);
+	return free;
+}
+
 /* `serve`, as the head of this file states it. */
 static int serve(struct start *start)
 {
@@ -1016,6 +1037,9 @@ static int serve(struct start *start)
 	state = private_open(start->state, S_IFDIR, 022, &why);
 	if (state < 0)
 		return failed("--state: ", why);
+	/* A service that is up keeps every entry: the look comes ahead of the lock's own. */
+	if (!unserved(state))
+		return failed("a hosted service holds the state directory's lock", "");
 	if (!locked(state, LOCK_EX | LOCK_NB))
 		return failed("the state directory's lock is held, or is no closed file", "");
 	/* The start's identity, which both its records hold. */
