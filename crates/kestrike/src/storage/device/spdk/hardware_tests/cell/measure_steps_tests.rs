@@ -1033,9 +1033,10 @@ fn sealed_beside_a_conflict(
     (held, reached, refused, planted)
 }
 
-/// Behind a staging conflict the seal removes only the file that stood at the record's name ahead of its
-/// publication. Where none stood there, a file that another writer puts at the name inside the refused
-/// publication stays with its inode and its bytes: the seal removes no entry by the record's name.
+/// Behind a staging conflict the seal's removal takes the file that stood at the record's name ahead of its
+/// publication, and takes it only while the name holds that file. Where none stood there, a file that another
+/// writer puts at the name inside the refused publication stays with its inode and its bytes: the seal
+/// removes no entry by the record's name.
 #[test]
 fn a_seal_refused_by_a_staging_conflict_leaves_a_file_that_took_the_free_name_inside_its_publication()
  {
@@ -1110,7 +1111,8 @@ fn a_seal_whose_publications_fail_ahead_of_their_renames_removes_the_earlier_rec
 
 super::binding::head_form! {
     /// Behind a first publication that failed at its directory sync, the seal holds the file that publication
-    /// wrote, and behind a failed amended publication it removes that file alone. A file that another writer
+    /// wrote, and behind a failed amended publication its removal takes that file only while the record's name
+    /// holds it. A file that another writer
     /// renamed over the first record stays with its inode and its bytes: the seal takes no identity from a look
     /// at the record's name behind the failure. The start commit's writer hands its file back on success alone,
     /// so the start form holds no identity of a record that a failed publication installed, and this case is
@@ -1642,7 +1644,8 @@ fn a_seal_whose_publication_was_replaced_leaves_the_entry_at_the_record_s_name_w
     let named = dir.join(RECORD);
     let other = b"another writer's record\n";
     // Another writer puts its file at the record's name behind the seal's rename, at the writer's directory
-    // sync: behind the writer's look at the name and ahead of the writer's own sync.
+    // sync: ahead of the writer's own sync and, in the head form, behind the writer's look at the name, which
+    // the start commit's writer does not take.
     let (observe, planted) = replaced_at_a_sync_by(named.clone(), other.to_vec());
     let (refused, reached) = sealed_under(dir, end, vec![], observe);
     assert_eq!(
@@ -1772,8 +1775,8 @@ fn a_seal_whose_amended_publication_was_replaced_leaves_the_entry_at_the_record_
     let named = dir.join(RECORD);
     let other = b"another writer's record\n";
     // The first publication fails at its directory sync, behind its rename. Another writer puts its file at
-    // the record's name at the amended publication's directory sync, the seal's second, behind that writer's
-    // look at the name.
+    // the record's name at the amended publication's directory sync, the seal's second: in the head form,
+    // behind that writer's look at the name, which the start commit's writer does not take.
     let planted = Planted::default();
     let (seen, renamed, mut syncs) = (std::rc::Rc::clone(&planted), named.clone(), 0);
     let observe = Box::new(move |step| {
@@ -2103,7 +2106,9 @@ fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
     assert!(persisted(Path::new("state")).is_ok());
 }
 
-/// Behind a failed publication of the samples, `published` removes only a file whose identity it holds. A
+/// Behind a failed publication of the samples, `published` takes an entry from the samples' name only while
+/// that name holds a file it holds, and unlinks it at a name aside under the limit that `state::unlinked`
+/// states. A
 /// file that another writer puts at the samples' name inside a publication that fails ahead of its rename
 /// stays with its inode and its bytes: nothing stood at the name ahead of the publication, and the
 /// publication handed no file back.

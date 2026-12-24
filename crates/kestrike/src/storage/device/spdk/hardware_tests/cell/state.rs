@@ -37,10 +37,15 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// `published` is the write of [`publish`] with the written file returned beside its result. The file is the
-/// one this call wrote, returned where the writer's rename ran: beside success, and beside an error that follows
-/// the rename where the writer hands its file back behind such an error. It is `None` behind an error ahead of a
-/// completed rename, and behind every error of a writer that hands its file back on success alone. Beside an
-/// error that [`replaced`] reads true for, the returned file is not the entry at `dir/name`.
+/// one this call wrote, returned where the writer handed it back: beside success, beside an error of this
+/// call's own look behind the writer's successful return, and beside an error of the writer that follows its
+/// rename where the writer hands its file back behind such an error. It is `None` behind an error ahead of a
+/// completed rename, and behind every error that a writer which hands its file back on success alone returns
+/// itself, whether or not its rename ran. An error that [`replaced`] reads true for says that one look at
+/// `dir/name` behind the rename, the writer's or this call's own, read another device or inode than the
+/// returned file's; it says nothing of the entry at `dir/name` when the call returns. Where the writer's look
+/// itself fails, the file is returned beside the look's error, or beside the directory sync's where that
+/// failed as well.
 pub(crate) fn published(
     dir: &Path,
     name: &str,

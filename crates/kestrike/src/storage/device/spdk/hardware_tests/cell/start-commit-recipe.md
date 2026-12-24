@@ -87,8 +87,9 @@ two items of the binding cases (`cell/binding_tests.rs`), the head form's value 
 head's write room changes, three items of the owner's cases (`cell/owner_tests.rs`), two that name the read
 share and the case of a warm open over the cell's arena with its fixtures, the bodies of the cases of a
 nonzero `write_join`, and the joined part of the case in `cell/measure_tests.rs`.
-In `cell/measure_steps_tests.rs` it holds three cases of the seal and two assertions on the samples, each of
-which rests on the file that the head form's record writer hands back behind a failed publication.
+In `cell/measure_steps_tests.rs` it holds eight cases of the seal and one of the samples' publication, with the
+fixture of two of them, and two assertions on the samples, each of which rests on the file that the head form's
+record writer hands back behind a failed publication.
 The first item of the binding cases is the five block-device methods of the case
 kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which the
 start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of `Kernel`
@@ -119,7 +120,8 @@ body. The start form runs the measure case's load at a `write_join` of 0, with i
 which stand outside the macro.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in
-`cell/exercise_tests.rs`, one in `cell/measure_tests.rs`, two in `cell/phases_tests.rs`, five in
+`cell/exercise_tests.rs`, three in `cell/measure_steps_tests.rs`, one in `cell/measure_tests.rs`, two in
+`cell/phases_tests.rs`, six in
 `cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, and none in any other
 `.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss

@@ -1090,16 +1090,20 @@ impl Mappings {
     /// The write of [`write_kept`](Self::write_kept) for a caller that needs the written file behind an error
     /// that follows the rename: the steps of [`kept`](Self::kept) in `kept`'s order, with the written file
     /// returned beside the answer of [`confirmed`](Self::confirmed). `kept` is the one composition of these steps
-    /// that a shipped build holds. This second one stands because `kept` drops the file where `confirmed`
-    /// refuses, and the measurement cell's seal removes a record that its failed publication installed only by
-    /// that file's device and inode.
+    /// for a path that a shipped build holds. This second one stands because `kept` drops the file where
+    /// `confirmed` refuses, and the measurement cell's seal hands that file to its removal of a record that its
+    /// failed publication installed: the removal takes an entry only while the record's name holds that file.
     ///
     /// # Errors
     ///
-    /// The outer error is an error of `write_kept` ahead of a completed rename: no file of this call stands at
-    /// the record's name. The inner result is the answer of `confirmed` behind the rename, with the errors of
-    /// `write_kept` there: the one that carries [`Unconfirmed::Installed`], where the returned file is not the
-    /// entry at the record's name, and the directory sync's, which carries [`Unsynced`].
+    /// The outer error is an error of `write_kept` ahead of a completed rename: this call obtained no
+    /// successful rename, and it returns no file. The inner result is the answer of `confirmed` behind the
+    /// rename. A look at the record's name that read another file than the returned one gives the error that
+    /// carries [`Unconfirmed::Installed`], whether or not the directory's open or sync failed as well.
+    /// Otherwise a failed open or sync of the directory gives the error that carries [`Unsynced`], also where
+    /// the look failed too. Where the look failed and the sync passed, the inner result is the look's own
+    /// error, `NotFound` for an absent name included, which carries neither cause. The look says what it read
+    /// at the record's name at that moment, and not what the name holds when the call returns.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn write_kept_answered(
         path: &Path,
