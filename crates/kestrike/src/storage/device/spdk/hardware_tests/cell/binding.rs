@@ -746,7 +746,7 @@ pub(crate) fn cleared(
     stale: Option<&Recorded>,
 ) -> Result<(), String> {
     match (step, stale) {
-        (Binding::RemoveThenBind, Some(stale)) => discarded(lock, &stale.1),
+        (Binding::RemoveThenBind, Some(stale)) => discarded(lock, stale.whole()),
         (Binding::RemoveThenBind, None) => Err("the mappings file: no record was read".to_owned()),
         _ => Ok(()),
     }
@@ -1535,6 +1535,10 @@ impl Recorded {
 
     pub(crate) fn capacity(&self) -> u64 {
         self.0.capacity
+    }
+
+    fn whole(&self) -> &Mappings {
+        &self.1
     }
 }
 
