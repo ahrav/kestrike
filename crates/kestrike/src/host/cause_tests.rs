@@ -14,6 +14,7 @@ use crate::host::serve::tests::{
     Wire, attachment, endpoint, host_over, turns, unread, warm_volume_with,
 };
 use crate::host::serve::{Custody, bring_up};
+use crate::host::time_namespace::{self, Source};
 use crate::host::{Exit, HostGate, Refusal, Rerun};
 use crate::storage::device::connect::{ConnectError, Connected};
 use crate::storage::gate_fixture::{Reserving, Ticking, arena_with, foreign, limits};
@@ -57,6 +58,18 @@ fn one_code(print: impl Fn(&Cause) -> String) -> Result<(), &'static str> {
         (
             Cause::Open(OpenReason::Attach(AttachError::Closed)),
             "AttachError::Closed",
+        ),
+        (
+            Cause::TimeNamespace(time_namespace::Refused::Other {
+                inode: 4_026_532_916,
+            }),
+            "time_namespace::Refused::Other inode=4026532916 initial=4026531834 rule=ONE-TIME-NAMESPACE",
+        ),
+        (
+            Cause::TimeNamespace(time_namespace::Refused::Unverified {
+                kind: std::io::ErrorKind::NotFound,
+            }),
+            "time_namespace::Refused::Unverified kind=NotFound rule=ONE-TIME-NAMESPACE",
         ),
         (Cause::Exit(Exit::Retired), "Exit::Retired"),
         (Cause::Exit(Exit::Stopped), "Exit::Stopped"),
@@ -302,7 +315,7 @@ fn a_refused_volume_attach_is_the_bring_up_s_cause_beside_its_fault() {
     let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
     let (gate, now) = (HostGate::qualified(), turns(&control));
     let brought = bring_up(
-        &gate,
+        (&gate, &Source::INITIAL),
         tenure,
         attached,
         ended,

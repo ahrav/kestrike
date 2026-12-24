@@ -1498,6 +1498,7 @@ where
         sink: &mut discarded,
         opens: &mut unprinted,
         patience_us: gated.patience_us,
+        time: &crate::host::time_namespace::Source::host(),
     };
     // The tests' hooks at the points inside the incarnation, and what the tenure reads of three of them. Like the
     // agent's caller, the gated owner takes a handed final status from its link's cell, at the hand-over: only a

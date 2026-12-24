@@ -15,6 +15,7 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::failover::single_reach::tests::{
     execution_bytes, fenced_under, fresh_store, instance, reaches, restart_store, single,
 };
+use crate::host::time_namespace::Source;
 use crate::storage::BufferArena;
 use crate::storage::device::sim::{Media, SimControl, SimDisk, media, sim_attached};
 use crate::storage::gate_fixture::{ZeroClock, arena_with, limits, medium};
@@ -2923,7 +2924,7 @@ fn an_unwind_inside_a_wait_reaches_the_caller_behind_the_separate_drop_of_each_l
         let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
         let run = AssertUnwindSafe(|| {
             stand_by(
-                (&gate, &StandbyGate::qualified()),
+                (&gate, &StandbyGate::qualified(), &Source::INITIAL),
                 (&inputs(), &|_| None),
                 &mut client(&store),
                 &restart::tests::sample(),

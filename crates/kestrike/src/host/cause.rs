@@ -21,6 +21,7 @@
 use std::fmt;
 
 use super::exit::Exit;
+use super::time_namespace::Refused;
 use crate::failover::{fresh, restart, takeover};
 use crate::storage::Coded;
 use crate::storage::OpenReason;
@@ -38,6 +39,8 @@ pub enum Cause {
     /// ([`OpenReason::Driver`]), a refused volume attach ([`OpenReason::Attach`]), a single-reach sequence's check,
     /// and the metadata outcome or load refusal of a bring-up that ended short of `Live`.
     Open(OpenReason),
+    /// The process failed the check of its time namespace at a phase's start (CHECK-FIRST of `time_namespace`).
+    TimeNamespace(Refused),
     /// An end that carries no check and no open reason: the exit, or the fault, that ended the open stands for it.
     Exit(Exit),
 }
@@ -49,6 +52,7 @@ impl fmt::Display for Cause {
             Self::Restart(check) => check.write_code(f),
             Self::Takeover(check) => check.write_code(f),
             Self::Open(reason) => write!(f, "{reason}"),
+            Self::TimeNamespace(refused) => write!(f, "{refused}"),
             Self::Exit(Exit::Stopped) => f.write_str("Exit::Stopped"),
             Self::Exit(Exit::Deposed) => f.write_str("Exit::Deposed"),
             Self::Exit(Exit::Retired) => f.write_str("Exit::Retired"),

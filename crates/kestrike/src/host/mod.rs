@@ -139,6 +139,7 @@ pub mod supervise;
 mod supervise_kani;
 #[cfg(any(test, kani))]
 mod supervise_rules;
+pub mod time_namespace;
 
 pub use agent::Agent;
 pub use duties::Duties;

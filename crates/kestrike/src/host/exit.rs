@@ -149,6 +149,10 @@ pub enum Rerun {
     /// `Records` or parks as `Refused`. The next incarnation's role read finds `E = 0` and runs the fresh path again,
     /// or finds `E = 1` once the bump committed and runs the same-host restart.
     Unactivated,
+    /// `time_namespace::check` refused the process at the start of `incarnation::begin`, `recover::stand_by` or
+    /// `serve::bring_up` (CHECK-FIRST of `time_namespace`). The end's cause carries the refusal, and the next
+    /// incarnation's process makes the check again.
+    TimeNamespace,
 }
 
 /// The check that refused a sequence, for [`Exit::Refused`].

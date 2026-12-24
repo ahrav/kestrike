@@ -86,6 +86,7 @@
 
 use super::agent::RESTART_GRACE_US;
 use super::link::{Incarnation, Status};
+use super::time_namespace;
 use crate::failover::report::{Ended, Phase};
 
 /// A first backoff of 1 s.
@@ -518,14 +519,19 @@ pub struct Core {
 impl Core {
     /// An idle core under `policy`. `last` is the last incarnation its caller knows it assigned to the volume in
     /// this boot, and `None` for a caller that holds none, a supervisor that just started among them.
-    pub const fn new(policy: Policy, last: Option<Incarnation>) -> Self {
-        Self {
+    pub fn new(
+        policy: Policy,
+        last: Option<Incarnation>,
+        time: &time_namespace::Source<'_>,
+    ) -> Result<Self, time_namespace::Refused> {
+        time_namespace::check(time)?;
+        Ok(Self {
             policy,
             state: State::Idle,
             last,
             streak: 0,
             ended: None,
-        }
+        })
     }
 
     pub const fn state(&self) -> &State {

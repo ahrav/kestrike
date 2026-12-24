@@ -33,6 +33,7 @@ use crate::failover::retire::Target;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::host::incarnation::Begun;
 use crate::host::link::Run;
+use crate::host::time_namespace::Source;
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
 use crate::storage::device::sim::{SimControl, sim_attached};
@@ -385,7 +386,7 @@ where
     };
     let (begun, kept) = keeping(cell, || {
         host::incarnation::begin(
-            (&gate, &standby),
+            (&gate, &standby, &Source::INITIAL),
             &announce,
             (&inputs, &fleet_instance, execution, vet),
             sources,
@@ -713,7 +714,7 @@ where
         let _planted = host::incarnation::Early::set(early);
         keeping(cell, || {
             host::incarnation::standby(
-                (&gate, &standby),
+                (&gate, &standby, &Source::INITIAL),
                 (&link, run),
                 (&inputs, &fleet_instance),
                 (client, local),
@@ -738,7 +739,7 @@ where
         };
         keeping(cell, || {
             host::stand_by(
-                (&gate, &standby),
+                (&gate, &standby, &Source::INITIAL),
                 (&inputs, &fleet_instance),
                 client,
                 local,

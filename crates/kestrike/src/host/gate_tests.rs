@@ -17,6 +17,7 @@ use crate::host::serve::tests::{Wire, endpoint, inline, release, turns, unread};
 use crate::host::serve::{
     Attachment, Custody, Endpoint, Served, bring_up, serve, start_up, start_up_with_nonce,
 };
+use crate::host::time_namespace::Source;
 use crate::net::owner_tests::{Mux, OWNER, WIDE_OWNER};
 use crate::net::{DatagramError, Datagrams, Outgoing, PacketLease, PacketPool, Received};
 use crate::storage::device::sim::{
@@ -147,7 +148,7 @@ fn the_serving_gate_carries_an_ebs_shaped_composition_from_its_fencer_to_its_tea
     let mut budget = EngineBudget::new(1 << 26);
     let owner = inline(|| {
         bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attachment(&storage, EBS.table_depth),
             endpoint(&wire, &receive),
@@ -264,7 +265,7 @@ fn a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_bes
     };
     let owner = inline(|| {
         bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attachment(&storage, EBS.table_depth),
             wide,
@@ -501,7 +502,7 @@ fn a_geometry_that_unwinds_in_the_shape_s_admission_reaches_the_caller_behind_th
         let brought = catch_unwind(AssertUnwindSafe(|| {
             inline(|| {
                 bring_up(
-                    &gate,
+                    (&gate, &Source::INITIAL),
                     tenure,
                     attachment(&storage, EBS.table_depth),
                     endpoint(&wire, &receive),

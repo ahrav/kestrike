@@ -11,6 +11,7 @@ use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::link::{Incarnation, Status};
 use crate::host::supervise_rules::{self as rules, Judge, LABELS, PHASES};
+use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::net::ownership::Shard;
 
 /// One second.
@@ -174,7 +175,7 @@ impl Run {
 
     /// A run from an idle core of `policy` built behind `last`, under the judge of that policy.
     pub(super) fn under(policy: Policy, plant: Option<Plant>, last: Option<Incarnation>) -> Self {
-        let core = Core::new(policy, last);
+        let core = Core::new(policy, last, &Source::INITIAL).unwrap();
         Self {
             subject: Subject { core, plant },
             judge: Judge::new(&policy, last),
@@ -1245,7 +1246,7 @@ fn a_hand_over_of_one_try_is_abandoned_at_its_first_refusal() {
         ..policy().terms()
     };
     let policy = Policy::new(terms, None).unwrap();
-    let mut core = Core::new(policy, None);
+    let mut core = Core::new(policy, None, &Source::INITIAL).unwrap();
     let mut judge = Judge::new(&policy, None);
     let held = Some(Ended::Held);
     let publish = Some(Output::Publish {
@@ -1406,4 +1407,26 @@ fn the_event_built_from_a_status_carries_its_incarnation_and_its_phase() {
         let incarnation = inc(7);
         assert_eq!(Event::status(&status), Event::Status { incarnation, phase });
     }
+}
+
+#[test]
+fn a_core_in_the_initial_time_namespace_numbers_its_first_start_from_its_tick() {
+    for time in [Source::INITIAL, Source::SINGLE] {
+        let mut core = Core::new(policy(), None, &time).unwrap();
+        assert_eq!(core.step(tick(3 * S)), start(3 * S, None));
+    }
+}
+
+#[test]
+fn a_core_in_another_time_namespace_is_refused_with_the_inode_it_read() {
+    let other = PROC_TIME_INIT_INO + 1;
+    let built = Core::new(policy(), Some(inc(S)), &Source::reading(other));
+    assert_eq!(built, Err(Refused::Other { inode: other }));
+}
+
+#[test]
+fn a_core_whose_time_namespace_is_unread_is_refused_with_the_error_s_kind() {
+    let kind = std::io::ErrorKind::PermissionDenied;
+    let built = Core::new(policy(), None, &Source::unreadable(kind));
+    assert_eq!(built, Err(Refused::Unverified { kind }));
 }

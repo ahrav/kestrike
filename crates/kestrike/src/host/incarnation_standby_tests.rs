@@ -17,6 +17,7 @@ use crate::host::fencer_tests::{host as driver_of, stop as stop_table};
 use crate::host::incarnation::{Early, Parking};
 use crate::host::recover_tests::{class_of, two_reads};
 use crate::host::standby_tests::{d_record, record_d};
+use crate::host::time_namespace::Source;
 use crate::host::wait_tests::keyed;
 use crate::storage::HolderRefusal;
 use crate::storage::gate_fixture::{GEOMETRY_UNWINDS, LIMITS_UNWIND_BEHIND, bounds_of};
@@ -188,7 +189,11 @@ fn paced(
     };
     let lookup = |peer| Some(instance_of(peer));
     let begun = begin(
-        (&HostGate::qualified(), &StandbyGate::qualified()),
+        (
+            &HostGate::qualified(),
+            &StandbyGate::qualified(),
+            &Source::INITIAL,
+        ),
         &announce,
         (&inputs, &lookup, Execution::new([0; EXECUTION]), admitted),
         Sources {

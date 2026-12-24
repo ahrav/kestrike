@@ -19,6 +19,7 @@ use crate::failover::identity::Key as ReservationKey;
 use crate::failover::reconcile::{Binding, Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
+use crate::failover::report::Phase;
 use crate::failover::report::{RecoveryCheck, RecoveryNext};
 use crate::failover::restart;
 use crate::failover::restart::tests::{
@@ -30,7 +31,9 @@ use crate::failover::takeover::tests::{
     instance_of, rewrite, shard_record, stored_b, stored_c, successor_record, taken, volume_now,
     with_c, with_c_and_b,
 };
+use crate::host::cause::Cause;
 use crate::host::link::tests::run;
+use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, ZeroClock, arena_with, bounds_of, limits};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Shared};
@@ -156,6 +159,7 @@ struct Standby<'t> {
     found: crate::failover::report::RecoveryStatus,
     /// The attach error the fencer's connect returns in place of the driver.
     refused: Option<crate::storage::SpdkAttachError>,
+    time: Source<'static>,
 }
 
 /// What a fencer holds before the arm's first view period.
@@ -192,6 +196,7 @@ fn standby<'t>(
         behind: None,
         found: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
         refused: None,
+        time: Source::INITIAL,
     }
 }
 
@@ -252,7 +257,7 @@ fn stood(
     let mut attempts = run.found;
     let inputs = Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap();
     let recovery = stand_by(
-        (&HostGate::qualified(), &StandbyGate::qualified()),
+        (&HostGate::qualified(), &StandbyGate::qualified(), &run.time),
         (&inputs, &|peer| {
             (Some(peer) != run.unresolved).then(|| instance_of(peer))
         }),
@@ -1442,7 +1447,7 @@ fn c_agent(store: &Shared) -> super::Agent {
     use crate::failover::sim::host;
     let peers = [owner_host(), host(21), host(22)];
     let mut agent = super::Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (c_host(), super::agent::tests::boot_of(c_host()), 500),
         bounds(),
         keys(c_host(), &peers),
@@ -2779,4 +2784,66 @@ fn a_takeover_that_unwinds_leaves_its_attempt_running() {
     let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
     assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Unwound)));
     assert_eq!(stood.recovery, takeover_part(RecoveryOutcome::Running, 1));
+}
+
+fn stood_under(time: Source<'static>, fencer: Held) -> (Stood, Vec<&'static str>, Option<Phase>) {
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let now = Cell::new(0);
+    let link = super::Link::default();
+    let run = Standby {
+        link: Some(&link),
+        fencer,
+        time,
+        ..standby(c_host(), c_record(), &registry, &now)
+    };
+    let stood = stood(
+        &store,
+        &run,
+        &mut |period, stop| {
+            stop.store(period == 2, Ordering::Release);
+            None
+        },
+        &no_persist,
+    );
+    let published = link.status.take().map(|status| status.phase);
+    (stood, commands(&registry), published)
+}
+
+#[test]
+fn a_standby_in_the_initial_time_namespace_reads_its_role_and_publishes_its_wait() {
+    for time in [Source::INITIAL, Source::SINGLE] {
+        let (stood, commands, published) = stood_under(time, Held::Nothing);
+        assert_eq!(stood.exit, Some(Exit::Stopped));
+        assert_eq!((stood.periods, stood.cause), (2, None));
+        assert_eq!(stood.calls, two_reads());
+        assert_eq!(published, Some(Phase::Standby));
+        assert!(stood.device == "unconnected" && commands.is_empty());
+    }
+}
+
+#[test]
+fn a_standby_in_another_time_namespace_ends_before_its_first_read_and_status() {
+    let other = PROC_TIME_INIT_INO + 1;
+    let (stood, commands, published) = stood_under(Source::reading(other), Held::Nothing);
+    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::TimeNamespace)));
+    let refused = Refused::Other { inode: other };
+    assert_eq!(stood.cause, Some(Cause::TimeNamespace(refused)));
+    assert_eq!((stood.periods, stood.calls.len()), (0, 0));
+    assert_eq!(published, None);
+    assert!(stood.device == "unconnected" && commands.is_empty());
+}
+
+#[test]
+fn a_standby_whose_time_namespace_is_unread_ends_the_same_way_and_returns_its_driver() {
+    let kind = std::io::ErrorKind::PermissionDenied;
+    for (held, device) in [(Held::Nothing, "unconnected"), (Held::Driver, "driver")] {
+        let (stood, commands, published) = stood_under(Source::unreadable(kind), held);
+        assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::TimeNamespace)));
+        let refused = Refused::Unverified { kind };
+        assert_eq!(stood.cause, Some(Cause::TimeNamespace(refused)));
+        assert_eq!((stood.periods, stood.calls.len()), (0, 0));
+        assert_eq!(published, None);
+        assert!(stood.device == device && commands.is_empty(), "{held:?}");
+    }
 }

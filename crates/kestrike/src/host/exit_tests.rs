@@ -45,6 +45,7 @@ fn each_exit_kind_either_parks_or_ends_the_process() {
         Rerun::Unactivated,
         Rerun::Withdrawn,
         Rerun::Planned,
+        Rerun::TimeNamespace,
     ] {
         assert!(!Exit::Rerun(cause).parks(), "{cause:?}");
     }

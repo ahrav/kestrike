@@ -34,6 +34,7 @@ use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event as Supervised, Output, PUBLISH_TRIES, Policy, Terms,
     Unpublished,
 };
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
@@ -1517,7 +1518,7 @@ fn the_supervisor_starts_the_next_incarnation_one_first_backoff_behind_each_reru
         start_us: 40 * S,
         tries: PUBLISH_TRIES,
     };
-    let mut core = Core::new(Policy::new(terms, None).unwrap(), None);
+    let mut core = Core::new(Policy::new(terms, None).unwrap(), None, &Source::INITIAL).unwrap();
     let mut keeper = Unpublished::new();
     let mut world = World::seeded(1);
     let always = ROLLS.failing(Class::Journal, 1, Span::Burst { turns: 1 << 40 });

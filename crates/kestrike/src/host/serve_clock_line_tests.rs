@@ -18,6 +18,7 @@ use crate::host::fallback::Verdict;
 use crate::host::link::tests::run;
 use crate::host::link::{Incarnation, Link, Run, Status, StatusCell};
 use crate::host::recover_tests::own_holds;
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::{Control, Ticking, arena_with};
@@ -129,7 +130,7 @@ fn incarnation_on(
     let taking = taken.then(|| link.status.hold());
     let brought = inline(|| {
         bring_up(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             tenure,
             Attachment {
                 clock: physical,

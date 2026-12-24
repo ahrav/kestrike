@@ -54,6 +54,7 @@ use super::fencer::{Connect, Fencer, Release};
 use super::gate::HostGate;
 use super::inputs::{self, Inputs};
 use super::link::{Run, Status, StatusCell};
+use super::time_namespace;
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -815,13 +816,28 @@ where
     D: Disk,
     C: Connect<D>,
 {
+    let exit = Exit::Fault(format!("{taker} took a fencer that had connected"));
+    unsequenced(fencer, unused, exit, None)
+}
+
+fn unsequenced<'a, P, D, C, U>(
+    fencer: Fencer<'a, P, D, C>,
+    unused: U,
+    exit: Exit,
+    cause: Option<Cause>,
+) -> Box<Ended<'a, D>>
+where
+    P: Platform,
+    D: Disk,
+    C: Connect<D>,
+{
     let sour = soured(unused);
     let (device, burst) = released(fencer);
     let ended = Ended {
-        exit: Exit::Fault(format!("{taker} took a fencer that had connected")),
+        exit,
         device,
         refusal: None,
-        cause: None,
+        cause,
         bumped: false,
     };
     match sour || burst {
@@ -964,7 +980,7 @@ pub struct Signals<'w, W, N, T> {
     reason = "the arms take both gates, the standby's inputs, its two record sources, the fencer and the signals"
 )]
 pub fn stand_by<'a, P, D, C, S, L, R, W, N, T>(
-    (host, standby): (&HostGate, &StandbyGate),
+    (host, standby, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
     (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
     client: &mut Client<S, L>,
     local: &R,
@@ -984,6 +1000,11 @@ where
     N: FnMut() -> Option<Revalidated>,
     T: FnMut() -> u64,
 {
+    if let Err(refused) = time_namespace::check(time) {
+        let exit = Exit::Rerun(Rerun::TimeNamespace);
+        let cause = Cause::TimeNamespace(refused);
+        return Err(unsequenced(fencer, clock, exit, Some(cause)));
+    }
     // A waiting role takes no connected fencer. The fault's end holds the driver or the table the fencer
     // released, so the clock no wait will use drops inside an unwind boundary ahead of that release.
     if fencer.holds_device() {

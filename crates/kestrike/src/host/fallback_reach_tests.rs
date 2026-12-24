@@ -15,6 +15,7 @@ use crate::host::serve::tests::{
     warm_volume_with,
 };
 use crate::host::serve::{BringUp, Custody, bring_up};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::owner_tests::Mux;
 use crate::storage::device::sim::{Fault, Media, SimControl, Stage};
@@ -130,7 +131,7 @@ impl<'w> Host<'w> {
         };
         let mut brought = inline(|| {
             bring_up(
-                &HostGate::qualified(),
+                (&HostGate::qualified(), &Source::INITIAL),
                 tenure,
                 crate::host::Attachment {
                     clock: self.physical,

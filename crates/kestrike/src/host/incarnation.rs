@@ -139,6 +139,7 @@ use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Surveyed, Teardown, Unbrought, bring_up,
     ended, serve, teardown, wait_seen,
 };
+use super::time_namespace;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId};
 use crate::failover::flip::{VolumeMismatch, volume_state};
@@ -397,7 +398,7 @@ pub struct Unbegun<'a, D: Disk> {
               the serving clock, the dated recovery status and the signals of a standby's wait"
 )]
 pub fn begin<'a, P, D, C, S, L, R, K, W, T, F>(
-    (gate, enrolling): (&HostGate, &StandbyGate),
+    (gate, enrolling, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
     announce: &Announce<'_>,
     (inputs, instance, execution, vet): (
         &Inputs,
@@ -461,6 +462,11 @@ where
     // reading of the wait for the take or of the lookup ends the incarnation through its one exit, with no
     // device touched, as an unwind of the role read does.
     let unwound = |lent| ended(lent, Exit::Rerun(Rerun::Unwound), None, None);
+    if let Err(refused) = time_namespace::check(time) {
+        let exit = Exit::Rerun(Rerun::TimeNamespace);
+        let cause = Cause::TimeNamespace(refused);
+        return ended((clock, device.connect), exit, Some(cause), None);
+    }
     let Ok(started) = contain(&mut now_us) else {
         return unwound((clock, device.connect));
     };
@@ -503,7 +509,7 @@ where
         let records = (&mut *sources.client, &*sources.local);
         let published = (announce.link, announce.run);
         let selected = (inputs, instance);
-        let gates = (gate, enrolling);
+        let gates = (gate, enrolling, time);
         return match standby(
             gates, published, selected, records, device, clock, recovery, waiting,
         ) {
@@ -674,7 +680,7 @@ fn named_elsewhere(holder: &Holder, record: &ShardRecord, volume: &VolumeRecord)
               the device, the serving clock, the recovery status and the signals of the wait"
 )]
 pub fn standby<'a, P, D, C, S, L, R, W, T, F>(
-    (gate, enrolling): (&HostGate, &StandbyGate),
+    (gate, enrolling, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
     (link, run): (&Link, Run),
     (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
     (client, local): (&mut Client<S, L>, &R),
@@ -720,7 +726,7 @@ where
         recovery,
     };
     stand_by(
-        (gate, enrolling),
+        (gate, enrolling, time),
         (inputs, instance),
         client,
         local,
@@ -1199,6 +1205,7 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// The drain bound of each teardown, in microseconds of the turn clock. A drain ends on it only as that
     /// clock's readings advance.
     pub patience_us: u64,
+    pub time: &'r time_namespace::Source<'r>,
 }
 
 /// How an incarnation's open ended: warm, cold or fresh at the `(g, a)` its tenure serves at, or refused.
@@ -1523,6 +1530,7 @@ where
         sink,
         opens,
         patience_us,
+        time,
     } = incarnation;
     let (shard, holder) = (inputs.shard(), *inputs.holder());
     let (cell, run, tries) = (&announce.link.status, announce.run, announce.tries.get());
@@ -1610,7 +1618,7 @@ where
             window_us,
             persist,
         };
-        let gates = (gate, &standby);
+        let gates = (gate, &standby, time);
         // An unwind of the caller's code inside a standby's wait leaves `begin` (ONE-EXIT) with the vetting step
         // uncalled. The step would then drop in this frame as the unwind passes it, where a drop that unwinds
         // is a second panic and aborts the process. So the unwind is caught with its payload kept, the step is
@@ -1733,7 +1741,14 @@ where
             at
         };
         let brought = bring_up(
-            gate, *tenure, attachment, endpoint, budget, None, rising, handover,
+            (gate, time),
+            *tenure,
+            attachment,
+            endpoint,
+            budget,
+            None,
+            rising,
+            handover,
         );
         let owner = match brought {
             Ok(owner) => owner,

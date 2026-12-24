@@ -14,6 +14,7 @@ use crate::host::serve::tests::{
     warm_volume_with,
 };
 use crate::host::serve::{Custody, Rising, bring_up};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Role};
 use crate::storage::device::sim::{Fault, Media, Stage, sim_attached};
 use crate::storage::gate_fixture::{Ticking, arena_with};
@@ -465,7 +466,7 @@ fn a_single_reach_restart_hands_its_committed_read_to_the_bring_up_and_the_fallb
         let mut renewal = Renewal::new(&mut records);
         let brought = inline(|| {
             bring_up(
-                &gate,
+                (&gate, &Source::INITIAL),
                 tenure,
                 attachment(&storage),
                 endpoint(&wire, &receive),
@@ -693,7 +694,7 @@ fn crossed_then(detached: bool, equal: bool, back: bool) -> (Fallback, Fallback,
         }
         let brought = inline(|| {
             bring_up(
-                &gate,
+                (&gate, &Source::INITIAL),
                 tenure,
                 attachment,
                 endpoint(&wires[at], &pools[at]),

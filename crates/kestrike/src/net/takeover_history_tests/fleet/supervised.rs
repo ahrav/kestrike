@@ -91,6 +91,7 @@ use crate::failover::report::{Ended, Phase};
 use crate::host::Exit;
 use crate::host::link::{Incarnation, Link, Run, Status};
 use crate::host::supervise::{Core, Event, Output, PUBLISH_TRIES, Policy, Terms, Unpublished};
+use crate::host::time_namespace::Source;
 
 use super::super::ROUND_US;
 use super::super::cycles::Verdict;
@@ -256,7 +257,7 @@ pub(super) struct Supervisor {
 impl Supervisor {
     fn idle() -> Self {
         Self {
-            core: Core::new(policy(), None),
+            core: Core::new(policy(), None, &Source::INITIAL).unwrap(),
             keeper: Unpublished::new(),
             child: None,
             wire: Rc::default(),

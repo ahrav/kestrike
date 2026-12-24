@@ -3,6 +3,7 @@ use std::num::NonZeroU64;
 
 use super::{
     Agent, HostSample, Inputs, Keys, Outputs, RESTART_GRACE_US, ReportSink, STALE_US, Synced,
+    Unbuilt,
 };
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::Liveness;
@@ -22,6 +23,7 @@ use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::host::link::tests::{incarnation, run};
 use crate::host::link::{Inbound, Incarnation, Run, Status};
+use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::host::{Exit, HostGate};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState};
 use crate::storage::store_tests::record as base_record;
@@ -225,7 +227,7 @@ pub(crate) const REPORT_US: u64 = 3 * H;
 pub(crate) fn agent() -> Agent {
     let peers: Vec<_> = [11, 12, 13, 14, 21, 22, 31].into_iter().map(host).collect();
     Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(OWN), BOOT, 500),
         bounds(),
         keys(host(OWN), &peers),
@@ -1576,7 +1578,7 @@ fn listed_then_unlisted_turns() -> (Outputs, Outputs) {
     let mut wide = bounds();
     wide.shards = MAX_ENTRIES + 1;
     let mut agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(OWN), BOOT, 500),
         wide,
         keys(host(OWN), &[host(11)]),
@@ -1874,7 +1876,7 @@ fn probing_agent_bounded(
         .filter(|h| *h != host(own) && !keyless.contains(&h.get()))
         .collect();
     let mut agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(own), boot_of(host(own)), 500),
         watch,
         keys(host(own), &peers),
@@ -2096,7 +2098,7 @@ fn keys_from_a_host_projection_check_a_peers_probe_tags() {
         [2, 3]
     );
     let mut agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(1), BOOT, 500),
         bounds(),
         own,
@@ -2548,7 +2550,7 @@ fn late_prober(at: u64, watch: WatchBounds) -> Agent {
         .filter(|h| *h != host(50))
         .collect();
     let mut prober = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(50), boot_of(host(50)), 500),
         watch,
         keys(host(50), &peers),
@@ -2884,7 +2886,7 @@ fn a_reply_to_a_request_of_an_earlier_boot_never_binds() {
         .collect();
     let booted = |boot: [u8; 16]| {
         let mut agent = Agent::new(
-            &HostGate::qualified(),
+            (&HostGate::qualified(), &Source::INITIAL),
             (host(OWN), boot, 500),
             bounds(),
             keys(host(OWN), &peers),
@@ -3255,13 +3257,13 @@ fn an_agent_refuses_a_key_list_that_names_a_host_twice() {
     let mut twice = keys(host(OWN), &[host(11), host(12)]);
     twice.probers.push((host(11), probe_key(host(12))));
     let built = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (host(OWN), BOOT, 500),
         bounds(),
         twice,
         reporting(host(OWN), REPORT_US),
     );
-    assert_eq!(built.err(), Some(WatchRefusal::Duplicate));
+    assert_eq!(built.err(), Some(Unbuilt::Watch(WatchRefusal::Duplicate)));
 }
 
 #[test]
@@ -5472,4 +5474,53 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
         },
     };
     assert_eq!(built(&unread, Some(load), completed), None);
+}
+
+fn built_under(time: &Source<'_>, keys: Keys) -> Result<Agent, Unbuilt> {
+    Agent::new(
+        (&HostGate::qualified(), time),
+        (host(OWN), BOOT, 500),
+        bounds(),
+        keys,
+        reporting(host(OWN), REPORT_US),
+    )
+}
+
+fn twice() -> Keys {
+    let mut twice = keys(host(OWN), &[host(11), host(12)]);
+    twice.probers.push((host(11), probe_key(host(12))));
+    twice
+}
+
+#[test]
+fn an_agent_in_the_initial_time_namespace_is_built_and_its_keys_are_judged() {
+    for time in [Source::INITIAL, Source::SINGLE] {
+        let own = keys(host(OWN), &[host(11), host(12)]);
+        let mut agent = built_under(&time, own).unwrap();
+        assert!(agent.healthy(0));
+        let out = agent.turn(0, Inputs::NONE);
+        assert!(out.refused.is_empty() && out.messages.is_empty());
+        let duplicate = Unbuilt::Watch(WatchRefusal::Duplicate);
+        assert_eq!(built_under(&time, twice()).err(), Some(duplicate));
+    }
+}
+
+#[test]
+fn an_agent_in_another_time_namespace_is_refused_ahead_of_its_key_checks() {
+    let other = PROC_TIME_INIT_INO + 1;
+    let refused = Unbuilt::TimeNamespace(Refused::Other { inode: other });
+    for keys in [keys(host(OWN), &[host(11), host(12)]), twice()] {
+        let built = built_under(&Source::reading(other), keys);
+        assert_eq!(built.err(), Some(refused));
+    }
+}
+
+#[test]
+fn an_agent_whose_time_namespace_is_unread_is_refused_ahead_of_its_key_checks() {
+    let kind = std::io::ErrorKind::NotFound;
+    let refused = Unbuilt::TimeNamespace(Refused::Unverified { kind });
+    for keys in [keys(host(OWN), &[host(11), host(12)]), twice()] {
+        let built = built_under(&Source::unreadable(kind), keys);
+        assert_eq!(built.err(), Some(refused));
+    }
 }

@@ -9,6 +9,7 @@ use crate::failover::records::{Label, LabelState, ShardRecord};
 use crate::host::renewal::Renewal;
 use crate::host::serve::Rising;
 use crate::host::serve::tests::{Wire, attachment, endpoint, inline};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate};
 use crate::storage::device::sim::{Media, SimControl, media, sim_attached, substitute};
 use crate::storage::gate_fixture::arena_with;
@@ -508,7 +509,7 @@ fn handed_over(device: &Media, held: Option<Label>, handed: Handed) -> HandedOve
     let before = device.borrow().clone();
     let ended = inline(|| {
         crate::host::serve::bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attachment(&storage),
             endpoint(&wire, &receive),
@@ -1327,7 +1328,7 @@ fn a_recovered_tenure_s_label_writes_condition_on_its_sequence_s_read_and_on_the
         let gate = HostGate::qualified();
         let owner = inline(|| {
             crate::host::serve::bring_up(
-                &gate,
+                (&gate, &Source::INITIAL),
                 tenure,
                 attachment(&storage),
                 endpoint(&wire, &receive),
@@ -1410,7 +1411,7 @@ fn a_version_advance_behind_the_sequence_s_read_holds_the_pending_write_with_no_
     let before = device.borrow().clone();
     let ended = inline(|| {
         crate::host::serve::bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attachment(&storage),
             endpoint(&wire, &receive),
@@ -1713,7 +1714,7 @@ fn a_single_reach_tenure_over_a_foreign_format_ends_as_a_fault_and_requests_no_f
         };
         let ended = inline(|| {
             crate::host::serve::bring_up(
-                &gate,
+                (&gate, &Source::INITIAL),
                 tenure,
                 attachment(&storage),
                 endpoint(&wire, &receive),
@@ -1934,7 +1935,7 @@ fn opened(store: &crate::storage::store::sim::Shared, device: &Media, stepped: b
     } else {
         inline(|| {
             crate::host::serve::bring_up(
-                &gate,
+                (&gate, &Source::INITIAL),
                 tenure,
                 attachment(&storage),
                 endpoint(&wire, &receive),
@@ -2105,7 +2106,7 @@ fn an_earlier_session_s_write_landing_in_a_restored_extent_under_a_stored_commit
     };
     let mut owner = inline(|| {
         crate::host::serve::bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attachment(&storage),
             endpoint_on(&wire, &receive, owner_end),
@@ -2268,7 +2269,7 @@ fn enroll_through(
     let gate = HostGate::qualified();
     let brought = inline(|| {
         crate::host::serve::bring_up(
-            &gate,
+            (&gate, &Source::INITIAL),
             tenure,
             attachment(&storage),
             endpoint(&wire, &receive),

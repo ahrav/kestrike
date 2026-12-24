@@ -1077,22 +1077,12 @@ pub(crate) fn start_reading(started: &Started, boot: Option<&str>, host_time: bo
 ///
 /// `in_host_time` returns the I/O error of a `time` entry or a `uts` entry it cannot read. A `time` entry that names no file is `InvalidData`, and a `self/ns` with no `time` entry and no `uts` entry is `NotFound`.
 pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
-    use std::io::ErrorKind;
-    use std::os::unix::fs::MetadataExt;
-    const PROC_TIME_INIT_INO: u64 = 0xEFFF_FFFA;
-    let ns = proc.join("self/ns");
-    let time = ns.join("time");
-    match std::fs::metadata(&time) {
-        Ok(meta) => return Ok(meta.ino() == PROC_TIME_INIT_INO),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+    use crate::host::time_namespace::{Refused, Source, check};
+    match check(&Source::at(proc)) {
+        Ok(()) => Ok(true),
+        Err(Refused::Other { .. }) => Ok(false),
+        Err(Refused::Unverified { kind }) => Err(kind.into()),
     }
-    match std::fs::symlink_metadata(&time) {
-        Ok(_) => return Err(ErrorKind::InvalidData.into()),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    std::fs::symlink_metadata(ns.join("uts")).map(|_| true)
 }
 
 /// `clean` reads whether the tenure before `ordinal` ended in a clean stop: the judged open's owner-file note, or

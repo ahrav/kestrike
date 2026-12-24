@@ -43,6 +43,7 @@ use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::takeover::tests::{c_host, c_pair, holder_of, instance_of, stored_c};
+use crate::host::time_namespace::Source;
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::ServingClock;
 use crate::storage::device::sim::Media;
@@ -105,7 +106,7 @@ fn agent_of(own: Host, store: &Shared) -> Agent {
         .collect();
     let boot = super::agent::tests::boot_of(own);
     let mut agent = Agent::new(
-        &HostGate::qualified(),
+        (&HostGate::qualified(), &Source::INITIAL),
         (own, boot, 1_000),
         watch_bounds(),
         keys(own, &peers),
@@ -291,7 +292,11 @@ fn succeed_beside(
         |disk, arena, fencing_clock, serving| {
             let fencer = fencer_of(disk, c_pair(), arena, fencing_clock);
             let recovery = stand_by(
-                (&HostGate::qualified(), &StandbyGate::qualified()),
+                (
+                    &HostGate::qualified(),
+                    &StandbyGate::qualified(),
+                    &Source::INITIAL,
+                ),
                 (&inputs_of(c_host()), &instance),
                 &mut client(store),
                 &stored_c(),
