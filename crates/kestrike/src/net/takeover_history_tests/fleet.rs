@@ -140,6 +140,7 @@ pub(crate) mod draws;
 pub(crate) mod faults;
 pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
+pub(crate) mod held_attach;
 pub(crate) mod hosts;
 pub(crate) mod oracles;
 pub(crate) mod owners;
@@ -164,6 +165,8 @@ mod driven;
 mod fallback_tests;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod held_attach_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
@@ -4993,11 +4996,13 @@ impl<'c> Fleet<'c> {
         if self.repairs() {
             self.reconcile_round();
         }
+        self.stall_land();
         self.publish_listings();
         self.advance_clocks(live);
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
+        self.stall_watch(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving
