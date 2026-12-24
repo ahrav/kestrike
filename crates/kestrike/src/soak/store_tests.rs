@@ -5196,7 +5196,8 @@ fn a_failed_lookup_of_the_log_s_user_in_a_reset_s_look_is_no_guard_of_the_plan()
 /// With a version-4 watermark, the reset refuses the plan for `page-1-0` before the first removal.
 #[test]
 fn a_watermark_of_an_unread_version_is_no_guard_of_a_reset_s_plan() {
-    let rows: [(&str, fn(&[u8]) -> Vec<u8>, bool); 2] = [
+    type Planted = fn(&[u8]) -> Vec<u8>;
+    let rows: [(&str, Planted, bool); 2] = [
         ("reset-plan-unread", |own| under_version(own, 4), false),
         (
             "reset-plan-torn",
