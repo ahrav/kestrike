@@ -3246,11 +3246,17 @@ fn standby_successor(
         return successor(filled, None).ok_or(CONFLICT);
     }
     let listed = listed.ok_or(CONFLICT)?;
+    let live = |gone: InstanceId| {
+        let binds = |(seq, _): (u32, Host)| {
+            (filled.event(seq)).is_some_and(|event| event.instance == Some(gone))
+        };
+        filled.live_attaches().any(binds)
+    };
     held.removable_gone(host)
         .filter(|&at| {
             held.events[at]
                 .instance
-                .is_some_and(|gone| !listed.contains(&gone))
+                .is_some_and(|gone| !listed.contains(&gone) || live(gone))
         })
         .find_map(|at| successor(filled.clone(), Some(at)))
         .ok_or(CONFLICT)

@@ -10367,6 +10367,61 @@ fn a_full_record_keeps_a_gone_entry_that_binds_no_instance() {
     assert_eq!(shed.events[0].instance, Some(owner[0].instance));
 }
 
+#[test]
+fn a_full_record_sheds_a_gone_entry_whose_instance_a_live_entry_binds() {
+    use crate::failover::records::MAX_EVENTS;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let newcomer = SPARE + 40;
+    let owner = owner_peer();
+    let own = owner[0].instance;
+    let mut held = stored_volume(&activated(), active);
+    held.pairs.clear();
+    (held.events[0].kind, held.events[0].instance) = (EventKind::Gone, Some(own));
+    while held.events.len() < MAX_EVENTS {
+        held.push(EventKind::Attach, host(OWNER), ERA);
+        let entry = held.events.last_mut().unwrap();
+        entry.instance = Some(own);
+        if held.events.len() < MAX_EVENTS {
+            held.events.last_mut().unwrap().kind = EventKind::Gone;
+        }
+    }
+    let pair = attach_pair(&held, OWNER);
+    let held = held.enroll(host(OWNER), pair, &wide()).unwrap().unwrap();
+    assert_eq!(VolumeRecord::decode(&held.encode()), Ok(held.clone()));
+    let live = held.live(host(OWNER)).unwrap();
+    let gone = |held: &VolumeRecord| {
+        let gone = held
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::Gone);
+        gone.count()
+    };
+    assert_eq!((gone(&held), live), (MAX_EVENTS - 1, MAX_EVENTS as u32 - 1));
+    let store = seeded_with(held.clone());
+    let listing = [OWNER_INSTANCE.to_owned()];
+    let recorded = reconciler(&store)
+        .record_standby(
+            &gate,
+            sid(),
+            active,
+            host(newcomer),
+            ERA,
+            &wide(),
+            &binding_of(newcomer, &owner, Some(&listing)),
+        )
+        .map(drop);
+    assert_eq!(recorded, Ok(()));
+    let shed = stored_volume(&store, active);
+    assert_eq!(
+        (shed.events.len(), gone(&shed)),
+        (MAX_EVENTS, MAX_EVENTS - 2)
+    );
+    assert_eq!(shed.event(0), None, "the oldest gone entry leaves");
+    assert_eq!(shed.event(live), held.event(live));
+    assert!(shed.live(host(newcomer)).is_some());
+}
+
 /// One instance binds at most one attach or ended entry: a standby attach under the instance of another host's live
 /// or ended entry conflicts with no write, and so does one whose binding of the owner's live entry repeats the new
 /// entry's instance, or names two instances for the owner.
