@@ -773,6 +773,17 @@ is not 64 lowercase hexadecimal digits reads
 name and the condition it refuses, as
 `refused: MissingKey(Host(12)): host 12 lacks a report key or a request key`.
 
+`shards` lists this zone's shards alone. A row holds a shard's number and
+its layout and names no zone, so the load holds no row to the zone: a file
+that keeps the rows of another zone, as one made from that zone's file
+does, loads, and no line of the start or of a tick names it. Its sign
+stands in `status.json`. `part.volumes.unknown` counts each such row on
+every tick while `complete.volumes` reads true, since the zone's volume
+listing shows no volume that the records of the row's shard name. A lost
+volume of this zone that no listed row's records name counts under
+`part.unnamed_volumes` and raises the ticket `volume-unnamed` at its third
+status, where a row of its own shard would page `volume-lost`.
+
 A host's `instance` is the instance that holds the host's volume
 attachments. The zone loop's gated actuation, which only test builds and a
 lab build construct a gate for, binds a volume's attach entries to it: the

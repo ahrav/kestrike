@@ -3867,5 +3867,12 @@
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}],
    "in": ["On this host `{config}` states it, the first line of each run in the journal prints it as `writer=<n>` behind `zone=<zone>`, and each `status.sealed` carries it in clear.",
-          "Each reconciler that runs at one time holds a number of its own, the reconcilers of the other zones on the same store table among them."]}
+          "Each reconciler that runs at one time holds a number of its own, the reconcilers of the other zones on the same store table among them."]},
+  {"case": "a_committed_directory_file_lists_its_own_zone_s_shards_and_the_guide_names_the_sign_of_another_zone_s_rows",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"section": "## Directory file"}],
+   "in": ["`shards` lists this zone's shards alone.",
+          "a file that keeps the rows of another zone, as one made from that zone's file does, loads, and no line of the start or of a tick names it.",
+          "`part.volumes.unknown` counts each such row on every tick while `complete.volumes` reads true, since the zone's volume listing shows no volume that the records of the row's shard name.",
+          "A lost volume of this zone that no listed row's records name counts under `part.unnamed_volumes` and raises the ticket `volume-unnamed` at its third status, where a row of its own shard would page `volume-lost`."]}
 ]}
