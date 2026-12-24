@@ -3796,6 +3796,10 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
             (Some(submitted_us), None),
             "under the hold the first INVALIDATE left in the turn of its submit, and the second stands unsent"
         );
+        assert!(
+            seen.iter().all(|frame| frame.key != key(1)),
+            "no frame of the owner names the key under the hold"
+        );
         hold_log(&scene, false);
         // From here the owner would remove the key, and no INVALIDATE reaches it: the key stays a hit.
         let got = scene.submit(key(1), Request::Get, &[], 10_000);
@@ -3817,11 +3821,11 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
             "the transport took the first INVALIDATE in the turn of its submit"
         );
         let answers = (seen.iter())
-            .filter(|frame| matches!(frame.kind, Kind::Invalidated | Kind::Error))
+            .filter(|frame| matches!(frame.kind, Kind::Invalidated | Kind::Error | Kind::PutError))
             .count();
         assert_eq!(
             answers, 0,
-            "the owner answered no INVALIDATE up to that turn, with an INVALIDATED or with an ERROR"
+            "the owner answered no INVALIDATE up to that turn, with an INVALIDATED or with an error"
         );
         let later = scene.end(behind, 300);
         assert_eq!(
