@@ -3512,8 +3512,70 @@ The cases under `crates/kestrike-tools/tests/cell_start_scan/` parse each Rust
 source under the measurement cell's test directory
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
 process start there that their read of the source's syntax credits neither to
-a live spawn guard of its function nor to the cache crate's spawner written by
-its whole path. The credit is a read of syntax. A source whose one item is a
+a live spawn guard of its function, nor to the guard parameter of a cell start
+function, nor to the cache crate's spawner written by its whole path. The
+credit is a read of syntax.
+
+The cell's two binding forms, the directory's `binding.rs` and
+`binding_start.rs`, define the guard type `Quiet`. Its one private field takes
+its value from `bind::fixture::spawn_quiet()` in each form's wrapper
+`spawn_quiet`, the one function of the tree that builds a `Quiet`. Two cell
+start functions stand beside the wrapper in both forms: `spawned` takes
+`&mut Quiet` and a `&mut Command` and returns the result of that command's
+`spawn`, and `unshared`, an `unsafe` function built under `cfg(test)`, takes
+`&mut Quiet` and the flags of `unshare` and returns that call's result. A call
+of either builds only with an exclusive borrow of a `Quiet`, so the compiler
+holds that a `Quiet` is live across the call. A `Quiet` holds a `MutexGuard`,
+which is not `Send`, so an exclusive borrow of one stays on the thread that
+holds it, and the call runs on that thread. The scan reads no start at the
+call. Rust's privacy admits the field to the form's own module and to every
+module nested under it at any depth, the sources under `binding/` among them,
+and the compiler refuses a `Quiet` built in any other module, a sibling such
+as the binding cases' included. A raw `Command` or `unshare` start still
+builds in every build of the cell, since the crate's
+`clippy::disallowed_methods` list names no process start, so the scan fails on
+one outside a guard as before. The scan credits a start in the body of a cell
+start function to that function's guard parameter. It reads such a function by
+syntax: a top-level function, `async` excepted, with a parameter written
+`NAME: &mut Quiet`, the parameter and its pattern under no attribute, in a
+source that the directory walk names `binding.rs` or `binding_start.rs`; the
+first such parameter of a function gives the credit. It gives that credit
+only where the source's tokens hold the name `Quiet`, at any depth, in these
+places alone: once as the name of a top-level struct with one field, named
+`_spawn_guard`, of inherited visibility, an empty generics list and no
+attribute but `doc` attributes, a doc comment among them; in one top-level
+function named `spawn_quiet`, `async` excepted, as its return type and in its
+body, whose one statement is the tail expression
+`Quiet { _spawn_guard: bind::fixture::spawn_quiet() }` under no
+attribute; and as the type of such parameters. So it credits no start under a
+parameter typed by an alias of the type, by `MutexGuard`, by `&Quiet` or by
+`Quiet` itself, none in a method or in a function inside a module or a block,
+none in a source of another name, and none in a form that names `Quiet` in
+another place, as in a second constructor, an `impl` block, a type alias, a
+macro's tokens or such a parameter of a method, of an `async` function or of
+a function inside a module: one name out of place takes the credit of every
+start function of that form. The parameter's credit follows a guard's rules:
+a statement that names the parameter ends it, a closure in the function reads
+apart, the scan fails on a fork there, and it fails on a call of the spawner
+there. The scan reads those names and shapes and no type behind them. It holds
+the wrapper's field to the written call `bind::fixture::spawn_quiet()` and
+reads neither what that path resolves to nor which mutex the guard locks, and
+the compiler checks that the call's value has the field's type, which the
+guard of any `static Mutex<u32>` has. The scan fails on the field's name,
+`_spawn_guard`, wherever a source of the directory writes it, a macro's tokens
+included, outside two places of a form: the field of such a struct and the
+field of such a wrapper's literal. A `Quiet` built in another place and a
+write or a read of its field each write that name, so the scan fails on one
+in a form and in a module nested under a form alike. In a form the scan also
+passes the name of such a wrapper; in a source of another name it fails on
+that name, as it does on any function named `spawn_quiet` whose body is not
+the one call `bind::fixture::spawn_quiet()`. Each wrapper is marked must-use,
+so a bare call of one fails the build under `-D warnings`, and the scan fails
+on a statement `let _ = PATH();`, with or without a type on the wildcard,
+where `PATH` ends in `spawn_quiet`: the wildcard binds no guard, so the guard
+ends with that statement.
+
+A source whose one item is a
 call of a macro whose path ends in `head_form`, with no outer attribute on the
 call, reads as a source of the items that the call's tokens parse to. The
 reading matches the call by its path's last segment alone: a call that the
@@ -3638,12 +3700,16 @@ and the lock ends with the last reference. So a cell case that closes a ledger
 and opens it again
 meanwhile reads `the ledger has another writer`.
 
-The library case,
+The scanner has three readings of syntax and reads a source under one of
+them: the cell's, for each source of the cell's directory outside its two
+binding forms; the cell's with its form, for those two forms, which adds the
+guard parameter's credit to the cell's rules; and the library's, for every
+other Rust source under `crates/kestrike/src/`. The library case,
 `every_process_start_in_the_library_s_sources_outside_the_cell_has_its_credit_or_its_row`
-of the cases' `library.rs`, holds every other Rust source under
-`crates/kestrike/src/` to the same rule. It reads those sources under a second
-reading of syntax, the library reading, which differs from the cell's in five
-rules:
+of the cases' `library.rs`, holds those other sources to the same rule. The
+library reading gives a guard parameter no credit, fails as the cell's does on
+the name `_spawn_guard` and on a wildcard `let` of the guard helper, and
+differs from the cell's in five rules:
 
 - It reads a `spawn`, `output` or `status` method call with no argument, and a
   path call that ends in one of those names, as a start only in a source whose
@@ -3688,7 +3754,33 @@ from its source's directory, a source the walk read. The count holds the
 number of starts and not their lines, and a reason is prose that a reader
 checks against the source: the case reads no caller of a production start and
 no process a source's cases run in. The cell's own sources stay with the
-cell's case and its reading. The scan's cases are cases of
+cell's case and its two readings.
+
+The library reading leaves these forms unread, and no source under
+`crates/kestrike/src/` writes one of them:
+
+- a `child_only` statement in one branch of a closure whose body is a bare
+  `if` or `match` credits a start in another branch of that closure;
+- a closure of a `const` or `static` item written inside a block takes the
+  credit of a `child_only` statement of that block;
+- the spawner's credit for the short forms follows the written names, so a
+  call through a trait or a type parameter named `ExactChild` or
+  `exact_child` takes it;
+- a source whose one item is a `head_form!` call reads as that call's items,
+  where no case holds the macro's definition outside the cell;
+- a listed name ahead of `::<` is passed as a path prefix;
+- a `spawn`, `output` or `status` call in a source that takes `Command`
+  through a glob import and writes none of the four `process` sequences;
+- a row holds no argument of its start, so an `unshare` with other flags in
+  a source whose row states `CLONE_FS` keeps the row's count;
+- a row holds no function, so a start that takes the place of a listed one in
+  the same source keeps the row's count;
+- a `path` attribute inside an inline module is resolved from the directory
+  of the source that writes it;
+- the spawner's case holds `child_only` to its call of `marked` and reads no
+  assertion on that call's value.
+
+The scan's cases are cases of
 the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
 them, and the `workspace` job runs them with every case of the crate once its
@@ -5328,10 +5420,11 @@ require:
   cases parse each Rust source under the cache crate's source directory
   `crates/kestrike/src/` and fail on a
   process start there that their read of the source's syntax credits neither
-  to a live spawn guard of its function, nor to the cache crate's spawner, nor
+  to a live spawn guard of its function, nor to the guard parameter of a cell
+  start function, nor to the cache crate's spawner, nor
   to a one-case child, and that stands in no row of the cases' list of the
   starts they leave, a check the crate's own tests leave to these cases;
-  [the cell start scan](#the-cell-start-scan) states the two readings. A
+  [the cell start scan](#the-cell-start-scan) states the three readings. A
   change at or under the cases'
   directory `crates/kestrike-tools/tests/cell_start_scan/` runs them at any
   tip; at a tip that lacks the cases the filter matches no case, and the

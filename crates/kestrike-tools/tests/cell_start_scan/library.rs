@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::rows::START_FORM;
 use super::scan::{self, Start};
 use super::{CELL, library, walk};
 
@@ -322,7 +323,7 @@ type Read = &'static [(usize, &'static str, Option<&'static str>)];
 const SPAWNED: Option<&str> = Some("crate::exact_child");
 const CHILD: Option<&str> = Some("child_only");
 
-const READINGS: [(&str, Read, Read); 30] = [
+const READINGS: [(&str, Read, Read); 31] = [
     (
         "fn f(report: &Report) {\n    report.status();\n    Event::status(&report);\n}\n",
         &[(2, ".status()", None), (3, "status", None)],
@@ -550,6 +551,22 @@ const READINGS: [(&str, Read, Read); 30] = [
         &[
             (1, "path = \"../other.rs\"", None),
             (3, "include!(\"bands.rs\")", None),
+        ],
+    ),
+    (
+        START_FORM,
+        &[
+            (2, "_spawn_guard", None),
+            (4, "spawn_quiet", None),
+            (6, "_spawn_guard", None),
+            (10, ".spawn()", None),
+            (14, "unshare", None),
+        ],
+        &[
+            (2, "_spawn_guard", None),
+            (4, "spawn_quiet", None),
+            (6, "_spawn_guard", None),
+            (14, "unshare", None),
         ],
     ),
 ];
