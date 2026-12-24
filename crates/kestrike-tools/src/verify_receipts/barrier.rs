@@ -105,11 +105,6 @@ fn record(evidence: &Path, name: &str) -> Result<Record, Fault> {
 /// `barrier_scan` judges the lane's `extents.json` against the committed declaration and
 /// returns the scan's members of [`SCAN_FIELDS`], or the reason no judgment ran: an extents
 /// record that cannot be read, or one the judge finds malformed.
-///
-/// # Errors
-///
-/// `barrier_scan` returns a `Crash` fault for a declaration the scan refuses, and the fault of
-/// a declaration or an extents record nested past the judge's depth.
 fn barrier_scan(
     sites: &[Site],
     extents: &Result<Value, Crash>,
@@ -181,13 +176,6 @@ fn held<'a>(members: &'a Object, name: &str) -> &'a Value {
 /// identity's, an `identity.json` that cannot be read or differs from the report's identity, a
 /// build identity whose `sha256` is null or differs from the extents record's, and a build
 /// identity that names another executable than the report.
-///
-/// # Errors
-///
-/// `barrier_receipt` returns the crash of [`read_json`] for `report.json` or the declaration, a
-/// `Crash` fault for a report that is no object, the faults of the scan's judgment and of
-/// `callers`, and a fault where the report's identity or a judged site is no object or the
-/// declaration's `callers` are no list of texts.
 pub fn barrier_receipt(
     top: &Path,
     evidence: &Path,
