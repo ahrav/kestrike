@@ -5571,7 +5571,7 @@ or in its marked line.
 Before the worktree checks, the tool guards the chaos records: the receipts
 (each `.json` path under `chaos/receipts/` or `chaos/tests/receipts/`) and the
 run records (`run.json` of each run directory under `chaos/runs/` or
-`chaos/tests/runs/`), which carry the harness's own paths, commands and
+`chaos/tests/runs/`), which carry the harness's commands and
 output. At a tip with a change under `chaos/` or with no comparison base, it
 refuses the tip when an entry at or under `chaos/` is a link or a submodule,
 when `chaos`, `chaos/tests` or a record directory is not a directory, when a
@@ -5593,7 +5593,15 @@ record as JSON and matches each key, string and integer in it; a record that
 is not JSON, or that Git cannot read, refuses the push. A match is 12 digits
 with no ASCII letter or digit beside them, so a digit run inside a SHA-256
 digest is no match, or three groups of 4 joined by `-` with no ASCII letter,
-digit or `-` beside them. Every Git command of the tool reads the original
+digit or `-` beside them. The tool also refuses a pushed commit's new record,
+one that no parent of the commit holds at its path, when a key or a string of
+it holds an absolute path or a user's number, or when `uid`, `euid`, `gid`,
+`egid` or `user` names an integer. An absolute path starts the text or stands
+behind a space, a quote, an opening bracket or another mark that ends a word;
+the host of a URL is none. A user's number is digits behind `user`, `uid` or
+`gid` and one of `-`, `@` and `=`, as in `user-1001.slice`. A record that a
+merge takes from one of its parents is not new, and a commit that puts a
+removed record back adds a new one. Every Git command of the tool reads the original
 objects and ignores `refs/replace/`, since a push sends the originals, and
 reads pathspecs with their magic whatever pathspec mode
 (`GIT_LITERAL_PATHSPECS` and its kin) the push set; the checks and the scan
