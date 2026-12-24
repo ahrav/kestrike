@@ -20,8 +20,10 @@ use crate::bind::authority_tests::{Placement, Setup};
 use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::restart::LocalSource;
 use crate::native::{Environment, registration_tests};
+use crate::storage::BufferArena;
 use crate::storage::ControllerEvent;
 use crate::storage::gate_fixture::{arena, encode_report, foreign};
+use crate::storage::owner_fixture::TestPlatform;
 
 /// What one scripted run said and counted.
 struct Ran {
@@ -1164,13 +1166,24 @@ type Left = (Vec<String>, Summary, usize);
 /// With `mapped`, the run receives a registration that is already mapped, so its map after the attach fails.
 fn ended_at(
     bdf: &'static str,
+    held: (bool, SpdkConfig, Duration),
+    plant: fn(&mut Script),
+) -> Ended<Left> {
+    ended_over(bdf, held, arena, plant)
+}
+
+type Pools = fn() -> BufferArena<TestPlatform>;
+
+fn ended_over(
+    bdf: &'static str,
     (mapped, config, patience): (bool, SpdkConfig, Duration),
+    pools: Pools,
     plant: fn(&mut Script),
 ) -> Ended<Left> {
     ended(move || {
         let setup = bound(bdf);
         SCRIPT.with_borrow_mut(plant);
-        let (env, arena) = (Environment::detached(), arena());
+        let (env, arena) = (Environment::detached(), pools());
         let registration = if mapped {
             registration_tests::ready(&env, &arena)
         } else {
@@ -1308,6 +1321,70 @@ fn a_holder_s_step_behind_the_attach_parks_only_where_no_register_read_shows_the
                 "the holder's table stayed unquiesced: Draining { outstanding: 1 }".to_owned();
             assert_eq!(stalled, Ended::Parked { why, detaches: 0 });
             assert!(attached().contains("0000:d1:1e.4"));
+        },
+    );
+}
+
+fn one_write_buffer() -> BufferArena<TestPlatform> {
+    crate::storage::gate_fixture::arena_with(4, 1)
+}
+
+fn one_read_buffer() -> BufferArena<TestPlatform> {
+    crate::storage::gate_fixture::arena_with(1, 4)
+}
+
+fn short_write_buffers() -> BufferArena<TestPlatform> {
+    use crate::storage::volume_fixture::{BUFFER, pools_with};
+    pools_with(
+        TestPlatform::heap(4096),
+        (4, BUFFER),
+        (4, SPAN / 2),
+        4096,
+        2,
+    )
+}
+
+#[test]
+fn a_lane_whose_buffer_is_missing_or_short_is_retired_and_the_run_still_stops_and_detaches() {
+    crate::storage::device::isolated(
+        "storage::device::spdk::hardware_tests::pair::holder_tests::a_lane_whose_buffer_is_missing_or_short_is_retired_and_the_run_still_stops_and_detaches",
+        || {
+            let refusal =
+                |op: &str, lane: usize, why: &str| format!(" op {op} block {lane} refusal {why}");
+            let short = "a buffer of 8192 bytes for a span of 16384";
+            let rows: [(&'static str, Pools, Vec<String>); 3] = [
+                (
+                    "0000:d1:19.0",
+                    one_write_buffer,
+                    vec![refusal("write", 1, "PoolExhausted { kind: ReceiveWrite }")],
+                ),
+                (
+                    "0000:d1:19.1",
+                    one_read_buffer,
+                    vec![refusal("read", 1, "PoolExhausted { kind: ReadResponse }")],
+                ),
+                (
+                    "0000:d1:19.2",
+                    short_write_buffers,
+                    vec![refusal("write", 0, short), refusal("write", 1, short)],
+                ),
+            ];
+            for (bdf, pools, refused) in rows {
+                let left = ended_over(bdf, (false, CONFIG, PATIENCE), pools, |_| {});
+                let Ended::Returned((lines, summary, detaches)) = left else {
+                    panic!("{bdf}: a lane's refused buffer ends no run: {left:?}");
+                };
+                let said: Vec<&str> = (lines.iter())
+                    .filter(|line| line.starts_with("holder refused: "))
+                    .map(|line| &line[line.find(" op ").expect("the line names its op")..])
+                    .collect();
+                assert_eq!(said, refused, "{bdf}: {lines:?}");
+                assert_eq!(summary.refused, None, "{bdf}: the gate passed");
+                assert_eq!(summary.errors, refused.len() as u64, "{bdf}");
+                assert!(summary.judged().is_err(), "{bdf}");
+                assert_eq!(detaches, 1, "{bdf}");
+                assert!(!attached().contains(bdf), "{bdf}");
+            }
         },
     );
 }

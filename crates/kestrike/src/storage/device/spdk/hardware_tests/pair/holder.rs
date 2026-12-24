@@ -268,7 +268,7 @@ impl<'a, N: Native> Serving<'_, '_, 'a, '_, N> {
     }
 
     /// Prints a submit the table refused at `now`, counts it as an error and retires the lane.
-    fn refused(&mut self, now: Duration, op: &str, lane: usize, refusal: Refusal) {
+    fn refused(&mut self, now: Duration, op: &str, lane: usize, refusal: &dyn std::fmt::Debug) {
         self.summary.errors += 1;
         self.lanes[lane].flight = Flight::Refused;
         self.console.say(format!(
@@ -279,22 +279,32 @@ impl<'a, N: Native> Serving<'_, '_, 'a, '_, N> {
 
     /// Submits the lane's write of its round's pattern (CHECKED-IO).
     fn write(&mut self, lane: usize, now: Duration) {
-        let mut buffer = (self.arena.acquire(PoolKind::ReceiveWrite))
-            .expect("the arena holds a write buffer for each lane");
-        buffer.bytes_mut()[..SPAN as usize].copy_from_slice(&pattern(lane, self.lanes[lane].round));
+        let mut buffer = match self.arena.acquire(PoolKind::ReceiveWrite) {
+            Ok(buffer) => buffer,
+            Err(exhausted) => return self.refused(now, "write", lane, &exhausted),
+        };
+        let Some(bytes) = buffer.bytes_mut().get_mut(..SPAN as usize) else {
+            let short = buffer.bytes_mut().len();
+            drop(buffer);
+            let short = format_args!("a buffer of {short} bytes for a span of {SPAN}");
+            return self.refused(now, "write", lane, &short);
+        };
+        bytes.copy_from_slice(&pattern(lane, self.lanes[lane].round));
         match self.table.submit_write(buffer, range(lane)) {
             Ok(token) => self.lanes[lane].flight = Flight::Write(token),
-            Err(rejected) => self.refused(now, "write", lane, rejected.refusal),
+            Err(rejected) => self.refused(now, "write", lane, &rejected.refusal),
         }
     }
 
     /// Submits the lane's read of the block it wrote.
     fn read(&mut self, lane: usize, now: Duration) {
-        let buffer = (self.arena.acquire(PoolKind::ReadResponse))
-            .expect("the arena holds a read buffer for each lane");
+        let buffer = match self.arena.acquire(PoolKind::ReadResponse) {
+            Ok(buffer) => buffer,
+            Err(exhausted) => return self.refused(now, "read", lane, &exhausted),
+        };
         match self.table.submit_read(buffer, range(lane)) {
             Ok(token) => self.lanes[lane].flight = Flight::Read(token),
-            Err(rejected) => self.refused(now, "read", lane, rejected.refusal),
+            Err(rejected) => self.refused(now, "read", lane, &rejected.refusal),
         }
     }
 
