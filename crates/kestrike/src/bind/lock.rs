@@ -97,18 +97,21 @@
 //! - ROUTE-STEP: every replay of an ENI's network state, in a release and
 //!   in a failed bind's rollback, holds the lock from ahead of its read of
 //!   the host's routes to behind its last route command
-//!   (`Binder::restore_net_at`), so a replay writes over no route that
-//!   another owner's release or rollback wrote: of two replays at once the
-//!   second reads the first one's routes and appends beside them. The lock
-//!   is taken last, behind the owner lock and each device lock that its
-//!   release or bind holds, and no lock is acquired under it, so it closes
-//!   no cycle. It waits, where every other lock of this module refuses at
-//!   once: a refusal would come behind the driver restores, and would fail
-//!   all releases but one where every owner of a host is stopped at once.
+//!   (`Binder::restore_net_at`), so a replay's route commands write over no
+//!   route that another owner's route commands wrote: of two replays at
+//!   once the second reads the first one's routes and appends beside them.
+//!   The lock is taken last, behind the owner lock and each device lock
+//!   that its release or bind holds, and no lock is acquired under it, so
+//!   it closes no cycle. It waits, where every other lock of this module
+//!   refuses at once: a refusal would come behind the driver restores, and
+//!   would fail all releases but one where every owner of a host is
+//!   stopped at once.
 //!   A holder keeps it for one route read and the route commands behind
 //!   it, each `ip` run inside the tool runner's deadline and reap
 //!   (`LIMITS` in `tool.rs`), and the kernel frees it when its holder's
-//!   process ends, also where an `ip` that process started still runs. The
+//!   process ends, also where an `ip` that process started still runs:
+//!   that `ip` runs the route commands it has left outside the lock, and
+//!   the next holder can make its route read ahead of them. The
 //!   acquisition holds the directory to the device locks' checks and opens
 //!   its entry through the checked descriptor, as [`DeviceLock::acquire`]
 //!   does, so two holders share one lock only where they share the device

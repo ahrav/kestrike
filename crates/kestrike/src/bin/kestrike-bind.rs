@@ -322,7 +322,10 @@
 //! there while another owner's release or rollback reads and writes its
 //! routes, for one route read and the route commands behind it, and then
 //! reads the routes that owner wrote. So two owners released at once
-//! write over no route of one another. What it can still write over, or
+//! write over no route of one another, while each release runs to its
+//! end: a release that is killed while it writes its routes frees the
+//! lock, and the `ip` it started can still write behind another owner's
+//! read. What it can still write over, or
 //! fail on: a route
 //! gained between that read and a route's command; a route that stood
 //! through the read while the kernel's listing left it out, as the listing
