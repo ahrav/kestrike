@@ -14,7 +14,7 @@ use spdk_sys as sys;
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{self, hosted_public_start, hosted_start, process_latch};
-use super::super::dataplane_tests::mappings;
+use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::Reservation;
 use super::super::hosted_tests::private_scratch;
@@ -22,6 +22,7 @@ use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
+use super::lock::Tell;
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
     StartError, StopReport, Wire, native, placed, reserved, returned, serve, source_slots, spawn,
@@ -29,7 +30,8 @@ use super::runtime::{
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
 use crate::bind::{Mappings, OwnerLock};
-use crate::net::driver::{DriverError, INVALIDATED_INBOX, Outcome, Request};
+use crate::net::driver::table::Table;
+use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
 use crate::net::rules::Message;
 use crate::net::{
@@ -651,7 +653,7 @@ fn link_start(
             }
             let free = || arena.pools().pool(PoolKind::ReadResponse).free_count();
             assert_eq!(free(), sources, "a refused build returned its source slots");
-            let lent = || drop(tell.send(Ok(Vec::new())));
+            let lent = || tell.send(Ok(Vec::new()));
             let mut cutting = Cutting {
                 end: &mut end,
                 gate: &gate,
@@ -691,7 +693,7 @@ fn link_start(
             if let Err((stage, cause)) = served {
                 let release = Ok(ReleaseReport::default());
                 let refused = StartError::stage(stage, cause, release, Vec::new());
-                drop(tell.send(Err(refused)));
+                tell.send(Err(refused));
             }
             // THE TRANSPORT IS ON LOAN: the end is this frame's still, behind every build and the body's whole run.
             drop(end);
@@ -3710,6 +3712,114 @@ fn a_polling_thread_that_unwinds_closes_admission() {
     resumed(runtime);
 }
 
+/// The limits of the one-entry table under the two cases of a start's wait that spawn a polling thread, which submit no request.
+const WORD_ONLY: Limits = Limits {
+    metadata_cap: 1,
+    body_cap: 0,
+};
+
+/// How long the telling thread of a case of a start's wait holds its word, so that the waiting thread blocks: a wait that finds its word waiting does not park, and so makes nothing for its thread. A waiting thread that comes to both of a case's waits later than the hold finds its word waiting at each, and the case then passes on a channel's receive too.
+const HELD: Duration = Duration::from_millis(20);
+
+/// A first start on a thread leaves on it what a second leaves: on a fresh thread, a first start and its stop move the thread's live bytes by what a second start and its stop move them.
+///
+/// A thread's live bytes rise where a block is allocated and fall where it is freed, and a start hands blocks to its polling thread, which frees them, its spawn's closure among them, so the calling thread's count is never back at its first reading behind one start and its stop: each pair moves it by the same bytes, and what a wait makes once for its thread and keeps moves the first pair's count alone. The polling thread holds its word until its starter has had time to block, and turns until the stop closes admission, so the starter has returned from its wait when the thread's frames free what the two share.
+///
+/// The case rejects a starter that waits in a channel's receive: the first receive that blocks on a thread makes the channel's context of that thread, 48 bytes that the thread keeps until it ends. It passes a wait that makes the same bytes at every call, which [`a_wait_for_a_start_s_word_allocates_nothing_on_its_thread`] rejects. Both cases count the global allocator on a thread that the Rust runtime started: the runtime's handle of a thread it did not start comes from the system allocator, and no case holds it.
+#[test]
+fn a_start_s_wait_leaves_nothing_on_its_calling_thread() {
+    const ID: &str =
+        "native::hosted::runtime_tests::a_start_s_wait_leaves_nothing_on_its_calling_thread";
+    crate::exact_child::run(ID, PROMPT, || {
+        let pair = || {
+            let before = crate::instrument::live_bytes();
+            let started = spawn(Shell::new(Table::new(1, WORD_ONLY)), |shell, tell| {
+                thread::sleep(HELD);
+                tell.send(Ok(Vec::new()));
+                let mut work = Vec::new();
+                loop {
+                    let (now_us, closed) = shell.lock.drain(&mut work);
+                    if closed {
+                        return Ok(ReleaseReport::default());
+                    }
+                    shell.lock.idle(now_us + 1_000);
+                }
+            });
+            let runtime = started.expect("a polling thread that tells times starts");
+            drop(runtime.stop());
+            (crate::instrument::live_bytes().wrapping_sub(before)).cast_signed()
+        };
+        let (first, second) = (thread::spawn(move || (pair(), pair())).join())
+            .expect("two starts and their stops returned");
+        assert_eq!(
+            first, second,
+            "a first start and its stop moved their thread's live bytes by other bytes than a second pair"
+        );
+    });
+}
+
+/// A start's wait makes nothing and keeps nothing on its thread: across a first and a second wait of a fresh thread, each for a word that another thread tells [`HELD`] later, the waiting thread's allocation count and its live bytes stand where they stood.
+///
+/// The word and its ending are made, and the telling thread spawned, ahead of each wait's first reading, the word that is told owns no block, and the telling thread is joined behind the second reading, so the two readings hold the wait alone.
+///
+/// The case rejects a wait in a channel's receive, at its first wait, and a wait that makes a block at every call, at each.
+#[test]
+fn a_wait_for_a_start_s_word_allocates_nothing_on_its_thread() {
+    const ID: &str =
+        "native::hosted::runtime_tests::a_wait_for_a_start_s_word_allocates_nothing_on_its_thread";
+    crate::exact_child::run(ID, PROMPT, || {
+        let counts = || {
+            (
+                crate::instrument::allocations(),
+                crate::instrument::live_bytes(),
+            )
+        };
+        let wait = move || {
+            let tell = Arc::new(Tell::new());
+            let ending = tell.ending();
+            let telling = thread::spawn(move || {
+                thread::sleep(HELD);
+                ending.send(7_u64);
+            });
+            let before = counts();
+            let told = tell.told();
+            let after = counts();
+            telling.join().expect("the telling thread ended");
+            assert_eq!(told, Some(7));
+            (before, after)
+        };
+        let waits = (thread::spawn(move || [wait(), wait()]).join()).expect("two waits returned");
+        for (nth, (before, after)) in waits.into_iter().enumerate() {
+            assert_eq!(
+                before, after,
+                "wait {nth} moved its thread's allocation count or its live bytes"
+            );
+        }
+    });
+}
+
+/// A polling thread that unwinds ahead of its word ends its starter's wait, and the starter resumes the thread's panic behind the thread's join.
+///
+/// The case rejects a starter's wait that a word alone ends, under which the start does not return and the case's bound passes, and one that reads the thread's end as a word.
+#[test]
+fn a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_starter() {
+    const ID: &str = "native::hosted::runtime_tests::a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_starter";
+    crate::exact_child::run(ID, PROMPT, || {
+        let shell = Shell::new(Table::new(1, WORD_ONLY));
+        let start = || {
+            spawn(shell, |_, _| {
+                panic!("the case's thread unwinds ahead of its word")
+            })
+        };
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+        let panic = (started.map(drop)).expect_err("the start resumes the thread's panic");
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"the case's thread unwinds ahead of its word")
+        );
+    });
+}
+
 /// A polling thread that unwinds keeps the lock of its mappings' directory with the process: the bring-up runs no release stage behind an unwind and leaves the port, the pools and the arena as a held release leaves them, so no other process is to bind that directory or start on it. The lock is a real one, and behind the thread's join a second acquisition of it is refused as held.
 ///
 /// The case rejects a polling thread that keeps the lock only behind a release that returned held, and gives it up with its own frames where a stage, a hook or the body unwinds.
@@ -3803,9 +3913,9 @@ fn the_public_start_refuses_an_inventory_another_user_can_write_or_replace() {
     assert_eq!(release.stages, RELEASE);
 }
 
-/// A client's inventory records its network interface and no storage controller, and the public start holds the inventory it decoded to that rule ahead of every stage. An owner's inventory, a controller beside the interface, is refused as `Config` naming `mappings` by the controller's line, and a controller's alone by that line and the interface's. A file that records neither device is no mappings to the reader, whose own line refuses it ahead of the rule; the rule's own answer for such a value is the interface's line alone. No refused start reaches a stage, each gives the directory's lock back and leaves the process's one start unspent, so the client's own inventory, written at the same entry, starts in the same process.
+/// A client's inventory records its network interface and no storage controller, and the public start holds the inventory it decoded to that rule ahead of every stage. An owner's inventory, a controller beside the interface, is refused as `Config` naming `mappings` by the controller's line, and a controller's alone by that line and the interface's. A file that records neither device is no mappings to the reader, whose own line refuses it ahead of the rule; the rule's own answer for such a value is the interface's line alone. So is a client's inventory that is whole but for one well-formed value the mappings read refuses, the ENI's address outside its subnet, the ENI's address that none of the record's saved addresses holds, or a group MAC as the ENI's or as a next hop's: the reader's line names the field. No refused start reaches a stage, each gives the directory's lock back and leaves the process's one start unspent, so the client's own inventory, written at the same entry, starts in the same process.
 ///
-/// The case rejects a rule that stands in the client program alone, one placed behind the bring-up's stages, which the count of the starts that reached them shows, one that reads the controller alone, and one that refuses every inventory.
+/// The case rejects a rule that stands in the client program alone, one placed behind the bring-up's stages, which the count of the starts that reached them shows, one that reads the controller alone, one that refuses every inventory, and a start whose read takes those values by structure alone.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3847,6 +3957,10 @@ fn the_public_start_refuses_an_inventory_that_is_not_a_client_s_ahead_of_every_s
     let bytes: String = kept.map(|line| format!("{line}\n")).collect();
     std::fs::write(&entry, bytes).expect("the case's own entry");
     refused("neither device", "Format(\"device\")");
+    for (from, to, field) in REFUSED_VALUES {
+        written_with(&entry, from, to);
+        refused(field, &format!("Format({field:?})"));
+    }
     assert_eq!(
         scene.reached.load(Ordering::SeqCst),
         0,
