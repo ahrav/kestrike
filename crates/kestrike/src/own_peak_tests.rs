@@ -13,16 +13,35 @@ const HELD: usize = 64 << 20;
 const REPORT: &str = "high water ";
 const OWN: &str = "own peak ";
 const LIMITED: &str = "KESTRIKE_OWN_PEAK_FILE_SIZE_LIMIT";
+const LARGER: &str = "KESTRIKE_OWN_PEAK_LARGER_CHILD";
+const WAITED: &str = "waited peak ";
+const WINDOW: u64 = 32 << 10;
 
-fn own_kib() -> u64 {
+fn peak_kib(who: libc::c_int) -> u64 {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
     // SAFETY: `getrusage` writes one `rusage` through a pointer to `usage`.
-    assert_eq!(
-        unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) },
-        0
-    );
+    assert_eq!(unsafe { libc::getrusage(who, usage.as_mut_ptr()) }, 0);
     // SAFETY: `getrusage` returned 0, so it filled `usage`.
     u64::try_from(unsafe { usage.assume_init() }.ru_maxrss).expect("a count of KiB")
+}
+
+fn own_kib() -> u64 {
+    peak_kib(libc::RUSAGE_SELF)
+}
+
+fn hold_in_a_child(kib: u64) {
+    let bytes = (kib << 10).to_string();
+    let held = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "head -c \"$1\" /dev/zero | tail -c \"$1\" > /dev/null",
+        ])
+        .args(["sh", &bytes])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("the shell starts");
+    assert!(held.success(), "{held}");
 }
 
 fn high_water_kib() -> u64 {
@@ -77,8 +96,14 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
         exact_child::report(&entered(CHILD));
         let held = vec![1u8; HELD];
         exact_child::report(&format!("{REPORT}{}", high_water_kib()));
-        exact_child::report(&format!("{OWN}{}", own_kib()));
+        let own = own_kib();
+        exact_child::report(&format!("{OWN}{own}"));
         drop(std::hint::black_box(held));
+        if std::env::var_os(LARGER).is_some() {
+            hold_in_a_child(own + 2 * WINDOW);
+            let waited = peak_kib(libc::RUSAGE_CHILDREN);
+            exact_child::report(&format!("{WAITED}{waited}"));
+        }
         if std::env::var_os(LIMITED).is_some() {
             let none = libc::rlimit {
                 rlim_cur: 0,
@@ -99,7 +124,11 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
         let place = scratch.join(format!("own-{writes}"));
         File::create_new(&place).expect("the file is made");
         let named = place.to_str().expect("a UTF-8 path");
-        let variables = [("PEAK_RSS_OWN", named), ("PEAK_RSS_RUNNER", runner)];
+        let variables = [
+            ("PEAK_RSS_OWN", named),
+            ("PEAK_RSS_RUNNER", runner),
+            (LARGER, "1"),
+        ];
         let child = ExactChild::spawn(CHILD, &variables).expect("the child starts");
         let outcome = child.finish(Instant::now() + DEADLINE);
         assert!(credited(CHILD, &outcome), "{outcome:?}");
@@ -123,7 +152,9 @@ fn only_a_child_of_the_named_runner_writes_its_peak_and_the_kernel_s_mark_bounds
                 .parse()
                 .expect("a count of KiB");
             assert!(sampled >= (HELD >> 10) as u64, "{sampled}");
-            assert!(peak >= own && peak - own < 32 << 10, "{peak} against {own}");
+            assert!(peak >= own && peak - own < WINDOW, "{peak} against {own}");
+            let waited = stated(WAITED);
+            assert!(waited >= own + WINDOW, "{waited} against {own}");
         } else {
             assert_eq!(text, "", "runner {runner}");
         }

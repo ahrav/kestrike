@@ -16,7 +16,7 @@
 //! Invariant: only the process the runner started writes the file. The
 //! parent-PID check restricts registration to a direct child of the named
 //! runner. `write_own` writes only under the process ID that registered it,
-//! so a forked child returns early. The file stays empty if a signal
+//! so a forked child in the same PID namespace returns early. The file stays empty if a signal
 //! terminates the test process or the process exits without running its
 //! `atexit` handlers, and the runner records an empty file as a missing
 //! figure.
@@ -149,19 +149,16 @@ extern "C" fn arrange() {
     unsafe {
         libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM_THRESHOLD);
     }
-    // SAFETY: `place` is non-null and NUL-terminated.
-    let copy = unsafe { libc::strdup(place) };
-    if copy.is_null() {
-        return;
-    }
-    // SAFETY: `getpid` has no caller-side preconditions.
-    REGISTERED.store(unsafe { libc::getpid() }, Ordering::Relaxed);
-    PLACE.store(copy, Ordering::Relaxed);
     // SAFETY: `write_own` is an `extern "C"` function without arguments, the
     // form `atexit` calls.
     if unsafe { libc::atexit(write_own) } != 0 {
-        PLACE.store(std::ptr::null_mut(), Ordering::Relaxed);
+        return;
     }
+    // SAFETY: `place` is non-null and NUL-terminated.
+    let copy = unsafe { libc::strdup(place) };
+    // SAFETY: `getpid` has no caller-side preconditions.
+    REGISTERED.store(unsafe { libc::getpid() }, Ordering::Relaxed);
+    PLACE.store(copy, Ordering::Relaxed);
 }
 
 // SAFETY: the C library calls each `.init_array` function once, on the
