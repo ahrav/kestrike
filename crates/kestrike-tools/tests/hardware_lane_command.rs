@@ -37,11 +37,9 @@ const ROWS: [&str; 7] = [
     "platform: a row the committed manifest lacks",
 ];
 
-/// The subcommands the lane's starters call, each with the least count of exit statuses its rows
-/// hold; each has two rows or more, with two exit statuses, but `judge`, which has one row. No row
-/// of `judge` records a credit: the script credited receipts that stood alone, and the judge
-/// credits a receipt only beside the files of its run.
-const SUBCOMMANDS: [(&str, usize); 4] = [("judge", 1), ("run", 2), ("sweep", 2), ("platform", 2)];
+/// The subcommands the lane's starters call that have two rows or more, with two exit statuses.
+/// `judge` has one row, of one exit status: the module's text says why no row records its credit.
+const SUBCOMMANDS: [&str; 3] = ["run", "sweep", "platform"];
 
 /// The commit of `main` at which the frozen script was recorded.
 const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
@@ -444,7 +442,7 @@ fn the_head_names_the_frozen_script_s_commit_and_each_loaded_file_s_blob() {
 }
 
 /// Every row of [`ROWS`] runs, in the document's order, and each subcommand of [`SUBCOMMANDS`] holds
-/// rows of its least count of exit statuses or more.
+/// rows of two exit statuses or more.
 #[test]
 fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launcher() {
     let document = document();
@@ -457,14 +455,14 @@ fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launche
         .map(|row| string(row, "name", "a row"))
         .collect();
     assert_eq!(names, ROWS, "the rows");
-    for (subcommand, least) in SUBCOMMANDS {
+    for subcommand in SUBCOMMANDS {
         let exits: std::collections::BTreeSet<i32> = rows
             .iter()
             .filter(|row| words(row, "argv", "a row").first() == Some(&subcommand))
             .map(|row| exit(row, "a row"))
             .collect();
         assert!(
-            exits.len() >= least,
+            exits.len() >= 2,
             "{subcommand}: rows of the exit statuses {exits:?}"
         );
     }

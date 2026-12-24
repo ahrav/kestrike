@@ -11341,7 +11341,8 @@
         "hardware_run::run_files::a_receipt_whose_exit_event_s_status_was_changed_in_the_observer_s_log_is_refused",
         "hardware_lane::judge::tests::a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt",
         "hardware_lane::judge::tests::a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited",
-        "hardware_lane::judge::tests::a_receipt_handed_over_away_from_its_run_directory_is_uncredited"
+        "hardware_lane::judge::tests::a_receipt_handed_over_away_from_its_run_directory_is_uncredited",
+        "hardware_lane::judge::tests::each_recorded_case_needs_an_exit_event_of_its_own"
       ],
       "controls": [
         {

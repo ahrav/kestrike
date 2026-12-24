@@ -12,21 +12,22 @@
 //! A receipt of a role that ran with no observer directory, or with one named elsewhere, has no
 //! exit event at that place, and a receipt that stands away from its run directory has no
 //! transcript beside it: each has a defect. A transcript is opened and not read, so a case's
-//! summary and witnesses are not counted again from it.
+//! summary and witnesses are not counted again from it. The log is read with no lock, behind the
+//! run: a judge started while a role still appends can read a part of a line, which is a log that
+//! cannot be read.
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::hardware_lane::record::keyed;
 use crate::hardware_lane::{artifact_name, is_episode_name};
 use crate::json::{self, Object, Value};
-use crate::paths::parent_os;
+use crate::paths::single;
 use crate::python::{equal, repr, str_of};
-use crate::text::{Text, text};
+use crate::text::{Text, newlines, strip_str, text};
 
 /// The words a reason names each transcript by, beside the extension the lane writes it under
 /// behind the case's stem.
@@ -45,8 +46,8 @@ struct Exits {
 
 /// `defect` returns the first reason the files beside `receipt` leave a role uncredited, and none
 /// where each recorded case of `section`, the receipt's `hardware` section, has its files. `receipt`
-/// is the path the receipt was read by, and its own directory is that path's parent as a pure POSIX
-/// path, `.` for a bare file name.
+/// is the path the receipt was read by, and its own directory is that path's parent, the working
+/// directory for a bare file name.
 ///
 /// The recorded cases are read in the receipt's order, and for each one, in this order:
 ///
@@ -55,33 +56,27 @@ struct Exits {
 ///    case's `id`. Each must open, through any links, as a regular file; neither is read.
 /// 2. The log `../observer/<episode>.jsonl` from that directory, for an `episode` that is one file
 ///    name by [`is_episode_name`]. It must open as a regular file of UTF-8 text whose nonblank lines
-///    are each one JSON document.
+///    are each one JSON document, with `\r\n` and `\r` read as `\n`.
 /// 3. The log's events of kind `exit` that carry the section's `episode`, `profile` and `role` and
 ///    the case's `id`. One must stand, and the `status` of each must equal the case's `exit`, an
 ///    absent member read as null.
 ///
 /// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
 /// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
-/// leaves no reason only where the recorded `id`s are the declared ones in their order. `defect`
-/// takes no case on that judgment's word: `cases` other than an array and a case with no text `id`
-/// are defects too.
-pub(super) fn defect(receipt: &Path, section: &Object) -> Option<Text> {
-    let run = PathBuf::from(OsString::from_vec(parent_os(
-        receipt.as_os_str().as_bytes(),
-    )));
-    let role = str_of(keyed(Some(section), "role"));
-    let uncredited =
-        |defect: Text| text!("role ", role, " uncredited by its run's files: ", defect);
-    let Value::Array(cases) = keyed(Some(section), "cases") else {
-        return Some(uncredited(Text::from(
-            "the receipt records no list of cases",
-        )));
+/// leaves no reason only where the section stands and its recorded `id`s are the declared ones in
+/// their order. `defect` rests on none of that: an absent section, `cases` other than an array, and
+/// a case whose `id` is no text or whose stem is no single file name are defects too.
+pub(super) fn defect(receipt: &Path, section: Option<&Object>) -> Option<Text> {
+    let run = receipt.parent().unwrap_or(Path::new(""));
+    let found = match keyed(section, "cases") {
+        Value::Array(cases) => {
+            let exits = exits(run, section);
+            cases.iter().find_map(|case| case_defect(run, case, &exits))
+        }
+        _ => Some(Text::from("the receipt records no list of cases")),
     };
-    let exits = exits(&run, section);
-    let found = cases
-        .iter()
-        .find_map(|case| case_defect(&run, case, &exits));
-    found.map(uncredited)
+    let role = str_of(keyed(section, "role"));
+    found.map(|defect| text!("role ", role, " uncredited by its run's files: ", defect))
 }
 
 /// The first defect of the recorded case `case` among the files of the run directory `run` and the
@@ -92,13 +87,14 @@ fn case_defect(run: &Path, case: &Value, exits: &Result<Exits, Text>) -> Option<
         _ => None,
     };
     let id = keyed(entry, "id");
-    let Value::String(name) = id else {
-        return Some(text!(
-            "a recorded case names no transcript by its id ",
-            repr(id)
-        ));
+    let named = match id {
+        Value::String(name) => Some((name, artifact_name(name).to_string())),
+        _ => None,
     };
-    let stem = artifact_name(name);
+    let Some((name, stem)) = named.filter(|(_, stem)| single(OsStr::new(stem))) else {
+        let id = repr(id);
+        return Some(text!("a recorded case names no transcript by its id ", id));
+    };
     for (stream, extension) in TRANSCRIPTS {
         let path = run.join(format!("{stem}.{extension}"));
         if let Err(cause) = regular(&path) {
@@ -133,14 +129,14 @@ fn case_defect(run: &Path, case: &Value, exits: &Result<Exits, Text>) -> Option<
             log
         ));
     }
-    let other = statuses.find(|status| !equal(status, exit))?;
-    let (exit, status) = (repr(exit), repr(other));
+    let other = repr(statuses.find(|status| !equal(status, exit))?);
+    let exit = repr(exit);
     Some(text!(
         name,
         " exited ",
         exit,
         " by its receipt and ",
-        status,
+        other,
         " by its exit event"
     ))
 }
@@ -153,8 +149,8 @@ fn case_defect(run: &Path, case: &Value, exits: &Result<Exits, Text>) -> Option<
 ///
 /// `exits` returns the sentence of an `episode` that names no log, and of a log that does not open
 /// as a regular file, cannot be read, is not UTF-8 or holds a nonblank line that is no JSON document.
-fn exits(run: &Path, section: &Object) -> Result<Exits, Text> {
-    let named = |key: &str| keyed(Some(section), key);
+fn exits(run: &Path, section: Option<&Object>) -> Result<Exits, Text> {
+    let named = |key: &str| keyed(section, key);
     let episode = named("episode");
     let name = match episode {
         Value::String(name) if is_episode_name(name) => name,
@@ -169,15 +165,12 @@ fn exits(run: &Path, section: &Object) -> Result<Exits, Text> {
     };
     let path = run.join("..").join(OBSERVER).join(format!("{name}.jsonl"));
     let log = shown(&path);
-    let unread = |cause: Text| text!("the observer's log ", log, " cannot be read: ", cause);
+    let unread = |cause: String| text!("the observer's log ", log, " cannot be read: ", cause);
     let mut bytes = Vec::new();
-    let read = regular(&path).and_then(|mut file| match file.read_to_end(&mut bytes) {
-        Ok(_) => Ok(()),
-        Err(error) => Err(Text::from(error.to_string())),
-    });
-    read.map_err(unread)?;
-    let lines =
-        std::str::from_utf8(&bytes).map_err(|error| unread(Text::from(error.to_string())))?;
+    let mut file = regular(&path).map_err(unread)?;
+    let read = file.read_to_end(&mut bytes);
+    read.map_err(|error| unread(error.to_string()))?;
+    let lines = String::from_utf8(bytes).map_err(|error| unread(error.to_string()))?;
     let kind = Value::String(Text::from("exit"));
     let wanted = [
         ("kind", &kind),
@@ -186,15 +179,14 @@ fn exits(run: &Path, section: &Object) -> Result<Exits, Text> {
         ("role", named("role")),
     ];
     let mut events = Vec::new();
-    for line in lines.split('\n').filter(|line| !line.trim().is_empty()) {
-        let event = json::parse(line).map_err(|error| unread(Text::from(error.to_string())))?;
+    let lines = newlines(lines);
+    for line in lines.split('\n').filter(|line| !strip_str(line).is_empty()) {
+        let event = json::parse(line).map_err(|error| unread(error.to_string()))?;
         let Value::Object(event) = event else {
             continue;
         };
-        if wanted
-            .iter()
-            .all(|(key, value)| equal(keyed(Some(&event), key), value))
-        {
+        let ours = |(key, value): &(&str, &Value)| equal(keyed(Some(&event), key), value);
+        if wanted.iter().all(ours) {
             events.push(event);
         }
     }
@@ -208,15 +200,15 @@ fn exits(run: &Path, section: &Object) -> Result<Exits, Text> {
 ///
 /// `regular` returns the text of the open's or the status read's error, and a sentence for an entry
 /// that is no regular file.
-fn regular(path: &Path) -> Result<File, Text> {
+fn regular(path: &Path) -> Result<File, String> {
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path);
     match opened.and_then(|file| Ok((file.metadata()?.is_file(), file))) {
         Ok((true, file)) => Ok(file),
-        Ok((false, _)) => Err(Text::from("the entry is no regular file")),
-        Err(error) => Err(Text::from(error.to_string())),
+        Ok((false, _)) => Err("the entry is no regular file".to_owned()),
+        Err(error) => Err(error.to_string()),
     }
 }
 

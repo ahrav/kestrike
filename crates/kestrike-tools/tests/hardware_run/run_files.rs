@@ -50,22 +50,13 @@ fn a_receipt_whose_exit_event_s_status_was_changed_in_the_observer_s_log_is_refu
     let (mut state, profile, case, receipt) = credited();
     let log = PathBuf::from(state.observer()).join("e7.jsonl");
     let events = fs::read_to_string(&log).expect("the observer's log reads");
-    let (exit, kept, changed) = (r#""kind": "exit""#, r#""status": 0"#, r#""status": 1"#);
-    let lines: Vec<String> = events
+    let exit = events
         .lines()
-        .map(|line| match line.contains(exit) {
-            true => line.replacen(kept, changed, 1),
-            false => line.to_owned(),
-        })
-        .collect();
-    let written = lines.join("\n") + "\n";
-    assert_eq!(
-        (events.matches(exit).count(), written.len()),
-        (1, events.len()),
-        "the log holds one exit event, whose status alone changes: {events}"
-    );
-    assert_ne!(written, events, "the exit event recorded the status 0");
-    fs::write(&log, written).expect("the log is written");
+        .find(|line| line.contains(r#""kind": "exit""#));
+    let exit = exit.expect("the log holds the case's exit event");
+    let changed = exit.replacen(r#""status": 0"#, r#""status": 1"#, 1);
+    assert_ne!(changed, exit, "the exit event recorded the status 0");
+    fs::write(&log, events.replacen(exit, &changed, 1)).expect("the log is written");
     let refused = format!(
         "{profile}: not credited: role owner uncredited by its run's files: {case} exited 0 by its \
          receipt and 1 by its exit event\n"

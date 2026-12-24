@@ -407,9 +407,7 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     if reasons.is_empty() {
         let read = paths.iter().zip(&receipts);
         reasons.extend(
-            read.filter_map(|(path, receipt)| {
-                run_files::defect(Path::new(path), section(receipt)?)
-            }),
+            read.filter_map(|(path, receipt)| run_files::defect(Path::new(path), section(receipt))),
         );
     }
     if !reasons.is_empty() {
