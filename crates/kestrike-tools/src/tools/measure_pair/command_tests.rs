@@ -2742,3 +2742,30 @@ fn a_load_phase_of_no_span_gives_a_note_and_a_null_rate() {
     let shares = r#"{"load": null, "saturation": 0.0}"#;
     assert_eq!(held(&record, &["held_share"]), shares);
 }
+
+#[test]
+fn a_workload_with_a_composition_is_refused_ahead_of_the_samples_by_its_member() {
+    let seeds = "\"seeds\": [1, 2]";
+    assert_eq!(WORKLOAD.matches(seeds).count(), 1);
+    let members = [
+        r#""composition": {"retired_units": 531, "invalidate_share": 0.01, "replace_share": 0.01, "attach_budget_bytes": 536870912}"#,
+        r#""composition": {"retired_units": 531, "invalidate_share": 0, "replace_share": 0, "attach_budget_bytes": 268435456}"#,
+    ];
+    let plain = Workload::read(WORKLOAD.as_bytes()).expect("the fixture workload reads");
+    let lines = gate_of(&plain, SEED);
+    for member in members {
+        let desk = Desk::new();
+        desk.put(
+            "workload.json",
+            &WORKLOAD.replace(seeds, &format!("{member},\n {seeds}")),
+        );
+        refused(
+            &desk,
+            &lines,
+            "the workload holds a composition, and the tool judges the file of a workload with none",
+        );
+    }
+    let desk = Desk::new();
+    let ended = desk.lines(&lines, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+}
