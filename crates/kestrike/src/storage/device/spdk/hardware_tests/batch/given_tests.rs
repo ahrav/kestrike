@@ -347,7 +347,7 @@ fn an_input_named_in_a_state_directory_stands_there_and_is_judged_by_its_name_in
     }
 }
 
-/// Behind the admission the inputs are read again against the directory the admission lock holds. `given` takes inputs whose state directory is yet to be made; a state directory that then stands at the path with a hard link of the workload file, or of the manifest, at a kept name is the one the lock is taken on, and `held_inputs` names the variable whose file it is. With the links gone it passes. Once another directory has taken the state directory's path, `held_inputs` still reads the directory the lock holds: a link at a kept name there is refused, and one in the directory at the path is not read.
+/// The inputs are read again inside the admission's probe and once more behind the admission, each time against the directory the admission lock holds. `given` takes inputs whose state directory is yet to be made; a state directory that then stands at the path with a hard link of the workload file, or of the manifest, at a kept name is the one the lock is taken on, and `held_inputs` names the variable whose file it is. With the links gone it passes. Once another directory has taken the state directory's path, `held_inputs` still reads the directory the lock holds: a link at a kept name there is refused, and one in the directory at the path is not read.
 #[test]
 fn the_inputs_are_read_again_against_the_directory_the_lock_holds() {
     let named = |short: &str| Err(format!("KESTRIKE_CELL_{short}"));

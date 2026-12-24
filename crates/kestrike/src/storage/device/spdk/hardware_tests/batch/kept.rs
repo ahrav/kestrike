@@ -103,7 +103,7 @@ impl std::fmt::Display for Unlisted {
 ///
 /// An input is refused by device and inode alone, with no mount ID: a hard link of a kept file and a second mount of a kept directory have the kept entry's numbers. A view is a directory as one mount shows it, by the device, the inode and the mount ID of the descriptor it was listed through. It decides one thing, whether a directory that one of the soak store's names resolves to is listed: two mounts of one directory are equal in device and inode and can show other entries, as below a name that a mount covers in one of them.
 ///
-/// A state directory that is yet to be made gives [`Kept::default`], which holds none of the three: no entry is listed and no level of a route is that directory, so the first gate then refuses an input by the input's own last name alone. The second gate, behind the admission that makes the directory, is the one that lists it.
+/// A state directory that is yet to be made gives [`Kept::default`], which holds none of the three: no entry is listed and no level of a route is that directory, so the first gate then refuses an input by the input's own last name alone. The second gate, inside the admission's probe and again behind the admission, each time behind the directory's creation, is the one that lists it.
 #[derive(Debug, Default)]
 pub(super) struct Kept {
     own: Option<Identity>,

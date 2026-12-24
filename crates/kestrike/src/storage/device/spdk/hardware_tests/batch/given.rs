@@ -165,7 +165,7 @@ fn acted(base: &Base) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// What a gate reads of the state directory at `dir` for the run of `base`: the entries a route of an input must not pass, among them what each name of [`acted`] resolves to there, and every entry below a directory that one of the soak store's names resolves to. The names of `acted` are the ones looked up, and not every name at which a step acts: the store's two markers are among the names kept as they are spelled, and the `.tmp` form of a directory's name is one no step writes. `made` says that the directory must stand. The first gate takes a state directory that is yet to be made as one that keeps nothing, and then refuses an input by the input's own last name alone; the second gate, behind the admission, reads the directory the admission lock holds and is the one that lists it.
+/// What a gate reads of the state directory at `dir` for the run of `base`: the entries a route of an input must not pass, among them what each name of [`acted`] resolves to there, and every entry below a directory that one of the soak store's names resolves to. The names of `acted` are the ones looked up, and not every name at which a step acts: the store's two markers are among the names kept as they are spelled, and the `.tmp` form of a directory's name is one no step writes. `made` says that the directory must stand. The first gate takes a state directory that is yet to be made as one that keeps nothing, and then refuses an input by the input's own last name alone; the second gate, inside the admission's probe and again behind the admission, reads the directory the admission lock holds and is the one that lists it.
 ///
 /// # Errors
 ///
