@@ -309,15 +309,27 @@ static void feature(const struct device *d, uint8_t feature, uint8_t *answer)
  * driver polls that byte, so the device writes it last. The host attributes
  * command hands the device the addresses of the host information and of the
  * debug area.
+ *
+ * The device reads the doorbell first and the queues' addresses only behind a
+ * doorbell that shows a new command. The driver writes both words of each
+ * address ahead of its first command, so behind such a doorbell each address
+ * is whole. Read ahead of the doorbell, an address could be one word from
+ * ahead of the driver's write and one from behind it.
  */
 static void admin(struct device *d)
 {
-	const uint8_t *submission = (const uint8_t *)(uintptr_t)address(d, REG_AQ_BASE);
-	uint8_t *completion = (uint8_t *)(uintptr_t)address(d, REG_ACQ_BASE);
-	uint32_t depth = load(d, REG_AQ_CAPS) & 0xffff;
 	uint32_t submitted = load(d, REG_AQ_DB);
+	const uint8_t *submission;
+	uint8_t *completion;
+	uint32_t depth;
 
-	if (d->admin == ADMIN_SILENT || submission == NULL || completion == NULL || depth == 0) {
+	if (d->admin == ADMIN_SILENT || d->completed == submitted) {
+		return;
+	}
+	submission = (const uint8_t *)(uintptr_t)address(d, REG_AQ_BASE);
+	completion = (uint8_t *)(uintptr_t)address(d, REG_ACQ_BASE);
+	depth = load(d, REG_AQ_CAPS) & 0xffff;
+	if (submission == NULL || completion == NULL || depth == 0) {
 		return;
 	}
 	while (d->completed != submitted) {
