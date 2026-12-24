@@ -257,7 +257,7 @@ pub(crate) struct Claimed {
     command: Command,
 }
 
-/// Claims the inventory's network function for a hosted start, with `open` as the opener of the function's command register: [`Command::open`] for the process's own stages. The inventory's freshness is read first, by [`current_eni`], then the function's driver link and its PCI id, by the bind module's own readings of them, and the register is opened last, so a stale inventory opens no function, and neither does an address that now shows another device: the bring-up puts the recorded address on the native environment's probe list, and a refusal behind that probe cannot undo it.
+/// Claims the inventory's network function for a hosted start, with `open` as the opener of the function's command register: [`Command::open`] for the process's own stages. The inventory's freshness is read first, by [`current_eni`], then the function's driver link and its PCI id, by the bind module's own readings of them, and the register is opened last, so a stale inventory opens no function, and neither does an address that now shows another device than an ENA: the bring-up puts the recorded address on the native environment's probe list, and a refusal behind that probe cannot undo it.
 ///
 /// # Errors
 ///

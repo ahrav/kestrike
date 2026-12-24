@@ -2143,7 +2143,7 @@
           "Each line is a reason to keep custody. The first does not show that the device failed to prove its stop",
           "The second does not show a broken host: the start may not have been shown to control the function, in which case its own check read the function's command register and wrote nothing, though the environment's probe may have written to the function before it, or a read of that register may have failed.",
           "A release that holds ahead of the undo behind the port's own stop, where a pool refuses its release or the watchdog cannot be armed, ends with status 1 and neither line where the client's own clear of the function reads back.",
-          "Where it does not, the client attempts its `end` record and parks, with the second line as a best effort.",
+          "Where it does not, the client parks, with the second line as a best effort: behind its attempt at its `end` record where its starter did not unwind, and with no attempt at the record where it did.",
           "Each line is written at most once and possibly not at all",
           "a `start-fail` run in the foreground has no unit journal",
           "So a journal that holds neither line shows nothing: silence does not show a client that is not parked.",

@@ -492,10 +492,11 @@
 //! written, where it is not. Where that shows bus mastering off, nothing
 //! of the record changes: `failed` names the stage that refused, or
 //! `none`, and `held` the stage where the release held, or `none`. Where
-//! it does not, the start makes its attempt at the same `end` record
-//! first and then parks the
-//! same way in place of exiting, whether or not that record's
-//! publication succeeded: the device may still reach memory the process
+//! it does not, the start parks the same way in place of exiting: behind
+//! its attempt at the same `end` record where its starter did not
+//! unwind, whether or not that record's publication succeeded, and with
+//! no attempt at the record where the starter unwinds. The device may
+//! still reach memory the process
 //! hands back at its exit. That holds for a `serve`'s stop and for a
 //! refused start, a `start-fail` among them, which parks until it is
 //! killed. The start

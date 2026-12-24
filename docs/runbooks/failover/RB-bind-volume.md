@@ -1548,8 +1548,9 @@ What the read does not see:
     failed.
     A release that holds ahead of the undo behind the port's own
     stop, where a pool refuses its release or the watchdog cannot be armed, ends with status 1 and neither line
-    where the client's own clear of the function reads back. Where it does not, the client attempts its `end`
-    record and parks, with the second line as a best effort. Each line is written at most once and possibly not at
+    where the client's own clear of the function reads back. Where it does not, the client parks, with the
+    second line as a best effort: behind its attempt at its `end` record where its starter did not unwind, and
+    with no attempt at the record where it did. Each line is written at most once and possibly not at
     all: the parking thread skips its attempt where it cannot block `SIGXFSZ` and `SIGPIPE`, a line the error stream refuses
     is dropped, and a `start-fail` run in the foreground has no unit journal. So a journal that holds neither
     line shows nothing: silence does not show a client that is not parked. Read the unit's journal of

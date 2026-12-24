@@ -1108,8 +1108,9 @@ where
     }
     // The caller's claim stands ahead of the reservation, the arena and the environment, whose initialization is
     // given the inventory's addresses. What that initialization does to an allowed NVMe function is the pinned
-    // library's and is not read here, so the claim precedes it whatever it does. The ENI's address has no
-    // recorded PCI pair and no claim: the port's attach holds it by its own checks.
+    // library's and is not read here, so the claim precedes it whatever it does. For a start that is not
+    // hosted, the ENI's address has no recorded PCI pair and no claim: the port's attach holds it by its own
+    // checks. A hosted start claimed that address ahead of this bring-up and held it to the ENA's IDs.
     if let Err(error) = caller.claim() {
         return unstarted(StartError::CallerClaim(error));
     }
