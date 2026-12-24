@@ -1612,8 +1612,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     {
                         return Err(ReconcileError::Stale);
                     }
+                    let elsewhere = |own| held_elsewhere(held, fenced.peers, (host, seq), own);
+                    let disputes =
+                        |peer: &Peer| peer.host == host && Some(peer.instance) != fenced.lookup;
+                    let disputed = event.instance.is_none() && fenced.peers.iter().any(disputes);
                     // A fenced write requires room in `held` for the fence's mark.
-                    if owner_shares_instance(held, host, fenced.peers)
+                    if own.is_some_and(elsewhere)
+                        || disputed
                         || unrecorded(held, fenced.peers, fenced.listing.iter())
                         || !mark_room(held, host, own, fenced.peers, fenced.listing)
                     {

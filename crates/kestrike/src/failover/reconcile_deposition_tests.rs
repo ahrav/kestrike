@@ -993,6 +993,50 @@ fn a_fence_whose_unbound_owner_and_another_unbound_attach_share_one_row_instance
     }
 }
 
+#[test]
+fn an_end_whose_lookup_another_host_s_row_names_ends_nothing_where_no_row_names_the_owner() {
+    let owner = shard_record().owner;
+    let (own, other) = (instance_of(owner), instance_of(d_host()));
+    let rows = [
+        ("no row", Vec::new(), true),
+        ("the owner's row", vec![row(owner, own)], true),
+        ("D's row alone", vec![row(d_host(), own)], false),
+        (
+            "the owner's row of another instance",
+            vec![row(owner, other)],
+            false,
+        ),
+        (
+            "two rows of the owner that disagree",
+            vec![row(owner, own), row(owner, other)],
+            false,
+        ),
+    ];
+    for (name, rows, ends) in rows {
+        let (store, mut steps, read) = first_witness();
+        rewrite_volume(&store, |volume| {
+            volume.push(EventKind::Attach, d_host(), ERA).unwrap();
+        });
+        let before = volume_now(&store);
+        assert!(before.live(d_host()).is_some() && before.bound_by_lookup(d_host()));
+        let gate = StandbyGate::qualified();
+        let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &shown());
+        let after = volume_now(&store);
+        if ends {
+            assert_eq!(ended, Ok(()), "{name}");
+            let (_, entry) = after.latest(owner).unwrap();
+            assert_eq!(
+                (entry.kind, entry.instance),
+                (EventKind::Ended, Some(own)),
+                "{name}"
+            );
+        } else {
+            assert_eq!(ended, Err(ReconcileError::Conflict), "{name}");
+            assert_eq!(after, before, "{name}: no write");
+        }
+    }
+}
+
 /// The end is of the witness's entry alone: the owner holds a later live entry than the one the witness read,
 /// and the end under that witness ends neither.
 #[test]
