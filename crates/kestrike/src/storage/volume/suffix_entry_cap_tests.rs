@@ -3003,7 +3003,13 @@ const EVICTABLE: [u8; 6] = [1, 2, 3, 4, 5, 6];
 const REUSER: u8 = 7;
 const LATER: u8 = 8;
 
-fn evicting_first_tenure() -> (Shared, Media, u8) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reuse {
+    AnotherKey,
+    SameKeyLaterVersion,
+}
+
+fn evicting_first_tenure(reuse: Reuse) -> (Shared, Media, u8) {
     use crate::storage::evict::Commit;
     use crate::storage::evict_tests::generous;
     ENTRIES.with(|entries| entries.set(2 * UNIT_ENTRIES as u32));
@@ -3071,12 +3077,37 @@ fn evicting_first_tenure() -> (Shared, Media, u8) {
     let [(evicted, unit)] = gone[..] else {
         panic!("premise: the eviction removed one object: {gone:?}");
     };
-    assert!(
-        acknowledged(&storage, &mut dev, REUSER),
-        "premise: the fill behind the eviction is acknowledged"
-    );
+    let reuser = match reuse {
+        Reuse::AnotherKey => {
+            assert!(
+                acknowledged(&storage, &mut dev, REUSER),
+                "premise: the fill behind the eviction is acknowledged"
+            );
+            REUSER
+        }
+        Reuse::SameKeyLaterVersion => {
+            use crate::storage::publication_tests::DEADLINE;
+            use crate::storage::publish_tests::{TRIES, budget};
+            let later = body(REUSER);
+            let version = crate::storage::CacheVersion(1);
+            let reserved = crate::storage::writable_tests::reserve_at(
+                &storage,
+                &key(evicted),
+                version,
+                4,
+                later.len(),
+            );
+            let mut fill = reserved.expect("premise: the later version reserves");
+            let payload: Vec<u8> = key(evicted)[..4].iter().chain(&later).copied().collect();
+            dev.fill(&mut fill, &payload);
+            let published = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget());
+            drop(published.expect("premise: the later version of the evicted key is acknowledged"));
+            crate::storage::publication_tests::drain(&storage);
+            evicted
+        }
+    };
     assert_eq!(
-        unit_of(&storage, REUSER),
+        unit_of(&storage, reuser),
         Some(unit),
         "premise: the fill takes the payload unit the eviction freed"
     );
@@ -3085,8 +3116,8 @@ fn evicting_first_tenure() -> (Shared, Media, u8) {
     (records, medium, evicted)
 }
 
-fn behind_an_eviction() -> (u8, Tenure, Tenure) {
-    let (records, medium, evicted) = evicting_first_tenure();
+fn behind_an_eviction(reuse: Reuse) -> (u8, Tenure, Tenure) {
+    let (records, medium, evicted) = evicting_first_tenure(reuse);
     let asked: Vec<u8> = EVICTABLE.into_iter().chain([REUSER]).collect();
     let plan = Warm {
         misread: 2,
@@ -3101,11 +3132,28 @@ fn behind_an_eviction() -> (u8, Tenure, Tenure) {
 #[test]
 fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_behind_the_closed_end()
  {
-    let (evicted, second, third) = behind_an_eviction();
-    assert!(
-        second.published,
-        "premise: the second tenure recorded its suffix and acknowledged its fill"
-    );
+    let reuses = [
+        (Reuse::AnotherKey, "HeaderMismatch(Key)"),
+        (Reuse::SameKeyLaterVersion, "HeaderMismatch(Allocation {"),
+    ];
+    for (reuse, status) in reuses {
+        let (evicted, second, third) = behind_an_eviction(reuse);
+        assert!(
+            second.published,
+            "premise, {reuse:?}: the second tenure recorded its suffix and acknowledged its fill"
+        );
+        for refused in [&second.refused, &third.refused] {
+            let [(n, ended, delivered)] = refused.as_slice() else {
+                panic!("{reuse:?}: one read ends short of complete: {refused:?}");
+            };
+            assert!(
+                (*n, *delivered) == (evicted, 0) && ended.starts_with(status),
+                "{reuse:?}: at both tenures the evicted object's read ends {status} with no byte delivered: \
+                 {refused:?}"
+            );
+        }
+    }
+    let (evicted, second, third) = behind_an_eviction(Reuse::AnotherKey);
     let mismatch = vec![(evicted, "HeaderMismatch(Key)".to_string(), 0)];
     for (what, tenure) in [("the second tenure", &second), ("the third tenure", &third)] {
         assert_eq!(tenure.outcome, MetadataOutcome::Open, "{what}");
@@ -3126,7 +3174,7 @@ fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_b
 #[test]
 fn control_with_the_closed_suffix_read_the_eviction_and_the_fill_behind_it_apply() {
     use crate::storage::recovery::delta_replay::{PLANT, Plant};
-    let (records, medium, evicted) = evicting_first_tenure();
+    let (records, medium, evicted) = evicting_first_tenure(Reuse::AnotherKey);
     let asked: Vec<u8> = EVICTABLE.into_iter().chain([REUSER]).collect();
     let plan = Warm {
         misread: 2,

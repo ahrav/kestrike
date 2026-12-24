@@ -559,14 +559,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "producer-missing",
             "shard-silent",
         ],
-        ZoneLoss => ZONE_LOST,
-        ZoneDeposed => &[
-            "fresh-held-zone-host",
-            "host-silent",
-            "need-fresh",
-            "producer-missing",
-            "shard-silent",
-        ],
+        ZoneLoss | ZoneDeposed => ZONE_LOST,
         ZoneImpaired => &[
             "fresh-held-zone-host",
             "host-silent",
