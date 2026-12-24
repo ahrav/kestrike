@@ -35,7 +35,10 @@
 //! a finding where its `path` leaves `src`, whether the walk reads the file
 //! or only test builds compile it: the macro fires in test builds, and the
 //! catalog guard reads `src` alone. For the same reason the attempt guard
-//! holds each file it reaches outside `src` to no mention of `chaos`. The
+//! holds each file it reaches outside `src` to no mention of `chaos`. A
+//! file it reaches under the `benches` of a crate whose `benches` the
+//! closed-gates rule does not read is a finding, as it is for a binary's
+//! sources in the closed-clients guard. The
 //! library does not export the macro: a module of the library could expand
 //! it from such a file, and a source of a binary cannot. The scan of the
 //! built binaries searches each for the marks.
@@ -45,7 +48,9 @@ use std::ops::Range;
 use std::path::Path;
 
 use super::chaos::{ADMITTED_MAX, Attempt, CATALOG, Candidate, DECLINED, Disposition, Point, Row};
-use crate::clients_closed_tests::{DROPPED_LINE, dropped_line, follows, string_fields, walk_files};
+use crate::clients_closed_tests::{
+    BENCHED, DROPPED_LINE, dropped_line, follows, string_fields, walk_files,
+};
 use crate::oracle::guard_tests::{
     UNTERMINATED, attribute_names_path, sources, string_value, tokens,
 };
@@ -704,6 +709,21 @@ fn outside(file: &str) -> bool {
     file.split('/').next() == Some("..")
 }
 
+/// Whether `file`, a key outside `src`, stands under the `benches` of a
+/// crate other than the packages whose `benches` the closed-gates rule
+/// reads (`clients_closed_tests::BENCHED`), of which this crate is one.
+/// Another crate's `benches` is `../../NAME/benches` against this crate's
+/// `src`. The closed-gates rule reads no file there, so a module of the
+/// library that took one by a followed path would be compiled with that
+/// file unread by that rule.
+fn unread_benches(file: &str) -> bool {
+    let mut parts = file.split('/').skip_while(|part| *part == "..");
+    let (name, tree) = (parts.next(), parts.next());
+    file.starts_with("../../")
+        && tree == Some("benches")
+        && name.is_some_and(|name| !BENCHED.contains(&format!("crates/{name}").as_str()))
+}
+
 /// The directory `name` inside `dir`, both relative to the crate's `src`.
 fn child(dir: &str, name: &str) -> String {
     if dir.is_empty() {
@@ -1063,8 +1083,10 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
 /// that names a cataloged attempt; a row with an empty outcome; a declined
 /// row with an empty reason; an admitted row whose point has no row of
 /// `catalog` in its file, or that names the point of an earlier admitted
-/// row; more than [`ADMITTED_MAX`] admitted rows; and a file outside `src`
-/// that names `chaos`, since the catalog guard reads `src` alone.
+/// row; more than [`ADMITTED_MAX`] admitted rows; a file outside `src`
+/// that names `chaos`, since the catalog guard reads `src` alone; and a
+/// file reached under the `benches` of a crate whose `benches` the
+/// closed-gates rule does not read ([`unread_benches`]).
 /// A call is any mention of a kind's method name: a method or path call,
 /// a path or a bare name passed as a value, a closure called by that name,
 /// or a name a macro receives and may write a call from. Three mentions
@@ -1084,6 +1106,12 @@ fn attempt_violations(
         if outside(file.file) && file.tokens.contains(&"chaos") {
             found.push(format!(
                 "{}: names `chaos` outside `src`, where the catalog guard does not read",
+                file.file
+            ));
+        }
+        if unread_benches(file.file) {
+            found.push(format!(
+                "{}: a file under a `benches` that the closed-gates rule does not read",
                 file.file
             ));
         }
@@ -2253,6 +2281,20 @@ fn each_attempt_fixture_fails_its_own_rule() {
     // The test-only declarations of a followed file are not read.
     let cases = "#[cfg(test)]\n#[path = \"cases.rs\"]\nmod cases;";
     assert_eq!(leaving(leaves, &[(entry, cases)]), [""; 0]);
+    // The closed-gates rule reads the `benches` of this crate and of one
+    // other package. A file reached under a third crate's `benches` is a
+    // finding: a walk that followed the path in silence would leave a file
+    // that the library compiles to no read of that rule.
+    let third = "../../other/benches/far.rs";
+    assert_eq!(
+        leaving(
+            "#[path = \"../../../other/benches/far.rs\"]\nmod far;",
+            &[(third, "")]
+        ),
+        [format!(
+            "{third}: a file under a `benches` that the closed-gates rule does not read"
+        )]
+    );
     // The compiler drops a first line `#!` that opens no inner attribute and
     // reads the function behind it; the tokens read the line as the opening
     // of a comment over the function, so a walk of them would pass its

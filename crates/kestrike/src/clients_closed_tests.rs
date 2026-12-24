@@ -184,8 +184,9 @@ const GUARDED: &str = "kestrike";
 
 /// The packages under whose `benches` the adapter rule's walk may reach a
 /// file: the `PACKAGES` of the closed-gates rule, whose map holds their
-/// `benches` and no other crate's.
-const BENCHED: [&str; 2] = ["crates/kestrike", "crates/kestrike-aws"];
+/// `benches` and no other crate's. The attempt guard of
+/// `sim::chaos_guard_tests` holds the files it reaches to the same two.
+pub(crate) const BENCHED: [&str; 2] = ["crates/kestrike", "crates/kestrike-aws"];
 
 /// Workspace files keyed by their `/`-separated path relative to the
 /// workspace root.
