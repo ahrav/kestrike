@@ -3553,6 +3553,7 @@
             "net::owner_tests::a_withheld_get_answers_missing_and_an_admitted_read_completes",
             "net::owner_tests::a_wrong_key_at_a_later_extent_answers_integrity_error_after_the_first_extent",
             "net::owner_tests::every_startup_refusal_leaves_the_budget_unchanged",
+            "net::owner_tests::incoherent_bundles_and_spans_are_refused_with_the_bundle_returned",
             "net::owner_tests::objects_at_every_named_size_read_back_exact_and_one_byte_over_a_cap_is_refused",
             "net::owner_tests::premature_returns_fail_the_byte_oracle",
             "net::owner_tests::served_data_body_crcs_are_payload_only",
