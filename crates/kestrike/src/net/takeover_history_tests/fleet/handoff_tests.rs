@@ -868,11 +868,7 @@ fn the_designated_host_took_the_ended_target_s_shard_over(report: &Report, at_ma
     let (left, exit) = park.left.clone().expect("the park ends at the takeover");
     assert_eq!(exit, Some(Exit::Rerun(Rerun::RoleChanged)));
     assert!(park.periods > 1 && left > park.round, "{park:?}");
-    assert!(
-        !held(report).contains(&(H1, S6)),
-        "{:?}",
-        report.hosts.held
-    );
+    assert!(!held(report).contains(&(H1, S6)), "{:?}", report.hosts.held);
     assert!(report.hosts.parked_published.is_empty());
     let exempt = match at_mark {
         true => std::collections::BTreeSet::new(),
