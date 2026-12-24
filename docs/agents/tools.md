@@ -3253,7 +3253,7 @@ export attribute off `SHELLOPTS` and `BASHOPTS` (`export -n`), so a Bash that th
 no option from the script's `SHELLOPTS` or `BASHOPTS`: under an exported `SHELLOPTS` that held `monitor`, each batch's
 shell started with job control on and put its worker in a process group apart from the pool's, which
 the script's signal to the pool's group did not reach. The script turns job control off at
-its entry (`set +m`), so the supervisor stays in the script's process group, also where Bash started
+its entry (`builtin set +m`), so the supervisor stays in the script's process group, also where Bash started
 the script with `monitor` set (`bash -m`, or an exported `SHELLOPTS` that holds it), and
 starts the launcher of `reach-measure` at the head of a session and process group of its own. That
 session has no controlling terminal, so a write of the start to a terminal with `stty tostop` set gets

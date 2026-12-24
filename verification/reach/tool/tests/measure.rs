@@ -2668,6 +2668,7 @@ fn a_function_named_set_or_unset_runs_at_no_line_of_the_script() {
         unset() { echo unset >> \"$REACH_FIXTURE/called\"; builtin unset \"$@\"; }";
     let mut host = Host::new("set-function");
     let mut command = host.measure_behind(LINES);
+    command.env("LD_REACH_FIXTURE", "1");
     let (code, stdout, stderr) = within(&mut host, &mut command, 120);
     assert!(
         host.root.join("entered").exists(),
