@@ -2083,28 +2083,35 @@ fn the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal() {
     use crate::failover::poll::Holder;
     use crate::failover::report::{RecoveryCheck, RecoveryRefusal, RecoveryStatus};
     use crate::failover::takeover::{Check, Refused};
-    let refused = |check| {
-        RecoveryRefusal::from(&Refused {
-            check,
-            recovery: None,
-        })
-    };
+    use crate::host::recover::LOCAL_REFUSALS;
     let states = [
-        (None, false),
-        (Some(Some(refused(Check::Stale))), false),
-        (Some(Some(refused(Check::Unfenced))), true),
-        (Some(None), false),
+        (None, 0, false),
+        (Some(Some(Check::Stale)), 0, false),
+        (Some(Some(Check::Unfenced)), 0, true),
+        (Some(None), 0, false),
+        (Some(Some(Check::Stale)), LOCAL_REFUSALS, false),
+        (Some(Some(Check::Unfenced)), LOCAL_REFUSALS, true),
     ];
-    for (attempt, fences) in states {
+    for (attempt, counted, fences) in states {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
         let record = cell.shard(1);
         let mut recovery = RecoveryStatus::NO_ATTEMPT;
+        for _ in 0..counted {
+            recovery.checked(true);
+        }
         let started_us = cell.now_us;
-        if let Some(refusal) = attempt {
+        if let Some(check) = attempt.clone() {
             recovery.start_takeover(Target::of(&record), started_us);
-            if let Some(refusal) = refusal {
-                recovery.refuse(refusal);
+            if let Some(check) = check {
+                let refused = Refused {
+                    check,
+                    recovery: None,
+                };
+                recovery.refuse(RecoveryRefusal::from(&refused));
+                if let Some(passed) = refused.local_check() {
+                    recovery.checked(!passed);
+                }
             }
         }
         let holder = Holder {
@@ -2118,18 +2125,24 @@ fn the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal() {
             let (volume, now_us) = (cell.volume(1), cell.now_us.max(started_us + 1));
             let shard = record.shard;
             let published = recovery.takeover(now_us);
+            let stated = recovery.refusals() >= LOCAL_REFUSALS;
             let status = crate::host::recover::standing(
                 (&holder, shard, run),
                 (&volume, &record),
                 published,
-                false,
+                stated,
             );
             let entry = VolumeEntry {
                 phase: Some(status.phase),
                 ended: status.ended,
                 ..status.entry.unwrap()
             };
-            assert_eq!(entry.role, Some(RecordedRole::Standby), "{entry:?}");
+            let role = match stated {
+                true => RecordedRole::Unrecorded,
+                false => RecordedRole::Standby,
+            };
+            assert_eq!(entry.role, Some(role), "{entry:?}");
+            assert_eq!(entry.local_refused(), stated, "{entry:?}");
             let survey = cell.survey_of(|number| match number == standby.get() {
                 true => vec![entry],
                 false => Vec::new(),
@@ -2153,7 +2166,7 @@ fn the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal() {
         assert_eq!(
             outcomes.iter().any(advanced_end(owner)),
             fences,
-            "{check:?}: {outcomes:?}"
+            "{check:?} behind {counted} refused checks: {outcomes:?}"
         );
         if !fences {
             assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");

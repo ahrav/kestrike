@@ -1124,11 +1124,13 @@ where
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
                 let ran = contain(|| takeover.run(client, local, &mut fencer));
                 // A period that took a witness made no check of its own, so the takeover's second step is its check.
-                if let Ok(Err(refused)) = &ran
-                    && arrived.is_some()
-                    && matches!(refused.check, crate::failover::takeover::Check::Local(_))
-                {
-                    recovery.checked(true);
+                let checked = match &ran {
+                    Ok(Ok(_)) => Some(true),
+                    Ok(Err(refused)) => refused.local_check(),
+                    Err(_) => None,
+                };
+                if let Some(passed) = checked.filter(|_| arrived.is_some()) {
+                    recovery.checked(!passed);
                 }
                 match ran {
                     Ok(Ok(restarted)) => Some(Ok(Ok(restarted))),

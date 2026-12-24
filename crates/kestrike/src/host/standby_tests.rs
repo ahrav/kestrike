@@ -3560,6 +3560,74 @@ fn a_retry_at_the_mark_that_refuses_at_its_local_check_counts_its_view_period_on
     assert_eq!(roles, expected, "locals {}", stood.locals);
 }
 
+/// The takeover of a view period that took a witness is that period's check of the host-local record, in both
+/// directions. C's check refuses in periods 1 to 3, and period 3 publishes the entry of a refused check. From
+/// period 4 the local source reads C's record and a witness arrives in each period, of an earlier target in
+/// period 4 and of the record's target from period 5. No mark of the owner stands. The takeover of period 4
+/// refuses `Stale` at step 1, ahead of the local check, and leaves the count, so period 5 publishes the entry of
+/// a refused check. The takeover of period 5 passes the local check and refuses `Unfenced` with no write, which
+/// clears the count: periods 6 and 7 publish the standing entry with the `Unfenced` attempt at the record's
+/// target, the entry the zone loop reads as the standby's nomination.
+#[test]
+fn a_takeover_that_passes_its_local_check_and_refuses_unfenced_clears_the_count_of_refused_checks()
+{
+    use crate::failover::report::{RecordedRole, held_tenure};
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let stale = Revalidated {
+        target: Target {
+            attempts: witness.target.attempts - 1,
+            ..witness.target
+        },
+        ..witness
+    };
+    let link = super::Link::default();
+    let now = Cell::new(0);
+    let unreadable = |period: u32| (period <= 3).then_some(restart::Local::Unreadable);
+    let run = Standby {
+        link: Some(&link),
+        refusal: &unreadable,
+        ..standby(c_host(), c_record(), &registry, &now)
+    };
+    let mut published = Vec::new();
+    let stood = stood(
+        &store,
+        &run,
+        &mut |period, stop| {
+            now.set(u64::from(period) * 10);
+            let entry = link.status.take().and_then(|status| status.entry);
+            published.extend(entry.map(|entry| (entry.role, entry.recovery.check, entry.tenure)));
+            stop.store(period == 8, Ordering::Release);
+            match period {
+                0..=3 => None,
+                4 => Some(stale),
+                _ => Some(witness),
+            }
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    assert_eq!(shard_now(&store), shard_record(), "no takeover wrote");
+    assert!(commands(&registry).is_empty());
+    let standing = (Some(RecordedRole::Standby), None, None);
+    let refusing = (
+        Some(RecordedRole::Unrecorded),
+        Some(RecoveryCheck::Local),
+        None,
+    );
+    let nominated = (
+        Some(RecordedRole::Standby),
+        Some(RecoveryCheck::Unfenced),
+        held_tenure(witness.target),
+    );
+    let expected = [
+        standing, standing, refusing, refusing, refusing, nominated, nominated,
+    ];
+    assert_eq!(published, expected, "periods 1 to 7");
+    assert_eq!(stood.status.refusals(), 0);
+}
+
 #[test]
 fn a_waiting_host_enrolls_and_publishes_standby_only_under_a_record_version_its_build_writes() {
     use crate::failover::report::RecordedRole::{Standby as Listed, Unrecorded};
