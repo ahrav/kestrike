@@ -10,13 +10,25 @@
 //! count of a file's headers is the count of times rustfmt checked it. The tree holds a copy of the
 //! repository's `rustfmt.toml`, so rustfmt reads that configuration, and no file above the tree,
 //! wherever the build's scratch directory stands.
+//!
+//! `REVIEW.md` starts rustfmt through `rustup run` and the stable toolchain that the workflows pin,
+//! since a reviewer runs its step in the checkout under review. Bare `rustfmt` is rustup's proxy on a
+//! build host, and with no `RUSTUP_TOOLCHAIN` and no directory override the proxy takes its toolchain
+//! from a toolchain file of the working directory, so a reviewed checkout that holds such a file
+//! would choose the program a bare step starts. One case holds the review's words to the writer's and
+//! to the workflows' pin, and starts no program. One runs the guide's whole command in a scratch
+//! repository whose toolchain file names a directory of that tree: the command starts the pinned
+//! rustfmt, and the same command without the toolchain words starts the tree's own program. That case
+//! and the first need `rustup`, the pinned toolchain and its rustfmt on the host.
 
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use crate::agent_hooks::stable_pins;
 use crate::pre_push_checks::push::{Run, finished, spawn_with_input, top};
-use crate::scratch_support::Own;
+use crate::scratch_support::{MARK, Own};
+use crate::stand_in::executable;
 
 /// The Rust files of the scratch tree with their formatted text, named as the step's list names them: a
 /// root, the module below it, the module below that, and a file that the root and the module below it
@@ -44,6 +56,9 @@ const PLAIN: [&str; 4] = ["xargs", "-0", "rustfmt", "--check"];
 
 /// The words that end a guide's list of Rust files and open its format step.
 const LIST_END: &str = "'*.rs' | ";
+
+/// The names under which rustup reads a toolchain file of a working directory.
+const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"];
 
 /// `stated` returns the two halves of the format step that `guide`, a file of the repository's root,
 /// states in one code span: the words of the list in front of the pipe, and the words that open with
@@ -79,6 +94,73 @@ fn stated(guide: &str) -> (Vec<String>, Vec<String>) {
 /// `step` returns the words of `guide`'s format step behind its list, as [`stated`] reads them.
 fn step(guide: &str) -> Vec<String> {
     stated(guide).1
+}
+
+/// `pins` lists each stable toolchain that the workflow file `name` pins, as [`stable_pins`] reads
+/// its text.
+///
+/// # Panics
+///
+/// `pins` panics where the workflow cannot be read.
+fn pins(name: &str) -> Vec<String> {
+    let path = top().join(".github/workflows").join(name);
+    let text =
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    stable_pins(&text)
+}
+
+/// `pin` returns the stable toolchain that `.github/workflows/agent-checks.yml` pins, the value its
+/// format job hands `rustup run`.
+///
+/// # Panics
+///
+/// `pin` panics where that workflow pins no stable toolchain or several.
+fn pin() -> String {
+    let pinned = pins("agent-checks.yml");
+    let [pin] = pinned.as_slice() else {
+        panic!("agent-checks.yml pins one stable toolchain: {pinned:?}");
+    };
+    pin.clone()
+}
+
+/// `git_in` runs Git with `args` in `repository`, hands it `input` and returns what it printed. The
+/// child's environment holds `PATH` and three settings alone: Git reads the repository's own
+/// configuration and no file of the user or the system, and takes no variable of a hook that started
+/// the test.
+///
+/// # Panics
+///
+/// `git_in` panics where Git ends with another status than 0.
+fn git_in(repository: &Path, args: &[&str], input: &str) -> String {
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .current_dir(repository)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", repository)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    let ran = finished(spawn_with_input(&mut command, input));
+    assert_eq!(ran.code, Some(0), "git {args:?}: {ran:?}");
+    ran.stdout
+}
+
+/// `reviewing` gives `command` the working directory `tree` and the environment of a reviewer's shell
+/// in a checkout: the caller's `PATH`, its home and its rustup and Cargo homes, and no other variable
+/// of the caller. The test process holds `RUSTUP_TOOLCHAIN` where rustup's `cargo` started it, under
+/// which rustup's proxy reads no toolchain file, and the Git variables of a hook that started it; the
+/// child holds neither. Git reads no configuration of the user or the system there.
+fn reviewing<'a>(command: &'a mut Command, tree: &Path) -> &'a mut Command {
+    command.current_dir(tree).env_clear();
+    for name in ["PATH", "HOME", "RUSTUP_HOME", "CARGO_HOME"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
 }
 
 /// `run` starts `words` in `tree` and hands it the list of the tree's Rust files, a NUL byte behind each
@@ -118,8 +200,7 @@ fn reported(printed: &str) -> Vec<&Path> {
 /// `AGENTS.md` states the step a writer runs, which rewrites the files it is handed. The case runs those
 /// words with `--check` added: the check reports each file the writer would rewrite and leaves the tree
 /// as it is. The words of `REVIEW.md` run as the guide states them, so a read-only form that rewrites a
-/// planted file ends with status 0 where the plain call does not, and fails here. The two guides state
-/// one form: the review's words are the writer's with `--check`.
+/// planted file ends with status 0 where the plain call does not, and fails here.
 #[test]
 fn each_guide_s_format_step_gives_the_plain_call_s_verdict_and_reports_a_planted_file_once() {
     let own = Own::new();
@@ -186,11 +267,129 @@ fn each_guide_s_format_step_gives_the_plain_call_s_verdict_and_reports_a_planted
         }
         fs::write(tree.join(planted), text).expect("the file is restored");
     }
-    let [(_, writer), (_, review)] = &steps;
+}
+
+/// The two guides state one form: the review's words are the writer's with `--check` and with rustfmt
+/// started through `rustup run` and the workflows' pin. The pin is the one `STABLE` value of
+/// `.github/workflows/agent-checks.yml`, which the review job of
+/// `.github/workflows/claude-code-review.yml` repeats; each workflow hands its value to `rustup run`.
+/// The case builds the review's words from the writer's: `rustup`, `run` and the pin directly ahead of
+/// the writer's one word `rustfmt`, and one `--check` at the end. `REVIEW.md` states those words behind
+/// its list, whole and in order, so a guide whose literal is another version than the pin, or whose
+/// toolchain words stand at another place or at none, fails here. The two lists stay out of the
+/// comparison, since each place keeps its own. The case starts no program.
+#[test]
+fn the_review_s_format_step_is_the_writer_s_with_check_through_rustup_run_and_the_workflows_pin() {
+    let pin = pin();
     assert_eq!(
-        writer, review,
-        "the review's words are the writer's with `--check`"
+        pins("claude-code-review.yml"),
+        [pin.as_str()],
+        "the review workflow pins the stable toolchain of agent-checks.yml"
     );
+    let mut expected = step("AGENTS.md");
+    assert!(
+        !expected.iter().any(|word| word == "--check"),
+        "AGENTS.md states the step a writer runs: {expected:?}"
+    );
+    let mut formatters = expected
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| *word == "rustfmt");
+    let (Some((at, _)), None) = (formatters.next(), formatters.next()) else {
+        panic!("AGENTS.md names rustfmt once in its format step: {expected:?}");
+    };
+    expected.splice(at..at, ["rustup", "run", pin.as_str()].map(str::to_owned));
+    expected.push("--check".to_owned());
+    assert_eq!(
+        step("REVIEW.md"),
+        expected,
+        "the review's words are the writer's with `--check` and with rustfmt started through \
+         `rustup run` and the workflows' pin"
+    );
+}
+
+/// A toolchain file of the reviewed checkout does not choose the program that the review's format
+/// check starts. The scratch repository tracks one Rust file that ends with an unformatted line and
+/// holds a toolchain file whose `path` names a directory of the tree. The stand-in at `bin/rustfmt` of
+/// that directory writes a marker beside itself and ends with status 0. The file names no channel, so
+/// rustup reaches no network for it. For each name under which rustup reads a toolchain file, the
+/// whole command that `REVIEW.md` states, list and step, runs in that tree with the environment that
+/// [`reviewing`] gives. It leaves no marker, ends with the status of one plain `rustfmt --check` call
+/// over the same list started through `rustup run` and the pin, which is not 0, reports the planted
+/// file once and leaves the file's bytes as they were.
+///
+/// The same command without `rustup run` and the pin, in the same tree and environment, is the
+/// control: it starts the stand-in, which leaves the marker, and ends with status 0. On a host whose
+/// bare `rustfmt` is not rustup's proxy, or where a rustup directory override reaches the scratch
+/// tree, the control leaves no marker and the case fails, since it then shows nothing of a toolchain
+/// file.
+#[test]
+fn a_toolchain_file_of_the_reviewed_checkout_does_not_choose_the_review_s_rustfmt() {
+    let pin = pin();
+    let through = ["rustup", "run", pin.as_str()];
+    let (list, review) = stated("REVIEW.md");
+    let list = list.join(" ");
+    let planted = format!("fn kept() {{}}\n{UNFORMATTED}");
+    for name in TOOLCHAIN_FILES {
+        let own = Own::new();
+        let tree = own.0.as_path();
+        git_in(tree, &["init", "--quiet"], "");
+        fs::copy(top().join("rustfmt.toml"), tree.join("rustfmt.toml"))
+            .expect("the repository's configuration is copied");
+        fs::write(tree.join("planted.rs"), &planted).expect("the file is written");
+        git_in(tree, &["add", "planted.rs"], "");
+        let chosen = tree.join("chosen");
+        fs::create_dir_all(chosen.join("bin")).expect("the stand-in's directory is made");
+        executable(&chosen.join("bin/rustfmt"), &format!("#!/bin/sh\n{MARK}\n"));
+        let marker = chosen.join("bin/ran");
+        let path = chosen.to_str().expect("the scratch tree's path is UTF-8");
+        fs::write(tree.join(name), format!("[toolchain]\npath = {path:?}\n"))
+            .expect("the toolchain file is written");
+        let shell = |words: &[String]| {
+            let command = format!("{list} | {}", words.join(" "));
+            let shell = &mut Command::new("sh");
+            finished(spawn_with_input(
+                reviewing(shell.args(["-c", command.as_str()]), tree),
+                "",
+            ))
+        };
+
+        let ran = shell(&review);
+        assert!(
+            !marker.exists(),
+            "{name}: the review's command started the program that the tree's file names: {ran:?}"
+        );
+        let plain = &mut Command::new("xargs");
+        plain.arg("-0").args(through).args(["rustfmt", "--check"]);
+        let plain = finished(spawn_with_input(reviewing(plain, tree), "planted.rs\0"));
+        assert_ne!(plain.code, Some(0), "{name}: {plain:?}");
+        assert_eq!(ran.code, plain.code, "{name}: {review:?}: {ran:?}");
+        let listed = reported(&ran.stdout);
+        assert!(
+            listed.len() == 1 && listed[0].ends_with("planted.rs"),
+            "{name}: {review:?} reports the planted file once: {ran:?}"
+        );
+        assert_eq!(
+            fs::read(tree.join("planted.rs")).expect("the file reads"),
+            planted.as_bytes(),
+            "{name}: the check leaves the planted file as it was"
+        );
+
+        let at = review
+            .windows(through.len())
+            .position(|words| words == through)
+            .unwrap_or_else(|| panic!("REVIEW.md starts rustfmt through {through:?}: {review:?}"));
+        let mut bare = review.clone();
+        bare.drain(at..at + through.len());
+        let control = shell(&bare);
+        assert!(
+            marker.exists(),
+            "{name}: {bare:?} left no marker in {}: the host's `rustfmt` is not rustup's proxy, \
+             or a rustup directory override reaches the tree: {control:?}",
+            tree.display()
+        );
+        assert_eq!(control.code, Some(0), "{name}: {bare:?}: {control:?}");
+    }
 }
 
 /// The list that `AGENTS.md` hands its format step names a path once while the index holds several
@@ -203,20 +402,7 @@ fn each_guide_s_format_step_gives_the_plain_call_s_verdict_and_reports_a_planted
 fn the_writer_s_list_names_a_path_once_while_the_index_holds_several_stages_of_it() {
     let own = Own::new();
     let repository = own.0.as_path();
-    let git = |args: &[&str], input: &str| {
-        let mut command = Command::new("git");
-        command
-            .args(args)
-            .current_dir(repository)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", repository)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null");
-        let ran = finished(spawn_with_input(&mut command, input));
-        assert_eq!(ran.code, Some(0), "git {args:?}: {ran:?}");
-        ran.stdout
-    };
+    let git = |args: &[&str], input: &str| git_in(repository, args, input);
     git(&["init", "--quiet"], "");
     let blob = git(&["hash-object", "-w", "--stdin"], "fn listed() {}\n");
     let blob = blob.trim_end();
