@@ -31,6 +31,7 @@ fn own_kib() -> u64 {
 }
 
 fn hold_in_a_child(kib: u64) {
+    crate::exact_child::child_only();
     let bytes = (kib << 10).to_string();
     let held = std::process::Command::new("/bin/sh")
         .args([
