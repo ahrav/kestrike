@@ -112,6 +112,27 @@ fn a_link_that_named_a_file_in_the_state_directory_at_the_load_is_refused_behind
     assert_eq!(refused.to_string(), refusal("status_key", &state));
 }
 
+/// A file system can give a removed directory's inode number to the state directory that `init` makes behind
+/// the load. The load holds each directory its walks passed open until the guard has compared it, and the
+/// guard closes them: the process's descriptor table names the inputs' directory more often between the two
+/// than the fixture's own handle does, and as often as that handle behind the guard.
+#[test]
+fn the_load_holds_the_directories_its_walks_passed_until_the_guard_has_compared_them() {
+    let scratch = Scratch::new("aliased-held");
+    let path = configured(&scratch, |_, _| {});
+    let held = || {
+        let table = fs::read_dir("/proc/self/fd").unwrap().flatten();
+        let targets = table.filter_map(|descriptor| fs::read_link(descriptor.path()).ok());
+        targets.filter(|target| target == scratch.path()).count()
+    };
+    let own = held();
+    let service = load(&path).unwrap();
+    assert!(held() > own, "the load holds the inputs' directory");
+    let locked = LockedState::open(&scratch.path().join("state")).unwrap();
+    service.outside(&locked).unwrap();
+    assert_eq!(held(), own, "the guard closed the load's directories");
+}
+
 #[test]
 fn a_key_file_under_the_staged_watermark_s_name_is_refused_ahead_of_the_sweep_and_stays() {
     let scratch = Scratch::new("aliased-init");

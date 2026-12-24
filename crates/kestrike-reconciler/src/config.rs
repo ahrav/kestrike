@@ -11,6 +11,7 @@
 use std::fmt;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use kestrike::failover::records::Host;
 use kestrike::failover::report::status::StatusKey;
@@ -55,8 +56,9 @@ pub(crate) struct Input {
     path: PathBuf,
     /// `unread` maps a path-walk failure to the `ConfigError` for this input.
     unread: fn(FileError) -> ConfigError,
-    /// `loaded` holds the directory identities `file::read_passed` returned for `path` in `load`.
-    loaded: Vec<file::Place>,
+    /// The directories `file::read_passed` returned for `path` in `load`, each held open so that its numbers name
+    /// it until [`Service::outside`] takes them.
+    loaded: Mutex<Vec<file::Passed>>,
 }
 
 impl Service {
@@ -71,12 +73,16 @@ impl Service {
     }
 
     /// `outside` rejects an input whose path passed an entry of the directory held by `state` in `load`, or
-    /// passes one in this call.
+    /// passes one in this call. It takes the directories that `load` held open for the input and closes them
+    /// behind the comparison, so the service keeps none of them open, and a later call compares its own walk
+    /// alone.
     pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
         for input in &self.inputs {
             let locked = file::passed(&input.path).map_err(input.unread)?;
-            let mut passed = input.loaded.iter().chain(&locked);
-            if passed.any(|directory| state.holds(*directory)) {
+            let mut held = input.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+            let loaded = std::mem::take(&mut *held);
+            let mut passed = loaded.iter().chain(&locked);
+            if passed.any(|directory| state.holds(directory.place())) {
                 return Err(ConfigError::InState(input.field, self.state.clone()));
             }
         }
@@ -338,9 +344,9 @@ fn table_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
-/// `status_key` returns the key derived from the reconciler key the file at `path` spells, with the directory
-/// identities `file::read_passed` recorded for that read.
-fn status_key(path: &Path) -> Result<(StatusKey, Vec<file::Place>), ConfigError> {
+/// `status_key` returns the key derived from the reconciler key the file at `path` spells, with the
+/// directories `file::read_passed` returned for that read.
+fn status_key(path: &Path) -> Result<(StatusKey, Vec<file::Passed>), ConfigError> {
     let (bytes, passed) =
         file::read_passed(path, 65, Access::Private).map_err(ConfigError::StatusKey)?;
     let digits = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
@@ -442,7 +448,7 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
         field,
         path: path.to_owned(),
         unread,
-        loaded,
+        loaded: Mutex::new(loaded),
     };
     let inputs = [
         input(None, path, ConfigError::File, config_passed),

@@ -4,14 +4,23 @@
 //! write bits are clear. A key file ([`Access::Private`]) must belong to the process's user and give no permission
 //! to its group or to others. The checks read the opened file, the inode whose bytes `read` returns; the
 //! directories above it are the deployment's to protect.
+//!
+//! ONE-WALK: one resolution of the path gives the file that is checked and read and the directories that
+//! [`read_passed`] and [`passed`] return. The walk holds an `O_PATH` descriptor of the process's root and looks
+//! each name up in the directory it holds, a link unfollowed. It reads a link's text from the held link, takes
+//! `.` and `..` through the held directory, and follows at most [`LINKS_MAX`] links. The last descriptor is the
+//! pin of the checks and of the read, so the file read is the one the walk ended at. Each [`Passed`] holds its
+//! directory open, so the numbers it gives name that directory while it lives. A link of procfs that names an
+//! object and no path, as an entry of `/proc/<pid>/fd` does, is followed by its text like any other link.
 
-use std::ffi::OsString;
+use std::ffi::{CStr, CString};
 use std::fmt;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug)]
 pub enum FileError {
@@ -72,71 +81,174 @@ fn trusted(owner: u32, user: u32) -> bool {
 /// A file's or a directory's device and inode numbers.
 pub(crate) type Place = (u64, u64);
 
-/// `passed` applies this limit to the entire path resolution, including nested symbolic links.
+/// A directory in which a walk looked a name up.
+#[derive(Debug)]
+pub(crate) struct Passed {
+    place: Place,
+    /// Keeps the directory's inode, so no other directory takes `place` while this value lives.
+    _held: File,
+}
+
+impl Passed {
+    pub(crate) fn place(&self) -> Place {
+        self.place
+    }
+}
+
+/// The kernel follows at most this many symbolic links in one path resolution, links inside a link's target
+/// among them, and answers `ELOOP` at the next.
 const LINKS_MAX: usize = 40;
 
 enum Step {
-    Root,
-    Up,
-    Name(OsString),
+    /// `.` or `..`, which the kernel looks up in the directory it stands in.
+    Dots(&'static CStr),
+    Name(CString),
 }
 
-/// `steps` returns the components in reverse, so `Vec::pop` yields them in path order.
-fn steps(path: &Path) -> Vec<Step> {
-    let step = |component| match component {
-        Component::RootDir => Some(Step::Root),
-        Component::ParentDir => Some(Step::Up),
-        Component::Normal(name) => Some(Step::Name(name.to_owned())),
-        Component::CurDir | Component::Prefix(_) => None,
-    };
-    path.components().rev().filter_map(step).collect()
-}
-
-/// `passed` identifies, by device and inode number, each directory in which the resolution of the absolute `path`
-/// looks a name up, including the directories that a symbolic link's target passes.
+/// `steps` returns the components of `path` in reverse, so `Vec::pop` yields them in path order. A separator at
+/// the path's end reads as a `.` behind it: the kernel requires a directory there. The caller starts an
+/// absolute path at the root.
 ///
 /// # Errors
 ///
-/// `passed` returns `ELOOP` when resolution encounters a symbolic link after following [`LINKS_MAX`] links.
-pub(crate) fn passed(path: &Path) -> Result<Vec<Place>, FileError> {
-    route(path).map(|(passed, _)| passed)
+/// `InvalidInput` for a name that holds a NUL byte.
+fn steps(path: &[u8]) -> io::Result<Vec<Step>> {
+    let mut steps = Vec::new();
+    for name in path.split(|byte| *byte == b'/') {
+        steps.push(match name {
+            b"" => continue,
+            b"." => Step::Dots(c"."),
+            b".." => Step::Dots(c".."),
+            name => Step::Name(CString::new(name).map_err(|_| io::ErrorKind::InvalidInput)?),
+        });
+    }
+    if path.ends_with(b"/") {
+        steps.push(Step::Dots(c"."));
+    }
+    steps.reverse();
+    Ok(steps)
 }
 
-/// `route` returns [`passed`]'s directory identities and the resolved entry's `(device, inode)` pair.
-fn route(path: &Path) -> Result<(Vec<Place>, Place), FileError> {
-    let mut rest = steps(path);
-    let mut at = PathBuf::from("/");
-    let mut passed = Vec::new();
+/// An `O_PATH` descriptor of the entry `name` in the directory `at` holds, opened with `flags` beside.
+fn opened(at: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    let flags = libc::O_PATH | libc::O_CLOEXEC | flags;
+    // SAFETY: `at` is an open descriptor for the call, and `name` is NUL-terminated and outlives it.
+    let descriptor = unsafe { libc::openat(at.as_raw_fd(), name.as_ptr(), flags) };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `openat` returned `descriptor` as a new descriptor that no other value owns.
+    Ok(unsafe { File::from_raw_fd(descriptor) })
+}
+
+/// The entry `name` of the directory `at` holds, a symbolic link as the link itself. The first open asks for a
+/// directory, so the kernel mounts an automount point that stands at the name, as it does at each name but the
+/// last of a longer path; an entry that is no directory answers `ENOTDIR` there and is opened as it stands.
+fn entry(at: &File, name: &CStr) -> io::Result<File> {
+    match opened(at, name, libc::O_NOFOLLOW | libc::O_DIRECTORY) {
+        Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+            opened(at, name, libc::O_NOFOLLOW)
+        }
+        entry => entry,
+    }
+}
+
+/// The text of the symbolic link that `link` holds, read from the held link.
+///
+/// # Errors
+///
+/// `ENOENT` for an empty text, as the kernel answers it, and `ENAMETOOLONG` for a text of `PATH_MAX` bytes or
+/// more, which no link holds.
+fn target(link: &File) -> io::Result<Vec<u8>> {
+    let mut text = vec![0; libc::PATH_MAX as usize];
+    // SAFETY: the empty name is NUL-terminated and names the link `link` holds, and `text` is writable for its
+    // length, which bounds what the kernel writes.
+    let length = unsafe {
+        libc::readlinkat(
+            link.as_raw_fd(),
+            c"".as_ptr(),
+            text.as_mut_ptr().cast(),
+            text.len(),
+        )
+    };
+    let length = usize::try_from(length).map_err(|_| io::Error::last_os_error())?;
+    match length {
+        0 => Err(io::Error::from_raw_os_error(libc::ENOENT)),
+        length if length == text.len() => Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG)),
+        length => {
+            text.truncate(length);
+            Ok(text)
+        }
+    }
+}
+
+fn root() -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open("/")
+}
+
+/// `passed` returns each directory in which the resolution of the absolute `path` looks a name up, the
+/// directories that a symbolic link's target passes among them, each one once.
+///
+/// # Errors
+///
+/// [`walked`]'s errors.
+pub(crate) fn passed(path: &Path) -> Result<Vec<Passed>, FileError> {
+    walked(path).map(|(passed, _)| passed)
+}
+
+/// `walked` resolves the absolute `path` as the kernel does (ONE-WALK) and returns [`passed`]'s directories with
+/// an `O_PATH` descriptor of the entry the path names.
+///
+/// # Errors
+///
+/// [`FileError::Relative`], or [`FileError::Io`] with the error of the lookup that failed: `ELOOP` at a
+/// symbolic link behind [`LINKS_MAX`] followed ones, `ENOTDIR` where a name is looked up in an entry that is no
+/// directory, and `EMFILE` where the walk passes more directories than the process may hold descriptors.
+fn walked(path: &Path) -> Result<(Vec<Passed>, File), FileError> {
+    if !path.is_absolute() {
+        return Err(FileError::Relative);
+    }
+    resolved(path.as_os_str().as_bytes()).map_err(FileError::Io)
+}
+
+fn resolved(path: &[u8]) -> io::Result<(Vec<Passed>, File)> {
+    let mut rest = steps(path)?;
+    let mut at = root()?;
+    let mut passed: Vec<Passed> = Vec::new();
     let mut links = 0;
     while let Some(step) = rest.pop() {
         let name = match step {
-            Step::Root => {
-                at = PathBuf::from("/");
-                continue;
-            }
-            Step::Up => {
-                at.pop();
+            Step::Dots(dots) => {
+                at = opened(&at, dots, libc::O_DIRECTORY)?;
                 continue;
             }
             Step::Name(name) => name,
         };
-        let held = std::fs::metadata(&at).map_err(FileError::Io)?;
-        passed.push((held.dev(), held.ino()));
-        let entry = at.join(name);
-        let meta = std::fs::symlink_metadata(&entry).map_err(FileError::Io)?;
-        if !meta.is_symlink() {
-            at = entry;
+        let held = at.metadata()?;
+        let place = (held.dev(), held.ino());
+        if !passed.iter().any(|seen| seen.place == place) {
+            let _held = at.try_clone()?;
+            passed.push(Passed { place, _held });
+        }
+        let found = entry(&at, &name)?;
+        if !found.metadata()?.is_symlink() {
+            at = found;
             continue;
         }
         links += 1;
         if links > LINKS_MAX {
-            return Err(FileError::Io(io::Error::from_raw_os_error(libc::ELOOP)));
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
         }
-        let target = std::fs::read_link(&entry).map_err(FileError::Io)?;
-        rest.extend(steps(&target));
+        let text = target(&found)?;
+        if text.starts_with(b"/") {
+            at = root()?;
+        }
+        rest.extend(steps(&text)?);
     }
-    let end = std::fs::metadata(&at).map_err(FileError::Io)?;
-    Ok((passed, (end.dev(), end.ino())))
+    Ok((passed, at))
 }
 
 /// `pin` must be an `O_PATH` descriptor of the calling thread. `/proc/thread-self/fd` names that thread's
@@ -165,46 +277,31 @@ fn reopened(pin: &File) -> io::Result<File> {
 ///
 /// # Errors
 ///
-/// `read` checks the path, opens it, checks the file's type, its owner, its group and other write bits and, for a
-/// key file, that it is private, then reads, and returns the first failure: [`FileError::Relative`],
+/// `read` checks the path, walks it (ONE-WALK), checks the file's type, its owner, its group and other write bits
+/// and, for a key file, that it is private, then reads, and returns the first failure: [`FileError::Relative`],
 /// [`FileError::NotRegular`], [`FileError::Owner`], [`FileError::Writable`], [`FileError::Shared`],
-/// [`FileError::TooLarge`], or [`FileError::Io`] for a failed open, metadata read or read.
+/// [`FileError::TooLarge`], or [`FileError::Io`] for a failed lookup, metadata read or read.
 pub fn read(path: &Path, limit: u64, access: Access) -> Result<Vec<u8>, FileError> {
-    bytes(&pinned(path, access)?, limit)
+    read_passed(path, limit, access).map(|(bytes, _)| bytes)
 }
 
-/// `read_passed` returns [`read`]'s bytes and [`passed`]'s directory identities, read while the checked file is
-/// held open.
+/// `read_passed` returns [`read`]'s bytes and [`passed`]'s directories, from the one walk that opened the file.
 ///
 /// # Errors
 ///
-/// `read_passed` returns [`FileError::Io`] when the walk ends at another file than the checked one.
+/// [`read`]'s errors.
 pub(crate) fn read_passed(
     path: &Path,
     limit: u64,
     access: Access,
-) -> Result<(Vec<u8>, Vec<Place>), FileError> {
-    let pin = pinned(path, access)?;
-    let (passed, end) = route(path)?;
-    let meta = pin.metadata().map_err(FileError::Io)?;
-    if end != (meta.dev(), meta.ino()) {
-        return Err(FileError::Io(io::Error::other(
-            "the path came to name another file while it was read",
-        )));
-    }
+) -> Result<(Vec<u8>, Vec<Passed>), FileError> {
+    let (passed, pin) = walked(path)?;
+    checked(&pin, access)?;
     Ok((bytes(&pin, limit)?, passed))
 }
 
-/// `pinned` returns a descriptor for the file that passed [`read`]'s checks.
-fn pinned(path: &Path, access: Access) -> Result<File, FileError> {
-    if !path.is_absolute() {
-        return Err(FileError::Relative);
-    }
-    let pin = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH)
-        .open(path)
-        .map_err(FileError::Io)?;
+/// `checked` applies [`read`]'s checks to the file that `pin` holds.
+fn checked(pin: &File, access: Access) -> Result<(), FileError> {
     let meta = pin.metadata().map_err(FileError::Io)?;
     if !meta.is_file() {
         return Err(FileError::NotRegular);
@@ -218,7 +315,7 @@ fn pinned(path: &Path, access: Access) -> Result<File, FileError> {
     if access == Access::Private && !private(&meta).map_err(FileError::Io)? {
         return Err(FileError::Shared);
     }
-    Ok(pin)
+    Ok(())
 }
 
 fn bytes(pin: &File, limit: u64) -> Result<Vec<u8>, FileError> {

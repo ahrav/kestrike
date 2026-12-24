@@ -1,13 +1,15 @@
 use std::ffi::CString;
 use std::fs;
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::{Access, FileError, key, read, trusted};
+use super::{Access, FileError, key, passed, read, read_passed, trusted};
 use crate::fixture::Scratch;
 
 fn mode(path: &Path, mode: u32) {
@@ -112,6 +114,104 @@ fn a_thread_with_its_own_descriptor_table_reads_the_file_its_path_names() {
     let result = reader.join().unwrap();
     drop(held);
     assert_eq!(result.unwrap(), b"abcd");
+}
+
+/// A writer renames a new file over the path without pause, as an operator's `mv` of a new directory file
+/// does once. Each read returns one of the two files whole. A read that opens the path and then resolves it a
+/// second time finds the other file at the second end and fails.
+#[test]
+fn a_file_renamed_over_the_path_during_a_read_reads_as_one_of_the_two_files() {
+    let scratch = Scratch::new("renamed");
+    let path = scratch.write("input", "old!");
+    let stop = AtomicBool::new(false);
+    let reads = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for turn in 0.. {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                scratch.write("input", ["new!", "old!"][turn % 2]);
+            }
+        });
+        let reads: Vec<_> = (0..2000)
+            .map(|_| read_passed(&path, 4, Access::Readable).map(|(bytes, _)| bytes))
+            .collect();
+        stop.store(true, Ordering::Relaxed);
+        reads
+    });
+    for (turn, read) in reads.into_iter().enumerate() {
+        let bytes = read.unwrap_or_else(|error| panic!("read {turn}: {error}"));
+        assert!(
+            bytes == b"old!" || bytes == b"new!",
+            "read {turn}: {bytes:?}"
+        );
+    }
+}
+
+/// The kernel refuses `..` behind a name that is no directory, and a link whose target ends in a separator
+/// behind such a name, with `ENOTDIR`; `fs::metadata` shows it for each path. The walk refuses each the same
+/// way.
+#[test]
+fn a_walk_fails_as_the_kernel_does_where_a_name_it_passes_is_no_directory() {
+    let scratch = Scratch::new("no-directory");
+    let input = scratch.write("input", "abcd");
+    let link = scratch.path().join("link");
+    symlink("input/", &link).unwrap();
+    for path in [input.join("..").join("input"), link] {
+        let kernel = fs::metadata(&path).unwrap_err();
+        assert_eq!(kernel.kind(), io::ErrorKind::NotADirectory, "{path:?}");
+        let walk = passed(&path).map(drop);
+        assert!(
+            matches!(&walk, Err(FileError::Io(error)) if error.kind() == io::ErrorKind::NotADirectory),
+            "{path:?}: {walk:?}"
+        );
+    }
+}
+
+/// Five relative links, each over four directories whose names are 240 bytes long: the path names the five
+/// links and a file, and the directories it passes spell 5 * 4 * 241 = 4,820 bytes, above the 4,095 bytes the
+/// kernel takes in one path. The kernel opens the file, since it resolves a name at a time, and so does the
+/// read.
+#[test]
+fn a_short_path_whose_resolved_spelling_passes_the_kernel_s_path_limit_reads() {
+    let scratch = Scratch::new("long");
+    let mut path = scratch.path().to_owned();
+    for level in 0..5 {
+        let target: PathBuf = (0..4)
+            .map(|part| format!("{level}{part}").repeat(120))
+            .collect();
+        fs::create_dir_all(path.join(&target)).unwrap();
+        path.push("l");
+        symlink(&target, &path).unwrap();
+    }
+    path.push("input");
+    fs::write(&path, "abcd").unwrap();
+    mode(&path, 0o600);
+    assert_eq!(fs::read(&path).unwrap(), b"abcd");
+    let (bytes, _) = read_passed(&path, 4, Access::Readable).unwrap();
+    assert_eq!(bytes, b"abcd");
+}
+
+/// A file system can give a removed directory's inode number to a later one, so a walk's result holds each
+/// directory it passed open, and the numbers the guard compares stay that directory's own. The process's
+/// descriptor table shows the held directory while the result lives and no longer behind its drop.
+#[test]
+fn a_walk_s_result_holds_each_directory_it_passed_open_until_it_drops() {
+    let scratch = Scratch::new("held");
+    let within = scratch.path().join("within");
+    fs::create_dir(&within).unwrap();
+    let input = within.join("input");
+    fs::write(&input, "abcd").unwrap();
+    let held = || {
+        let table = fs::read_dir("/proc/self/fd").unwrap().flatten();
+        let mut targets = table.filter_map(|descriptor| fs::read_link(descriptor.path()).ok());
+        targets.any(|target| target == within)
+    };
+    assert!(!held());
+    let walk = passed(&input).unwrap();
+    assert!(held());
+    drop(walk);
+    assert!(!held());
 }
 
 #[test]
