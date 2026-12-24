@@ -331,6 +331,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_paused_runner_keeps_its_stored_record_fresh,
     ),
     (
+        "a_slow_record_put_delays_the_next_one_until_it_ends",
+        a_slow_record_put_delays_the_next_one_until_it_ends,
+    ),
+    (
         "the_stopped_record_is_stored_after_the_final_snapshot_upload",
         the_stopped_record_is_stored_after_the_final_snapshot_upload,
     ),
@@ -6304,10 +6308,8 @@ fn a_hung_record_put_delays_no_stint_and_no_stop() {
 }
 
 /// A runner paused in `blocked` because its assigned build left the disk
-/// and the bucket keeps storing its record, with its reason, at least
-/// every half stint length.
-fn a_paused_runner_keeps_its_stored_record_fresh() {
-    let case = Case::new("record-paused");
+/// and the bucket, once its first record of that phase is stored.
+fn paused_runner(case: &Case) -> Running {
     let build = case.build("one");
     case.assign(&build, &["a"], 2);
     let runner = case.start();
@@ -6324,6 +6326,63 @@ fn a_paused_runner_keeps_its_stored_record_fresh() {
         stored_record(case, RECORD)
             .is_some_and(|record| record["phase"] == "blocked" && record["reason"].is_string())
     });
+    runner
+}
+
+/// One put of the record as the fake logged it.
+#[derive(Debug)]
+struct RecordPut {
+    /// The fake's first act, on its monotonic clock.
+    start: u64,
+    /// The fake's last act before its reply, once it has stored the object,
+    /// on the same clock.
+    end: Option<u64>,
+}
+
+impl RecordPut {
+    fn took(&self) -> Option<u64> {
+        self.end.map(|end| end - self.start)
+    }
+}
+
+/// The puts of the record, in call order.
+fn record_puts(case: &Case) -> Vec<RecordPut> {
+    let log = case.log();
+    let of_record = |entry: &Value, event: &str| {
+        entry["command"] == "aws"
+            && entry["event"] == event
+            && entry["op"] == "put-object"
+            && entry["key"] == RECORD
+    };
+    log.iter()
+        .filter(|entry| of_record(entry, "call"))
+        .map(|call| RecordPut {
+            start: time(call),
+            end: log
+                .iter()
+                .find(|entry| of_record(entry, "done") && entry["began"] == call["t"])
+                .map(time),
+        })
+        .collect()
+}
+
+/// Holds each two neighbouring puts of the record to the cadence of a
+/// two-second stint.
+fn assert_record_cadence(puts: &[RecordPut]) {
+    for pair in puts.windows(2) {
+        assert!(
+            pair[1].start - pair[0].start <= 1_500,
+            "a put starts at least every half stint length: {puts:?}"
+        );
+    }
+}
+
+/// A runner paused in `blocked` because its assigned build left the disk
+/// and the bucket keeps storing its record, with its reason, at least
+/// every half stint length.
+fn a_paused_runner_keeps_its_stored_record_fresh() {
+    let case = Case::new("record-paused");
+    let runner = paused_runner(&case);
     let first = stored_record(&case, RECORD).expect("the record")["written"]
         .as_u64()
         .expect("a written second");
@@ -6331,7 +6390,7 @@ fn a_paused_runner_keeps_its_stored_record_fresh() {
     std::thread::sleep(Duration::from_millis(4_500));
     let read_at = fake::unix_ms();
     let later = stored_record(&case, RECORD).expect("the record");
-    let starts = put_times(&case, RECORD);
+    let logged = record_puts(&case);
     stop(runner);
     let settled = calls(&case, "aws")
         .iter()
@@ -6353,14 +6412,35 @@ fn a_paused_runner_keeps_its_stored_record_fresh() {
             .is_some_and(|written| written > first),
         "the stored written advances in a paused phase: {later:#}"
     );
-    let paused = &starts[from.saturating_sub(1)..];
-    assert!(paused.len() >= 4, "{starts:?}");
-    for pair in paused.windows(2) {
-        assert!(
-            pair[1] - pair[0] <= 1_500,
-            "a put starts at least every half stint length: {starts:?}"
-        );
-    }
+    let paused = &logged[from.saturating_sub(1)..];
+    assert!(paused.len() >= 4, "{logged:?}");
+    assert_record_cadence(paused);
+}
+
+/// The first put of the record that took at least the 1,600 ms of the slow
+/// case's delay, with the put after it.
+fn slow_pair(puts: &[RecordPut]) -> Option<&[RecordPut]> {
+    puts.windows(2).find(|pair| pair[0].took() >= Some(1_600))
+}
+
+/// A put of the record that takes longer than the period delays the next
+/// one until it ends: the next put starts once the slow one has ended, and
+/// the pair is within the rule of [`assert_record_cadence`].
+fn a_slow_record_put_delays_the_next_one_until_it_ends() {
+    let case = Case::new("record-slow");
+    let runner = paused_runner(&case);
+    let slow = case
+        .dir
+        .join(format!("aws.delay.{}", RECORD.replace('/', "_")));
+    let from = record_puts(&case).len();
+    fs::write(&slow, "1600").expect("slow puts of the record");
+    case.wait_for("a put after a slow one", |case| {
+        slow_pair(&record_puts(case)[from..]).is_some()
+    });
+    fs::remove_file(&slow).expect("the puts answer at once again");
+    let logged = record_puts(&case);
+    stop(runner);
+    assert_record_cadence(slow_pair(&logged[from..]).expect("a put after a slow one"));
 }
 
 /// After a stop signal during a sweep, one put of the record follows the

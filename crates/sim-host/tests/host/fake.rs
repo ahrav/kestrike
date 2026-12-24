@@ -464,9 +464,10 @@ fn aws(case: &Path, args: &[String]) -> u64 {
         .cloned()
         .unwrap_or_default();
     let key = flag(args, "--key").unwrap_or_default();
+    let began = now_ms();
     log(
         case,
-        &json!({"event": "call", "command": "aws", "op": op, "key": key, "t": now_ms(),
+        &json!({"event": "call", "command": "aws", "op": op, "key": key, "t": began,
                 "unix_ms": unix_ms(),
                 "once": args.iter().any(|arg| arg == "--if-none-match"),
                 "range": flag(args, "--range"), "max_items": flag(args, "--max-items"),
@@ -567,6 +568,14 @@ fn aws(case: &Path, args: &[String]) -> u64 {
             if under("aws.stall.prefix") {
                 std::thread::sleep(Duration::from_secs(600));
             }
+            // A put that stored its object logs a `done` event as its last
+            // act before its reply, with the `t` of its call as `began`, so
+            // a case reads how long the put took and when it ended.
+            log(
+                case,
+                &json!({"event": "done", "command": "aws", "op": op, "key": key,
+                        "began": began, "t": now_ms(), "unix_ms": unix_ms()}),
+            );
             println!("{}", json!({"ChecksumSHA256": digest64(&body)}));
             0
         }
