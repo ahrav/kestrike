@@ -73,7 +73,7 @@
   of `status.json` or of any other name in `{state_dir}`, in this step, in a later one or for the
   Verification row, whatever the program's line ahead of that exit reads. Read that line and go to step 3's
   branch for the exit and the line; where no line was read, start and repair nothing and escalate to
-  `{escalation_owner}` with the unit's state. The reads that a branch of step 3 names for the exit stand:
+  `{escalation_owner}` with the unit's state. The reads of `{state_dir}` that a branch of step 3 names for the exit stand:
   each prints an owner, a mode, a link count, a name, a mount or the holder of a lock, and none the content of a
   file. `init` and `run` print `configuration field "directory": its file stands in the state directory ...`,
   the same line for `"status_key"`, or `configuration file: it stands in the state directory ...` only where

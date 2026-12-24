@@ -476,7 +476,7 @@ run stands behind that exit, make no read of `status.json` or of any other
 name in `{state_dir}`, whatever the program's line ahead of that exit reads,
 and go by
 [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service),
-whose reads for the exit print no content of a file.
+whose reads of `{state_dir}` for the exit print no content of a file.
 The reads below follow a symbolic link, and a directory file that stands at
 the name `status.json`, or that a link there names, holds the keys of every
 listed host. `init` and `run` refuse such an input by a line of their own
