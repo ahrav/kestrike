@@ -239,8 +239,18 @@ pub enum StartError<E> {
     /// refused configuration ([`EnvError::Config`]) started nothing and
     /// leaves the process's one environment unspent.
     Environment(EnvError),
+    /// The registration refused. The environment's probe may have reached
+    /// the network function by then, and this refusal's release stops no
+    /// port: what [`Environment`](Self::Environment) says of a direct
+    /// caller's exit holds here.
     Registration(RegistrationError),
+    /// The caller's attach refused, behind the environment's probe and with
+    /// no port stopped: what [`Environment`](Self::Environment) says of a
+    /// direct caller's exit holds here.
     CallerAttach(E),
+    /// The port's attach refused, behind the environment's probe and with
+    /// no port stopped: what [`Environment`](Self::Environment) says of a
+    /// direct caller's exit holds here.
     PortAttach(DataplaneError),
     Map(RegistrationError),
     Verify(RegistrationError),
