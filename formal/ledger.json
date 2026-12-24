@@ -1060,8 +1060,8 @@
       "intent": {
         "kind": "comment",
         "path": "crates/kestrike/src/failover/serving.rs",
-        "line": 652,
-        "quote": "does, provided `window_start` is `None` or `sent_at` follows the window's start; a read sent later than"
+        "line": 651,
+        "quote": "RECORD-WINDOW: a failed read sent at `sent_at` closes a record-basis window at `sent_at` as [`Self::expire`] does, provided `window_start` is `None` or `sent_at` follows the window's start; a read sent later than `sent_at` that renewed the window keeps it."
       },
       "status": "unchecked",
       "bounds": null,
@@ -1382,8 +1382,8 @@
       "intent": {
         "kind": "doc",
         "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
-        "line": 18,
-        "quote": "or its read, loses only the entries with a row on it (`LossIsFaultLocal`)"
+        "line": 17,
+        "quote": "A unit that fails its identity or crc check, or its read, loses only the entries with a row on it (`LossIsFaultLocal`)"
       },
       "status": "unchecked",
       "bounds": null,
