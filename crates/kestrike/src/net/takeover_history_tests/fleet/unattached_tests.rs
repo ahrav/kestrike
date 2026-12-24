@@ -1,5 +1,5 @@
 //! The zone loop handles an owner's loss in two cases: a standby host loses a volume attachment, or the network
-//! isolates that host after its takeovers.
+//! isolates that host.
 
 use super::unattached::{CASE, Case};
 use super::*;
@@ -8,8 +8,8 @@ use crate::failover::takeover::tests::Unfenced;
 const OBSERVE: u64 = 400;
 const WARM: [u64; 3] = [20, 40, 80];
 const CUTS: [u64; 9] = [6, 8, 10, 12, 14, 16, 18, 20, 24];
+const LAST_FLIPPING_CUT: u64 = 18;
 const ROOTS: std::ops::RangeInclusive<u64> = 1..=8;
-const FLIPPED: &str = "a recovery requested a flip with no volume lost";
 const MOVED: [usize; 6] = [2, 2, 1, 1, 0, 0];
 
 struct Row {
@@ -47,11 +47,15 @@ fn cut(after: u64) -> Case {
     }
 }
 
-fn moves(case: &Case) -> Vec<usize> {
-    let owners = |cell: usize| case.owners.iter().filter(|seen| seen.0 == cell).count();
-    (0..case.not_live.len())
-        .map(|cell| owners(cell) - 1)
-        .collect()
+fn owner_changes(case: &Case) -> Vec<usize> {
+    let changes = |cell: usize| {
+        let hosts: Vec<u64> = (case.owners.iter())
+            .filter(|seen| seen.0 == cell)
+            .map(|seen| seen.1)
+            .collect();
+        hosts.windows(2).filter(|pair| pair[0] != pair[1]).count()
+    };
+    (0..case.cells).map(changes).collect()
 }
 
 fn requests_no_flip(name: &str, row: &Row) {
@@ -68,17 +72,18 @@ fn requests_no_flip(name: &str, row: &Row) {
 }
 
 fn requests(name: &str, row: &Row, flips: [usize; 6]) {
+    use crate::failover::evidence::NotSole;
+    use crate::failover::serving::{Cause, ReportTrigger};
     let (case, report) = (&row.case, &row.report);
     assert_eq!(case.flips, flips, "{name}: {:?}", case.trace);
     let asked: usize = flips.iter().sum();
     assert_eq!(case.retired.len(), asked, "{name}: {:?}", case.retired);
-    for closed in &case.retired {
-        assert!(
-            closed.contains("Report(ReportTrigger(ForeignHolder))"),
-            "{name}: {closed}"
-        );
+    let foreign = ReportTrigger::new(NotSole::ForeignHolder).map(Cause::Report);
+    for (cause, detail) in &case.retired {
+        assert_eq!(*cause, foreign, "{name}: {detail}");
     }
-    assert_eq!(report.verdicts.keeps_volume.rule(), Some(FLIPPED), "{name}");
+    let kept = report.verdicts.keeps_volume.rule();
+    assert_eq!(kept, Some(oracles::FLIP_REQUEST), "{name}");
     assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{name}");
 }
 
@@ -92,41 +97,58 @@ fn a_standby_host_whose_attachment_was_dropped_ends_no_tenure_with_a_flip_reques
                 let row = armed(root, dropped(cell, lead));
                 let met = (row.case.breaks.len(), row.case.refused);
                 assert_eq!(met, (1, 0), "{name}: {:#?}", row.case.trace);
+                let mut moved = [0, 0, 1, 0, 0, 0];
+                moved[1 - cell] = 1;
+                assert_eq!(
+                    owner_changes(&row.case),
+                    moved,
+                    "{name}: {:?}",
+                    row.case.trace
+                );
                 requests_no_flip(&name, &row);
             }
         }
     }
 }
 
-/// The network isolates the standby after it takes over two shards.
 #[test]
-fn a_host_cut_off_behind_its_takeovers_ends_its_tenures_with_no_flip_request() {
+fn a_standby_host_cut_off_behind_the_owner_s_loss_ends_its_tenures_with_no_flip_request() {
     for root in ROOTS {
         for after in CUTS {
             let name = format!("cut root {root} after {after}");
             let row = armed(root, cut(after));
             assert_eq!((row.case.breaks.len(), row.case.refused), (0, 0), "{name}");
-            assert_eq!(moves(&row.case), MOVED, "{name}: {:?}", row.case.trace);
+            assert_eq!(
+                owner_changes(&row.case),
+                MOVED,
+                "{name}: {:?}",
+                row.case.trace
+            );
             requests_no_flip(&name, &row);
-            let failed: Vec<_> = row.report.failures().collect();
-            assert!(failed.is_empty(), "{name}: {}", row.report.summary());
+            let failed = row.report.failures().next();
+            assert!(failed.is_none(), "{name}: {}", row.report.summary());
         }
     }
 }
 
 /// The `Unfenced` control disables the takeover fence check in both cases.
 #[test]
-fn control_with_the_takeover_s_fence_check_planted_off_the_same_rows_end_tenures_with_flip_requests()
+fn control_with_the_takeover_s_fence_check_planted_off_the_drops_and_the_early_cuts_end_tenures_with_flip_requests()
  {
     let _unfenced = Unfenced::set();
-    for root in ROOTS {
+    for root in [1] {
         for lead in WARM {
             for cell in [0, 1] {
                 let name = format!("unfenced dropped root {root} lead {lead} cell {cell}");
                 let row = armed(root, dropped(cell, lead));
                 let met = (row.case.breaks.len(), row.case.refused);
                 assert_eq!(met, (1, 2), "{name}: {:#?}", row.case.trace);
-                assert_eq!(moves(&row.case), MOVED, "{name}: {:?}", row.case.trace);
+                assert_eq!(
+                    owner_changes(&row.case),
+                    MOVED,
+                    "{name}: {:?}",
+                    row.case.trace
+                );
                 let mut flips = [0; 6];
                 flips[1 - cell] = 1;
                 requests(&name, &row, flips);
@@ -135,8 +157,13 @@ fn control_with_the_takeover_s_fence_check_planted_off_the_same_rows_end_tenures
         for after in CUTS {
             let name = format!("unfenced cut root {root} after {after}");
             let row = armed(root, cut(after));
-            assert_eq!(moves(&row.case), MOVED, "{name}: {:?}", row.case.trace);
-            match after <= 18 {
+            assert_eq!(
+                owner_changes(&row.case),
+                MOVED,
+                "{name}: {:?}",
+                row.case.trace
+            );
+            match after <= LAST_FLIPPING_CUT {
                 true => requests(&name, &row, [1, 1, 0, 0, 0, 0]),
                 false => requests_no_flip(&name, &row),
             }

@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 
 use crate::failover::records::{Host, VolumeId};
+use crate::failover::serving::Cause;
 use crate::storage::Readiness;
 
 use super::hosts::Up;
@@ -28,10 +29,9 @@ pub(crate) struct Case {
     pub(crate) lost: Option<u64>,
     pub(crate) done: Option<u64>,
     pub(crate) owners: Seen,
-    pub(crate) lives: Seen,
-    pub(crate) not_live: Vec<u32>,
+    pub(crate) cells: usize,
     pub(crate) flips: Vec<usize>,
-    pub(crate) retired: Vec<String>,
+    pub(crate) retired: Vec<(Option<Cause>, String)>,
     pub(crate) trace: Vec<String>,
     pub(crate) last: String,
 }
@@ -77,7 +77,7 @@ pub(super) fn closed(serving: &super::Serving<'_>, authority: &crate::storage::A
         return;
     }
     with(|case| {
-        case.retired.push(format!(
+        let detail = format!(
             "shard {} tenure {:?} state {:?} withdrawal {:?} registrants {:?} bring-up {:?}",
             serving.shard.get(),
             serving.tenure,
@@ -85,7 +85,8 @@ pub(super) fn closed(serving: &super::Serving<'_>, authority: &crate::storage::A
             authority.withdrawal,
             authority.registrants,
             serving.risen,
-        ));
+        );
+        case.retired.push((authority.withdrawal, detail));
     });
 }
 
@@ -117,7 +118,7 @@ impl Fleet<'_> {
             let drops = with(|case| {
                 case.armed = Some(round);
                 case.target = Some((volume, of.host));
-                case.not_live = vec![0; cells];
+                case.cells = cells;
                 case.drops
             });
             if drops == Some(true) {
@@ -155,7 +156,6 @@ impl Fleet<'_> {
         let mut parts = Vec::new();
         for cell in 0..self.cells.len() {
             let record = self.record_now(cell);
-            let by = self.topology.members[self.cells[cell].holder].host.get();
             let serving = live[cell].as_ref();
             let stands = serving.is_some_and(|serving| serving.duty_exit.is_none());
             let ready = serving.is_some_and(|serving| {
@@ -174,8 +174,7 @@ impl Fleet<'_> {
                 record.attempts,
                 record.standby.map(Host::get),
             ));
-            let live = stands && ready;
-            cells.push((record.owner.get(), record.attempts, by, live, flips));
+            cells.push((record.owner.get(), record.attempts, flips));
         }
         let line = format!(
             "listed {shown} entry {kind:?} enrolled {enrolled} hosts {ups} | {}",
@@ -188,23 +187,16 @@ impl Fleet<'_> {
                 case.done = Some(round + case.observe);
             }
             let behind = case.lost.is_some() && case.done.is_some_and(|done| round < done);
-            for (cell, &(owner, tries, by, live, flips)) in cells.iter().enumerate() {
+            for (cell, &(owner, tries, flips)) in cells.iter().enumerate() {
                 if !behind {
                     continue;
                 }
-                let new = |seen: &Seen, host: u64| {
-                    let mut seen = seen.iter();
-                    !seen.any(|&(of, held, at, _)| (of, held, at) == (cell, host, tries))
-                };
-                if new(&case.owners, owner) {
+                let mut seen = case.owners.iter();
+                if !seen.any(|&(of, held, at, _)| (of, held, at) == (cell, owner, tries)) {
                     case.owners.push((cell, owner, tries, round));
                 }
-                case.not_live[cell] += u32::from(!live);
                 case.flips.resize(cells.len(), 0);
                 case.flips[cell] = flips;
-                if live && new(&case.lives, by) {
-                    case.lives.push((cell, by, tries, round));
-                }
             }
             if case.last != line {
                 case.trace.push(format!("round {round}: {line}"));
