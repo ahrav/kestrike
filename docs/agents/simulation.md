@@ -296,7 +296,7 @@ Read each result as follows.
 
 | Result | Meaning | Action |
 |---|---|---|
-| `findings` holds an unresolved `verified` row of a `violation`, a crash (`panic` or `abort`) or a `watchdog` kind | Unclassified triage result. A `violation`, `panic` or `abort` row blocks release; a `watchdog` row blocks none. An attempt that ends `oom` leaves no findings row: `campaign status` shows it as the attempt's finish class | Replay it on its pinned build, or rerun it when it retains no bundle, then reduce it, narrate it and classify it. A reduce of a cluster profile's bundle ends `unreducible`, since the worker reduces a mixed-world bundle alone, and the step's reason names the worker's line. A finding whose profile and key a row of `known` lists goes to that row's issue, as the paragraph on `known` below directs |
+| `findings` holds an unresolved `verified` row of a `violation`, a crash (`panic` or `abort`) or a `watchdog` kind | Unclassified triage result. The row's kind decides by default whether it blocks release: a `violation`, `panic` or `abort` row does, and a `watchdog` row does not unless a `release-blocker` disposition makes it; read the row's `blocker`. `oom` is a finish class of an attempt and no finding kind: an attempt the memory limit ended leaves no findings row unless its bound evidence shows another failure, and that row is then read by its kind | Replay it on its pinned build, or rerun it when it retains no bundle, then reduce it, narrate it and classify it. A reduce of a cluster profile's bundle ends `unreducible`, since the worker reduces a mixed-world bundle alone; where the reduce reached the worker, the step's artifact record holds the worker's first line in its `reason`. A finding whose profile and key a row of `known` lists goes to that row's issue, as the paragraph on `known` below directs |
 | `findings` holds a row with `held_code` `capture-missing` | An attempt whose non-pass outcome is not yet captured; the row blocks release | Rerun `campaign dispatch` and list the findings again. Read a row that turns `verified` by its class, as this section directs. Report a row that stays held as a capture hold, with its attempt id |
 | `findings` holds a row with another `held_code` | The supervisor could not read or verify a record; the row blocks release | Report the row's `held` text and `held_code`, and repair the state that text names before you triage |
 | `unsuccessful` | A premise or a coverage minimum was not reached | Harness result; record the profile and the rule |
@@ -307,15 +307,22 @@ Read each result as follows.
 campaign findings --state "$STATE"
 campaign triage --state "$STATE" --from-run <finding> --step replay
 env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
-  --narrate BUNDLE --output FILE --failure
+  --narrate BUNDLE --output FAILURE --failure
 env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
-  --narrate BUNDLE --output FILE --events --from N --to M
+  --narrate BUNDLE --output EVENTS --events --from N --to M
 ```
 
-`$ARCHIVE` is the archive the finding's job pins, and `BUNDLE` the path
-`triage --step replay` prints under `comparison.output`. `--failure`
-narrates the failure of the whole bundle, and `--events` with `--from`
-and `--to` the events of that range.
+`$ARCHIVE` is the archive the finding's job pins. `BUNDLE` is the path
+`triage --step replay` prints under `comparison.output`, where the
+replay printed one: that bundle holds the replay's run, also where the
+replay diverged. Where `comparison` or its `output` is null, as for a
+replay whose worker a signal ended, narrate the bundle the finding's
+attempt retained, and a finding that retained none has nothing to
+narrate: read its worker streams. `--failure` narrates the failure of
+the whole bundle, and `--events` with `--from` and `--to` the events of
+that range. Each form writes a file that does not stand yet, so the two
+take different names, and a bundle whose run reached no terminal gives
+an incomplete narrative.
 
 The table lists the results with a fixed reading. Examine any other result
 once, such as a verified `engine` or `truncated` finding, a limit class, or a

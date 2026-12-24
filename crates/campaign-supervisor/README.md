@@ -18,8 +18,11 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 prints the options of one command: a line `usage: campaign <command>`
 with each key its parser takes, or a written text for `corpus`, `admit`
 and `triage`. `campaign` with no command prints the list on standard
-error and exits 2. A refused value names its option, as in
-`--workers 0 is refused: it takes 1 to 1024 workers`.
+error and exits 2. A count that parses and lies outside its option's
+range is refused with a line that names the option and the value, as in
+`--workers 0 is refused: it takes 1 to 1024 workers`; a value that does
+not parse as a count or a number of seconds is refused with a line that
+names no option.
 
 ## Host requirements
 
@@ -54,11 +57,15 @@ error and exits 2. A refused value names its option, as in
   must be printable ASCII without `:`, `;` or `$`, since it becomes the
   worker's library search path. The process umask
   must keep every owner bit (`umask & 0700 == 0`), or the store is refused.
-  `campaign configure` makes the state directory. `corpus add`,
-  `corpus remove`, `triage`, `admit`, `calibrate` and `dispatch` refuse a
-  `--state` path at which no directory stands, with exit 2, and make
-  nothing; a directory that stands without the state marker becomes a
-  state. A refused directory names its failed condition, as in
+  `campaign configure` makes the state directory and its missing parents.
+  `corpus add`, `corpus remove`, `triage`, `admit`, `calibrate` and
+  `dispatch` make neither: where the ancestor check passes and the
+  `--state` path names no directory, an absent entry and a regular file
+  alike, each exits 2 with `names no directory` and makes nothing. A
+  directory that stands and passes the checks above becomes a state where
+  it is empty or holds only what an interrupted start left; the store
+  refuses an unmarked directory whose `.staging` holds anything else. A
+  refused directory names its failed condition, as in
   `the state directory is refused: its permission bits are 0755, and the
   store takes 0700`.
 - **Delegated cgroup.** A user-owned cgroup-v2 directory whose
@@ -235,8 +242,8 @@ The lines, in order:
 | `controls with runs and none caught:` | their number and the first eight names, each with its runs |
 | `controls with no run:` | their number and the first eight names |
 | `profile NAME:` | one line for each swept profile: its runs, passes, uncredited runs and suspects; its covered passes with the events no covered pass reached, or `with no event count`; and its crash windows with those at zero, or `no crash window counted` |
-| `rule texts caught by scope:` | for each scope, the texts caught of the texts cataloged |
-| `unlisted uncaught texts:` | their number by scope, `0`, or `not judged` with the number of histories with no run under `pass` or `caught` and of profiles with no history mark, which keep `unlisted_uncaught` out of the status |
+| `rule texts caught by scope:` | for each scope, the texts caught of the texts cataloged, or `no rule catalog recorded` for a root whose checkpoint holds none |
+| `unlisted uncaught texts:` | their number by scope; `0` for a recorded catalog with no such text; or `not judged` with the number of histories with no run under `pass` or `caught` and of profiles with no history mark, which keep `unlisted_uncaught` out of the status, or with `the root records no rule catalog` |
 
 Every root prints each of these lines but a key's and a profile's, with
 a count of zero as 0. A control character in a name or a rule text
@@ -2061,35 +2068,50 @@ campaign report --state "$STATE" | jq '{release_blockers, regression_candidates}
 ```
 
 `report` prints one JSON object of many members; read it by member, as
-the `jq` line does. `release_blockers` lists the findings that block a
-release, and `regression_candidates` the candidates triage published for
-a reproduced or reduced finding.
-`profiles` holds one row for each declared profile and `unqualified`
-repeats the rows of `profiles` whose `qualified` is false, so the two
-differ whenever a profile is qualified, and an empty `unqualified` says
-every declared profile is.
+the `jq` line does. The line's exit status is `jq`'s: a `report` that
+fails prints `campaign report:` and its reason on standard error and
+nothing on standard output, so a script checks the command's own status
+(`set -o pipefail`) before it reads the lists. `release_blockers` lists
+the findings that block a release, and `regression_candidates` the
+candidates triage published for a reproduced or reduced finding.
+`profiles` holds one row for each declaration, a profile of one build
+under one set of frozen counts, so one profile name can stand in several
+rows, and a row whose profile no verified listing declares stands there
+too. `unqualified` repeats the rows of `profiles` whose `qualified` is
+false, an undeclared row among them. An empty `unqualified` says that
+every row this report returned is qualified; it says nothing of a held
+declaration or of a state with no row.
 
 A finding's `<finding>` is the attempt it names. That attempt's files
 stand in `attempts/<xx>/<job>/<nnnn>/` of the state directory: the
 records `intent`, `started` and `finished`, the launcher's
 `launcher.stdout` and `launcher.stderr`, and under `artifacts/<attempt>/`
 the artifact record `artifact`, the frozen `manifest`, the run's `bundle`
-and `<phase>.stdout` and `<phase>.stderr` of each worker phase, as
-`run.stderr` and `inspect.stdout`. `collect` removes the bulk of a settled
-attempt, as below.
+where it kept one, and `<phase>.stdout` and `<phase>.stderr` of each
+worker phase, as `run.stderr` and `inspect.stdout`. `collect` removes the
+bulk of a settled attempt, as below.
 
 Each `dispose` appends one numbered disposition to the finding and
-changes no earlier one; the latest governs. `resolved` takes the finding
-out of `release_blockers`. `harness` records a harness result, as the
-class table of `docs/agents/simulation.md` names one, and
-`release-blocker` records that the finding blocks; under
-either a finding of a kind that blocks stays in `release_blockers`. The
-kinds `violation`, `panic` and `abort` block, and a `watchdog`,
-`truncated` or `harness` finding blocks no release. A `resolved`
-disposition refuses evidence that holds a placeholder such as `<commit>`
-or `<path>`, with exit 2, and writes nothing: name the commit, the path
-or the run itself. A reduce that ends `unreducible` names the worker's
-first error line in its reason.
+changes no earlier one. A finding is resolved while its latest
+disposition is `resolved`; a later `harness` or `release-blocker` ends
+that. An unresolved finding blocks release where its kind is `violation`,
+`panic` or `abort`, or where any of its dispositions is
+`release-blocker`, whatever its kind; a `watchdog`, `truncated` or
+`harness` finding blocks none by default. `harness` records a harness
+result, as the class table of `docs/agents/simulation.md` names one: it
+resolves nothing, and the report gives an ordinary attempt no credit
+while its finding's history holds one. Read the effective decision in a
+row's `blocker` and in `release_blockers`, which also list held rows and
+attempts whose outcome is not yet captured. A `resolved` disposition
+refuses evidence that holds a placeholder such as `<commit>` or
+`<path>`, with exit 2, and writes nothing: name the commit, the path or
+the run itself.
+
+`triage` prints each step's status. A reduce step that reached the
+worker and ended `unreducible` holds the worker's first standard-error
+line, cut to 256 bytes, in the `reason` of the step's artifact record
+under `triage/<finding>/steps/<nnnn>/`; a first line that is empty or no
+UTF-8 text leaves the fixed reason alone.
 
 `campaign status` joins findings that hold no failure identity into one
 failure group where their artifact records name one build: `panic`
