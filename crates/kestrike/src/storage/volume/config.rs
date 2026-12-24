@@ -135,6 +135,8 @@ pub struct VolumeWatermarks {
     /// returned at or above which fills refuse with pressure, and within
     /// which a discretionary victim's whole charge must fit; `T >= Cmax`, so
     /// an empty retired backlog admits one victim of any size.
+    /// At `T = Cmax` a victim of `Cmax` units fills the allowance, and every
+    /// fill refuses with pressure while the retired charge remains at `T`.
     pub retired_units: u64,
 }
 
