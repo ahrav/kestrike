@@ -347,6 +347,18 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             CARRIED,
         ),
         (
+            "inner-moved.md",
+            "> - item\n>\n>   > See [the\n> > end](needle) bad needle ok\n",
+            4,
+            CARRIED,
+        ),
+        (
+            "inner-third.md",
+            "> > - item\n> >\n> >   > See [the\n> > > end](needle) bad needle ok\n",
+            4,
+            CARRIED,
+        ),
+        (
             "divided.md",
             "| A | B |\n| - | - |\n| [x](needle|z) bad needle ok |\n",
             3,
@@ -726,6 +738,16 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
         (
             "second.md",
             "2. > See [the\n   > step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "inner.md",
+            "> - item\n>\n>   > See [the\n>   > step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "inner-lazy.md",
+            "> > See [the\n> lazy\n> > step](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
         (

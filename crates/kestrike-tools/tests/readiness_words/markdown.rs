@@ -193,15 +193,18 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
             .any(|byte| byte == b'>');
         let header = lines.get(index + 1).and_then(|next| delimiter(next));
         let tabled = width.or(header).is_some() || delimiter(line).is_some();
-        let (marks, column, text) = quotes(line, brackets.first.is_none());
+        let (marks, text) = quotes(line, brackets.first.is_none());
         let text = text.trim_start_matches([' ', '\t']);
-        match brackets.first {
-            None if !text.is_empty() => brackets.first = Some((marks, column)),
-            Some(first) if tabled || !continues(text, (marks, column), first) => {
-                brackets.carried = brackets.open;
-                brackets.first = Some((marks, column));
-            }
-            _ => {}
+        let parted = brackets
+            .first
+            .as_ref()
+            .is_some_and(|first| tabled || !continues(text, &marks, first));
+        if parted {
+            brackets.carried = brackets.open;
+        }
+        let quoted = !marks.is_empty();
+        if parted || (brackets.first.is_none() && !text.is_empty()) {
+            brackets.first = Some(marks);
         }
         let spans = spans(line).map_err(refused)?;
         let linked = prose(line, &spans, tabled, &mut brackets).map_err(refused)?;
@@ -215,7 +218,7 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         } else if line.bytes().find(|byte| !CONTAINER.contains(byte)) == Some(b'#') {
             brackets.carried = brackets.open;
         }
-        if marks > 0 && closed(text) {
+        if quoted && closed(text) {
             brackets.first = None;
         }
         if blank {
@@ -320,22 +323,19 @@ fn item(text: &str) -> Option<usize> {
     }
 }
 
-fn quotes(line: &str, listed: bool) -> (usize, usize, &str) {
+fn quotes(line: &str, listed: bool) -> (Vec<usize>, &str) {
     let mut rest = line;
-    let (mut count, mut column) = (0, 0);
+    let mut marks = Vec::new();
     loop {
         let mark = rest.trim_start_matches(' ');
         if rest.len() - mark.len() > 3 {
             break;
         }
         if let Some(behind) = mark.strip_prefix('>') {
-            if count == 0 {
-                column = line.len() - mark.len();
-            }
-            count += 1;
+            marks.push(line.len() - mark.len());
             rest = behind.strip_prefix(' ').unwrap_or(behind);
         } else if let Some(behind) = item(mark)
-            .filter(|_| listed && count == 0)
+            .filter(|_| listed && marks.is_empty())
             .and_then(|length| mark[length..].strip_prefix(' '))
         {
             rest = behind;
@@ -343,7 +343,7 @@ fn quotes(line: &str, listed: bool) -> (usize, usize, &str) {
             break;
         }
     }
-    (count, column, rest)
+    (marks, rest)
 }
 
 fn content(text: &str) -> Option<&str> {
@@ -367,11 +367,8 @@ fn closed(text: &str) -> bool {
     }
 }
 
-fn continues(text: &str, marks: (usize, usize), first: (usize, usize)) -> bool {
-    if marks.0 > first.0 || (marks.0 > 0 && marks.1 != first.1) {
-        return false;
-    }
-    !(closed(text) || text.starts_with('>') || content(text).is_some())
+fn continues(text: &str, marks: &[usize], first: &[usize]) -> bool {
+    first.starts_with(marks) && !(closed(text) || text.starts_with('>') || content(text).is_some())
 }
 
 /// `opens` returns the fence that `line`, a line outside a fenced block, opens, and `None` for a
@@ -502,7 +499,7 @@ struct Brackets {
     carried: usize,
     fresh: bool,
     quoted: bool,
-    first: Option<(usize, usize)>,
+    first: Option<Vec<usize>>,
 }
 
 /// For a line outside a fenced block, `prose` returns the byte range of each link's destination:

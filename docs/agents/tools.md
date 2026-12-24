@@ -2345,8 +2345,9 @@ and closes on one line, and it refuses:
   quote, or the mark of a block behind more than three spaces or a tab. So the reader refuses a
   `](` whose `[` stands ahead of such a line, or in another cell of its table's row, since a
   page can show the parentheses of that `](` as text. It takes a line as text of its paragraph
-  where the line stands outside a table, holds at most the quote marks of the line that opens
-  that text with the first mark at the same place, and opens its text with a character other than
+  where the line stands outside a table, holds no quote mark or holds each of its quote marks
+  at the place of the same mark of the line that opens that text, counted from the first, and
+  opens its text with a character other than
   `>` and `#`, with no list mark ahead of white space and with no line of `=`, `-`, `*` or `_`
   among blanks and tabs; a line that opens with `#` behind such marks also ends the text of
   its own `[`. Every other line opens a text of its own, and the reader holds the lines below
