@@ -8,8 +8,10 @@ the limit of a tenure's captures. A row restates what its cited places say and d
 promise that the places do not make.
 The cited places were read at commit `ea342c78d44abae181951be8b07d860c2f990bc4`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
-citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
-at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
+citation of one of the three resolves in the tree that holds the citing text. Four names of
+`crates/kestrike/src/failover/reconcile.rs` are later than the commit above and resolve in that tree as well:
+`Reconciler::barred_stands`, HOLD-BARRIER, `ReconcileError::HoldLost` and `reconcile::flip_pends`. Every other place
+resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
 quotation that stands on no line of its path in the working tree.
 
