@@ -3904,3 +3904,62 @@ fn tlc_s_warning_below_the_stuttering_marker_is_report_output() {
         assert_eq!(traced(&temporal, &states), hidden, "{under}");
     }
 }
+
+const ONE_THREAD: &str = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     \
+                          Running unittests src/lib.rs \
+                          (target/debug/deps/kestrike-05fa69ea44a95a61)\n\nrunning 1 test\ntest \
+                          failover::tenure_replay_tests::generated_tenure_traces_replay ... core \
+                          replay: traces=22 actions=226 agreement=all\nok\n\ntest result: ok. 1 \
+                          passed; 0 failed; 0 ignored; 0 measured; 5464 filtered out; finished in \
+                          15.77s\n\n";
+
+#[test]
+fn a_report_behind_libtest_s_start_of_its_test_is_the_replay_s_one_report() {
+    let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+    let recorded = rejudged(core, text(get(core, "log")));
+    assert!(recorded.is_ok(), "{recorded:?}");
+    assert_eq!(rejudged(core, ONE_THREAD), recorded);
+    let unread = Err(Refused::Mismatch(
+        "tenure-replay: core replay failed or reported no agreement".into(),
+    ));
+    let started = "test failover::tenure_replay_tests::generated_tenure_traces_replay ... ";
+    let report = "core replay: traces=22 actions=226 agreement=all\n";
+    assert_eq!(ONE_THREAD.matches(&format!("{started}{report}")).count(), 1);
+    for other in [
+        "note ... ",
+        "test  failover::replay ... ",
+        "test failover::replay ...",
+        "test failover replay ... ",
+        "tested failover::replay ... ",
+        " test failover::replay ... ",
+        "test failover::replay ... test failover::replay ... ",
+    ] {
+        let renamed = ONE_THREAD.replace(started, other);
+        assert_eq!(rejudged(core, &renamed), unread, "{other:?}");
+    }
+    for second in [report.to_owned(), format!("{started}{report}")] {
+        let before = format!("{second}{ONE_THREAD}");
+        assert_eq!(rejudged(core, &before), unread, "{before}");
+        let behind = format!("{ONE_THREAD}{second}");
+        assert_eq!(rejudged(core, &behind), unread, "{behind}");
+    }
+    for damaged in ["agreement=none\n", "agreement=all and more\n", "\n"] {
+        let cut = ONE_THREAD.replace("agreement=all\n", damaged);
+        assert_eq!(rejudged(core, &cut), unread, "{damaged:?}");
+    }
+    let result = "test result: ok. 1 passed;";
+    let glued = ONE_THREAD.replace(&format!("\n{result}"), &format!("\n{started}{result}"));
+    assert_eq!(glued.matches(&format!("{started}{result}")).count(), 1);
+    assert_eq!(rejudged(core, &glued), unread);
+
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let log = text(get(connect, "log"));
+    let opener = "q1 connect replay: ";
+    assert_eq!(log.matches(opener).count(), 1);
+    let started = "test net::q1_replay_tests::connect_replays_generated_q1_traces ... ";
+    let moved = log.replace(opener, &format!("{started}{opener}"));
+    assert_eq!(rejudged(connect, &moved), rejudged(connect, log));
+}

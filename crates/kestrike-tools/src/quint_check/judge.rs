@@ -149,6 +149,7 @@ patterns! {
     WITNESSED = r"\A(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored(?: \(\d+\.\d+%\))?\z";
     WITNESS = r"\A[^\s]+ was witnessed in";
     RESULT = r"\Atest result: ok\. 1 passed;(?: 0 failed(?:; \d+ ignored(?:; \d+ measured(?:; \d+ filtered out(?:; finished in [\d.]+s)?)?)?)?;?)?\z";
+    STARTED = r"\Atest [^\s]+ \.\.\. ";
     STATES = r"\A(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?\z";
     SUMMARY = &format!(r"\A\s*{SUMMARY_OPENS}");
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
@@ -802,13 +803,23 @@ fn error_word(log: &str) -> bool {
 
 type Facts = Result<Object, Refused>;
 
-/// `only` returns the captures of `whole` on the one line of `log` that starts with `opener`.
-/// It returns `None` for no such line, for a second one, and for one that `whole` does not match.
-fn only<'l>(opener: &str, whole: &Regex, log: &'l str) -> Option<regex::Captures<'l>> {
-    let mut found = lines(log).filter(|line| line.text.starts_with(opener));
+/// `only` returns the captures of `whole` on the one text of `texts` that starts with `opener`.
+/// `only` returns `None` otherwise.
+fn only<'l>(
+    opener: &str,
+    whole: &Regex,
+    texts: impl Iterator<Item = &'l str>,
+) -> Option<regex::Captures<'l>> {
+    let mut found = texts.filter(|text| text.starts_with(opener));
     let report = found.next()?;
     let one = found.next().is_none();
-    whole.captures(report.text).filter(|_| one)
+    whole.captures(report).filter(|_| one)
+}
+
+/// libtest on one test thread prints `test <name> ... ` at a test's start, and the test's first line follows on that line.
+fn printed(line: &str) -> &str {
+    let started = STARTED.find(line);
+    started.map_or(line, |started| &line[started.end()..])
 }
 
 fn reported<'l>(
@@ -817,8 +828,9 @@ fn reported<'l>(
     log: &'l str,
     passed: bool,
 ) -> Option<regex::Captures<'l>> {
-    only("test result:", &RESULT, log)?;
-    only(opener, report, log).filter(|_| passed)
+    let texts = || lines(log).map(|line| line.text);
+    only("test result:", &RESULT, texts())?;
+    only(opener, report, texts().map(printed)).filter(|_| passed)
 }
 
 fn replayed(name: &str, log: &str, passed: bool, steps: &[Integer]) -> Facts {
@@ -890,7 +902,8 @@ fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
     if !passed || !settled(log, PASSED, VIOLATED) {
         refuse! { Mismatch, name, "the simulation found a violation or failed" }
     }
-    let lengths = only("Trace length statistics:", &LENGTHS, log);
+    let texts = lines(log).map(|line| line.text);
+    let lengths = only("Trace length statistics:", &LENGTHS, texts);
     let (mut counts, mut totals) = (BTreeMap::new(), BTreeSet::new());
     let mut over = BTreeMap::new();
     for line in lines(log).filter(|line| WITNESS.is_match(line.text)) {
