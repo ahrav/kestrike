@@ -67,6 +67,7 @@ mod capture;
 pub(crate) use capture::NO_SIDE_CAP;
 pub use capture::{
     Capture, CaptureEntry, CaptureEpoch, CaptureError, CaptureStarted, CutIntact, SideCap,
+    SideMark, Unvisited,
 };
 mod capture_policy;
 pub use capture_policy::{CaptureConfig, CapturePolicy};
@@ -149,6 +150,8 @@ mod stale_root_tests;
 #[cfg(test)]
 mod stored_generation_tests;
 pub(crate) mod suffix;
+#[cfg(test)]
+mod suffix_margin_tests;
 #[cfg(test)]
 mod suffix_refusal_tests;
 #[cfg(test)]
