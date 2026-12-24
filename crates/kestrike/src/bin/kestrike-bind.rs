@@ -404,7 +404,9 @@
 //! with `Wc`, leaving its devices on `vfio-pci`.
 //! [`kestrike::bind::Mappings::read`] refuses a mappings file whose
 //! `format` differs from the one [`kestrike::bind::Mappings::write`]
-//! writes.
+//! writes. It can also refuse a file of its own `format` whose values
+//! break a rule its read holds, though an earlier build of that format
+//! admitted the file; [`Binder::release`] names the fields.
 
 use std::ffi::OsString;
 use std::net::Ipv4Addr;

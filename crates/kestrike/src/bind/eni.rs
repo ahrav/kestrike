@@ -367,7 +367,8 @@ pub enum EniError {
     Duplicate,
     /// The ENI is the instance's primary interface.
     Primary,
-    /// A metadata or device attribute is missing or malformed, or the MAC is not permanent.
+    /// A metadata or device attribute is missing or malformed, the MAC is not permanent, or the listed
+    /// address is unspecified, multicast or outside the listed subnet.
     Attribute(&'static str),
     /// The device is not on `ena`, or its PCI ID is not one the pinned driver supports.
     NotEna,
@@ -494,7 +495,8 @@ fn in_subnet(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
 /// neither the unspecified address, which names no host, nor a multicast one, which names a group of them.
 /// The ENI resolver and the mappings reader both hold the ENI's address to this function. It does not refuse
 /// an address for being its subnet's network or broadcast address, and it compares `ip` with no address the
-/// ENI's device carries.
+/// ENI's device carries. `cidr` is a subnet [`parse_cidr`] admits, whose prefix keeps the subnet test's shift
+/// below 32: both callers pass that function's result.
 pub(super) fn valid_eni_ipv4(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
     in_subnet(cidr, ip) && !ip.is_unspecified() && !ip.is_multicast()
 }

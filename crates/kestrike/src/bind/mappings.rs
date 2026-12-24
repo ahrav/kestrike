@@ -471,20 +471,23 @@ pub struct NvmeBinding {
 /// MAC toward each peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EniBinding {
-    /// The ENI as its resolution found it. A read holds its address to one the ENI can hold in the recorded
-    /// subnet, inside it and neither unspecified nor multicast, and its MAC to one that names one station,
-    /// neither all zeros nor a group address. It refuses any other as `Format("eni.ipv4")` and as
-    /// `Format("eni.mac")`.
+    /// The ENI as its resolution found it. A read that feeds a start, a bind, a release or a write holds its
+    /// address to one the ENI can hold in the recorded subnet, inside it and neither unspecified nor multicast,
+    /// and its MAC to one that names one station, neither all zeros nor a group address. It refuses any other
+    /// as `Format("eni.ipv4")` and as `Format("eni.mac")`.
     pub eni: Eni,
     pub original_driver: String,
     pub original_override: Option<String>,
     pub net: NetState,
-    /// Each peer's address and the MAC of its next hop. A read holds the field to one MAC for each hop address,
-    /// a MAC that names one station. A peer's hop is its own address inside the ENI's subnet and the subnet's
-    /// router outside it, as the binder resolves it. So a read refuses, as `Format("eni.next_hops")`, an
-    /// all-zero MAC, a group MAC, a second MAC for one peer address, and two MACs for two peers behind the
-    /// router; it admits a pair that repeats, one MAC under two addresses, and a peer of the subnet under a MAC
-    /// of its own.
+    /// Each peer's address and the MAC of its next hop. A read that feeds a start, a bind, a release or a write
+    /// holds the field to one MAC for each hop address, a MAC that names one station. A peer's hop is its own
+    /// address inside the ENI's subnet and the subnet's router outside it, as the binder resolves it. So such a
+    /// read refuses, as `Format("eni.next_hops")`, an all-zero MAC, a group MAC, a second MAC for one peer
+    /// address, and two MACs for two peers behind the router; it admits a pair that repeats, one MAC under two
+    /// addresses, and a peer of the subnet under a MAC of its own. One peer of the subnet is held with the
+    /// routed peers: a peer at the router's address, the subnet's network address plus one, shares their hop,
+    /// so the read refuses it beside a peer behind the router under another MAC and admits it alone or under
+    /// the same MAC.
     pub next_hops: Vec<(Ipv4Addr, [u8; 6])>,
 }
 
@@ -504,7 +507,10 @@ pub struct Mappings {
 #[derive(Debug)]
 pub enum MappingsError {
     Io(io::Error),
-    /// A field is missing, repeated, unknown or malformed, or no device is recorded.
+    /// A field is missing, repeated, unknown or malformed, or no device is recorded. A read that feeds a start,
+    /// a bind, a release or a write also returns it for a well-formed `eni.next_hops`, `eni.ipv4` or `eni.mac`
+    /// that it refuses, as the fields of [`EniBinding`] state; the measurement cell's stop takes those three by
+    /// structure alone.
     Format(&'static str),
     /// The file's format version is not this reader's.
     Version,
