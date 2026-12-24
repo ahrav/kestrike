@@ -4373,17 +4373,11 @@ pub(crate) fn standby_listed(
     listing: &[String],
 ) -> bool {
     let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
-    let row = || {
-        peers
-            .iter()
-            .find(|peer| peer.host == standby)
-            .map(|peer| peer.instance)
-    };
     let shows = |instance: Option<InstanceId>| {
         instance.is_some_and(|instance| listing.iter().any(|id| id == instance.as_str()))
     };
     let read = listing.iter().all(|id| InstanceId::new(id).is_some());
-    read && (shows(bound.or_else(row)) || !shows(own))
+    read && (shows(bound.or_else(|| row_of(peers, standby))) || !shows(own))
 }
 
 /// `UNREAD` represents a failed listing read. Its single empty string makes [`omits`] return `false` for every
