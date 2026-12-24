@@ -402,7 +402,8 @@
   document. Where a document
   later than the reading and both counts reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
-  value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
+  value failed a check; restore the previous file and start, behind the read of the status reader entry that
+  the Action states for each further start. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
   opens no procedure: a shard with no held restart, no hold on its owner's entry and no standby that suspects
   itself has none (`Zone::host_side`). A row that carries one of the blockers below shows that blocker's reading,
@@ -419,7 +420,8 @@
   [a lost owner whose standby cannot gather a quorum](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
-  be returned. The previous file and a restart return the configured value alone; each entry the raised cap
+  be returned. The previous file and a restart, behind the read of the status reader entry that the Action
+  states for each further start, return the configured value alone; each entry the raised cap
   admitted stays listed under the lower cap until `Census::released` frees it by its own rule. A restart resets
   the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
 - **Evidence:** both configuration values.

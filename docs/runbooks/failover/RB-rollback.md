@@ -117,7 +117,8 @@ holds among them, on a step up of the schema and on a return to the earlier one 
 collector's queue and of the evaluator's acceptance: `TBD - BLOCKS EXECUTION`. The check ahead of a
 first start is the default of every such start, a zone whose running schema is unread, a zone with no running
 service and a zone's first reconciler start among them, and it is waived only where both schemas are read and
-equal, the executable's read from that executable.
+equal, the executable's read from that executable. A waived check covers the reader alone: it reads no alarm
+catalog at an equal schema.
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
 makes that check its own and leaves the status row of an artifact built while the status was a family out of
 its comparison of a listed set with that artifact, so the format comparison record holds that row as left out

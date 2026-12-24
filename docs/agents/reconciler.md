@@ -667,7 +667,9 @@ a zone whose running schema is unread, a zone with no running service, a
 stopped unit among them, and a zone's first reconciler start. It is
 waived only where both schemas are read and equal: the schema read from
 that executable and the schema the running service seals, read from the
-running invocation's line as the paragraph above states. An executable
+running invocation's line as the paragraph above states. A waived check
+covers the reader alone: it reads no alarm catalog at an equal schema, and
+two builds of one schema can carry two catalogs. An executable
 that answers `schema` with `unknown command` and exit 2 is of a build
 earlier than the command, and its schema is unread from the file. The one
 other read of such a file's schema is made while it runs: the SHA-256 of
