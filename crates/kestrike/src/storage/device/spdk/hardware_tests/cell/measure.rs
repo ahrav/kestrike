@@ -2587,8 +2587,16 @@ pub(crate) fn cell_checked(
 
 #[cfg(test)]
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
-    checked_over(var, Arena::Stand)
+    let checked = checked_over(var, Arena::Stand)?;
+    match checked.plan.shape.composition {
+        Some(_) => Err(STAND_COMPOSITION.to_owned()),
+        None => Ok(checked),
+    }
 }
+
+#[cfg(test)]
+pub(crate) const STAND_COMPOSITION: &str =
+    "KESTRIKE_CELL_WORKLOAD: composition: the stand's run holds no composition";
 
 fn checked_over(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
