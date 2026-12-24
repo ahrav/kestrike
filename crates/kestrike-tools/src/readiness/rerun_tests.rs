@@ -2910,9 +2910,9 @@ fn drawing<'a>(
 /// in the listing of `/proc/self/fd`. The listing holds the descriptors of the table this thread
 /// shares, those of the other test threads of that table among them. A case passes a path in its
 /// own scratch directory, so their descriptors stay out of the count. The kernel writes a link's
-/// text into `PATH_MAX` bytes and fails the read of a text that exceeds them with its terminator,
-/// with `ENAMETOOLONG`. `held` first asserts that both texts of `path` fit, so a descriptor whose
-/// link fails so names another file.
+/// text into `PATH_MAX` bytes and fails the read of a text that exceeds them with its terminator
+/// and, for an unlinked file, its ` (deleted)`, with `ENAMETOOLONG`. `held` first asserts that both
+/// texts of `path` fit, so a link whose read fails so equals neither.
 fn held(path: &Path) -> usize {
     let named = path.as_os_str().as_bytes();
     let gone = [named, b" (deleted)"].concat();
@@ -2928,7 +2928,7 @@ fn held(path: &Path) -> usize {
             Ok(link) => link,
             // Another test thread closed this descriptor behind the listing.
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            // Another test thread holds a file whose path exceeds `PATH_MAX`.
+            // This link's text does not fit `PATH_MAX`, so it equals neither text of `path`.
             Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => continue,
             Err(error) => panic!("{} is read: {error}", entry.display()),
         };
