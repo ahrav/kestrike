@@ -5,6 +5,7 @@
 //! again, so that no other case's drop waits for that thread.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
@@ -15,9 +16,9 @@ use std::thread;
 use std::time::Duration;
 
 use ureq::Timeout;
-use ureq::unversioned::transport::{NextTimeout, time};
+use ureq::unversioned::transport::{Buffers, LazyBuffers, NextTimeout, Transport, time};
 
-use super::{KEPT, LOOKUPS, Lookup, RENEW, lock};
+use super::{Drained, KEPT, LOOKUPS, Lookup, RENEW, Whole, lock};
 use crate::loopback::Hand;
 use kept_threads::Workers;
 use kept_threads::child;
@@ -499,4 +500,79 @@ fn a_failed_renewal_starts_again_no_sooner_than_5_s_after_its_start() {
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
     assert_eq!(send(started + RENEW), Ok(vec![local()]));
     assert_eq!(RAN.load(Ordering::SeqCst), 3);
+}
+
+#[derive(Debug)]
+struct Scripted {
+    buffers: LazyBuffers,
+    reads: VecDeque<Vec<u8>>,
+    open: bool,
+}
+
+impl Scripted {
+    fn new<const N: usize>(input: usize, reads: [&[u8]; N], open: bool) -> Self {
+        Self {
+            buffers: LazyBuffers::new(input, 1),
+            reads: reads.into_iter().map(<[u8]>::to_vec).collect(),
+            open,
+        }
+    }
+}
+
+impl Transport for Scripted {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        &mut self.buffers
+    }
+
+    fn transmit_output(&mut self, _: usize, _: NextTimeout) -> Result<(), ureq::Error> {
+        Ok(())
+    }
+
+    fn await_input(&mut self, _: NextTimeout) -> Result<bool, ureq::Error> {
+        let read = self.reads.pop_front().unwrap_or_default();
+        self.buffers.input_append_buf()[..read.len()].copy_from_slice(&read);
+        self.buffers.input_appended(read.len());
+        Ok(!read.is_empty())
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.open
+    }
+}
+
+#[test]
+fn a_tcp_buffer_that_holds_bytes_reads_as_closed_over_an_open_socket() {
+    let mut drained = Drained(Scripted::new(64, [b"behind"], true));
+    assert!(drained.is_open());
+    assert!(drained.await_input(within(WAIT)).unwrap());
+    assert_eq!(drained.buffers().input(), b"behind");
+    assert!(!drained.is_open());
+    drained.buffers().input_consume(6);
+    assert!(drained.is_open());
+    assert!(!Drained(Scripted::new(64, [], false)).is_open());
+}
+
+#[test]
+fn a_read_that_fills_the_free_input_space_reads_as_closed_until_a_shorter_read() {
+    let reads: [&[u8]; 3] = [&[b'a'; 40], &[b'b'; 24], &[b'c'; 10]];
+    let mut whole = Whole {
+        transport: Scripted::new(64, reads, true),
+        filled: false,
+    };
+    assert!(whole.is_open());
+    assert!(whole.await_input(within(WAIT)).unwrap());
+    assert!(whole.is_open());
+    assert!(whole.await_input(within(WAIT)).unwrap());
+    assert_eq!(whole.buffers().input().len(), 64);
+    assert!(!whole.is_open());
+    whole.buffers().input_consume(64);
+    assert!(!whole.is_open());
+    assert!(whole.await_input(within(WAIT)).unwrap());
+    assert_eq!(whole.buffers().input(), [b'c'; 10]);
+    assert!(whole.is_open());
+    let mut closed = Whole {
+        transport: Scripted::new(64, [], false),
+        filled: false,
+    };
+    assert!(!closed.is_open());
 }

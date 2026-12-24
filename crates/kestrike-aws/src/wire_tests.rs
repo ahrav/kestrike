@@ -1165,12 +1165,8 @@ fn a_reply_written_behind_another_over_tls_is_never_the_next_sends_reply() {
         let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
         [head.as_bytes(), body].concat()
     };
-    let trusting = || {
-        let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
-        Https::build(true, Lookup::default(), anchor)
-    };
     let clean = kept_tls(Duration::ZERO, move |_| vec![framed(b"{}")]);
-    let wire = trusting();
+    let wire = anchored();
     for _ in 0..2 {
         assert_eq!(clean.send(&wire), b"{}");
     }
@@ -1180,11 +1176,60 @@ fn a_reply_written_behind_another_over_tls_is_never_the_next_sends_reply() {
             0 => vec![framed(&vec![b'x'; length]), framed(&[b'u'; 3000])],
             _ => vec![framed(b"{\"own\":2}")],
         });
-        let wire = trusting();
+        let wire = anchored();
         assert_eq!(server.send(&wire), vec![b'x'; length], "{length}");
         let second = String::from_utf8(server.send(&wire)).unwrap();
         assert_eq!(second, "{\"own\":2}", "{length}");
         assert_eq!(server.counts(), (2, 2), "{length}");
+    }
+}
+
+fn anchored() -> Https {
+    let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
+    Https::build(true, Lookup::default(), anchor)
+}
+
+fn chunked_with_a_trailer_line_of(last_chunk: &str, bytes: usize) -> Vec<u8> {
+    let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n";
+    let mut reply = format!("{head}{last_chunk}\r\nX-T: ").into_bytes();
+    reply.resize(reply.len() - 5 + bytes, b'a');
+    reply.extend_from_slice(b"\r\n\r\n");
+    reply
+}
+
+#[test]
+fn a_reply_held_inside_tls_behind_another_is_never_the_next_sends_reply() {
+    const TAIL: usize = 100;
+    let unasked: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\n{\"unasked\":1}";
+    let own: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{\"own\":2}";
+    let input = anchored().agent.config().input_buffer_size();
+    let rows = [
+        ("0", input - 4, unasked, (2, 2)),
+        ("0", input - 5, unasked, (2, 2)),
+        ("0;x=aaaaaaaaaaaaaa", input - 4, unasked, (2, 2)),
+        ("0", input - 4, &b""[..], (2, 2)),
+        ("0", input - 5, &b""[..], (1, 2)),
+    ];
+    for (last_chunk, line, behind, counts) in rows {
+        let row = format!(
+            "a last chunk {last_chunk}, a trailer line of {line} bytes, {} behind",
+            behind.len()
+        );
+        let first = chunked_with_a_trailer_line_of(last_chunk, line);
+        let server = kept_tls(Duration::ZERO, move |nth| match nth {
+            0 => {
+                let (front, tail) = first.split_at(first.len() - TAIL);
+                let mut records: Vec<Vec<u8>> = front.chunks(8192).map(<[u8]>::to_vec).collect();
+                records.push([tail, behind].concat());
+                records
+            }
+            _ => vec![own.to_vec()],
+        });
+        let wire = anchored();
+        assert_eq!(server.send(&wire), b"{}", "{row}");
+        let second = String::from_utf8(server.send(&wire)).unwrap();
+        assert_eq!(second, "{\"own\":2}", "{row}");
+        assert_eq!(server.counts(), counts, "{row}");
     }
 }
 

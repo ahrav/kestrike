@@ -153,6 +153,40 @@ impl<T: Transport> Transport for Drained<T> {
     }
 }
 
+#[derive(Debug)]
+struct Whole<T> {
+    transport: T,
+    filled: bool,
+}
+
+impl<T: Transport> Transport for Whole<T> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.transport.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.transport.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        let buffers = self.transport.buffers();
+        let free = buffers.input_append_buf().len();
+        let held = buffers.input().len();
+        let progress = self.transport.await_input(timeout)?;
+        let read = self.transport.buffers().input().len().saturating_sub(held);
+        self.filled = read >= free;
+        Ok(progress)
+    }
+
+    fn is_open(&mut self) -> bool {
+        !self.filled && self.transport.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.transport.is_tls()
+    }
+}
+
 /// `Dial` opens a connection through ureq's TCP connector and wraps an
 /// `https` connection in TLS through ureq's rustls connector. It
 /// returns an `Unsent` `TimedOut` error when no connect time is left, and
@@ -183,7 +217,13 @@ impl Connector<()> for Dial {
             .tls
             .connect(details, tcp)
             .map_err(|error| mark(Step::Handshake, error))?;
-        Ok(tls.map(|transport| Box::new(transport) as Self::Out))
+        Ok(tls.map(|transport| {
+            let whole = Whole {
+                transport,
+                filled: false,
+            };
+            Box::new(whole) as Self::Out
+        }))
     }
 }
 
