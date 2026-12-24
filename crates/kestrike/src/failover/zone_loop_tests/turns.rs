@@ -1030,7 +1030,7 @@ fn attach_and_release_in_one_call(behind: impl Fn(&mut Cell, Host)) -> (Option<R
 
 /// The shards among 1 to 5 whose active volume a detach request named, and the count of attach requests, among
 /// the world's events from `from` on.
-fn calls_since(cell: &Cell, from: usize) -> (Vec<u32>, usize) {
+pub(super) fn calls_since(cell: &Cell, from: usize) -> (Vec<u32>, usize) {
     let events = cell.fixture.world.events();
     let detached = |event: &Event| match event {
         Event::Detach(of, _) => (1..=5).find(|number| volume(*number) == *of),
