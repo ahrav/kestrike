@@ -8088,17 +8088,23 @@ fn a_library_module_witness_at_or_below_a_tree_of_cell_unit_is_a_problem() {
 }
 
 #[test]
-fn a_command_the_library_keeps_stands_in_the_library_s_lists_of_tests() {
-    let lists: [&[&str]; 2] = [
-        &["ordinary", "kestrike", "required", "kestrike", "tests"],
-        &["asan", "required", "kestrike", "tests"],
+fn a_command_the_library_keeps_stands_in_its_asan_tests_and_not_in_its_required_tests() {
+    let shared = format!(
+        "the library's tests in scripts/test-inventory.json name {KEPT_GATED}, which cell_unit builds"
+    );
+    let lists: [(&[&str], Vec<String>); 2] = [
+        (
+            &["ordinary", "kestrike", "required", "kestrike", "tests"],
+            vec![shared],
+        ),
+        (&["asan", "required", "kestrike", "tests"], Vec::new()),
     ];
-    for path in lists {
+    for (path, problems) in lists {
         let scratch = Top::new();
         scratch.edit("scripts/test-inventory.json", |inventory| {
             push_name(inventory, path, KEPT_GATED);
         });
-        assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0], "{path:?}");
+        assert_eq!(rule(&scratch, super::cell_unit_cited), problems, "{path:?}");
     }
 }
 

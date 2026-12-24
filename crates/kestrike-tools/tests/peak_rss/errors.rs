@@ -21,7 +21,13 @@ fn failed_open_or_write_keeps_the_binary_exit_and_reports_the_record() {
             "'absent-link.txt'",
             "Too many levels of symbolic links",
         ),
+        (Some("pipe.txt"), "'pipe.txt'", "No such device or address"),
     ] {
+        let pipe = std::ffi::CString::new(dir.0.join("pipe.txt").to_str().unwrap()).unwrap();
+        if fs::symlink_metadata(dir.0.join("pipe.txt")).is_err() {
+            // SAFETY: `pipe` is a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        }
         fs::write(dir.0.join("target.txt"), b"").unwrap();
         for (link, target) in [
             ("linked.txt", "target.txt"),

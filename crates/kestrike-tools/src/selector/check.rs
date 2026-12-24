@@ -5391,7 +5391,11 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
             let moved = if path.last() == Some(&"modules") {
                 routings.iter().any(|routing| routing.library_lacks(&name))
             } else {
-                routings.iter().any(|routing| routing.builds(&name))
+                let shared = path[0] == "ordinary";
+                routings.iter().any(|routing| {
+                    let command = routing.prefixes.commands && routing.prefixes.kept(&name);
+                    routing.builds(&name) || (shared && command)
+                })
             };
             if moved {
                 problems.push(text!(
