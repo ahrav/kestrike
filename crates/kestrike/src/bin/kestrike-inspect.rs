@@ -45,8 +45,9 @@ use kestrike::version::{self, Access, Format};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
-const FORMATS: [Format; 2] = [
+const FORMATS: [Format; 3] = [
     Format::Family(Family::RecordHeader, Access::Reads),
+    Format::Family(Family::RecoveryBlock, Access::Reads),
     Format::Family(Family::Mappings, Access::Reads),
 ];
 

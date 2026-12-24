@@ -82,6 +82,7 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
 {
     let formats = [
         version::reads(Family::RecordHeader),
+        version::reads(Family::RecoveryBlock),
         version::reads(Family::Mappings),
     ];
     for asked in ["--version", "-V"] {
@@ -822,6 +823,56 @@ mod volume {
             assert!(unseen.contains(words), "unseen: lacks {words:?}: {unseen}");
         }
         assert_eq!(status, Some(0), "{stdout}");
+    }
+
+    #[test]
+    fn the_root_read_takes_whole_the_recovery_block_versions_the_version_answer_declares() {
+        use kestrike::failover::rollout::{Family, FormatSet};
+        const PREVIOUS: &[u8] = include_bytes!("../src/sim/fixtures/root-empty-range.block");
+        const SEALED: &[u8] =
+            include_bytes!("../src/storage/recovery/fixtures/root-sealed-1.block");
+        let (low, high) = FormatSet::current().versions(Family::RecoveryBlock).reads;
+        assert_eq!(
+            (low, high),
+            (0x8004, 0x8005),
+            "premise: the two encodings this build reads"
+        );
+        let mut inside = 0;
+        for (name, root) in [
+            ("atomic", ROOT_A),
+            ("sealed", SEALED),
+            ("previous", PREVIOUS),
+        ] {
+            let version = u32::from(u16::from_le_bytes([root[8], root[9]]));
+            let mut image = root.to_vec();
+            image.resize(ROOTS, 0);
+            image.extend_from_slice(&golden());
+            let (status, stdout) = scanned(&format!("declared-{name}"), &image, None);
+            let roots = closing(&stdout)[1];
+            let declared = (low..=high).contains(&version);
+            inside += u32::from(declared);
+            assert_eq!(
+                roots.starts_with("roots: slot A at 0 whole block format "),
+                declared,
+                "{name}, version {version:#06x}: {roots}"
+            );
+            assert_eq!(
+                roots.starts_with(&format!(
+                    "roots: slot A at 0 version {version:#06x} of another encoding"
+                )),
+                !declared,
+                "{name}, version {version:#06x}: {roots}"
+            );
+            assert_eq!(
+                status,
+                Some(if declared { 0 } else { 1 }),
+                "{name}: {stdout}"
+            );
+        }
+        assert_eq!(
+            inside, 2,
+            "the atomic and the sealed fixture lie in the declared range"
+        );
     }
 
     #[test]
