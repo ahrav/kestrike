@@ -787,6 +787,21 @@ fn searched(
     Ok(judged)
 }
 
+pub(super) fn weighed(
+    run: &Run<'_>,
+    arm: &dyn Arm,
+    lane: &Judged,
+    assumed: &[&str],
+    mutated: bool,
+    search: impl FnOnce() -> Result<Option<String>, Fault>,
+) -> Result<Verdict, Fault> {
+    let live = searched(verdict(run, arm, lane, assumed, false)?, assumed, search)?;
+    match (mutated, live.outcome) {
+        (true, Outcome::Mismatch) => verdict(run, arm, lane, assumed, true),
+        _ => Ok(live),
+    }
+}
+
 /// `live` judges the row on one lane run, through the read-only path of `credit` with the
 /// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
 /// `stored` names, where the arm binds it to a commit by [`Arm::bound`], or a run of the lane's
@@ -810,8 +825,7 @@ fn live(
         let (saved, read_only) = (Some(saved.as_os_str()), true);
         let lane = ("credit", &job, module.as_ref(), evidence, saved, read_only);
         let lane = judged(run.checkout, lane, Vec::new(), &revision, run.environ)?;
-        let judged = verdict(run, arm, &lane, assumed, mutated)?;
-        searched(judged, assumed, || {
+        weighed(run, arm, &lane, assumed, mutated, || {
             arm.search(evidence, &lane.receipt, clean_tree)
         })
     };

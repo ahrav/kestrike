@@ -8,7 +8,7 @@ use super::super::pointer_links::{Judge, Selection};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_declaration::QuintDeclaration;
-use super::super::row::{Arm, Mutant, Run, verdict};
+use super::super::row::{Arm, Mutant, Run, verdict, weighed};
 use super::super::row_receipt::Outcome;
 use super::super::starts::Starts;
 use super::{HOSTED_STEPS, Tlc, WORKFLOW_VALUES, rejection};
@@ -336,14 +336,14 @@ fn a_row_of_the_tlc_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
     );
     let unlisted = judge(Selection::Record("unlisted"));
     let unlisted = run(&checkout, &environ, &unlisted, mutant);
-    let refused = verdict(
+    let undeclared = verdict(
         &unlisted,
         &Tlc,
         &lane(&["unlisted"], Vec::new()),
         &[],
         false,
     );
-    let reason = refused.err().expect("no detail").reason().to_string();
+    let reason = undeclared.err().expect("no detail").reason().to_string();
     assert_eq!(
         reason,
         "a detail holds no declared outcome of a case of the row's record: the TLC runner lists the case \"no-such-case\" 0 times, not once"
@@ -396,9 +396,51 @@ fn a_row_of_the_tlc_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
         assert_eq!(ended(exit, failure), Err(reason), "{exit:?} {failure:?}");
     }
     assert_eq!(ended(Some("0\n"), None), Ok(None));
+    let unmet = || {
+        vec![
+            refused(
+                "selection-refused",
+                None,
+                "admit-over-share: outcome mismatch",
+            ),
+            refused("missing-result", Some("identity-holds"), missing),
+        ]
+    };
+    for mutated in [false, true] {
+        let judged = Judged {
+            receipt: receipt(false),
+            ..lane(&[], unmet())
+        };
+        let search = || Tlc.search(&scratch.0, &judged.receipt, false);
+        let whole = weighed(&own, &Tlc, &judged, &[], mutated, search);
+        let reason = whole.err().expect("no verdict").reason().to_string();
+        assert_eq!(
+            reason,
+            "the lane's judge refused the profile's run as a whole, and its receipt attributes that to no case, so the run gives no verdict on the row: admit-over-share: outcome mismatch",
+            "under --mutant: {mutated}"
+        );
+        let silent = weighed(&own, &Tlc, &lane(&[], unmet()), &[], mutated, || Ok(None));
+        let silent = silent
+            .map(|ended| ended.outcome)
+            .map_err(|fault| fault.reason().to_string());
+        let unstated = match mutated {
+            true => Outcome::Failure,
+            false => Outcome::Mismatch,
+        };
+        assert_eq!(silent, Ok(unstated), "under --mutant: {mutated}");
+        let limit = refused("timeout", None, "the model check stopped at its limit");
+        let stopped = lane(&[], vec![limit]);
+        let ended = weighed(&own, &Tlc, &stopped, &[], mutated, || {
+            panic!("an incomplete run asks for no search")
+        });
+        let ended = ended
+            .map(|ended| ended.outcome)
+            .map_err(|fault| fault.reason().to_string());
+        assert_eq!(ended, Ok(Outcome::Incomplete), "under --mutant: {mutated}");
+    }
     for unattributed in [receipt(false), Value::Null] {
-        let refused = Tlc.search(&scratch.0, &unattributed, false);
-        let reason = refused.expect_err("no verdict").reason().to_string();
+        let unstated = Tlc.search(&scratch.0, &unattributed, false);
+        let reason = unstated.expect_err("no verdict").reason().to_string();
         let whole = "the lane's judge refused the profile's run as a whole";
         assert!(reason.starts_with(whole), "{reason}");
     }
