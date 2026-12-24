@@ -105,8 +105,9 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 /// refusals and faults from reads, listings, and walks. A lookup of an anchor keeps the problem
 /// `resolve` returns, the sentence of a refused read among them, and propagates the faults of
 /// `resolve`. `unlisted` holds, by a path's text, the first problem found for a path that resolves
-/// outside the root, by a lookup of the file's constants, or whose resolved name is `.rs` alone or
-/// ends in anything other than `.rs`, by such a lookup where no table of `files` stood for the
+/// outside the root or whose resolved name is `.rs` alone or
+/// ends in anything other than `.rs`, by a lookup of the file's constants where no table of
+/// `files` stood for the
 /// path or by an anchor's check; a later lookup of that path text, and an anchor on it for which
 /// `anchors`
 /// holds no answer, get the same problem. The first call binds the root and blob limit
@@ -183,7 +184,8 @@ pub(super) fn anchored(
 /// in `constants`. Where `constants` holds no answer for the pair and holds a problem that
 /// [`unlisted`] or an earlier anchor's check kept for the text of `path`, the anchor is refused
 /// with that problem, whatever `path` then resolves to. `kept` keeps the problem [`unrusted`]
-/// gives under the path's text as well as under the pair, so a second symbol of the path and a
+/// gives, and through [`unlisted`] the problem of a path that resolves outside the root, under
+/// the path's text as well as under the pair, so a second symbol of the path and a
 /// lookup of its constants get the first answer.
 fn kept(
     sources: &mut Sources,
@@ -200,7 +202,7 @@ fn kept(
         return Ok(Anchor::Refused(problem.clone()));
     }
     let class = match spelled_path(sources.root(), path) {
-        Err(problem) => Anchor::Refused(problem),
+        Err(problem) => Anchor::Refused(unlisted(sources, constants, path).unwrap_or(problem)),
         Ok((_, target)) => match unrusted(path, &target) {
             Some(problem) => {
                 constants.unlisted.insert(path.clone(), problem.clone());

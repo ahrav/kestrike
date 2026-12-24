@@ -1358,7 +1358,9 @@ fn a_refusal_of_a_target_that_is_no_rust_file_is_kept_behind_a_retargeted_link()
 /// declares `A` and `B`, one `Constants` gives a second symbol of the same path text the first
 /// problem and refuses a lookup of the path with it, and neither starts the lister; a fresh
 /// `Constants` resolves both. A `kept` that files its refusal under the pair alone resolves the
-/// new target for the second symbol and passes it, and the lookup reads the new file.
+/// new target for the second symbol and passes it, and the lookup reads the new file. The same
+/// order then runs with the link leading outside the checkout first: the containment problem is
+/// kept for the path as the name refusal is.
 #[test]
 fn an_anchor_s_name_refusal_is_kept_for_its_path_behind_a_retargeted_link() {
     let held: Edit = ("q/src/a.txt", LINKED[5].1, None);
@@ -1393,6 +1395,34 @@ fn an_anchor_s_name_refusal_is_kept_for_its_path_behind_a_retargeted_link() {
     assert_eq!(anew, Ok(None));
     let fresh = constant(&mut sources, &mut Constants::new(), &asked, &name);
     assert_eq!(fresh, Ok(Some(7)));
+    let outside = planted.cargo.with_file_name("outside.rs");
+    fs::write(&outside, SECOND.1).expect("the file outside is written");
+    fs::remove_file(&link).expect("the link is removed");
+    symlink(&outside, &link).expect("the link leads outside");
+    let (mut sources, mut constants) = (planted.sources(), Constants::new());
+    let left = "path <root>/p/src/extra.rs is outside the repository";
+    let own = anchored(&mut sources, &mut constants, &asked, &first)
+        .expect("a path outside the repository is a problem")
+        .expect("the anchor has a problem");
+    assert_eq!(word(&planted.shown(&own)), left);
+    fs::remove_file(&link).expect("the link is removed");
+    symlink(planted.root.join("q/src/a.rs"), &link).expect("the link is made again");
+    let starts = planted.starts();
+    let again = anchored(&mut sources, &mut constants, &asked, &second);
+    let looked = constant(&mut sources, &mut constants, &asked, &name);
+    assert_eq!(
+        planted.starts(),
+        starts,
+        "the kept problem starts no lister"
+    );
+    let again = again
+        .expect("a kept problem is a problem")
+        .expect("a `kept` that files the problem under the pair alone passes the second symbol");
+    assert_eq!(word(&planted.shown(&again)), left);
+    assert_eq!(
+        refused_source(&planted, looked),
+        format!("{LINKED_EXTRA}{left}")
+    );
 }
 
 /// A direct lookup in a file whose name ends in anything other than `.rs` is refused by that name
