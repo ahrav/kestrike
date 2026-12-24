@@ -5180,6 +5180,7 @@
             "storage::device::spdk::reservation_tests::the_no_holder_hold_needs_nobody_holding_beside_recorded_registrants",
             "storage::device::spdk::reservation_tests::the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound",
             "storage::device::spdk::rollback_tests::a_detach_refused_behind_the_proven_disable_keeps_everything",
+            "storage::device::spdk::rollback_tests::a_null_connect_keeps_the_address_the_lock_and_a_lease_only_where_the_library_kept_its_controller",
             "storage::device::spdk::rollback_tests::a_refused_attach_detaches_once_behind_the_register_read_that_proves_its_disable",
             "storage::device::spdk::rollback_tests::a_rollback_whose_registers_prove_no_disable_makes_no_detach_and_keeps_everything",
             "storage::device::spdk::statistics_tests::an_owner_s_device_counts_sum_its_reads_and_writes",

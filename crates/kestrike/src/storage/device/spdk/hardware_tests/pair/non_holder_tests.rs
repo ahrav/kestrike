@@ -181,12 +181,12 @@ fn the_pending_form_says_every_line_in_its_form_and_hands_the_library_no_command
     let mut expected = opening("pending-stop", bdf).to_vec();
     expected.extend([
         "non-holder checked: at-ms 200".to_owned(),
-        zero_counts(300, 10),
+        zero_counts(300, 11),
         "non-holder unread: this form makes no driver, so it reads neither the witness nor the controller event"
             .to_owned(),
         "non-holder stop: at-ms 400 proven 1 cc 0x00000000 csts 0x00000000 reads 2".to_owned(),
         "non-holder detached: at-ms 500".to_owned(),
-        zero_counts(600, 17),
+        zero_counts(600, 18),
         "non-holder verdict: passed".to_owned(),
     ]);
     assert_eq!(lines, expected);
@@ -225,15 +225,15 @@ fn the_driver_form_adds_the_conversion_the_witness_and_the_event_to_the_pending_
     let mut expected = opening("driver-stop", bdf).to_vec();
     expected.extend([
         "non-holder checked: at-ms 200".to_owned(),
-        zero_counts(300, 10),
-        "non-holder driver: made by the test-only conversion, native calls before 10 after 10"
+        zero_counts(300, 11),
+        "non-holder driver: made by the test-only conversion, native calls before 11 after 11"
             .to_owned(),
         "non-holder witness: accepted 0 staged 0 certified 0 strays 0 leased 1 stop none"
             .to_owned(),
         "non-holder event: event none timeouts 0 last none gone 0".to_owned(),
         "non-holder stop: at-ms 400 proven 1 cc 0x00000000 csts 0x00000000 reads 2".to_owned(),
         "non-holder detached: at-ms 500".to_owned(),
-        zero_counts(600, 17),
+        zero_counts(600, 18),
         "non-holder verdict: passed".to_owned(),
     ]);
     assert_eq!(lines, expected);
@@ -445,7 +445,7 @@ fn a_barred_command_is_refused_at_the_seam_and_fails_the_run_behind_its_detach()
             "non-holder stop: at-ms 500 proven 1 cc 0x00000000 csts 0x00000000 reads 2",
             "non-holder detached: at-ms 600",
             "non-holder counts: at-ms 700 register 1 report 1 acquire 1 read 1 write 1 set-features 1 \
-             get-features 1 log-page 1 refused 8 calls 25",
+             get-features 1 log-page 1 refused 8 calls 26",
             &format!("non-holder verdict: failed: {why}"),
         ]
     );
@@ -502,7 +502,7 @@ fn a_stop_that_stays_unproven_says_its_cause_and_waits_with_its_custody() {
         tail,
         [
             "non-holder stop: at-ms 400 proven 0 unread cause: the controller's stop stayed unproven",
-            &zero_counts(500, 11),
+            &zero_counts(500, 12),
             &format!(
                 "non-holder held: at-ms 600 pid {} the stop stayed unproven; this process keeps the controller \
                  and its memory and waits; on a host with no IOMMU do not kill it: contain the host first",
@@ -582,10 +582,10 @@ fn the_registration_hands_the_library_one_get_features_and_one_register_of_its_k
     );
     expected.extend([
         "non-holder end: n 1 at-ms 300 op register block - status 0x0000 end success".to_owned(),
-        counts(400, 21),
+        counts(400, 22),
         "non-holder stop: at-ms 600 proven 1 cc 0x00000000 csts 0x00000000 reads 2".to_owned(),
         "non-holder detached: at-ms 700".to_owned(),
-        counts(800, 28),
+        counts(800, 29),
         format!(
             "non-holder left: {pair} as the Register's end shows; the run acquired nothing, read no Report and \
              wrote nothing to the medium"

@@ -123,6 +123,11 @@ unsafe impl<N: Native> Native for Seam<N> {
         unsafe { N::connect(trid, opts) }
     }
 
+    fn kept_controllers() -> u64 {
+        passed();
+        N::kept_controllers()
+    }
+
     unsafe fn reservation_register(
         ns: *mut sys::spdk_nvme_ns,
         qpair: *mut sys::spdk_nvme_qpair,

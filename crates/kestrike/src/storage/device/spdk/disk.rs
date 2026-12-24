@@ -115,6 +115,8 @@ impl SpdkConfig {
 /// registration keeps a lease for it that nothing returns, so neither the
 /// registration's undo nor the environment's finish runs under it.
 /// A controller that `timeout_admin_us` or the deadline left attached can still be enabled.
+/// If the native library retains the controller after a `Connect` refusal, the address stays
+/// marked attached, the device lock stays held, and the registration retains a lease.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpdkAttachError {
     /// A timeout threshold or the depth is zero.
@@ -904,6 +906,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         let mut opts = sys::spdk_nvme_ctrlr_opts::default();
         let own = checked.own();
         let sent = sent(binding.kind, binding.pci, own);
+        let kept = N::kept_controllers();
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
         // device lock and the address just inserted into the attached set keep every other cooperating attach of
@@ -925,13 +928,21 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             NonNull::new(N::connect(&trid, &opts))
         };
         super::connect::admit_within(deadline, "the attach outlived its deadline at its connect");
-        let Some(ctrlr) = ctrlr else {
-            attached().remove(&binding.bdf);
-            return Err(SpdkAttachError::Connect);
-        };
         let mut custody = Custody {
             device: Some(device),
             address: &binding.bdf,
+        };
+        let Some(ctrlr) = ctrlr else {
+            if N::kept_controllers() == kept {
+                attached().remove(&binding.bdf);
+            } else {
+                // The library retained a controller during the failed connect. The address stays in the
+                // attached set, so `custody` keeps the device lock held, and the registration counts a
+                // permanent lease for the retained controller.
+                let lease = registration.device_attached();
+                registration.device_kept(lease, Kept::Unproven);
+            }
+            return Err(SpdkAttachError::Connect);
         };
         // SAFETY: the controller is connected with `disable_read_changed_ns_list_log_page` at 1, no qpair or callback is registered on it yet, its address is marked attached, and `_lock` is borrowed for `'l`, so no bind or release runs while the driver lives.
         let mut disk = unsafe {

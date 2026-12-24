@@ -49,6 +49,9 @@ pub unsafe trait Native {
         opts: &sys::spdk_nvme_ctrlr_opts,
     ) -> *mut sys::spdk_nvme_ctrlr;
 
+    /// `spdk_nvme_kept_ctrlr_count`.
+    fn kept_controllers() -> u64;
+
     /// `spdk_nvme_ns_cmd_reservation_register` checks the current key (`ignore_key` false) and preserves PTPL (`cptpl` 0).
     ///
     /// # Safety
@@ -350,6 +353,10 @@ unsafe impl Native for Spdk {
     ) -> *mut sys::spdk_nvme_ctrlr {
         // SAFETY: the caller supplies valid, fully sized structures.
         unsafe { sys::spdk_nvme_connect(trid, opts, size_of_val(opts)) }
+    }
+
+    fn kept_controllers() -> u64 {
+        sys::spdk_nvme_kept_ctrlr_count()
     }
 
     unsafe fn reservation_register(
