@@ -51,6 +51,24 @@ fn spawned(command: &mut std::process::Command) -> std::io::Result<std::process:
     child?.wait_with_output()
 }
 
+/// `State` must name its directory through the calling thread's descriptor table.
+#[test]
+fn a_thread_with_its_own_descriptor_table_creates_and_initializes_a_state_directory() {
+    let scratch = Counted::new("own-table");
+    let path = scratch.path().join("state");
+    let named = path.clone();
+    let opener = std::thread::spawn(move || {
+        let unshare = libc::CLOSE_RANGE_UNSHARE as libc::c_int;
+        // SAFETY: On success, `CLOSE_RANGE_UNSHARE` gives the calling thread a private descriptor table. The
+        // private table retains only the descriptors that were open below 3.
+        let own = unsafe { libc::close_range(3, libc::c_uint::MAX, unshare) };
+        assert_eq!(own, 0, "{}", std::io::Error::last_os_error());
+        State::create(&named).and_then(|state| state.init())
+    });
+    opener.join().unwrap().unwrap();
+    assert!(path.join(WATERMARK).is_file());
+}
+
 #[test]
 fn init_records_the_empty_watermark_once() {
     let scratch = Counted::new("init");
