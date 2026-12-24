@@ -6,7 +6,7 @@ use crate::failover::poll_tests::volume as volume_of;
 use crate::failover::record::Binding;
 use crate::failover::records::{
     ATTEMPTS_MAX, AttachmentEvent, ERA, EventKind, Host, Layout, LayoutRefusal, Modification,
-    RecordedPair, VolumeId, VolumeState,
+    PastLimit, RecordedPair, VolumeId, VolumeState,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale};
 use crate::failover::takeover::tests::{b_host, b_pair, lineage};
@@ -1384,6 +1384,7 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::Unheld,
         Check::Fresh,
         Check::Reach(crate::failover::records::Reach::Instance),
+        Check::PastLimit(past_limit(2)),
         Check::SuffixOnly,
         Check::Named,
         Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap)),
@@ -1475,6 +1476,7 @@ fn a_restart_flips_only_on_observed_evidence() {
             | Check::Deposed
             | Check::Fresh
             | Check::Reach(_)
+            | Check::PastLimit(_)
             | Check::SuffixOnly
             | Check::Named
             | Check::Local(_) => Class::Neither,
@@ -2484,14 +2486,66 @@ fn a_bound_standby_attach_before_its_enrollment_keeps_the_restart() {
     );
 }
 
-/// A standby whose attach the volume record ended keeps its recorded pair: when it holds at Report #1 the owner's
-/// restart takes the lineage arm, bumps `E` once, preempts that pair's key and reaches FB at the bumped tenure with
-/// no flip, so the loss of the holder's host retires no volume (ENDED-NEVER-RETIRES).
+/// A format-2 detach preserves the standby's recorded pair. When that pair holds at Report #1, the owner's restart
+/// holds with `RecordedHolder`, returns `None` for the flip, and preserves the shard record: the holder's host has no
+/// live attach and no fence mark.
 #[test]
-fn a_holder_recorded_for_an_ended_attach_is_preempted_by_the_lineage_arm() {
+fn a_holder_recorded_for_an_ended_attach_holds_the_lineage_arm() {
     let mut detached = with_standby();
     detached.push(EventKind::Detach, standby_host(), ERA);
-    preempts_the_standby_through_the_arm(detached);
+    let store = self::store(shard_record(4), detached);
+    let before = crate::storage::store_tests::stored(&store);
+    let mut card = Card::new();
+    card.entries = vec![
+        Registrant {
+            holder: false,
+            ..holder(own(), 1)
+        },
+        holder(standby_pair(), 2),
+    ];
+    let held = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!((held.check, held.flip), (Check::RecordedHolder, None));
+    assert_eq!(card.log, FULL[..4]);
+    assert!(card.preempted.is_empty());
+    assert_eq!(crate::storage::store_tests::stored(&store), before);
+}
+
+/// `standby_pair()` pins the standby host's ended entry; a different pair pins its later live attach. The owner's
+/// restart stops at Report #1 with `Check::RecordedHolder`, preserving the holder and the shard record.
+#[test]
+fn a_holder_whose_pair_pins_an_ended_entry_beside_its_host_s_live_attach_holds_the_lineage_arm() {
+    let mut two = with_standby();
+    let at = two.live(standby_host()).unwrap();
+    let entry = two.events.iter_mut().find(|event| event.seq == at);
+    entry.unwrap().kind = EventKind::Ended;
+    two.push(EventKind::Attach, standby_host(), ERA);
+    let again = Pair {
+        exhid: Exhid::new([0x6b; 16]).unwrap(),
+        key: two.attach_key(standby_host()).unwrap(),
+    };
+    let bounds = crate::storage::gate_fixture::bounds_of(limits());
+    let two = two.enroll(standby_host(), again, &bounds).unwrap().unwrap();
+    assert_eq!(two.pinned(standby_host(), at), Some(standby_pair()));
+    assert!(two.live(standby_host()).is_some());
+    let store = self::store(shard_record(4), two);
+    let before = crate::storage::store_tests::stored(&store);
+    let mut card = Card::new();
+    card.entries = vec![
+        Registrant {
+            holder: false,
+            ..holder(own(), 1)
+        },
+        holder(standby_pair(), 2),
+    ];
+    let held = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!((held.check, held.flip), (Check::RecordedHolder, None));
+    assert_eq!(card.log, FULL[..4]);
+    assert!(card.preempted.is_empty());
+    assert_eq!(crate::storage::store_tests::stored(&store), before);
 }
 
 /// Runs the owner's restart over `volume` with `standby_pair()` holding at Report #1, and asserts that it takes the
@@ -3368,6 +3422,88 @@ fn a_page_cap_below_the_empty_page_refuses_before_any_command() {
     );
 }
 
+pub(crate) fn past_limit(attempts: u32) -> PastLimit {
+    PastLimit {
+        shard: Shard::new(7).unwrap(),
+        generation: crate::net::ownership::ShardGeneration::new(3).unwrap(),
+        session: (3 << 32) | (2 * u64::from(attempts)),
+        version: 5,
+        limit: 0xFFFF_FFFE,
+    }
+}
+
+#[test]
+fn a_restart_over_a_chain_past_the_last_lsn_refuses_before_its_bump_and_any_device_command() {
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    let store = store(shard_record(2), volume_record());
+    let past = ending_at(shard_record(2), LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = writes(&store);
+    let mut card = Card::new();
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::PastLimit(past_limit(2)), None, None)
+    );
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        writes(&store),
+        unwritten,
+        "no bump and no page write is sent"
+    );
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+
+    let at_the_bound = ending_at(shard_record(2), LSN_LIMIT + 1);
+    plant_chain(&store, &at_the_bound);
+    let restarted = reach_fb(&store, &mut card, &sample());
+    assert_eq!(
+        (
+            shard_now(&store).attempts,
+            restarted.session().target().attempts
+        ),
+        (3, 3),
+        "a chain that ends at the last LSN's successor bumps and reaches the fencing boundary"
+    );
+}
+
+#[test]
+fn negative_control_a_restart_without_the_limit_check_sends_device_commands_and_holds_on_its_bump()
+{
+    use crate::failover::records::{CodecError, UNLIMITED};
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store::StoreError;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    let store = store(shard_record(2), volume_record());
+    plant_chain(&store, &ending_at(shard_record(2), LSN_LIMIT + 9));
+    let mut card = Card::new();
+    UNLIMITED.with(|plant| plant.set(true));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    UNLIMITED.with(|plant| plant.set(false));
+    assert_eq!(
+        (
+            refused.check,
+            refused.flip,
+            refused.recovery.map(|target| target.attempts)
+        ),
+        (
+            Check::Bump(StoreError::Codec(CodecError::Field)),
+            None,
+            Some(2)
+        ),
+        "the bump's codec names the state and the restart holds"
+    );
+    assert!(
+        !card.log.is_empty(),
+        "device commands precede the bump: {:?}",
+        card.log
+    );
+}
+
 /// A restart over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
 /// does not hold, refuses `Named` behind its read of the local record: no bump, no device command and no page write,
 /// with no flip and no recovery hint. The same checkpoint at slot 1 is the warm source of
@@ -3922,9 +4058,8 @@ fn a_host_attached_again_after_its_entry_went_restarts() {
 
 /// A holder under a dropped ended key at Report #1 refuses `NotHolding(ForeignHolder)` with the flip, as an unrecorded
 /// holder does, and stops at Report #1 with no bump. A pair still recorded for a format-3 ended entry that holds is a
-/// recorded pair of another host, which the lineage arm preempts as the takeover preempts an ended predecessor's
-/// recorded pair (SUPERSEDED-TENURE-PREEMPT): after its own bump the restart preempts that entry's key and reaches the
-/// fencing boundary, and the pair stays among the ended pairs the tenure carries.
+/// recorded pair of another host with neither a live attach nor a fence mark, so the restart holds at Report #1 with
+/// `RecordedHolder`, returns `None` for the flip, and preserves the shard record.
 #[test]
 fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
     let (dropped, late) = with_ended_late();
@@ -3941,7 +4076,11 @@ fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
             crate::failover::records::Registration::Ended,
             Some((Check::NotHolding(NotSole::ForeignHolder), flip)),
         ),
-        (kept, crate::failover::records::Registration::Recorded, None),
+        (
+            kept,
+            crate::failover::records::Registration::Recorded,
+            Some((Check::RecordedHolder, None)),
+        ),
     ] {
         assert_eq!(record.registrant(&late), class);
         let store = store(shard_record(4), record);
@@ -4649,7 +4788,7 @@ fn served_poll(
         &restart_holder(),
         target,
         own(),
-        Err(NotSole::Unreadable),
+        Err(crate::storage::PolledRefusal::UNREADABLE),
         &reads,
         sent_at,
     )

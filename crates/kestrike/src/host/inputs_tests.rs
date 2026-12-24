@@ -414,6 +414,7 @@ fn a_takeover_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
     let nominated = published[0];
     let volume = b_unenrolled();
     let store = store(record, volume.clone());
+    takeover_tests::fence_owner(&store);
 
     let unbound = without_b(c_host(), &volume);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());

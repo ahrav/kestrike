@@ -634,6 +634,7 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
                     client.replace(&read, used).unwrap();
                 }
                 Short::Attacher => {
+                    cell.ends = false;
                     cell.lose(event.host.get());
                     let alarmed = |outcomes: &[Outcome]| {
                         replace_of(outcomes, 3).map(|step| step.verdict) == Some(wanted)

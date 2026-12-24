@@ -40,7 +40,9 @@
 //!    `Restart::above`): `Lineage::Full` with no flip where the arm would take it, [`Check::Unobserved`] with no
 //!    flip where the own pair holds beside admitted rows, and the judgment's own refusal otherwise.
 //!    A handoff target, a successor whose takeover write committed with an unknown reply, and a tenure that
-//!    withdrew under another host's recorded holder while the record still names it owner take this arm.
+//!    withdrew under another host's recorded holder while the record still names it owner take this arm. A holder
+//!    whose entry the takeover fence ended and marked keeps its recorded pair, so the arm takes it as any recorded
+//!    holder (`VolumeRecord::recorded_beside`).
 //! 8. Report #2: the own pair as the one holder, with one own record and every other registrant a recorded pair of
 //!    the volume record or under an ended attach's key. `Fenced::restarted` reads Report #2 as the fencing
 //!    boundary over those admitted pairs, which the tenure's serving authority starts from. The lineage arm then
@@ -165,7 +167,7 @@ use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::reconcile::foreign;
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::records::{
-    ATTEMPTS_MAX, Layout, NamedCheckpoint, Reach, ShardRecord, VolumeRecord,
+    ATTEMPTS_MAX, Layout, NamedCheckpoint, PastLimit, Reach, ShardRecord, VolumeRecord,
 };
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::net::ownership::Shard;
@@ -343,6 +345,9 @@ pub enum Check {
     /// Step 1: the shard record names this reach, which the single-reach restart serves; the refusal comes before any
     /// bump or flip request.
     Reach(Reach),
+    /// Step 1: the shard record's cut or a suffix end lies past the last LSN this build's journal issues
+    /// (`ShardRecord::within_limit`). The restart refuses before the bump or any device command.
+    PastLimit(PastLimit),
     /// Step 1, or at step 5 or 8 the volume record reread in `admit`: the volume record retires the volume: a state other than active under the shard record
     /// ([`Trigger::VolumeState`]), attachment events outside the owner rule of step 1 ([`Trigger::Events`]), a
     /// modification ([`Trigger::Modification`]), or a layout below the floor ([`Trigger::Layout`]).
@@ -866,6 +871,7 @@ impl Restart<'_> {
         if record.attempts == 0 {
             return Err(Check::Fresh);
         }
+        record.within_limit().map_err(Check::PastLimit)?;
         Ok((shard, volume.value().clone()))
     }
 
@@ -984,15 +990,20 @@ impl Restart<'_> {
             if tests::planted(tests::Plant::NoLineage) {
                 return Err(Check::RecordedHolder);
             }
-            return LineagePreempt::resolve_counted(
+            let preempt = LineagePreempt::resolve_counted(
                 report,
                 &census,
                 volume.recorded_beside(self.holder.host),
                 own,
                 &self.bounds,
             )
-            .map(Some)
-            .map_err(|_| Check::RecordedHolder);
+            .map_err(|_| Check::RecordedHolder)?;
+            let named = preempt.preempted();
+            let holder = volume.pairs.iter().find(|held| held.pair.key == named);
+            return match holder.is_some_and(|held| volume.preemptable(held)) {
+                true => Ok(Some(preempt)),
+                false => Err(Check::RecordedHolder),
+            };
         }
         if crate::storage::unheld_among_recorded(report, &census, own, &self.bounds) {
             return Err(Check::Unheld);
@@ -1279,6 +1290,7 @@ pub(crate) fn disposition(check: &Check) -> Disposition {
         | Check::Deposed
         | Check::Fresh
         | Check::Reach(_)
+        | Check::PastLimit(_)
         | Check::SuffixOnly
         | Check::Named
         | Check::Local(_) => Disposition::Neither,

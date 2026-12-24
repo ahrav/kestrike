@@ -3666,6 +3666,48 @@ fn a_waiting_standbys_entry_is_sealed_and_an_owner_claim_under_its_status_is_lef
     );
 }
 
+#[test]
+fn a_waiting_takeovers_entry_is_sealed_at_its_target_and_a_tenure_with_no_takeover_is_left_out() {
+    use crate::failover::report::{Recovery, RecoveryKind, RecoveryOutcome, held_tenure};
+    let records = [record(1, OWN, Some(11)), record(2, 12, Some(OWN))];
+    let waiting = waiting_status(2);
+    let target = held_tenure(waiting.target.unwrap());
+    assert!(target.is_some());
+    let sealed = |kind| {
+        let entry = VolumeEntry {
+            tenure: target,
+            recovery: Recovery {
+                kind: Some(kind),
+                outcome: Some(RecoveryOutcome::Running),
+                attempts: Some(1),
+                age_us: Some(1_000),
+                ..Recovery::UNAVAILABLE
+            },
+            ..waiting.entry.unwrap()
+        };
+        let status = Status {
+            entry: Some(entry),
+            ..waiting
+        };
+        let mut agent = synced(&records, &[reporting_status(1), status]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        let (_, beats) = beat_to(&out, 11);
+        let beaten: Vec<_> = beats.iter().map(|e| e.shard.get()).collect();
+        assert_eq!(beaten, [1], "{kind:?}");
+        let missing = report.host.producer_missing;
+        assert_eq!(missing, Members::Known { used: 0, limit: 1 }, "{kind:?}");
+        let of = |e: &VolumeEntry| (e.shard.get(), e.phase, e.tenure, e.recovery.kind);
+        report.entries[1..].iter().map(of).collect::<Vec<_>>()
+    };
+    let takeover = RecoveryKind::Takeover;
+    let taking = (2, Some(Phase::Standby), target, Some(takeover));
+    assert_eq!(sealed(takeover), [taking]);
+    assert_eq!(sealed(RecoveryKind::Restart), []);
+}
+
 /// A waiting status leaves the volume's progress baseline to the last tenure's status: an owner status at a tenure,
 /// then a `Standby` status of the same volume and incarnation, then a replay of the owner status add the owner's
 /// counts once.
@@ -5201,6 +5243,7 @@ pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
     let load = RefusedLoad {
         refusal: crate::storage::LoadRefusal::Unreadable,
         cause: None,
+        class: None,
         retention: None,
         served: 0,
     };
@@ -5267,11 +5310,11 @@ fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_h
     assert_eq!(taken, [], "a sync that names another owner one attempt on");
 }
 
-/// A held load's final entry that carries the load's cause encodes and decodes to itself, and the agent seals it in
-/// a report with the refusal and the cause it was handed.
+/// A held load's final entry that carries the load's cause and the clock's class encodes and decodes to itself, and
+/// the agent seals it in a report with the refusal, the cause and the class it was handed.
 #[test]
 fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
-    use crate::failover::report::{RecoveryKind, RecoveryStatus, RefusedLoad};
+    use crate::failover::report::{ClockClass, RecoveryKind, RecoveryStatus, RefusedLoad};
     use crate::storage::{LoadCause, LoadRefusal};
     let records = [record(1, OWN, None)];
     let holder = crate::failover::poll::Holder {
@@ -5287,6 +5330,7 @@ fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
     let load = RefusedLoad {
         refusal: LoadRefusal::Unrestorable,
         cause: Some(LoadCause::Clock),
+        class: Some(ClockClass::WriterOrder),
         retention: None,
         served: 0,
     };
@@ -5294,9 +5338,14 @@ fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
     let held = super::super::recover::held_load_status(place, (&exit, Some(load)), recovery, 5)
         .expect("a held load's final status");
     let entry = held.entry.expect("the final status's entry");
-    let carried = (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock));
+    let carried = (
+        Some(LoadRefusal::Unrestorable),
+        Some(LoadCause::Clock),
+        Some(ClockClass::WriterOrder),
+    );
+    let read = |entry: &VolumeEntry| (entry.load_refusal, entry.load_cause, entry.clock_class);
     assert!(entry.held_load());
-    assert_eq!((entry.load_refusal, entry.load_cause), carried);
+    assert_eq!(read(&entry), carried);
     let encoded = entry.encode().expect("the entry encodes");
     assert_eq!(VolumeEntry::decode(&encoded), Ok(entry));
     let mut agent = synced(&records, &[held]);
@@ -5306,7 +5355,71 @@ fn a_held_load_s_entry_with_a_cause_round_trips_and_is_sealed_with_it() {
         .collect();
     assert_eq!(own.len(), 1, "{own:?}");
     assert!(own[0].held_load(), "{:?}", own[0]);
-    assert_eq!((own[0].load_refusal, own[0].load_cause), carried);
+    assert_eq!(read(&own[0]), carried);
+}
+
+/// A status whose entry names the cause `clock` with no class, or a class beside another cause or none, gives the
+/// report no entry, and the report seals with the entry of the host's other volume: the agent's seal is not refused,
+/// at the first turn behind the status and again one report past the freshness bound with the other volume alone
+/// refreshed. The status is the final one of a held load and, in a second pass, a serving one with its tenure. An
+/// agent that hands such an entry to its writer has the whole report refused for it.
+#[test]
+fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s_entry_seals() {
+    use crate::failover::report::ClockClass;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let records = [record(1, OWN, None), record(2, OWN, None)];
+    let other = reporting_status(2);
+    let held = held_load_final(&records[0], run(7));
+    let serving = reporting_status(1);
+    let unpaired = |status: Status, cause, class| Status {
+        entry: status.entry.map(|entry| VolumeEntry {
+            load_refusal: Some(LoadRefusal::Unrestorable),
+            load_cause: cause,
+            clock_class: class,
+            ..entry
+        }),
+        ..status
+    };
+    let clocked = Some(LoadCause::Clock);
+    let cases = [
+        (
+            "a held load, clock with no class",
+            unpaired(held, clocked, None),
+        ),
+        (
+            "a held load, a class beside saved",
+            unpaired(held, Some(LoadCause::Saved), Some(ClockClass::Contract)),
+        ),
+        (
+            "a tenure, clock with no class",
+            unpaired(serving, clocked, None),
+        ),
+        (
+            "a tenure, a class beside no cause",
+            unpaired(serving, None, Some(ClockClass::Other)),
+        ),
+    ];
+    for (name, status) in cases {
+        let mut agent = synced(&records, &[status, other]);
+        for (now, fresh) in [
+            (REPORT_US, &[][..]),
+            (STALE_US + 2 * REPORT_US, &[other][..]),
+        ] {
+            let inputs = Inputs {
+                statuses: fresh,
+                clock: clock(now),
+                ..Inputs::NONE
+            };
+            let out = agent.turn(now, inputs);
+            assert_eq!(out.seal_refused, None, "{name} at {now}");
+            let report = out.report.expect("a report is due");
+            let sealed = Reader::default().accept(&report, reader_key).unwrap();
+            let shards: Vec<u32> = (sealed.entries.iter())
+                .map(|entry| entry.shard.get())
+                .collect();
+            assert_eq!(shards, [2], "{name} at {now}");
+        }
+    }
 }
 
 /// A `Held` status with no tenure seals an entry that carries one only in a closed shape. The held load's final
@@ -5404,6 +5517,7 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
     let load = RefusedLoad {
         refusal: LoadRefusal::StaleWrite,
         cause: None,
+        class: None,
         retention: None,
         served: 0,
     };
@@ -5440,6 +5554,7 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
     let clocked = RefusedLoad {
         refusal: LoadRefusal::Unrestorable,
         cause: Some(crate::storage::LoadCause::Clock),
+        class: Some(crate::failover::report::ClockClass::Contract),
         ..load
     };
     let clocked = built(&held, Some(clocked), completed)
@@ -5448,13 +5563,43 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
         .unwrap();
     assert!(clocked.held_load());
     assert_eq!(
-        (clocked.load_refusal, clocked.load_cause),
+        (
+            clocked.load_refusal,
+            clocked.load_cause,
+            clocked.clock_class
+        ),
         (
             Some(LoadRefusal::Unrestorable),
-            Some(crate::storage::LoadCause::Clock)
+            Some(crate::storage::LoadCause::Clock),
+            Some(crate::failover::report::ClockClass::Contract)
         ),
-        "the held entry carries the load's cause"
+        "the held entry carries the load's cause and the clock's class"
     );
+    let unpaired = [
+        RefusedLoad {
+            refusal: LoadRefusal::Unrestorable,
+            cause: Some(crate::storage::LoadCause::Clock),
+            class: None,
+            ..load
+        },
+        RefusedLoad {
+            cause: Some(crate::storage::LoadCause::Saved),
+            class: Some(crate::failover::report::ClockClass::Contract),
+            ..load
+        },
+        RefusedLoad {
+            cause: None,
+            class: Some(crate::failover::report::ClockClass::MissingInput),
+            ..load
+        },
+    ];
+    for load in unpaired {
+        assert_eq!(
+            built(&held, Some(load), completed),
+            None,
+            "{load:?}: a cause and a class the entry's code cannot hold"
+        );
+    }
     assert_eq!(built(&Exit::Stopped, Some(load), completed), None);
     assert_eq!(built(&Exit::Retire(target), Some(load), completed), None);
     assert_eq!(built(&held, None, completed), None);
@@ -5472,4 +5617,39 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
         },
     };
     assert_eq!(built(&unread, Some(load), completed), None);
+}
+
+#[test]
+fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_published() {
+    use crate::failover::report::{
+        RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, held_tenure,
+    };
+    let records = [record(1, 11, Some(OWN))];
+    let target = Target::of(&records[0]);
+    let waiting = Status {
+        target: Some(target),
+        entry: Some(VolumeEntry {
+            shard: Shard::new(1).unwrap(),
+            tenure: held_tenure(target),
+            recovery: Recovery {
+                kind: Some(RecoveryKind::Takeover),
+                outcome: Some(RecoveryOutcome::Refused),
+                attempts: Some(1),
+                age_us: Some(1_000),
+                ..Recovery::UNAVAILABLE
+            },
+            ..bare(volume(1).as_str(), RecordedRole::Standby)
+        }),
+        ..status(1, Phase::Standby)
+    };
+    assert!(waiting.entry.unwrap().waiting_takeover());
+    let mut agent = synced(&records, &[waiting]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    let report = Reader::default()
+        .accept(out.report.as_ref().unwrap(), reader_key)
+        .unwrap();
+    let ages: Vec<_> = (report.entries.iter())
+        .map(|entry| entry.recovery.age_us)
+        .collect();
+    assert_eq!(ages, [Some(1_000 + REPORT_US)]);
 }

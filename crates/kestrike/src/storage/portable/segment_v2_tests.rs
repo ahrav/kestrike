@@ -5,6 +5,7 @@ macro_rules! unit_test {
 }
 
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 
 use super::clock::{ClockScale, Reading, Trust, Untrusted};
 use super::expiry::NANOS_PER_SECOND;
@@ -692,10 +693,9 @@ fn a_case_s_scratch_directory_admits_this_user_alone_under_a_checked_base() {
     );
     let under = |temporary: &std::path::Path, marker: &[(&str, &str)]| {
         let shell = ["-c", r#"umask 0 && exec "$@""#, "sh"];
-        let temporary = temporary.to_str().expect("the scratch base is UTF-8");
-        let env: Vec<(&str, &str)> = [("TMPDIR", temporary)]
+        let env: Vec<(&str, &OsStr)> = [("TMPDIR", temporary.as_os_str())]
             .into_iter()
-            .chain(marker.iter().copied())
+            .chain(marker.iter().map(|&(key, value)| (key, OsStr::new(value))))
             .collect();
         ExactChild::spawn_under("sh", &shell, CASE, &env)
             .expect("the child starts")

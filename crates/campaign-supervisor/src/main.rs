@@ -129,7 +129,7 @@ mod launcher {
     pub(super) const USAGE: &str = "usage: campaign sim archive --output DIR [--cargo PATH]
        campaign sim run --archive DIR --manifest PATH [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim inspect BUNDLE --archive DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
-       campaign sim capabilities --archive DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
+       campaign sim capabilities --archive DIR [--profile NAMES] [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim replay BUNDLE --archive DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim replay --from-run DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim reduce --from-run DIR --output DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
@@ -205,7 +205,14 @@ mod launcher {
                 "--run-id",
                 "--watchdog",
             ],
-            "inspect" | "capabilities" => &["--archive", "--artifacts", "--run-id", "--watchdog"],
+            "inspect" => &["--archive", "--artifacts", "--run-id", "--watchdog"],
+            "capabilities" => &[
+                "--archive",
+                "--profile",
+                "--artifacts",
+                "--run-id",
+                "--watchdog",
+            ],
             "replay" => &[
                 "--archive",
                 "--from-run",
@@ -301,7 +308,16 @@ mod launcher {
                 archive: archive?,
                 bundle: positional?,
             },
-            "capabilities" => Input::Capabilities(archive?),
+            "capabilities" => Input::Capabilities {
+                archive: archive?,
+                profiles: match path("--profile") {
+                    Some(names) => {
+                        let names = names.into_os_string().into_string().ok()?;
+                        names.split(',').map(str::to_owned).collect()
+                    }
+                    None => Vec::new(),
+                },
+            },
             "reduce" => match (positional, path("--from-run")) {
                 (Some(bundle), None) => Input::Reduce {
                     archive: archive?,
@@ -347,8 +363,12 @@ mod launcher {
 
         use super::{Command, Input, Options, launcher_args};
 
+        fn words(args: &[&str]) -> Vec<OsString> {
+            args.iter().map(OsString::from).collect()
+        }
+
         fn parsed(args: &[&str]) -> Option<Command> {
-            launcher_args(&args.iter().map(OsString::from).collect::<Vec<_>>())
+            launcher_args(&words(args))
         }
 
         /// `archive` requires `--output` and defaults `--cargo` to `cargo`.
@@ -452,6 +472,56 @@ mod launcher {
                 panic!("the arguments parse");
             };
             assert_eq!(given.artifacts, PathBuf::from("x"));
+        }
+
+        #[test]
+        fn capabilities_take_their_profiles_as_one_comma_separated_value() {
+            let capabilities = |profiles: &[&str]| {
+                Some(Command::Launch(
+                    Input::Capabilities {
+                        archive: "a".into(),
+                        profiles: profiles.iter().map(|name| (*name).to_owned()).collect(),
+                    },
+                    Options {
+                        artifacts: "target/kestrike-sim".into(),
+                        run_id: None,
+                        watchdog: None,
+                    },
+                ))
+            };
+            assert_eq!(
+                parsed(&["capabilities", "--archive", "a"]),
+                capabilities(&[])
+            );
+            assert_eq!(
+                parsed(&["capabilities", "--profile", "upload", "--archive", "a"]),
+                capabilities(&["upload"])
+            );
+            assert_eq!(
+                parsed(&["capabilities", "--archive", "a", "--profile", "b,a,,b"]),
+                capabilities(&["b", "a", "", "b"])
+            );
+            use std::os::unix::ffi::OsStringExt as _;
+            let mut bytes = words(&["capabilities", "--archive", "a", "--profile"]);
+            bytes.push(OsString::from_vec(vec![b'a', 0xff]));
+            assert_eq!(launcher_args(&bytes), None, "a value that is no UTF-8");
+            for refused in [
+                &["capabilities", "--archive", "a", "--profile"][..],
+                &["capabilities", "--archive", "a", "--profile", ""],
+                &[
+                    "capabilities",
+                    "--archive",
+                    "a",
+                    "--profile",
+                    "a",
+                    "--profile",
+                    "b",
+                ],
+                &["inspect", "b", "--archive", "a", "--profile", "a"],
+                &["run", "--archive", "a", "--manifest", "m", "--profile", "a"],
+            ] {
+                assert_eq!(parsed(refused), None, "{refused:?}");
+            }
         }
 
         #[test]
