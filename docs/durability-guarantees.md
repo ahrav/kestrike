@@ -6,7 +6,7 @@ and a published checkpoint keep across a crash, a host loss and a planned handof
 recorded removal, the losses with their recorded causes, the eligible membership, five recovery events and
 the limit of a tenure's captures. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make.
-The cited places were read at commit `7874f0c859d6b3d1d0eba467f6283c7f468edd63`, for the device kind `ebs`.
+The cited places were read at commit `31005fdadf0e12037ff8c03a6ffc870ee34ef9b9`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
 at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
@@ -86,12 +86,16 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   FLIP-ENTRY:
   "FLIP-ENTRY: `flip_to` follows the step's receipt read, which equals the survey's receipt: the spare is the"
   "receipt's created volume, unheld, at the generation after the shard record's. `flip_to` conditions its write").
+  FLIP-ENTRY names the step's call by its public wrapper, `flip_to`.
   The loss flip's checks stand behind a fence. `Reconciler::flip` stands under `#[cfg(test)]`, so it is
   compiled for the crate's tests alone. The zone loop's call, `Reconciler::fenced_flip`, runs the reads,
   checks and writes that it shares with `Reconciler::flip` through `flip_over` behind
   FLIP-FENCE (`crates/kestrike/src/failover/reconcile.rs`, `Reconciler::flip_to`:
   "FLIP-FENCE: `flip_to` applies `Reconciler::flip` to `fence.witness.shard` when the shard and listings"
   "satisfy the witness checks. The shard read must equal the witness's target, active volume and spare.").
+  That comment states the rule under the wrapper's name, and the documentation of `Reconciler::fenced_flip`
+  in the same file ties the two:
+  "[`Reconciler::flip_to`], whose refusal states whether it came ahead of every store write of the flip".
   The fence is the flip's precondition (`crates/kestrike/src/failover/zone_loop/replace.rs`, FLIP-ENTRY:
   "`Reason::Spare`. A receipt at any other later generation raises a step conflict. The flip's precondition is its"
   "fence (FLIP-FENCE in `failover::reconcile`): two clean listings of the displaced volume that `ZoneLoop::fence`"
