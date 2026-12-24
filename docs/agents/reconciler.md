@@ -707,10 +707,23 @@ The standby attach record then leaves the entry unbound, the slot keeps its
 census place, and each
 later survey judges its own record and listing: the slot asks for a unit
 again on the first one that admits the binding. A slot that still needs its
-first record takes its unit only on a survey that reads the volume's
-listing, finds the slot host's instance omitted and admits the record, and
-a slot whose host's instance an attach or ended entry already binds is
-parked the same way. The end of an unbound
+first record takes its unit and its record step by one answer
+(`Zone::records_next`): its host's report shows an era at the floor or
+later, the survey reads the volume's listing and finds the host's instance
+omitted, the host stands under no move, and the record is admitted. A slot
+whose host's instance an attach or ended entry already binds is parked the
+same way, and so is a slot whose full record holds no gone entry that the
+write may shed: the write and the plan select that entry by one function
+(`shed_of`), among the removable gone entries whose instance the listing
+omits or a live entry binds, and prefer one whose removal leaves the
+takeover fence room for the mark of the owner's entry. Where no entry
+leaves that room the record is written, and the owner's `End` then waits
+at the entry cap under `Alarm(EntryCap)`. The plan reads no report for
+this check, so a parked slot stays parked while the survey holds no report
+of its host. A start passes over a host whose instance an attach or ended
+entry binds, and the capacity end frees no attach for such a host. The
+record step and the end below read the survey's listing with the
+attachment IDs that the steps of their tick read behind the survey. The end of an unbound
 entry is a separate write under the same rule: where such an entry of a
 host outside the shard's roles grows stuck, its end binds the host's
 directory instance (`Reconciler::end_attach_bound`), and the detach behind
