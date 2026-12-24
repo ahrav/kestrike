@@ -3653,6 +3653,158 @@ fn a_peer_s_shard_write_behind_the_detach_raises_the_origin_at_the_write_back_af
 }
 
 #[test]
+fn a_peer_s_shard_write_behind_a_later_detach_raises_the_origin_a_tick_past_the_survey_of_its_return()
+ {
+    for moved in [false, true] {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let first = turn(&mut cell);
+        assert!(!first.detaches.is_empty(), "{moved}");
+        let returned = turn(&mut cell);
+        assert!(returned.detaches.is_empty(), "{moved}");
+        let owner = instance(lost.owner.get());
+        cell.fixture.world.attach(lost.active, owner);
+        let mut again = turn(&mut cell);
+        for _ in 0..SETTLE_US / TICK_US {
+            if !again.detaches.is_empty() {
+                break;
+            }
+            again = turn(&mut cell);
+        }
+        assert_eq!(again.detaches, [(lost.active, owner)], "{moved}");
+        if moved {
+            let mut other = super::super::actuate::reconciler_client(cell.store());
+            let read = other
+                .read::<crate::failover::records::ShardRecord>(Key::Shard(shard(1)))
+                .unwrap();
+            other.replace(&read, *read.value()).unwrap();
+        }
+        let at = cell.now_us;
+        turn(&mut cell);
+        let origin = cell.zone.fence_origin(shard(1)).unwrap();
+        match moved {
+            true => assert!(origin >= at + TICK_US, "origin {origin}, survey at {at}"),
+            false => assert_eq!(origin, at, "the origin stands at the survey of the return"),
+        }
+        assert!(!flipped(&cell, &lost), "{moved}");
+    }
+}
+
+#[test]
+fn a_mark_whose_streak_is_short_of_the_loss_run_is_no_kept_loss_evidence() {
+    use crate::failover::loss::FenceMark;
+    use crate::failover::zone_loop::evidence::loss_run;
+    for short in [false, true] {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let needed = loss_run(cell.bounds.config().loss_ticks);
+        let record = cell.shard(1);
+        let gate = StandbyGate::qualified();
+        let mut other = peer(&cell);
+        let (target, named) = (Target::of(&record), record.spare.unwrap());
+        let witness = (other.displacement(&gate, shard(1), target, named, &[])).unwrap();
+        let mark = FenceMark {
+            volume: lost.active,
+            streak: needed - u32::from(short),
+            origin_us: cell.now_us,
+        };
+        (other.bar_marked(&gate, &witness, Some(mark))).unwrap();
+        let first = turn(&mut cell);
+        assert!(!first.detaches.is_empty(), "{short}");
+        let held = receipt(&cell, 1).unwrap();
+        assert_eq!(held.fence, Some(mark), "{short}: the first mark stands");
+        cell.fixture.world.volume(lost.active, in_use());
+        if !short {
+            turns_to_flip(&mut cell, &lost);
+            generation_once(&cell, &lost);
+            continue;
+        }
+        let through = cell.now_us + 3 * SETTLE_US;
+        while cell.now_us < through {
+            let waited = turn(&mut cell);
+            let fence = Some(Verdict::Alarm(Reason::Fence));
+            assert_eq!(verdict(&waited), fence, "{}", waited.at);
+            assert_eq!(waited.detaches, [], "{}", waited.at);
+            assert!(!flipped(&cell, &lost), "{}", waited.at);
+        }
+    }
+}
+
+#[test]
+fn kept_loss_evidence_on_an_incomplete_view_holds_the_flip_under_fence_until_the_view_is_whole() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let first = turn(&mut cell);
+    assert!(!first.detaches.is_empty());
+    cell.fixture.world.volume(lost.active, in_use());
+    let other = lost.other.active;
+    let rows = &mut cell.fixture.world.volumes;
+    let at = rows.iter().position(|row| row.volume == other).unwrap();
+    let row = rows.remove(at);
+    let through = cell.now_us + 3 * SETTLE_US;
+    while cell.now_us < through {
+        let waited = turn(&mut cell);
+        let fence = Some(Verdict::Alarm(Reason::Fence));
+        assert_eq!(verdict(&waited), fence, "{}", waited.at);
+        assert_eq!(waited.detaches, [], "{}", waited.at);
+        assert!(!flipped(&cell, &lost), "{}", waited.at);
+    }
+    cell.fixture.world.volumes.insert(at, row);
+    turns_to_flip(&mut cell, &lost);
+    generation_once(&cell, &lost);
+}
+
+#[test]
+fn a_fence_that_outlived_a_hold_alarms_at_its_own_bound_on_a_wait_ahead_of_it_while_the_new_stage_runs()
+ {
+    use crate::failover::reconcile::OperatorRelease;
+    let Fenced {
+        mut cell,
+        lost,
+        spare,
+        ..
+    } = fenced_zone();
+    cell.fixture.world.faults.unlisted.insert(lost.active);
+    let first = turn(&mut cell);
+    assert_eq!(verdict(&first), Some(Verdict::Wait(Reason::Unlisted)));
+    assert_eq!(first.detaches, []);
+    let from = cell.zone.fence_from(shard(1)).expect("the fence's start");
+    let request = receipt(&cell, 1).unwrap().request;
+    let latched = peer(&cell).latch(&StandbyGate::qualified(), request);
+    assert!(latched.unwrap().value().held);
+    for _ in 0..SETTLE_US / TICK_US {
+        turn(&mut cell);
+    }
+    assert_eq!(
+        cell.zone.stage_from(shard(1)),
+        None,
+        "the hold ends the stage"
+    );
+    let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), request);
+    assert!(released.unwrap().value().released);
+    cell.fixture.world.volume(spare, super::warning());
+    let bound = from + 3 * SETTLE_US;
+    let mut alarms = 0;
+    for _ in 0..FLIP_TICKS {
+        let waited = turn(&mut cell);
+        let stage = cell
+            .zone
+            .stage_from(shard(1))
+            .expect("the stage runs again");
+        assert!(bound + SETTLE_US <= stage + 3 * SETTLE_US, "{from} {stage}");
+        if waited.at >= stage + 3 * SETTLE_US {
+            break;
+        }
+        let read = match waited.at >= bound {
+            true => Verdict::Alarm(Reason::Fence),
+            false => Verdict::Wait(Reason::Unhealthy),
+        };
+        assert_eq!(verdict(&waited), Some(read), "{}", waited.at);
+        assert_eq!(waited.detaches, [], "{}", waited.at);
+        assert!(!flipped(&cell, &lost), "{}", waited.at);
+        alarms += usize::from(waited.at >= bound);
+    }
+    assert!(alarms >= 2, "{alarms}");
+}
+
+#[test]
 fn a_spare_host_lost_behind_the_detach_on_kept_evidence_never_waits_unconfirmed_with_no_alarm() {
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
     let Fenced {
