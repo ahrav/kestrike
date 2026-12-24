@@ -3331,6 +3331,25 @@ fn a_write_rate_jobs_sync_samples_equal_its_syncs() {
 #[test]
 fn the_write_and_sync_samples_of_a_recorded_write_rate_job_exceed_its_run_time() {
     let job = "write-rate";
+    let read = |output: &str, side: &str, key: &str| -> u128 {
+        let text = &output[figure(output, job, side, key)];
+        let digits = text.split('.').next().expect("a figure");
+        digits.parse().expect("a count or whole nanoseconds")
+    };
+    let spent = |output: &str, side: &str| read(output, side, "N") * read(output, side, "mean");
+    let overlap = |output: &str, runtime_ms: u128| {
+        spent(output, "write") + spent(output, "sync") >= (runtime_ms + 1) * 1_000_000
+    };
+    let completed = |output: &str| -> u128 {
+        let at = output.find(&format!("\"jobname\" : \"{job}\""));
+        let at = at.expect("the job stands");
+        let side = at + output[at..].find("\"write\" : {").expect("the side stands");
+        let clat = side + output[side..].find("\"clat_ns\" : {").expect("a clat_ns");
+        let member = "\"min\" : ";
+        let start = clat + output[clat..].find(member).expect("a min") + member.len();
+        let end = start + output[start..].find(',').expect("the member ends");
+        output[start..end].parse().expect("whole nanoseconds")
+    };
     for (name, output, runtime_ms) in [
         ("mixed", FLUSHED, 1000u128),
         ("restarts", RESTARTED, 30_001),
@@ -3338,21 +3357,37 @@ fn the_write_and_sync_samples_of_a_recorded_write_rate_job_exceed_its_run_time()
     ] {
         let stands = whole(output, job, "job_runtime", runtime_ms);
         assert_eq!(stands, output, "{name}: the run's time");
-        let read = |side: &str, key: &str| -> u128 {
-            let text = &output[figure(output, job, side, key)];
-            let digits = text.split('.').next().expect("a figure");
-            digits.parse().expect("a count or whole nanoseconds")
-        };
-        let spent = |side: &str| read(side, "N") * read(side, "mean");
         assert!(
-            spent("write") + spent("sync") > runtime_ms * 1_000_000,
-            "{name}: samples timed each from its own start fit the run's time"
+            overlap(output, runtime_ms),
+            "{name}: samples timed each from its own start fit the run's time, which fio \
+             reports in whole milliseconds, rounded down"
         );
         assert!(
-            read("sync", "mean") > read("write", "mean"),
-            "{name}: a sync sample that spans a write is longer than the write"
+            read(output, "sync", "min") > completed(output),
+            "{name}: a sync sample starts where fio submits a write and ends behind that \
+             write's completion, so the shortest of them is above the shortest clat_ns"
         );
     }
+    assert_eq!(
+        completed(FLUSHED),
+        522_025,
+        "the shortest completion of a write"
+    );
+    assert_eq!(
+        read(FLUSHED, "sync", "min"),
+        522_661,
+        "the shortest sync sample"
+    );
+    let fitted = latency(FLUSHED, job, "sync", "mean", "134532.000000");
+    assert_eq!(
+        spent(&fitted, "write") + spent(&fitted, "sync"),
+        1_000_499_609,
+        "949 writes of 919,877 ns and 948 syncs of 134,532 ns"
+    );
+    assert!(
+        !overlap(&fitted, 1000),
+        "samples that sum to less than 1,001 ms fit a run of 1,000 ms and show no overlap"
+    );
 }
 
 #[test]
