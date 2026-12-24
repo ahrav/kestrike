@@ -411,7 +411,7 @@ fn record(jar: &Path, facts: &Facts<'_>) -> Result<Object, RunFailure> {
     if !file.metadata().map_err(at(jar))?.is_file() {
         return Err(RunFailure::Invalid("the jar is no regular file".to_owned()));
     }
-    let bytes = read_limited(file, facts.jar_bound, "the jar", at(jar))?;
+    let bytes = read_limited(file, facts.jar_bound, &"the jar", jar)?;
     let manifest = member(&bytes, "META-INF/MANIFEST.MF")
         .map_err(|error| RunFailure::Invalid(error.to_string()))?;
     let manifest = String::from_utf8(manifest).map_err(|error| RunFailure::Decode {

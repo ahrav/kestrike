@@ -2227,6 +2227,31 @@ fn a_failed_draw_and_a_parent_of_taken_names_end_the_search_and_a_refused_parent
     );
 }
 
+#[test]
+fn a_failed_read_of_the_jar_names_the_resolved_jar() {
+    let records = rows("command_recorded.json", DOCUMENT);
+    let scratch = Scratch::new("tlc-jar-read");
+    let Invocation { env, output, .. } = placed(&scratch.0, &records[0].arguments);
+    let unread = "/proc/self/mem";
+    let jar = fs::canonicalize(unread).unwrap();
+    let args = ["--jar", unread, "--case", "first", "--output"].map(OsString::from);
+    let args = [args.as_slice(), &[output.into_os_string()]].concat();
+    let available = available();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = command(
+        &scratch.0,
+        &args,
+        &made_facts(&available, &env),
+        &mut out,
+        &mut err,
+    );
+    let refused = format!(
+        "tla-check: {}: Input/output error (os error 5)\n",
+        jar.display()
+    );
+    assert_eq!((code, String::from_utf8(err).unwrap()), (1, refused));
+}
+
 fn deep(root: &Path, levels: usize) -> PathBuf {
     (0..levels).fold(root.to_path_buf(), |path, _| path.join("d"))
 }

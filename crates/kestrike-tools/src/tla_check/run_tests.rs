@@ -3381,43 +3381,80 @@ fn undecodable_sany_output_and_a_mutated_model_name_their_source() {
     assert!(!output.join("bounded/model.cfg").exists());
 }
 
+struct Served {
+    served: u64,
+    fails: Option<u64>,
+}
+
+impl Read for Served {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.fails == Some(self.served) {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        buffer[0] = b'x';
+        self.served += 1;
+        Ok(1)
+    }
+}
+
 #[test]
 fn a_failed_bounded_read_names_what_it_read() {
-    struct Failing;
-    impl Read for Failing {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(io::Error::from_raw_os_error(libc::EIO))
-        }
-    }
     let jar = Path::new("/made/tlc.jar");
-    let error = read_limited(Failing, 8, "the jar", at(jar)).unwrap_err();
-    assert!(
-        matches!(error, RunFailure::IoAt { ref path, ref error } if path == jar && error.raw_os_error() == Some(libc::EIO)),
-        "{error:?}"
-    );
-    assert_eq!(
-        (error.class(), error.to_string()),
-        (
-            "OSError",
-            "/made/tlc.jar: Input/output error (os error 5)".to_owned()
-        )
-    );
-    let over = read_limited(&b"012345678"[..], 8, "the jar", at(jar)).unwrap_err();
+    for fails in [0, 3] {
+        let mut source = Served {
+            served: 0,
+            fails: Some(fails),
+        };
+        let error = read_limited(&mut source, 8, &"the jar", jar).unwrap_err();
+        assert!(
+            matches!(error, RunFailure::IoAt { ref path, ref error } if path == jar && error.raw_os_error() == Some(libc::EIO)),
+            "{error:?}"
+        );
+        assert_eq!(
+            (error.class(), error.to_string()),
+            (
+                "OSError",
+                "/made/tlc.jar: Input/output error (os error 5)".to_owned()
+            )
+        );
+        assert_eq!(source.served, fails);
+    }
+    let mut endless = Served {
+        served: 0,
+        fails: None,
+    };
+    let over = read_limited(&mut endless, 8, &"the jar", jar).unwrap_err();
     assert_eq!(over.to_string(), "the jar is larger than 8 bytes");
+    assert_eq!(endless.served, 9);
 }
 
 #[test]
 fn a_bounded_read_takes_a_reader_of_exactly_the_limit() {
     let jar = Path::new("/made/tlc.jar");
-    let whole = read_limited(&b"01234567"[..], 8, "the jar", at(jar)).unwrap();
+    let whole = read_limited(&b"01234567"[..], 8, &"the jar", jar).unwrap();
     assert_eq!(whole, b"01234567");
-    let empty = read_limited(&b""[..], 0, "the jar", at(jar)).unwrap();
+    let empty = read_limited(&b""[..], 0, &"the jar", jar).unwrap();
     assert_eq!(empty, b"");
-    let over = read_limited(&b"0"[..], 0, "the jar", at(jar)).unwrap_err();
+    let over = read_limited(&b"0"[..], 0, &"the jar", jar).unwrap_err();
     assert_eq!(
         (over.class(), over.to_string().as_str()),
         ("Limit", "the jar is larger than 0 bytes")
     );
+}
+
+#[derive(Debug)]
+struct Outer(io::Error);
+
+impl fmt::Display for Outer {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("outer")
+    }
+}
+
+impl std::error::Error for Outer {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
 }
 
 #[test]
@@ -3431,19 +3468,31 @@ fn each_wrapped_error_is_written_once_in_its_report() {
         }
         text
     };
+    let caused = || io::Error::other(Outer(io::Error::from_raw_os_error(libc::EIO)));
+    let made = Path::new("/made");
     let step = RunFailure::Step {
         step: "the wait for java".to_owned(),
-        error: io::Error::from_raw_os_error(libc::EIO),
+        error: caused(),
     };
+    let case = RunFailure::Case(Error::Os {
+        path: made.to_owned(),
+        error: caused(),
+    });
+    for (error, shown) in [
+        (RunFailure::Io(caused()), "outer"),
+        (at(made)(caused()), "/made: outer"),
+        (step, "the wait for java: outer"),
+        (RunFailure::Stream(caused()), "outer"),
+        (case, "/made: outer"),
+    ] {
+        let chained = format!("{shown}\nInput/output error (os error 5)");
+        assert_eq!(report(&error), chained, "{error:?}");
+    }
     let decode = RunFailure::Decode {
         name: "SANY output".to_owned(),
         error: String::from_utf8(vec![0xff]).unwrap_err().utf8_error(),
     };
-    let at = at(Path::new("/made"))(io::Error::from_raw_os_error(libc::EIO));
-    for error in [step, decode, at] {
-        let report = report(&error);
-        assert_eq!(report, error.to_string(), "{error:?}");
-    }
+    assert_eq!(report(&decode), decode.to_string());
 }
 
 #[test]
