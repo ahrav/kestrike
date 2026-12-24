@@ -431,6 +431,51 @@ fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_act_ahead_of_t
 }
 
 #[test]
+fn a_run_parks_where_standard_error_is_a_pipe_whose_reader_closed_under_the_default_action_of_sigpipe()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_parks_where_standard_error_is_a_pipe_whose_reader_closed_under_the_default_action_of_sigpipe",
+        Duration::from_secs(120),
+        || {
+            use std::os::fd::AsRawFd;
+            // SAFETY: `SIG_DFL` selects the kernel's default action, and the call changes the disposition of
+            // `SIGPIPE` alone.
+            let earlier = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+            assert_ne!(earlier, libc::SIG_ERR, "SIGPIPE takes its default action");
+            assert_eq!(
+                signal_state(libc::SIGPIPE),
+                (libc::SIG_DFL, false),
+                "premise: SIGPIPE has its default action and is open on this thread, whose mask the run's \
+                 thread and its output thread inherit"
+            );
+            let (saved, reader, writer) = piped_standard_error();
+            drop(reader);
+            let (parked, park) = std::sync::mpsc::channel();
+            let run = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = parked.send(why.to_owned());
+                })));
+                silent_gate_outcome(IMPATIENT)
+            });
+            let held = park.recv_timeout(Duration::from_secs(60));
+            // SAFETY: `saved` is a live descriptor this case owns, and `dup2` repoints descriptor 2 at it.
+            assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+            drop(writer);
+            assert_eq!(
+                held,
+                Ok("the volume's stop stayed unproven".to_owned()),
+                "the run reaches its park behind the lines the closed pipe refused"
+            );
+            assert!(!run.is_finished(), "the run ended instead of parking");
+            assert!(
+                scripted_attached(GATE_ADDRESS),
+                "the parked run keeps its controller attached"
+            );
+        },
+    );
+}
+
+#[test]
 fn a_drained_soak_s_storage_drains_to_finalized() {
     let mut storage = heap_storage_on(512 << 10, 64 << 10);
     let arena = arena_on(TestPlatform::heap(4096), 16, 8);
@@ -3247,26 +3292,20 @@ impl std::io::Write for Signalled<'_> {
     }
 }
 
-/// The process's SIGTERM action and whether the calling thread blocks the signal.
-fn sigterm() -> (libc::sighandler_t, bool) {
+/// Returns the process's action for `signal` and whether the calling thread blocks `signal`.
+fn signal_state(signal: libc::c_int) -> (libc::sighandler_t, bool) {
     // SAFETY: all-zero bytes are a valid `sigaction` and a valid `sigset_t`; with a null new action `sigaction`
     // writes the signal's action to `action`, with a null new mask `pthread_sigmask` writes the calling thread's
     // mask to `held`, and `sigismember` reads that initialized set.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
-        assert_eq!(
-            libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action),
-            0
-        );
+        assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut action), 0);
         let mut held: libc::sigset_t = std::mem::zeroed();
         assert_eq!(
             libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut held),
             0
         );
-        (
-            action.sa_sigaction,
-            libc::sigismember(&held, libc::SIGTERM) == 1,
-        )
+        (action.sa_sigaction, libc::sigismember(&held, signal) == 1)
     }
 }
 
@@ -3281,7 +3320,7 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
             use super::bound::{Begun, announced, guarded};
             let default = (libc::SIG_DFL, false);
             assert_eq!(
-                sigterm(),
+                signal_state(libc::SIGTERM),
                 default,
                 "premise: SIGTERM has its default action and is open on this thread"
             );
@@ -3307,7 +3346,7 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
                 format!("{SOAK_HEAD}\"concluded\": \"passed\"}}}}\n")
             );
             assert_eq!(
-                sigterm(),
+                signal_state(libc::SIGTERM),
                 default,
                 "the default action stands again behind the last line"
             );
