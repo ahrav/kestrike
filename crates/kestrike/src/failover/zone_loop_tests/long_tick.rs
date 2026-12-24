@@ -322,6 +322,26 @@ fn under_ticks_that_ran_over_a_host_s_absence_count_grows_and_its_answered_windo
 }
 
 #[test]
+fn over_the_same_84_s_in_ticks_inside_their_period_that_host_reads_lost() {
+    let mut service = Service::new(3, 2, S, 0);
+    service.silent = Some(1);
+    (service.fixture.world.instances).retain(|listed| listed.instance != instance(1));
+    let mut last = HostEvidence::Unknown;
+    for tick in 1..=84 {
+        let (survey, _) = service.tick(0);
+        let zone = &service.fixture.zone;
+        let absent = InstanceEvidence::Absent { ticks: tick };
+        assert_eq!(zone.instances.evidence(host(1), zone.ticks), absent);
+        last = verdict(&survey, 1);
+    }
+    assert_eq!(
+        last,
+        HostEvidence::Lost,
+        "each tick starts 1 s after the last"
+    );
+}
+
+#[test]
 fn a_loop_that_stood_still_past_the_bound_between_ticks_restarts_the_error_run() {
     for (tick_us, rest_us) in [(S, S), (TICK, TICK)] {
         let mut service = Service::warmed(3, 2, tick_us, 400 * MS);
@@ -392,21 +412,27 @@ fn a_late_listing_starts_its_own_run_or_dwell_anew_and_leaves_the_other_listing_
 fn an_end_for_another_tick_or_a_second_end_that_differs_changes_nothing() {
     let ended = START + 21_007 * MS;
     let reported = |ends: &[(u64, u64)], second_us: u64| {
-        let mut memory = VolumeMemory::new(&bounds());
-        memory.observe(Ok(&erring()), 1, START).unwrap();
+        let mut volumes = VolumeMemory::new(&bounds());
+        let mut instances = InstanceMemory::new(&bounds());
+        let zone = directory(1, 1);
+        volumes.observe(Ok(&erring()), 1, START).unwrap();
+        instances.observe(&zone, Ok(&[]), 1, START).unwrap();
         for &(tick, ended_us) in ends {
-            memory.ended(tick, ended_us);
+            volumes.ended(tick, ended_us);
+            instances.ended(tick, ended_us);
         }
-        memory.observe(Ok(&erring()), 2, second_us).unwrap();
-        memory.health(volume(1), 2)
+        volumes.observe(Ok(&erring()), 2, second_us).unwrap();
+        instances.observe(&zone, Ok(&[]), 2, second_us).unwrap();
+        (volumes.health(volume(1), 2), instances.evidence(host(1), 2))
     };
-    let (lost, impaired) = (Some(Health::Lost), Some(Health::Impaired));
-    assert_eq!(reported(&[(1, ended)], ended), lost, "the listing's tick");
-    assert_eq!(reported(&[(2, ended)], ended), impaired, "a later tick");
-    assert_eq!(reported(&[(0, ended)], ended), impaired, "an earlier tick");
+    let listing = "the listing's tick";
+    assert_eq!(reported(&[(1, ended)], ended), CONTINUED, "{listing}");
+    assert_eq!(reported(&[(2, ended)], ended), RESTARTED, "a later tick");
+    assert_eq!(reported(&[(0, ended)], ended), RESTARTED, "an earlier one");
     let hour = START + 3_600 * S;
-    assert_eq!(reported(&[(1, ended), (1, hour)], ended), lost, "the first");
-    assert_eq!(reported(&[(1, ended), (1, hour)], hour), impaired);
+    let both = [(1, ended), (1, hour)];
+    assert_eq!(reported(&both, ended), CONTINUED, "the first end");
+    assert_eq!(reported(&both, hour), RESTARTED, "the second end");
 }
 
 #[test]
