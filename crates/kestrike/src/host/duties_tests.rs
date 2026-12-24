@@ -369,7 +369,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
     });
 }
 
-/// A warm tenure answers no INVALIDATE of a resident key and refuses a PUT on the wire until its open ends.
+/// A warm tenure sends no INVALIDATED for an INVALIDATE of a resident key and refuses a PUT on the wire until its open ends.
 /// The stage is a warm tenure restarted over its volume, with a client on one link. The lane holds
 /// the completion of the open's View for `HELD` rounds behind the client's READY, as a store that answers late
 /// does, so the tenure serves its session with its log required and closed. In those rounds the client's GET of a
@@ -378,7 +378,8 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
 /// and the same INVALIDATE, sent a third time behind that PUT's end, is acknowledged. Nothing but the open stands
 /// between the two PUTs: the removal follows the second.
 #[test]
-fn a_warm_tenures_wire_purge_draws_no_answer_and_its_wire_put_is_refused_until_its_open_ends() {
+fn a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_refused_until_its_open_ends()
+{
     use super::capture::nanos;
     use crate::host::serve::loop_tests::OWNER_END;
     use crate::net::{Invalidated, SessionState, Status, UploadOutcome};
