@@ -4100,6 +4100,7 @@ fn a_slot_or_volume_that_admits_no_reservation_reads_closed() {
     let mut closed = Scene::new(vec![records(1, OWNER, None, full)]);
     closed.census = census_of(&[(closed.shards[0].record, 12)]);
     bind(&mut closed.shards[0].active, c_host().get());
+    bind(&mut closed.shards[0].active, 222);
     let plan = closed.plan();
     let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
     assert_eq!(state_of(&plan, 1), shut);
@@ -4305,6 +4306,7 @@ fn a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate() {
     let full = || {
         let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
         bind(&mut volume, c_host().get());
+        bind(&mut volume, 222);
         Scene::new(vec![records(1, OWNER, None, volume)])
     };
     let end = Step::End {
@@ -4359,6 +4361,73 @@ fn a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate() {
     assert!(shut_slot.steps.is_empty(), "{:?}", shut_slot.steps);
     slotted.volumes = vec![listed(volume(1), &[12])];
     assert!(slotted.plan().steps.is_empty());
+}
+
+/// The plan ends the third host's attach of a full volume only when the census slot's host can take its first
+/// record.
+#[test]
+fn a_full_volume_ends_no_attach_for_a_slot_host_whose_first_record_the_plan_parks() {
+    let scene = |bound: &[(u64, u64)], listing: &[u64]| {
+        let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+        for &(of, named) in bound {
+            let seq = volume.live(host(of)).unwrap();
+            let entry = volume.events.iter_mut().find(|event| event.seq == seq);
+            entry.unwrap().instance = Some(instance(named));
+        }
+        let mut scene = Scene::new(vec![records(1, OWNER, None, volume)]);
+        scene.census = census_of(&[(scene.shards[0].record, 12)]);
+        scene.volumes = vec![listed(super::observe::volume(1), listing)];
+        scene
+    };
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
+    let (third, fourth) = (c_host().get(), 222);
+    let filled = [(third, third), (fourth, fourth)];
+    let bound = [(OWNER, OWNER), (third, third), (fourth, fourth)];
+    let taken = [(OWNER, OWNER), (third, third), (fourth, 12)];
+    let rows: [(&str, &[(u64, u64)], &[u64], bool); 5] = [
+        ("the rows fill the record", &filled, &[], true),
+        (
+            "an unbound entry of a host with no row",
+            &filled[..1],
+            &[],
+            false,
+        ),
+        (
+            "a stray instance beside an entry to bind",
+            &filled,
+            &[99],
+            false,
+        ),
+        (
+            "a stray instance beside no entry to bind",
+            &bound,
+            &[99],
+            true,
+        ),
+        (
+            "host 12's instance bound by another entry",
+            &taken,
+            &[],
+            false,
+        ),
+    ];
+    let mut planned = Vec::new();
+    for &(name, bound, listing, _) in &rows {
+        let plan = scene(bound, listing).plan();
+        assert_eq!(state_of(&plan, 1), shut, "{name}");
+        assert!(
+            plan.steps.is_empty() || plan.steps == [end],
+            "{name}: {:?}",
+            plan.steps
+        );
+        planned.push((name, !plan.steps.is_empty()));
+    }
+    let expected: Vec<(&str, bool)> = rows.iter().map(|row| (row.0, row.3)).collect();
+    assert_eq!(planned, expected);
 }
 
 #[test]
@@ -4417,6 +4486,7 @@ fn a_full_volume_ends_a_third_attach_for_the_slot_host_that_displaces_a_silent_s
 fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_move() {
     let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
     bind(&mut volume, c_host().get());
+    bind(&mut volume, 222);
     let mut slotted = Scene::new(vec![records(1, OWNER, None, volume)]);
     slotted.census = census_of(&[(slotted.shards[0].record, 12)]);
     let bounds = bounds_with(|_| {});
@@ -4446,6 +4516,7 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_move() {
 fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_hold() {
     let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
     bind(&mut volume, c_host().get());
+    bind(&mut volume, 222);
     let mut slotted = Scene::new(vec![records(1, OWNER, None, volume)]);
     slotted.census = census_of(&[(slotted.shards[0].record, 12)]);
     let end = Step::End {
@@ -4485,6 +4556,7 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_whose_report_shows_a_sta
     use crate::failover::serving::State;
     let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
     bind(&mut volume, c_host().get());
+    bind(&mut volume, 222);
     let mut slotted = Scene::new(vec![records(1, OWNER, None, volume)]);
     slotted.census = census_of(&[(slotted.shards[0].record, 12)]);
     let end = Step::End {
@@ -4830,6 +4902,7 @@ fn a_census_slot_host_that_shows_a_standing_machine_takes_no_attach_record_and_n
 fn a_full_volume_ends_no_attach_for_a_census_entry_that_waits_for_an_in_flight_unit() {
     let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
     bind(&mut volume, c_host().get());
+    bind(&mut volume, 222);
     let mut scene = Scene::new(vec![
         records(1, OWNER, None, volume),
         records(2, OWNER, None, volume_record()),
@@ -7186,6 +7259,7 @@ fn the_capacity_end_needs_a_full_volume_no_other_end_and_an_owner_to_drop_the_pa
     let capped = bounds_with(|c| c.owner.registrant_max = 3);
     let mut outside = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
     bind(&mut outside, c_host().get());
+    bind(&mut outside, 222);
     let served = Scene::new(vec![records(1, OWNER, None, outside.clone())]);
     assert_eq!(ends(&served.plan_under(&capped)), [c_host().get()]);
     let mut orphaned = Scene::new(vec![records(1, OWNER, None, outside.clone())]);

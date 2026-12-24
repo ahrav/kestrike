@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-capacity-end-parked-slot",
+  "kind": "contract-change",
+  "changed": "The capacity end's clause of the invariant of zone-loop-attach-reclaim gains one condition. Where a census entry at the record's target names a host that has not failed, the plan ends another host's attach of a full volume only where BIND-LISTED admits that host's first record over the volume record with the chosen attach ended (Zone::unlisted in failover/zone_loop/plan.rs, asked by Zone::crowded). Where the rows cannot fill the record, the listing shows an instance that nothing accounts for beside an entry to bind, or another entry binds the host's directory instance, the plan holds no capacity end and the shard reads Closed with AttachClosed as it does with the end planned. The earlier wording: \"the capacity end needs a full volume, no other end in the tick and no zone host hold, picks the first non-role attach in entry order\". Every other condition of the end stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the condition in the clause that begins \"the capacity end needs a full volume\". failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_slot_host_whose_first_record_the_plan_parks holds five scenes of one full volume and one census entry: the end where the rows fill the record and where a stray instance stands beside no entry to bind, and no end for an unbound entry of a host with no directory row, for a stray instance beside an entry to bind and for the entry host's instance bound by another entry. Without the condition the plan ends the third host's attach in all five."
+  }
+}
