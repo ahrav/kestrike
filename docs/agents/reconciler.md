@@ -513,7 +513,8 @@ row's window raised to match.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 3` for schema 3. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints the two bytes as
+decimal numbers, `   0   3` for schema 3. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
@@ -528,13 +529,22 @@ sealed status it published. A run that ends before it publishes a sealed
 status prints no such line. Under the unit the line stands in the journal, so a
 reader of the journal learns the schema without the state directory, which
 is private to the service's user:
-`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`.
+`systemctl is-active --quiet kestrike-reconciler && journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`.
 Each start of the unit is one invocation, so the match prints the running
 service's line alone and leaves out the line of an earlier run, a run of
-another build among them. That line is the one read of the schema the
-running service seals. Where the match prints no line, record the running
-schema as unread: the run has published no sealed status yet, its build
-prints no such line, or the journal has dropped the line of a long run.
+another build among them. The read is made only while the unit reads
+`active`, which `is-active` checks first: a unit that was stopped while it
+is enabled, a unit that ended `failed` and a unit that waits for its
+restart each keep the `InvocationID` of their last run, so the match alone
+prints the line of that ended run. The two commands read the unit one
+behind the other, and a unit that ends between them leaves the line of an
+ended run: a read that stands as evidence takes `ActiveState` and
+`InvocationID` in one reply ahead of the match and once more behind it, as
+step 1 of `docs/runbooks/failover/RB-control-plane.md` does. That line is
+the one read of the schema the running service seals. Where the read
+prints no line, record the running schema as unread: the unit is not
+active, the run has published no sealed status yet, its build prints no
+such line, or the journal has dropped the line of a long run.
 The `od` command above reads the schema of the file it is given, and
 `status.sealed` is a leftover file: it stays in the state directory from
 the run that last published one, an ended run and a run of another build
@@ -547,7 +557,9 @@ accepts no status of the zone from that start on, so `status-absent` fires
 after its window and every other row that reads the status stays quiet,
 the pages among them, as each row's `missing` member states. Before the
 first start of a reconciler executable in a zone, read the schema that
-executable seals from that executable and see that the evaluator holds a
+executable seals from that executable, with `schema` run from the file
+ahead of its install (`<file> schema` prints `status_schema=<n>`), and see
+that the evaluator holds a
 reader for it, built from the status contract of that executable's build,
 beside its reader for the schema the running service seals
 ([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
@@ -557,7 +569,9 @@ a zone whose running schema is unread, a zone with no running service, a
 stopped unit among them, and a zone's first reconciler start. It is
 waived only where both schemas are read and equal: the schema read from
 that executable and the schema the running service seals, read from the
-running invocation's line as the paragraph above states. The `schema` of
+running invocation's line as the paragraph above states. An executable
+that answers `schema` with `unknown command` and exit 2 is of a build
+earlier than the command, and its schema is unread. The `schema` of
 a checkout's `status_contract.json` is no read of the schema an
 executable seals. The
 evaluator keeps the earlier reader until no reconciler executable that a
