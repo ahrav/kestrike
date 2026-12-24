@@ -121,7 +121,7 @@ pub(super) const CELLS: &str = "more cells than the delimiter row of its table; 
      word tables read gives a table's row at most the cells of that row, since a \
      page drops the cells behind them";
 
-struct Fence {
+pub(super) struct Fence {
     mark: u8,
     length: usize,
     indent: usize,
@@ -287,6 +287,13 @@ fn begins(line: &str) -> Option<Begins> {
         .then_some(Begins::Block)
 }
 
+/// `interrupts` returns `true` when `line` ends the preceding paragraph and starts a new block.
+pub(super) fn interrupts(line: &str) -> bool {
+    let rest = line.trim_start_matches(' ');
+    let alone = item(rest).is_some_and(|mark| rest[mark..].trim_matches([' ', '\t']).is_empty());
+    alone || begins(line).is_some() || matches!(opens(line), Ok(Some(_)))
+}
+
 /// `marks_alone` returns `true` where a page reads `line` as a blank line of a quote: quote
 /// marks, each behind at most three spaces and ahead of at most one space of its own, then
 /// blanks and tabs alone.
@@ -351,7 +358,7 @@ fn content(text: &str) -> Option<&str> {
     (rest.is_empty() || rest.starts_with([' ', '\t'])).then(|| rest.trim_start_matches([' ', '\t']))
 }
 
-fn closed(text: &str) -> bool {
+pub(super) fn closed(text: &str) -> bool {
     let mut rest = text;
     while let Some(inner) = content(rest) {
         rest = inner;
@@ -376,7 +383,7 @@ fn continues(text: &str, marks: (usize, usize), first: (usize, usize)) -> bool {
 
 /// `opens` returns the fence that `line`, a line outside a fenced block, opens, and `None` for a
 /// line of prose.
-fn opens(line: &str) -> Result<Option<Fence>, &'static str> {
+pub(super) fn opens(line: &str) -> Result<Option<Fence>, &'static str> {
     let bytes = line.as_bytes();
     let indent = run(bytes, b' ');
     let behind = bytes
@@ -412,7 +419,7 @@ fn opens(line: &str) -> Result<Option<Fence>, &'static str> {
 }
 
 /// `closes` returns `true` where `line` closes the fenced block `open` at the fence's indent.
-fn closes(line: &str, open: &Fence) -> Result<bool, &'static str> {
+pub(super) fn closes(line: &str, open: &Fence) -> Result<bool, &'static str> {
     let bytes = line.as_bytes();
     let indent = run(bytes, b' ');
     let rest = line.trim_start_matches([' ', '\t']);
