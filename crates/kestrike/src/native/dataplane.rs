@@ -217,14 +217,14 @@ pub fn stations(
     Ok((local, peers))
 }
 
-/// Checks that the inventory is this host's, from this boot.
+/// Checks that the inventory is this host's, from this boot, by the instance and boot IDs the bind module stamps a record with and the storage controller's attach compares it by: each ID is the kernel's text only where no mount covers its file, by the calling thread's mount table. A record of another boot therefore does not pass on a host where a mount shows that boot's ID.
 ///
 /// # Errors
 ///
-/// `Inventory` naming the host, instance or boot check.
+/// `Inventory` naming the host, instance or boot check: the host's where an ID cannot be read, stands under a mount, or the mount table cannot be read.
 pub(crate) fn current(host: &Host, mappings: &Mappings) -> Result<(), DataplaneError> {
     let (instance, boot) = host
-        .instance_and_boot()
+        .shown_instance_and_boot()
         .ok_or(DataplaneError::Inventory("host"))?;
     mappings.check_current(&instance, &boot).map_err(|error| {
         DataplaneError::Inventory(match error {
