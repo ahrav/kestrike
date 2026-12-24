@@ -23,7 +23,9 @@ struct Offer {
     reserved_end: u64,
     extension_needed: bool,
     handoff_sampled: bool,
-    steps_adopted: u64,
+    /// The inline lane runs each step in its submission turn, and the duties adopt its completion on a later turn, so
+    /// a step counts from the turn that submits it.
+    steps_run: u64,
     refusal: Option<SuffixRefusal>,
 }
 
@@ -37,7 +39,7 @@ fn offered(
         duties.bounds = under;
         let storage = stage.storage;
         let ended = Cell::new(false);
-        let (mut offers, mut steps_adopted) = (Vec::new(), 0);
+        let (mut offers, mut steps_run) = (Vec::new(), 0);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 if ended.get() {
@@ -52,7 +54,8 @@ fn offered(
                 }
                 tick_fills(storage, now);
                 let adopted = was_stepping && (!duties.stepping || duties.step_at != at);
-                steps_adopted += u64::from(adopted);
+                let submitted = duties.stepping && (!was_stepping || duties.step_at != at);
+                steps_run += u64::from(submitted);
                 let (idle, head, reserved_end, extension_needed) = storage
                     .with_suffix(|log| {
                         let needed = log.needs_extension(under.margin);
@@ -78,7 +81,7 @@ fn offered(
                     reserved_end,
                     extension_needed,
                     handoff_sampled,
-                    steps_adopted,
+                    steps_run,
                     refusal,
                 });
                 let exhausted = refusal == Some(SuffixRefusal::Exhausted);
@@ -163,7 +166,7 @@ fn at_a_step_one_block_past_the_widest_span_one_adopted_step_admits_each_record_
             .find(|later| later.head == offer.head && later.refusal.is_none())
             .unwrap_or_else(|| panic!("no offer landed at the head of {offer:?}"));
         assert!(
-            admitted.steps_adopted <= offer.steps_adopted + 1,
+            admitted.steps_run <= offer.steps_run + 1,
             "{offer:?} landed behind more than one step: {admitted:?}"
         );
     }
