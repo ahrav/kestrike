@@ -815,3 +815,82 @@ fn a_read_that_a_step_ends_in_a_device_error_leaves_its_chunk_to_no_hit_of_its_k
     assert!(0 < chunk && chunk < whole.len() as u64, "{chunk}");
     stop(&mut severed.rig, tenure).unwrap();
 }
+
+struct Kept<'c> {
+    flights: Vec<u64>,
+    polls: &'c std::cell::Cell<u64>,
+    maintained: &'c std::cell::Cell<u64>,
+}
+
+impl Ops for Kept<'_> {
+    const COMPOSED: bool = true;
+
+    fn start(&mut self, id: u64, _: Request) -> Option<Outcome> {
+        self.flights.push(id);
+        None
+    }
+
+    fn poll(&mut self) {
+        self.polls.set(self.polls.get() + 1);
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        ended.extend(self.flights.drain(..).map(|id| (id, Outcome::Acked)));
+    }
+
+    fn maintain(&mut self) {
+        self.maintained.set(self.maintained.get() + 1);
+    }
+}
+
+#[test]
+fn slotted_operations_hand_a_composition_s_maintenance_call_on_once_a_turn() {
+    let (sums, polls, maintained) = (RefCell::new(Sums::new()), 0.into(), 0.into());
+    let rows: Vec<timed::Row> = (0..6)
+        .map(|key| timed::Row {
+            offset_us: None,
+            request: fill(key),
+        })
+        .collect();
+    let bounds = Bounds {
+        concurrency: NonZeroUsize::new(2).unwrap(),
+        cut_us: u64::MAX,
+        cut: "limit",
+        phase: "load",
+        filling: false,
+        ends: Ends::AtPoll,
+    };
+    let kept = Kept {
+        flights: Vec::new(),
+        polls: &polls,
+        maintained: &maintained,
+    };
+    let mut ops = Slotted::over(kept, &sums, &CLASSES);
+    let mut now = 0;
+    let mut clock = || {
+        now += 10;
+        Some(now)
+    };
+    let tape = (&rows[..], &CLASSES[..]);
+    let ended = timed::run(
+        &mut ops,
+        &mut clock,
+        tape,
+        Mode::Closed,
+        bounds,
+        &mut |_| Ok(()),
+    );
+    assert!(ended.is_ok(), "{ended:?}");
+    assert_eq!((polls.get(), maintained.get()), (3, 3));
+    assert_eq!(ops.slots(), (0..6).map(slot_of).collect::<Vec<_>>());
+    const { assert!(!<Slotted<'_, Reversed> as Ops>::COMPOSED) };
+}
+
+fn slot_of(key: u64) -> Option<Slot> {
+    let bytes = CLASSES[(key % 2) as usize].staged() as u64;
+    Some(Slot {
+        key,
+        bytes,
+        sum: None,
+    })
+}

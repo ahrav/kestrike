@@ -2735,6 +2735,7 @@
             "host::agent::tests::control_a_restart_grace_other_than_sixty_seconds_fails_the_rule",
             "host::agent::tests::each_liveness_reading_answers_its_reply_reading",
             "host::agent::tests::every_status_of_an_incarnation_below_the_volume_s_newest_is_dropped",
+            "host::agent::tests::held_load_status_builds_only_the_held_load_s_final_status",
             "host::agent::tests::held_status_builds_only_the_held_restart_s_final_status",
             "host::agent::tests::keys_from_a_host_projection_check_a_peers_probe_tags",
             "host::agent::tests::probe_requests_go_only_to_probers_outside_the_suspects_partition",
