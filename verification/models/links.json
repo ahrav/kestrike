@@ -150,7 +150,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OPrepare",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "d39a54da9d11371a221acbf70c801a8bb065c78c591da7d4ecdd0353d4847f99"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "ba01354523c25688e5162953924acf052d5638f9b23a16f80946391321cd6fb4"}
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "a42dc41ca76ed37607eba6f98b693b516be4bb61fbe0d10b95e5c7b06742778d"}
       ],
       "note": "`prepare` reserves the record's storage and sets the grant to the fragment count or the window, whichever is smaller, the model's `Grant(0)`; `prime` stages the fill and answers PUT READY."
     },
@@ -168,7 +168,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OSubmit",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "a49c7a5e7d6b81f7b3694f70fc6c01d01944863ac98b0f911f7ca49690bcc29b"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn consume<'s, 'a, C, P: Platform, D: Disk>(", "digest": "fdc17fcffd757d88bb9652e48b6c52fda24db5378a01bba844698714d15ddd85"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn receive_piece<D: Disk>(", "digest": "c7cc491d56a4e599ae8806d3e1a982ee2049c1877d8e13d6a3b0d1ac7c34ba42"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn flush<'s, 'a, P: Platform, D: Disk>(", "digest": "9e5ece3d12c3c4f7a2511e95ebbb91ac0156f298df3aa3032202fb25a90c8f77"},
         {"path": "crates/kestrike/src/storage/writable.rs", "quote": "fn submit_segment<'s, 'a, P: Platform, D: Disk>(", "digest": "68a928890e9be5c121ee00f9cea05e201356249fd3b7159f8c450253a934c4e7"},
@@ -270,7 +270,7 @@
         {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn is_lost(&self) -> bool", "digest": "9ee39bef0724f7474579b3a01a5b62eee7a6878b6113944e59dc6807fc7192c5"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn with_arm<V, R>(mut volume: V, call: impl FnOnce(&mut V) -> R) -> R", "digest": "73a9c40e5d30344eef57276ca235824171fde15b9a00317a259d1c8cb3244d8b"},
         {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn service_disk(&mut self)", "digest": "39f9a81bc6cfcad120e8fbe9ab418111a5120d3e9544b25e4508abc449b6e730"},
-        {"path": "crates/kestrike/src/storage/volume/authority.rs", "quote": "pub fn owner_reclaim(", "digest": "c0d65a94befa354d605b4479c337eb512eb20099ae3735f7d9a3bd3afa9ed6fa"}
+        {"path": "crates/kestrike/src/storage/volume/authority.rs", "quote": "pub fn owner_reclaim(", "digest": "b56896cdd1a3fac03ddfcdbe582b88af9456d39eae9a40ee692e80e422660642"}
       ],
       "note": "`Volume::is_lost` reports the volume lost while its own flag holds a loss, while its arm is set, or once the command table reports one: the table's admission is `Lost` or its record holds a loss, which the table sets when a submit is refused `DeviceGone` or unwinds, when its driver reports a loss behind an accepted submit, a pick or ahead of its stop request, and when a pick, the read of its drained answer, one of those loss queries or a Report's identity check unwinds, a record a proven stop keeps; or the table is open and its driver reports device loss. `Volume::with_arm` leaves the arm set where a call it runs unwinds: the volume's own loss query, `close`'s loss query and its call of `CommandTable::quiesce`, `service_disk`'s housekeeping and loss query, the loss query of a flush of joined runs, and the preempt send's outcome and its loss query in `owner_reclaim`; a tick leaves it set the same way. `lose` latches the same state when a read submit is refused for the device's loss. A later receive returns `ReceiveError::Lost`, which `receive_status` records as a loss and maps to `OwnerUnavailable`, and publication refuses `Lost`. The model loses the volume only while a write of the fill is outstanding."
     },

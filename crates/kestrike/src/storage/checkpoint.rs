@@ -74,6 +74,7 @@ use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
 use super::recovery::delta_replay::{bytes as replay_bytes, lsns, region_end};
 pub use super::recovery::suffix::SuffixLimits;
+use super::recovery::suffix::widest_span;
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
 pub use super::volume::PlacementRefusal;
@@ -847,6 +848,14 @@ pub fn suffix_start(record: &ShardRecord) -> u64 {
         .map_or(record.cut, |last| last.end)
 }
 
+/// `suffix_spent` returns `true` when `record` leaves no LSN for a suffix of the tenure of `session`: its last suffix
+/// is absent or of another session, and its [`suffix_start`] exceeds `LSN_LIMIT`.
+pub fn suffix_spent(record: &ShardRecord, session: u64) -> bool {
+    let own = record.ancestry.as_slice().last();
+    let own = own.is_some_and(|last| last.session == session);
+    !own && suffix_start(record) > super::LSN_LIMIT
+}
+
 /// The delta blocks `record`'s replay still requires, from its floor to the end of its last suffix, and the `J`
 /// blocks of `layout`'s delta region.
 pub fn required_history(record: &ShardRecord, layout: &Layout) -> (u64, u64) {
@@ -1005,6 +1014,21 @@ pub struct SuffixBounds {
     pub margin: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundsRefusal {
+    Margin { margin: u64, span: u64 },
+}
+
+impl SuffixBounds {
+    pub fn admitted(&self) -> Result<(), BoundsRefusal> {
+        let (margin, span) = (self.margin, widest_span());
+        match margin < span {
+            true => Err(BoundsRefusal::Margin { margin, span }),
+            false => Ok(()),
+        }
+    }
+}
+
 /// `open_suffix` opens the log after the store committed the tenure's suffix and [`settled_floor`] returns a floor, so the store records each range before the log admits a change into that range.
 /// `open_suffix` reuses the last suffix's reservation when its session matches `possible.tenure`'s session.
 /// When the last suffix is absent or belongs to another session, `open_suffix` requests a reservation at [`suffix_start`] only if `SuffixLog::place` places a previously unopened log there (`PlacedBeforeReserved`).
@@ -1065,7 +1089,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     // before placement and reservation. The decision reads the record ahead of the certification write. That write
     // raises certified ends alone and leaves every suffix's session and reserved end, so the decision stands behind
     // it, whatever the write returns.
-    let spent = own_last.is_none() && suffix_start(read.value()) > super::LSN_LIMIT;
+    let spent = suffix_spent(read.value(), session);
     #[cfg(test)]
     let spent = spent && !planted(Plant::Unspent);
     let opened = open_checked(
