@@ -5422,6 +5422,108 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
     }
 }
 
+fn beside_a_sound_volume(status: Status) -> Outputs {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let mut agent = synced(&records, &[status, reporting_status(2)]);
+    at(&mut agent, REPORT_US, &[])
+}
+
+fn sealed_shards(out: &Outputs) -> (Vec<u32>, Members) {
+    assert_eq!(out.seal_refused, None);
+    let report = out.report.as_ref().expect("a report is due");
+    let report = Reader::default().accept(report, reader_key).unwrap();
+    let shards = (report.entries.iter())
+        .map(|entry| entry.shard.get())
+        .collect();
+    (shards, report.host.producer_missing)
+}
+
+/// The heartbeat takes a tenure's volume state from `Status::entry` even when the report's encoding check leaves
+/// that entry out.
+#[test]
+fn an_entry_left_out_of_the_report_still_gives_its_volume_state_to_the_heartbeat() {
+    use crate::failover::report::ReportError;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let serving = reporting_status(1);
+    let retired = Status {
+        entry: serving.entry.map(|entry| VolumeEntry {
+            volume_state: Some(Recorded::Retired),
+            load_refusal: Some(LoadRefusal::Unrestorable),
+            load_cause: Some(LoadCause::Clock),
+            ..entry
+        }),
+        ..serving
+    };
+    let stamped = VolumeEntry {
+        phase: Some(retired.phase),
+        ..retired.entry.unwrap()
+    };
+    assert_eq!(stamped.encode(), Err(ReportError::Flag));
+    let out = beside_a_sound_volume(retired);
+    let missing = Members::Known { used: 1, limit: 2 };
+    assert_eq!(sealed_shards(&out), (vec![2], missing));
+    let (_, entries) = beat_to(&out, 11);
+    let mut states: Vec<(u32, VolumeState)> = (entries.iter())
+        .map(|entry| (entry.shard.get(), entry.volume))
+        .collect();
+    states.sort_unstable_by_key(|&(shard, _)| shard);
+    assert_eq!(
+        states,
+        [(1, VolumeState::Retired), (2, VolumeState::Active)],
+        "the heartbeat reads the volume state of the entry the report leaves out"
+    );
+}
+
+#[test]
+fn an_entry_with_a_load_cause_and_no_refusal_is_left_out_and_the_other_volume_s_entry_seals() {
+    use crate::failover::report::{ClockClass, ReportError};
+    use crate::storage::LoadCause;
+    let serving = reporting_status(1);
+    let caused = Status {
+        entry: serving.entry.map(|entry| VolumeEntry {
+            load_cause: Some(LoadCause::Clock),
+            clock_class: Some(ClockClass::Contract),
+            ..entry
+        }),
+        ..serving
+    };
+    let stamped = VolumeEntry {
+        phase: Some(caused.phase),
+        ..caused.entry.unwrap()
+    };
+    assert_eq!(stamped.encode(), Err(ReportError::Field));
+    let missing = Members::Known { used: 1, limit: 2 };
+    assert_eq!(
+        sealed_shards(&beside_a_sound_volume(caused)),
+        (vec![2], missing)
+    );
+}
+
+#[test]
+fn an_entry_that_encodes_only_without_its_status_s_exit_label_is_left_out_and_the_other_volume_s_entry_seals()
+ {
+    use crate::failover::report::ReportError;
+    let held = held_final(&record(1, OWN, Some(11)), run(7));
+    let entry = held.entry.expect("the diagnostic entry");
+    assert_eq!(entry.encode().map(drop), Ok(()));
+    let stopped = Status {
+        tenure: entry.tenure,
+        ended: Some(Ended::Stopped),
+        ..held
+    };
+    let stamped = VolumeEntry {
+        phase: Some(stopped.phase),
+        ended: stopped.ended,
+        ..entry
+    };
+    assert_eq!(stamped.encode(), Err(ReportError::Field));
+    let missing = Members::Known { used: 1, limit: 2 };
+    assert_eq!(
+        sealed_shards(&beside_a_sound_volume(stopped)),
+        (vec![2], missing)
+    );
+}
+
 /// A `Held` status with no tenure seals an entry that carries one only in a closed shape. The held load's final
 /// status seals its entry; the same status with a serving state on the entry, a served count above zero, no
 /// refusal, a tenure other than its target's, no exit label or no target seals none.
@@ -5617,4 +5719,39 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
         },
     };
     assert_eq!(built(&unread, Some(load), completed), None);
+}
+
+#[test]
+fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_published() {
+    use crate::failover::report::{
+        RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, held_tenure,
+    };
+    let records = [record(1, 11, Some(OWN))];
+    let target = Target::of(&records[0]);
+    let waiting = Status {
+        target: Some(target),
+        entry: Some(VolumeEntry {
+            shard: Shard::new(1).unwrap(),
+            tenure: held_tenure(target),
+            recovery: Recovery {
+                kind: Some(RecoveryKind::Takeover),
+                outcome: Some(RecoveryOutcome::Refused),
+                attempts: Some(1),
+                age_us: Some(1_000),
+                ..Recovery::UNAVAILABLE
+            },
+            ..bare(volume(1).as_str(), RecordedRole::Standby)
+        }),
+        ..status(1, Phase::Standby)
+    };
+    assert!(waiting.entry.unwrap().waiting_takeover());
+    let mut agent = synced(&records, &[waiting]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    let report = Reader::default()
+        .accept(out.report.as_ref().unwrap(), reader_key)
+        .unwrap();
+    let ages: Vec<_> = (report.entries.iter())
+        .map(|entry| entry.recovery.age_us)
+        .collect();
+    assert_eq!(ages, [Some(1_000 + REPORT_US)]);
 }

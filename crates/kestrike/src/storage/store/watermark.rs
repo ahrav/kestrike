@@ -1122,7 +1122,9 @@ impl WatermarkLog for FileLog {
     /// Loads a log file of this process's user with mode 0600, of either format this build reads, at most
     /// `MAX_SLOTS` slots and so at most `LOAD_LIMIT` bytes. An opened file of another kind, owner, mode or size,
     /// one whose read returns fewer bytes than the length looked at ahead of it,
-    /// or one that does not decode, refuses with `InvalidData`. The open's and the read's errors pass as they are:
+    /// or one that does not decode, refuses with `InvalidData`, and the error names which of them the load met
+    /// (`Shared` for the owner and mode, [`Unloaded`] for the others). The open's and the read's errors pass as
+    /// they are:
     /// `NotFound` for an absent file, and the open's own error, of no stable kind, for a link at the path. A load
     /// writes nothing.
     ///
@@ -1130,7 +1132,9 @@ impl WatermarkLog for FileLog {
     /// parent directory's.
     fn load(&self) -> io::Result<Watermark> {
         let owner = owner()?;
-        decoded(&self.dir.regular_placed(&self.name, false)?, owner)
+        let file = (self.dir.regular_placed(&self.name, false))
+            .map_err(|error| Unloaded::read(error, false))?;
+        decoded(&file, owner)
     }
 
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
@@ -1207,7 +1211,8 @@ impl WatermarkLog for FileLog {
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
         let owner = owner()?;
-        let file = self.dir.regular_placed(&self.name, true)?;
+        let file = (self.dir.regular_placed(&self.name, true))
+            .map_err(|error| Unloaded::read(error, false))?;
         // The read is the load's, made on the descriptor the reload writes through.
         let bytes = own_bytes(&file, owner, || {
             #[cfg(test)]
@@ -1332,13 +1337,15 @@ fn unconverted(error: io::Error) -> io::Error {
 }
 
 fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u8>> {
-    let (mut shared, mut long) = (false, false);
+    let (mut seen, mut shared, mut long) = (false, false, false);
     let read = read_log(file, |meta| {
         looked();
+        seen = true;
         shared = !private(meta, owner);
         long = meta.len() > LOAD_LIMIT;
         !shared
     });
+    let read = read.map_err(|error| Unloaded::read(error, seen));
     match (shared, long) {
         (true, _) => Err(io::Error::new(io::ErrorKind::InvalidData, Shared)),
         // An unread format version in the header takes precedence over the size refusal.
@@ -1502,9 +1509,58 @@ fn undecoded(bytes: &[u8]) -> io::Error {
         Ok((found, ..)) if width(found).is_none() => {
             io::Error::new(io::ErrorKind::InvalidData, UnreadFormat { found })
         }
-        _ => io::ErrorKind::InvalidData.into(),
+        _ => Unloaded::Decode.into(),
     }
 }
+
+/// The condition on which a load or a reload refused the log's file with `InvalidData`, beside the owner and
+/// mode, which `Shared` names, as the error's cause. It displays as that kind does, so the error's text is the
+/// kind's own with or without the cause, and a caller that names the condition reads it through
+/// [`Unloaded::of`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unloaded {
+    /// The path names no regular file.
+    Kind,
+    /// The file is longer than `LOAD_LIMIT`, or its read returned other bytes than the length looked at.
+    Length,
+    /// The bytes do not decode as a watermark.
+    Decode,
+}
+
+impl Unloaded {
+    /// The condition behind `error`, where `error` is a load's or a reload's refusal of the log's file.
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+
+    /// The error of a log file's open or read: an `InvalidData` that carries no cause names its condition by
+    /// `seen`, whether the read looked at the opened file's owner and mode: the open and the read refuse a
+    /// file that is not regular ahead of that look, and one of another length behind it. Every other error
+    /// returns as it is, an `InvalidData` that carries a cause of its own among them.
+    fn read(error: io::Error, seen: bool) -> io::Error {
+        if error.kind() != io::ErrorKind::InvalidData || error.get_ref().is_some() {
+            return error;
+        }
+        match seen {
+            false => Self::Kind.into(),
+            true => Self::Length.into(),
+        }
+    }
+}
+
+impl From<Unloaded> for io::Error {
+    fn from(cause: Unloaded) -> Self {
+        Self::new(io::ErrorKind::InvalidData, cause)
+    }
+}
+
+impl std::fmt::Display for Unloaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", io::ErrorKind::InvalidData)
+    }
+}
+
+impl std::error::Error for Unloaded {}
 
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]

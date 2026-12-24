@@ -3,7 +3,8 @@
 //! so one process at a time uses a state directory (ONE-WRITER, which `FileLog` requires of its log).
 //!
 //! LOCKED-DIRECTORY: every file operation in the directory names it through the descriptor `State` holds, the path
-//! `/proc/self/fd/<descriptor>`, so it reaches the directory `State::open` checked and locked even after the
+//! `/proc/thread-self/fd/<descriptor>` of the calling thread's descriptor table, so it reaches the directory
+//! `State::open` checked and locked even after the
 //! configured path is renamed or rebound. `State` keeps the configured path for messages. [`State::log`] consumes
 //! the `State` into the [`Watermarks`] that hold the log, so the lock and the descriptor last as long as the log.
 //!
@@ -12,6 +13,10 @@
 //! directory that lists another entry: it records `Watermark::default` only in an empty directory.
 //! [`State::log`] requires a recorded watermark, since a client that opened over a lost log would accept a
 //! regressed store as current.
+//!
+//! A [`StateError`] displays its cause without the directory's path; the binary names the path ahead of it, for
+//! `init` and for `run` alike. A watermark file that its load or reload refused reads as the file `watermark`
+//! with the condition the read met (`Unloaded`); one of another owner or mode reads in the log's own words.
 
 use std::fmt;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
@@ -20,7 +25,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use kestrike::storage::store::{FileLog, Key, UnreadFormat, Watermark, WatermarkLog};
+use kestrike::storage::store::{FileLog, Key, Unloaded, UnreadFormat, Watermark, WatermarkLog};
 
 /// The watermark file's name in the state directory.
 pub const WATERMARK: &str = "watermark";
@@ -61,7 +66,19 @@ const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry
 impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(error) => write!(f, "{error}"),
+            Self::Io(error) => match Unloaded::of(error) {
+                None => write!(f, "{error}"),
+                Some(condition) => {
+                    let met = match condition {
+                        Unloaded::Kind => "is no regular file",
+                        Unloaded::Length => {
+                            "is longer than a watermark file can be, or its read ended short of its length"
+                        }
+                        Unloaded::Decode => "does not decode as a watermark",
+                    };
+                    write!(f, "the file `{WATERMARK}` {met}")
+                }
+            },
             Self::Shared => f.write_str(
                 "the directory must belong to this process's user and grant no group or other permission",
             ),
@@ -89,7 +106,7 @@ impl fmt::Display for StateError {
             }
             Self::Unread(cause) => write!(
                 f,
-                "watermark: {cause}; run the binary that wrote it; the watermark stands as it was written"
+                "the file `{WATERMARK}`: {cause}; run the binary that wrote it; the file stands as it was written"
             ),
         }
     }
@@ -117,10 +134,10 @@ fn sync_parent(path: &Path) -> io::Result<()> {
         .sync_all()
 }
 
-/// The path of `name` inside the directory `handle` holds open, through the process's descriptor table. The path
-/// names that directory while `handle` stays open.
+/// The calling thread resolves the descriptor through its own descriptor table. The
+/// `/proc/thread-self/fd/<descriptor>` prefix names `handle`'s directory while `handle` stays open.
 pub(crate) fn within(handle: &File, name: &str) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd())).join(name)
+    PathBuf::from(format!("/proc/thread-self/fd/{}", handle.as_raw_fd())).join(name)
 }
 
 /// `LockedState` holds the directory lock before the staging sweep produces a [`State`].
