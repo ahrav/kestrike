@@ -3,7 +3,7 @@
 use super::super::super::extent::ExtentLocator;
 use super::super::super::owner_fixture::held_units;
 use super::super::super::volume_fixture::settle;
-use super::super::super::word::WRITE_FAILED;
+use super::super::super::word::{WRITE_FAILED, WRITE_MARKS};
 use super::super::volume_tests::last_submitted;
 use super::*;
 use crate::failover::evidence::RESERVATION_CONFLICT;
@@ -188,6 +188,52 @@ fn a_device_or_short_failure_marks_every_member_and_each_other_ending_marks_none
             marks_behind(end),
             [(mark, false); 2],
             "{end:?}: a member of one extent records no range"
+        );
+    }
+}
+
+#[test]
+fn a_failed_joined_command_records_the_own_span_of_each_member_of_several_extents_or_sets_the_dropped_range_bit()
+ {
+    use super::super::super::failed_writes::FAILED_WRITE_LIMIT;
+    for full in [false, true] {
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control, sets) = joined_pair(&storage, &arena);
+        for (_, set) in &sets {
+            let record = (volume.writes.get_mut(set.slot, set.generation))
+                .expect("premise: the member's set is live");
+            record.progress.len_units += 1;
+        }
+        let pool = storage.live_pool().expect("live");
+        if full {
+            for entry in 0..FAILED_WRITE_LIMIT as u64 {
+                let far = ExtentLocator::new((1 << 20) + entry, 1).expect("a locator");
+                assert!(
+                    pool.failed_writes.record(far),
+                    "premise: a range far from the members takes entry {entry}"
+                );
+            }
+        }
+        let mut out = Vec::with_capacity(8);
+        let token = submit(&mut volume, &control, &mut out);
+        control.fault(token, Fault::Status(EIO));
+        settle(&mut volume, &control);
+        every_member_failed(&storage, &volume, &sets, &format!("premise: full {full}"));
+        let found = [1, 0].map(|index| {
+            let member = &sets[index].0;
+            let marks = pool.word(member.id().slot_index()) & WRITE_MARKS;
+            (index, marks, recorded(&storage, member))
+        });
+        let (marks, range) = if full {
+            (WRITE_MARKS, false)
+        } else {
+            (WRITE_FAILED, true)
+        };
+        assert_eq!(
+            found,
+            [(1, marks, range), (0, marks, range)],
+            "full {full}: each member's slot word and the range on its own extent, the second member's taken first"
         );
     }
 }

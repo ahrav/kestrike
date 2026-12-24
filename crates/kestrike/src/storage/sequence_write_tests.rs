@@ -744,6 +744,61 @@ fn a_marked_sequence_with_each_range_recorded_behind_another_s_dropped_range_hol
     }
 }
 
+#[test]
+fn a_sequence_with_a_recorded_and_a_dropped_range_holds_each_extent_and_its_return_clears_the_recorded_range()
+ {
+    for recorded_first in [true, false] {
+        let units = 2304;
+        let storage = storage_admitting(units, 3);
+        let buffers = arena_with(4, 4);
+        let mut dev = sequence_device(&storage, &buffers);
+        let free = pool(&storage).0.free / IO_UNIT;
+        plant_ranges(&storage, units);
+        if recorded_first {
+            reopen_entry(&storage, units);
+        }
+        let replacement = payload(3, 10);
+        let counts = extent_writes(&storage, replacement.len());
+        let (first, last) = (counts[0] / 2, counts[0] + counts[1] + counts[2] / 2);
+        let mut fill = reserve(&storage, &key(1), &replacement);
+        let extents = extents_of(&storage, fill.id().slot_index());
+        let total: u64 = extents.iter().map(|extent| extent.1).sum();
+        assert!(
+            extents.len() == 3 && total <= hold_unit_limit(units as u64),
+            "premise: the caps admit each of the three extents: {extents:?}"
+        );
+        stream(&mut dev, &mut fill, &replacement, |dev, count, token| {
+            if count == last && !recorded_first {
+                reopen_entry(&storage, units);
+            }
+            if count == first || count == last {
+                dev.control
+                    .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+            }
+        });
+        assert!(fill.progress(&dev.volume).failed, "premise: the set failed");
+        fill.abort();
+        settle(&mut dev.volume, &dev.control);
+        let case = format!("recorded first {recorded_first}");
+        let ranges = &storage.live_pool().expect("a live storage").failed_writes;
+        let (probe, next) = (planted_range(units, 65), planted_range(units, 66));
+        assert!(
+            !ranges.record(probe),
+            "premise: {case}: one of the two failed commands recorded its range, so the table is full"
+        );
+        serviced(&storage);
+        held_exactly(&storage, extents.clone(), &extents, free, &case);
+        assert!(
+            ranges.record(probe),
+            "{case}: the return cleared the range the sequence recorded"
+        );
+        assert!(
+            !ranges.record(next),
+            "{case}: the return cleared that one range alone"
+        );
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Landed {
     New,

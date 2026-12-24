@@ -522,6 +522,21 @@ mod tests {
             assert_eq!(retained(word, 5), Some((word | VISITED) + REF));
             let idle = AtomicU64::new(5 | state.bits() | WRITE_MARKS);
             assert!(install(&idle, 5, 1), "{state:?}");
+            for marks in [WRITE_FAILED, WRITE_MARKS] {
+                let word = 5 | state.bits() | marks | RESERVED;
+                assert!(!well_formed(word) && held(word), "{state:?} {marks:x}");
+                assert_eq!(parked(word + REF, 5, 0), None, "{state:?} {marks:x}");
+                assert_eq!(retained(word + REF, 5), None, "{state:?} {marks:x}");
+                let panic =
+                    std::panic::catch_unwind(|| checked(word)).expect_err("a malformed word");
+                assert_eq!(
+                    panic.downcast_ref::<&str>(),
+                    Some(&"a slot word with a reserved bit set"),
+                    "{state:?} {marks:x}"
+                );
+                let idle = AtomicU64::new(word);
+                assert!(!install(&idle, 5, 1), "{state:?} {marks:x}");
+            }
         }
         let states = [
             SlotState::Free,
