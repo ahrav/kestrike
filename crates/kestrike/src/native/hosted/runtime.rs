@@ -466,6 +466,206 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///
 /// The process that calls this owns the runtime: from this call until the process exits it is not to be forked, and every other process a service needs is created before it. Where a refused start's release is held, the process keeps the memory of the held stage and of every stage behind it, and where a port's stop stays unproven the supervisor holds the polling thread, so this call does not return. A hold with the port's stop unproven leaves memory the device may still reach, and the process is to stay alive until the host or the device is confirmed contained from outside; a release held behind the port's proven stop, which its stages show by the registration's undo among them, leaves the device stopped and binds the process to nothing but that memory.
 ///
+/// # A first program
+///
+/// A service's use of the runtime from its start to its stop, written from the crate's public paths as a service writes the body of its `main`: one configuration with every field written out, the start, one get with its wait, and the stop. The configuration passes every check of `config` and names a mappings' directory that cannot stand, below `/dev/null`, so the start is refused as `Config`, naming `mappings`, ahead of any native step: the answer a start gives where `kestrike-bind` has written no `mappings` file, as on a host whose network device it has not bound. The program prints that refusal and returns, so it runs as an ordinary user on a host with no bound device, and the lines behind the refusal are compiled and not run. The program takes every refusal that names `mappings` alike. A start is refused at `Thread` instead, behind the configuration's checks and ahead of the read of the mappings, where the operating system refuses its polling thread or that thread cannot be held to a CPU below the native environment's limit on a core's number; the program prints the second of those refusals and returns as well. On a refused stage whose release is held in the device's reach, the program keeps its process alive: one function reads that from the refusal's stage, its stages' times and its release. The program panics on every other refusal, the operating system's refusal of the thread among them. Behind a start it keeps the get's answer, stops, and reads the stop's report before it prints anything: where the report's `release` is held and its `outcome` is absent, it keeps its process alive as well. The values are an example held to the configuration's checks alone; `docs/agents/hosted-client.md` states each field and the bounds a start judges behind its reservation.
+///
+/// ```
+/// use std::net::Ipv4Addr;
+/// use std::path::PathBuf;
+/// use std::time::Duration;
+///
+/// use kestrike::native::hosted::{
+///     Config, ConfigError, Dataplane, Failure, Outcome, PrincipalKey, Runtime, Slot, Stage,
+///     StageRefusal, StartError, StopReport, Taken, start,
+/// };
+/// use kestrike::native::{self, DmaPolicy, ReleaseStage};
+/// use kestrike::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
+/// use kestrike::storage::{HugepageSize, NodeMask, PoolKind, PoolSpec};
+///
+/// // Whether a refused stage left its release held in the device's reach: the port's attach was
+/// // attempted, as the stage that refused or among the completed stages' `times`, the release is
+/// // held, and `Undo` is not among the stages that ran.
+/// fn in_reach(refusal: &StageRefusal) -> bool {
+///     let attach = native::Stage::PortAttach;
+///     let attempted = refusal.stage == Stage::Dataplane(attach)
+///         || refusal.times.iter().any(|(stage, _)| *stage == attach);
+///     let unproven =
+///         matches!(&refusal.release, Err(held) if !held.ran.contains(&ReleaseStage::Undo));
+///     attempted && unproven
+/// }
+///
+/// // Never returns, so the process stays alive behind a release held in the device's reach, until
+/// // the host or the device is confirmed contained from outside. Parking shows nothing of the
+/// // device. The hold lasts only while nothing ends the process: as `docs/agents/hosted-client.md`
+/// // says, a service takes its manager's signal in a handler or a waiting thread of its own and
+/// // calls `stop`, and a service unit's stop timeout ends a hold before the host is contained,
+/// // where ending the process is safe only after that.
+/// fn hold() -> ! {
+///     loop {
+///         std::thread::park();
+///     }
+/// }
+///
+/// # // `in_reach`, held to five refusals built from the crate's public paths. It reads the refused
+/// # // stage, the stages' times and the release, and no part of the cause.
+/// # let refusal = |stage: Stage, times: &[native::Stage], release| StageRefusal {
+/// #     stage,
+/// #     cause: Failure::Spawn(std::io::ErrorKind::Other),
+/// #     release,
+/// #     times: times.iter().map(|stage| (*stage, 1)).collect(),
+/// # };
+/// # let held = |stage: ReleaseStage, ran: &[ReleaseStage]| {
+/// #     Err(native::Held { stage, cause: native::Cause::Expired, ran: ran.to_vec() })
+/// # };
+/// # let attach = native::Stage::PortAttach;
+/// # let (stop, undo) = (ReleaseStage::PortStop, ReleaseStage::Undo);
+/// # // Held with no `Undo`, behind an attach that completed and behind one that refused. The
+/// # // port's stop among the stages that ran is no proof.
+/// # assert!(in_reach(&refusal(Stage::Driver, &[attach], held(undo, &[stop]))));
+/// # assert!(in_reach(&refusal(Stage::Dataplane(attach), &[], held(undo, &[]))));
+/// # // Held behind a completed `Undo`; held where a stage ahead of the attach refused; a release
+/// # // that ran to its end.
+/// # let undone = held(ReleaseStage::PortClose, &[stop, undo]);
+/// # assert!(!in_reach(&refusal(Stage::Driver, &[attach], undone)));
+/// # let registration = Stage::Dataplane(native::Stage::Registration);
+/// # assert!(!in_reach(&refusal(registration, &[], held(ReleaseStage::EnvironmentFinish, &[]))));
+/// # let ran = native::ReleaseReport { stages: vec![stop, undo] };
+/// # assert!(!in_reach(&refusal(Stage::Driver, &[attach], Ok(ran))));
+/// #
+/// // One client for the one peer, under the runtime's principal.
+/// let client = ClientConfig {
+///     endpoint: 1,
+///     principal: 7,
+///     caps: Caps { slots: 64, window: 64 },
+///     fetch: FetchConfig {
+///         retry_us: FetchConfig::DEFAULT_RETRY_US,
+///         attempts: FetchConfig::DEFAULT_ATTEMPTS,
+///         window: 64,
+///         // At least the fetch window as the engine clamps it, to 1 through 4,096, and at most
+///         // the receive pool's count less the reserve: the start's driver stage judges both.
+///         boxes: 256,
+///     },
+///     upload: UploadConfig { retry_us: 10_000, attempts: 5 },
+///     bootstrap_retry_us: 10_000,
+///     // Above the engine's CONFIRM repeats.
+///     bootstrap_attempts: 5,
+///     // 1 through 64, and at most the reserve.
+///     batch: 8,
+/// };
+/// let config = Config {
+///     dataplane: Dataplane {
+///         // Nine pages of 2 MiB. A hosted client puts, so the arena holds a `ReadResponse` buffer
+///         // of at least one fragment.
+///         pools: vec![
+///             PoolSpec { kind: PoolKind::ReadResponse, count: 1, buffer_len: 16_384 },
+///             PoolSpec { kind: PoolKind::PacketReceive, count: 1_024, buffer_len: 16_384 },
+///             PoolSpec { kind: PoolKind::PacketHeader, count: 508, buffer_len: 4_096 },
+///         ],
+///         page: HugepageSize::TwoMiB,
+///         nodes: NodeMask::from_nodes(&[0]).expect("node 0 is a node"),
+///         // Below the receive pool's count, which the configuration's checks judge, and at least
+///         // the started port's receive ring plus the client's batch, which the start's driver
+///         // stage judges.
+///         reserve: 600,
+///         descriptors: 256,
+///         batch: 8,
+///         port: 9_000,
+///         hugepage_dir: PathBuf::from("/dev/hugepages"),
+///         dma: DmaPolicy { allow_no_iommu: false },
+///         recovery: Duration::from_secs(30),
+///         teardown: Duration::from_secs(60),
+///         peers: vec![(Ipv4Addr::new(10, 0, 2, 7), 9_000)],
+///         engine_bytes: 64 << 20,
+///     },
+///     // A service names the `mappings` file of the state directory `kestrike-bind` wrote for the
+///     // host's network device.
+///     mappings: PathBuf::from("/dev/null/kestrike/mappings"),
+///     principal: 7,
+///     // Example bytes and no credential of a deployment. A service takes its principal's 32 bytes
+///     // from its deployment's secret, the key the owner holds for this principal, and the epoch
+///     // the owner's keys load at.
+///     key: PrincipalKey::from_bytes([0x5a; 32]),
+///     key_epoch: 1,
+///     clients: vec![client],
+///     // One slot that holds endpoint 0 alone, the one client's index in `clients`. A service takes
+///     // the shard number, from 1, from its deployment: the shard of the owner at the one peer.
+///     slots: vec![Slot { shard: 1, endpoints: vec![0] }],
+///     // At least the client's request slots.
+///     entries: 64,
+///     metadata_cap: 1_024,
+///     body_cap: 65_536,
+///     idle_sleep_us: 0,
+///     // At least the client's opening time: (bootstrap_attempts + 1) × bootstrap_retry_us.
+///     backoff_ceiling_us: 1_000_000,
+///     // At least the larger retry interval of the client's fetch and upload.
+///     silence_floor_us: 1_000_000,
+/// };
+///
+/// # // A copy of the configuration with a budget of no byte: the last of the configuration's checks,
+/// # // the entries' debit, refuses its start, so every check ahead of that one took the example's
+/// # // values, the check of the mappings path's form among them, and a refusal that names
+/// # // `mappings` below is the start's own.
+/// # let mut short = config.clone();
+/// # short.dataplane.engine_bytes = 0;
+/// # match start(short) {
+/// #     Err(StartError::Config(ConfigError::EngineBytes { .. })) => {}
+/// #     Err(refused) => panic!("{refused:?}"),
+/// #     Ok(_) => panic!("a budget of no byte held the entries' debit"),
+/// # }
+/// #
+/// let runtime: Runtime = match start(config) {
+///     Ok(runtime) => runtime,
+///     Err(StartError::Config(ConfigError::Mappings(cause))) => {
+///         println!("the start refused its mappings: {cause}");
+///         return;
+///     }
+///     Err(StartError::Stage(refusal))
+///         if refusal.stage == Stage::Thread && matches!(refusal.cause, Failure::Dataplane(_)) =>
+///     {
+///         println!("the start refused its polling thread: {:?}", refusal.cause);
+///         return;
+///     }
+///     // A stage refused behind the thread's carries the start's `release`. Where it is held in
+///     // the device's reach, the process stays alive.
+///     Err(StartError::Stage(refusal)) if in_reach(&refusal) => hold(),
+///     Err(refused) => panic!("{refused:?}"),
+/// };
+///
+/// let handle = runtime.handle();
+/// let now = handle.now_us();
+/// // One second on the runtime's clock.
+/// let deadline = now.saturating_add(1_000_000);
+/// // A get is refused where the table holds no free entry, where its deadline is not after the
+/// // call's own read of the clock, and once admission is closed, by a stop or by the polling
+/// // thread's unwind. A start awaits no session: where none is active when the driver offers
+/// // this get, it ends `OwnerUnavailable`, and a service that reads that outcome submits a new
+/// // get. The get's answer, its completion or its refusal, is kept and printed behind the stop:
+/// // a completion stays valid across a stop.
+/// let answer =
+///     handle.get([0x11; 32], now, deadline).map(|submitted| handle.wait(submitted.ticket));
+///
+/// // Nothing of the program's own prints or panics between its start and this read of the stop's
+/// // report; `stop` itself panics with the polling thread's panic, where that thread unwound.
+/// // Where `release` is held and `outcome` is absent, the release is held with the port's stop
+/// // unproven, and the process stays alive.
+/// let report: StopReport = runtime.stop();
+/// if report.release.is_err() && report.outcome.is_none() {
+///     hold();
+/// }
+/// match answer {
+///     Ok(Taken::Done(completion)) => match completion.outcome() {
+///         Outcome::Complete => println!("{} bytes", completion.bytes().len()),
+///         other => println!("{other:?}, status {:?}", completion.status()),
+///     },
+///     Ok(Taken::Pending | Taken::Gone) => {
+///         unreachable!("a wait answers a held ticket with its completion")
+///     }
+///     Err(refused) => println!("the get was refused: {:?}", refused.cause),
+/// }
+/// println!("{:?}, {:?}", report.outcome, report.release);
+/// ```
+///
 /// # Errors
 ///
 /// `Config` ahead of any native step; `Started` for a second start in the process, also behind a stop; `Stage` for a stage that refused, behind the thread's join and the release.
