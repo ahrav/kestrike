@@ -1105,7 +1105,7 @@ fn shared_requests_all_start_on_boxes_for_two_windows_where_unshared_ones_are_re
     }
 }
 
-/// Shared requests of mixed lengths over twelve boxes, a window and a half, under seeded loss, duplication and reordering, with an application that holds each lease for up to three turns: every object arrives whole, and `run` holds every fragment to a box of the twelve throughout. A request that raised its grant without reserving the boxes it added would overdraw the pool there.
+/// Shared requests of mixed lengths over twelve boxes, a window and a half, under seeded loss, duplication and reordering, with an application that holds each lease for up to three turns: every object arrives whole, and `run` holds every fragment to a box of the twelve throughout. A request that raised its grant without reserving the boxes it added would return more boxes at its close than the core counts reserved, which panics there.
 #[test]
 fn shared_requests_deliver_exact_bytes_under_seeded_faults_on_a_window_and_a_half_of_boxes() {
     let objects = [
@@ -1247,6 +1247,45 @@ fn a_shared_request_adds_boxes_at_a_fragment_and_leaves_one_for_each_open_slot()
         "one box free, an unshared window of four"
     );
     client.check_timers();
+}
+
+/// What a short request leaves free when it adds boxes is the lesser of one box for each open slot and half of the free boxes. Over eight slots, a window of eight and thirteen boxes, the second request starts on one box and its START for eight fragments finds four boxes free and six slots open: it leaves two, half of the four, and its grant counts three. Over three slots and nine boxes, the first request's START for one fragment returns seven boxes, and the second's START for eight fragments finds seven free and one slot open: it leaves one and its grant counts seven. A core that left a box for each open slot alone would add none in the first table, and one that left half of the free boxes alone would add four in the second.
+#[test]
+fn a_short_request_leaves_the_lesser_of_a_box_for_each_open_slot_and_half_of_the_free_boxes() {
+    let releases = Releases::new(8, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut wide = client(&releases, 8, 8, 13);
+    wide.fetch_shared(SESSION, [1; 32], 0, 1_000_000).unwrap();
+    wide.fetch_shared(SESSION, [2; 32], 0, 1_000_000).unwrap();
+    assert_eq!(wide.reserved(), 9, "a window and one box");
+    let mut gets = Vec::new();
+    wide.poll(0, 8, |ask| {
+        gets.push(ask.header);
+        true
+    });
+    wide.start(SESSION, &start_for(&gets[1], 8 * 8192), 0);
+    assert_eq!(wide.reserved(), 11, "two of the four free boxes");
+    assert_eq!(granted_frames(&mut wide, 0), [(2, Kind::Ack, 3)]);
+    wide.check_timers();
+
+    let releases = Releases::new(3, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut narrow = client(&releases, 3, 8, 9);
+    narrow.fetch_shared(SESSION, [1; 32], 0, 1_000_000).unwrap();
+    narrow.fetch_shared(SESSION, [2; 32], 0, 1_000_000).unwrap();
+    assert_eq!(narrow.reserved(), 9, "a window and the last box");
+    let mut gets = Vec::new();
+    narrow.poll(0, 8, |ask| {
+        gets.push(ask.header);
+        true
+    });
+    narrow.start(SESSION, &start_for(&gets[0], 8192), 0);
+    assert_eq!(narrow.reserved(), 2, "one fragment holds one box");
+    narrow.start(SESSION, &start_for(&gets[1], 8 * 8192), 0);
+    assert_eq!(narrow.reserved(), 8, "six of the seven free boxes");
+    assert_eq!(
+        granted_frames(&mut narrow, 0),
+        [(1, Kind::Ack, 8), (2, Kind::Ack, 7)]
+    );
+    narrow.check_timers();
 }
 
 /// An application holding the whole window longer than the retry budget lasts stalls the transfer without failing it: the client spends no retries while it waits, and the transfer completes once leases drop.

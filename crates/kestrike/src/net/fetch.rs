@@ -4,7 +4,7 @@
 //!
 //! - A request's window holds at most `window` fragments, received or handed out and not yet released; a fragment is accepted only when its index lies at or above the receipt base and below the cumulative grant, so the grant counts every slot the request can fill.
 //! - A request reserves receive boxes from the core's `boxes` when it starts and returns them when it closes. While it is live, the fragments it holds and the leases the application holds of it are at most the boxes it reserves: what its grant counts beyond its releases, and once START has bound the manifest no more than the manifest's fragments. Leases the application still holds from a closed request stay reserved until dropped, so every granted fragment has a box, given a pool sized as [`FetchConfig::boxes`] requires.
-//! - SHARED BOXES: the START that binds a request's manifest returns the boxes the request reserves beyond the manifest's fragments, since no fragment at or past the manifest's count exists, and leaves the grant as it was sent. A request starts with a grant of its window, and is refused where the free boxes hold less, unless its caller declared it [shared](FetchLimits::shared): that caller drops each lease without waiting for a later fragment, so every release moves the grant and a request that starts on one box still ends. A shared request that finds no box reserved starts with its window. Any other shared request starts with its window where the free boxes hold that window and one box for each other request its peer can still start, with what the free boxes leave beyond those other boxes where they hold less, and with one box where they leave none; only a core with no free box refuses it. A core whose boxes hold every slot's window therefore starts every request at its window. At its START and at each fragment its window takes behind that, a request whose grant counts fewer boxes than the lesser of its window and the manifest's fragments adds free boxes to its grant, leaving for the requests its peer can still start one box each or half of the free boxes where that is less. The boxes are a finite store shared with a minimum allocation for each stream (Kamoun and Kleinrock, *Analysis of Shared Finite Storage in a Computer Network Node Environment Under General Traffic Conditions*, 1980).
+//! - SHARED BOXES: the START that binds a request's manifest returns the boxes the request reserves beyond the manifest's fragments, since no fragment at or past the manifest's count exists, and leaves the grant as it was sent. A request starts with a grant of its window, and is refused where the free boxes hold less, unless its caller declared it [shared](FetchLimits::shared): that caller drops each lease without waiting for a later fragment, so every release moves the grant and a request that starts on one box still ends. A shared request that finds no box reserved starts with its window. Any other shared request starts with its window where the free boxes hold that window and one box for each other request its peer can still start, with what the free boxes leave beyond those other boxes where they hold less, and with one box where they leave none; only a core with no free box refuses it. A core whose boxes hold every slot's window, and that counts no lease of a closed request, therefore starts every request at its window. At its START and at each fragment its window takes behind that, a request whose grant counts fewer boxes than the lesser of its window and the manifest's fragments adds free boxes to its grant, leaving for the requests its peer can still start one box each or half of the free boxes, one at least, where that is less. The boxes are a finite store shared with a minimum allocation for each stream (Kamoun and Kleinrock, *Analysis of Shared Finite Storage in a Computer Network Node Environment Under General Traffic Conditions*, 1980).
 //! - [`ClientRequests`] issues each request's wire ID. A received frame reaches a request only when its wire ID, peer and operation match the request's, and the request acts on it only when its session epoch and key match too.
 //! - The cumulative grant starts at the request's initial grant and grows by one for each box the request adds under SHARED BOXES and for each fragment lease the application drops, counted by [`Releases`]; receipt, duplicates, replays and stale frames add nothing.
 //! - DATA that arrives before a matching START is held without exposure or acknowledgement; START binds the manifest, and a held or later fragment naming another manifest is dropped; [`parse`](super::parse) already matched each fragment's index, offset and length to the manifest it names.
@@ -49,7 +49,7 @@ pub struct FetchConfig {
     pub attempts: u32,
     /// Fragments each request's window holds: the receive slots charged per request, clamped to `1..=4096`.
     pub window: u32,
-    /// Data boxes the core may promise: each live request reserves the boxes its grant counts, its window at most and from its START no more than its manifest's fragments, and leases the application still holds from closed requests stay counted until dropped. Boxes for every slot's window start every request at its window; fewer refuse a request whose window they do not hold, and a [shared](FetchLimits::shared) request starts on what they hold, as the module's SHARED BOXES states. The caller sizes the receive pool's data cap at least `boxes` and dedicates its data boxes to this core; under that condition every granted fragment has a box.
+    /// Data boxes the core may promise: each live request reserves the boxes its grant counts, its window at most and from its START no more than its manifest's fragments, and leases the application still holds from closed requests stay counted until dropped. Boxes for every slot's window start every request at its window while no lease of a closed request is counted; fewer refuse a request whose window they do not hold, and a [shared](FetchLimits::shared) request starts on what they hold, as the module's SHARED BOXES states. The caller sizes the receive pool's data cap at least `boxes` and dedicates its data boxes to this core; under that condition every granted fragment has a box.
     pub boxes: u32,
 }
 
@@ -125,7 +125,7 @@ pub struct FetchLimits {
     pub wait_us: u64,
     /// When the caller intended the request to arrive, kept for its terminal observation.
     pub intended_us: u64,
-    /// The caller drops each fragment lease of the request without waiting for a later fragment of it, so each release moves the grant and the request needs no whole window to end: it shares the boxes as SHARED BOXES of the module states. A request without it starts with its whole window or not at all, so its caller may hold a window of leases.
+    /// The caller drops each fragment lease of the request without waiting for a later fragment of it, so each release moves the grant and the request needs no whole window to end: it shares the boxes as SHARED BOXES of the module states. A request without it starts with its whole window or not at all, so its caller may hold a window of leases; beside shared requests it waits until a whole window is free.
     pub shared: bool,
 }
 
@@ -870,26 +870,25 @@ impl<'p> FetchCore<'p> {
         self.promised + self.releases.orphans.get()
     }
 
-    /// Requests `session`'s peer can still start: the table's slots that hold no request, at most what the session's cap leaves its peer.
+    /// Requests `session`'s peer can still start: the table's slots that hold no request and are not retired, at most what the table's share and the session's cap leave its peer. Slots that uploads will take count among them.
     fn open(requests: &ClientRequests<'_>, session: Admitted) -> u32 {
         let table = requests.table();
+        let census = table.census();
         let peer = table.peer_census(session.peer);
-        (table.slots().saturating_sub(table.census().live())).min(
-            session
-                .caps
-                .slots
-                .saturating_sub(peer.active + peer.draining),
-        )
+        let cap = table.peer_cap().min(session.caps.slots);
+        (table.slots())
+            .saturating_sub(census.live() + census.retired)
+            .min(cap.saturating_sub(peer.active + peer.draining))
     }
 
-    /// Boxes a request that reserves `held` adds toward `want` while `open` requests can still start: what the free boxes leave beyond one box for each of those, or beyond half of the free boxes where that is less.
+    /// Boxes a request that reserves `held` adds toward `want` while `open` requests can still start: what the free boxes leave beyond one box for each of those, or beyond half of the free boxes, one at least, where that is less.
     fn raise(&self, held: u32, want: u32, open: u32) -> u32 {
         let free = self.config.boxes.saturating_sub(self.reserved());
         let kept = open.min((free / 2).max(1)).min(free);
         want.saturating_sub(held).min(free - kept)
     }
 
-    /// Raises the grant of request `id`, and the boxes it reserves with it, toward the lesser of its window and its bound manifest's fragments, as SHARED BOXES of the module states; a request that is decided, unbound or not short of that adds none. Where the raised grant finds the owner's credit low, the ACK that carries it falls due.
+    /// Raises the grant of request `id`, and the boxes it reserves with it, toward the lesser of its window and its bound manifest's fragments, as SHARED BOXES of the module states; a request that is decided, unbound or not short of that adds none. A raised grant restarts the request's count of retries, as each advance of the grant does, and where it finds the owner's credit low, the ACK that carries it falls due.
     fn fit(&mut self, requests: &mut ClientRequests<'p>, session: Admitted, id: RequestId) {
         let open = Self::open(requests, session);
         let Some(fetch) = requests.fetch_mut(id) else {
@@ -905,6 +904,7 @@ impl<'p> FetchCore<'p> {
         }
         fetch.initial += extra;
         fetch.granted += extra;
+        fetch.attempts = 0;
         self.promised += extra;
         if fetch.owed() && fetch.credit_low() {
             fetch.ack_due = true;

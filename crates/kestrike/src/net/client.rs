@@ -134,7 +134,7 @@ pub enum SessionState {
 pub enum GetRefused {
     /// No session is active.
     NoSession,
-    /// The receive buffers the GET's window needs are reserved by other requests or held leases.
+    /// The free receive buffers hold less than the GET's initial grant: other requests or held leases reserve the rest.
     ReceivePressure,
     /// Every request slot, this peer's share of them, or every wire slot below the session's slot cap is live, or the release board issued its last wire generation.
     ///
@@ -725,7 +725,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.upload.snapshot(&self.requests, id)
     }
 
-    /// Receive boxes reserved: the live requests' initial grants and the leases the application holds from closed requests.
+    /// Receive boxes reserved: what the live requests reserve and the leases the application holds from closed requests.
     #[cfg(test)]
     pub(super) fn reserved(&self) -> u32 {
         self.fetch.reserved()
