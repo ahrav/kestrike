@@ -1033,8 +1033,21 @@ pub(crate) fn admitted_by(
     }
 }
 
+/// `retired` removes what an earlier run left in the state directory: the stop mark of an earlier boot, where
+/// one stands, the entries at the record's and the samples' names, and the entries at the two names of this
+/// process that a removal takes those entries aside to ([`state::aside_name`]). A file at such a name was
+/// taken from one of the two names by an earlier process of this number, and it would refuse this run's own
+/// removals. `retired` checks the type of every name first and returns an error that names the first entry
+/// that is no regular file, with nothing removed; it then removes in that order and returns at the first
+/// removal that fails. The caller holds the owner lock.
 pub(crate) fn retired(state: &Path, boot: &str) -> Result<(), String> {
-    let names = [super::record::RECORD, super::record::SAMPLES];
+    let asides = [super::record::RECORD, super::record::SAMPLES].map(state::aside_name);
+    let names = [
+        super::record::RECORD,
+        super::record::SAMPLES,
+        asides[0].as_str(),
+        asides[1].as_str(),
+    ];
     let stale = stale_mark(state, boot)?.then_some(UNSTOPPED);
     for name in stale.iter().chain(&names) {
         match fs::symlink_metadata(state.join(name)) {

@@ -2917,6 +2917,65 @@ fn the_files_of_an_earlier_run_are_removed_behind_the_admission() {
     assert!(dir.join("cell-unstopped").exists());
 }
 
+/// A removal takes an entry aside to a name that holds this process's number, and refuses where an entry
+/// stands at that name. An earlier process of this number that stopped between its rename aside and its
+/// unlink leaves such an entry. `retired` removes it ahead of the run, at the record's and at the samples'
+/// aside name, so the seal's retirement finds the name free: a record of exit 0 that stands at the record's
+/// name when the seal looks is removed by the identity of that look where both publications fail ahead of
+/// their renames, and no record stays at the record's name. Both forms of the cell hold the look's file. An
+/// aside name of another entry or of another process stays, and a directory at one of the two aside names
+/// refuses the sweep with nothing removed.
+#[test]
+fn a_file_at_this_process_s_aside_names_is_removed_ahead_of_the_run_and_the_seal_retires_its_record()
+ {
+    use super::binding::{RecordStep, Scripted};
+    let later = "7a3b0c2d-0000-4000-8000-000000000002";
+    let held = Scratch::new();
+    let dir = held.path();
+    let asides = [RECORD, "cell-samples"].map(state::aside_name);
+    let mut others = [
+        state::aside_name("cell-identity"),
+        "cell-record.0.aside".to_owned(),
+    ];
+    others.sort();
+    for left in asides.iter().chain(&others) {
+        std::fs::write(dir.join(left), "an earlier process's file\n").unwrap();
+    }
+    assert_eq!(retired(dir, later), Ok(()));
+    state::publish(&held.anchored(), RECORD, b"{\"exit\":0}\n").unwrap();
+    let end = passing_end(&Scratch::new());
+    let unwritten = (RecordStep::Write, Scripted::Errno(libc::EIO));
+    let outcomes = vec![unwritten, unwritten];
+    let (refused, reached) = sealed_under(dir, end, outcomes, Box::new(|_| {}));
+    assert_eq!(
+        (publications(&reached), refused.exit),
+        (2, 1),
+        "two publications, and the end reads exit 1"
+    );
+    assert_failure_record(&refused);
+    assert!(
+        !reached.contains(&RecordStep::Rename),
+        "premise: neither publication reached its rename: {reached:?}"
+    );
+    assert_eq!(
+        names_in(dir),
+        others,
+        "the sweep removed both aside names of this process, no record of exit 0 stays at the record's \
+         name, and the other aside names stand"
+    );
+    std::fs::create_dir(dir.join(&asides[1])).unwrap();
+    std::fs::write(dir.join(RECORD), "an earlier run's record\n").unwrap();
+    assert_eq!(
+        retired(dir, later),
+        Err(format!("{}: no regular file", asides[1])),
+        "a directory at the samples' aside name"
+    );
+    assert!(
+        dir.join(RECORD).exists(),
+        "nothing is removed behind the refusal"
+    );
+}
+
 #[test]
 fn a_refused_admission_leaves_the_stop_mark_of_an_earlier_boot() {
     let _quiet = super::binding::spawn_quiet();

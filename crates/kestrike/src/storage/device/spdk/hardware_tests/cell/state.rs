@@ -405,6 +405,14 @@ pub(crate) fn unlinked_unsynced(dir: &Path, name: &str, file: &fs::File) -> io::
     })
 }
 
+/// `aside_name` is the name of this process that a removal takes the entry `name` aside to,
+/// `<name>.<pid>.aside`. The removals of this module rename to it without replacing, so an entry that an
+/// earlier process of this number left there refuses each of them, and the measure's sweep ahead of a run
+/// removes the record's and the samples' through this name.
+pub(crate) fn aside_name(name: &str) -> String {
+    format!("{name}.{}.aside", std::process::id())
+}
+
 fn unlinked_by(
     dir: &Path,
     name: &str,
@@ -422,7 +430,7 @@ fn unlinked_by(
     if let Some(between) = TAKING.take() {
         between();
     }
-    let taken = dir.join(format!("{name}.{}.aside", std::process::id()));
+    let taken = dir.join(aside_name(name));
     match aside(&target, &taken) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
