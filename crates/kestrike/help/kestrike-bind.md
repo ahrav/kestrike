@@ -450,17 +450,22 @@ of the ENI than its default route and the kernel's entries of its
 link-local address also
 refuses with `routes`; an IPv4 or IPv6 rule
 naming the ENI, one of its altnames or one of its addresses refuses with
-`rules`. Where a network service of the host configures the ENI, the ENI
-can hold entries of three classes, each of which refuses a bind: default
-routes of the main table, with `Eni(Management)`; its routes in another
-table, with `routes`; and rules that name the ENI, one of its
-altnames or one of its addresses, with `rules`. A bind returns the first
-of these refusals and prints, behind its first line, each class as the
-run read it: the entries as `ip` listed them, `none` where the run read
-the class whole and found no entry, or `unread`. The act is the
-escalation RB-bind-volume step 3 states: a bind takes the ENI only while
-no class holds an entry, and what keeps a network service from writing
-the routes and the rule again is not yet shown.
+`rules`. Behind the first line of `Eni(Management)`, `routes` and `rules`
+a bind prints three classes of the ENI's entries as the `ip` listings of
+that run read them: its default routes of the main table; its routes
+that list another table, without the kernel's own entries of its
+addresses; and the rules of which a word is its name, one of its
+altnames or one of its addresses. A network service that configures the
+ENI writes such entries. The classes do not choose the refusal: an IPv6
+default route refuses with `Eni(Management)` in whatever table it
+lists. A class prints its entries, at most eight with the count of the
+rest, and `and the rest unread` behind them where the run read it in
+part; `none` where the run read it whole and found no entry; and
+`unread` where it found none and did not read it whole. The act is the
+escalation, which RB-bind-volume step 3 states for a bind of an `ebs`
+volume: a bind takes the ENI only while no class holds an entry, and
+what keeps a network service from writing the routes and the rule again
+is not yet shown.
 
 Release replays the recorded MTU, link state, addresses and main-table
 routes. Between the addresses and the routes it reads the host's IPv4
@@ -775,10 +780,11 @@ record then names a bind of an earlier boot, a bind in that directory
 refuses with `AlreadyBound`, and a release of it refuses with
 `Mappings(Boot)` before any driver write and keeps the record.
 
-Beside the bind's record the state directory holds three files that
-`kestrike-bind` neither reads nor writes. The driver's attach of the
-bound volume, in an owner's start and in a soak run, reads each as a
-regular file of mode 0600 that the directory's owner owns:
+Beside the bind's record the state directory holds three files that an
+attach of the bound volume needs and that `kestrike-bind` neither reads
+nor writes. An owner's fresh attach and a workload run of
+`kestrike-soak` read each as a regular file of the directory's owner
+whose permission bits are 0600:
 
 - `host.key`: the 32-byte key under which the host's assignment
   verifies.
@@ -790,21 +796,29 @@ regular file of mode 0600 that the directory's owner owns:
 No default build of a shipped program writes `host.key` or `assignment`,
 so both reach the directory from the deployment; a lab build of
 `kestrike-owner` writes them for a lab host with `init`. An owner writes
-`authority`, on its fresh path and at a standby's enrollment.
+`authority`, on its fresh path and at a standby's enrollment, and can
+leave two records beside it, which stay as they are: an
+`authority-refused-<digest>` stops an attach of the same binding and key
+incarnation, and an `authority-unconfirmed-<digest>` is a hold that
+stands while its name exists.
 
 The device acceptance mode of `kestrike-soak` attaches the bound volume
-and prints a device line with `verdict=accepted` or `verdict=refused`.
-The verdict reaches this far for each kind a bind takes:
+from the bind's record, reads none of the three files, and prints a
+device line with `verdict=accepted` or `verdict=refused`. The verdict
+reaches this far for each kind a bind takes:
 
 - `ebs`: it judges S1, that a completed write is durable, and S2, that
-  a write of the atomic unit lands whole or not at all. It reads S3,
-  whose line holds `reservations=`, and S4, and judges neither.
+  a write of the atomic unit lands whole or not at all. It judges
+  neither S3, whose line prints `reservations=`, nor S4, which holds no
+  reading at attach. The attach itself refuses a controller without
+  extended host identifiers or without room for its reservation share,
+  and prints no S3 line beside that refusal.
 - `nvme` and `hdd`: it judges S1, S2 and, of S3, `shared_namespace=`.
   S4 refuses for want of a mechanism in every shipped build, so no
   attach of these kinds reads `accepted`.
 
-On no kind does the verdict judge the shape of a run, its queue depth
-and its largest transfer.
+On no kind does the verdict judge the shape of a workload's run, its
+queue depth and its largest transfer.
 
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: a release applies the running

@@ -584,6 +584,15 @@ statements, and what does not:
   kept lines were read on a host. No run recorded here shows the processes that the Entry conditions name taking
   the directory's owner lock, or the lines and exit statuses that step 3's item gives for `kestrike-soak` and
   `kestrike-client`, on a host.
+- The classes of a configured ENI (step 3's Deviation): the repository records 0 runs in which an ENI that a
+  network service configures stayed free of the three classes. Such a run is a validation that
+  `{escalation_owner}` orders on a host that serves no binding, and no act of step 3 on the host that refused:
+  on an Amazon Linux 2023 host with `amazon-ec2-net-utils` and `systemd-networkd`, a bind, a release, a DHCP lease
+  renewal and `networkctl reconfigure`. It lifts step 3's escalation, for that image, package and service alone,
+  where the bind and the release succeed and every class reads whole and empty at each read that
+  `{escalation_owner}` sets behind each act. While the interface is on `vfio-pci` it has no network device, and a
+  listing that fails there shows nothing. A returned entry, an unread class or a failed act leaves the escalation
+  open.
 
 ### Step 1: Read the volume's type and name the controller and the namespace
 
@@ -1707,8 +1716,9 @@ What the read does not see:
     the fix below holds: no step of this runbook loads or unloads a module, sets the parameter, writes the manifest,
     a module file or a state directory, or boots a kernel, and none makes a release that a remedy line names, as the
     remedies of `AlreadyBound` and of `identity: not-found` do. The tool wrote no driver attribute ahead of any of
-    them, but in a bind that takes the ENI too, where `Posture`, `Wc(Loaded("<name>"))`, `Eni(NotFound)` and
-    `Eni(Primary)` can come from the ENI's second check behind the controller's move to `vfio-pci` and its return to
+    them, but in a bind that takes the ENI too, where `Posture`, `Wc(Loaded("<name>"))`, `Eni(NotFound)`,
+    `Eni(Primary)`, `Eni(Management)` and each word of `Eni(Unverifiable("<what>"))` but `neighbors` can come from
+    the ENI's second check behind the controller's move to `vfio-pci` and its return to
     `nvme`: there run step 1 again ahead of step 2, since the controller's name can change. Make the fix, then run
     step 2 and this step again, with step 1's first block ahead of them where the fix changed `--volume`, and its
     second block where the fix changed `--wc-manifest`, since the command takes `id` and `manifest` from those
@@ -1801,16 +1811,16 @@ What the read does not see:
       a root shell of the host's own mount namespace. For every other symbol the kernel as provisioned fails the
       rule `kestrike-bind --help` states: escalate to `{escalation_owner}` with the output.
     - `kestrike-bind: Eni(Management)`, `kestrike-bind: Eni(Unverifiable("routes"))` and
-      `kestrike-bind: Eni(Unverifiable("rules"))`, for a bind that takes the ENI: the cause lists, as this run
-      read them, the interface's main-table default routes, its routes of other tables and the rules that name
-      it, each with its entries, `none` or `unread`. The tool takes the interface only while no class holds an
-      entry. Remove no route and no rule, and escalate to `{escalation_owner}` with the output. What keeps the
-      entries away on a host whose network service configures the interface is not shown. The run that lifts
-      this escalation is one on an Amazon Linux 2023 host with `amazon-ec2-net-utils` and `systemd-networkd`:
-      the three classes removed, then a bind, a release, a DHCP lease renewal and `networkctl reconfigure`, with
-      the three listings read after each. The repository records 0 such runs.
+      `kestrike-bind: Eni(Unverifiable("rules"))`, for a bind that takes the ENI: the cause lists, as the `ip`
+      listings of this run read them, the interface's main-table default routes, its routes of other tables and
+      the rules that name it, each in the forms `kestrike-bind --help` states: its entries, `none` or `unread`.
+      Where `--eni` named another interface than the operator file gives for `{bind_host}`, give that one.
+      Otherwise remove no route and no rule, and escalate to `{escalation_owner}` with the output: the tool takes
+      the interface only while no class holds an entry, and no run shows what keeps the entries away (What has
+      been run).
     - `kestrike-bind: Eni(Unverifiable("<what>"))` with any other word: the cause names the condition the word
-      stands for; escalate to `{escalation_owner}` with the output.
+      stands for. Where `--eni` named another interface than the operator file gives, give that one; otherwise
+      escalate to `{escalation_owner}` with the output.
   - Any other refusal, each a refusal of the host's state that prints its first line alone, or a failed driver step,
     which prints the device's state: escalate to `{escalation_owner}` with the output.
   - A return that is neither the Expected invariant nor a refusal with its first line (exit 0 with no `bound` line,
@@ -1860,8 +1870,9 @@ What the read does not see:
   Deviation states. Run no release again on that print: a release takes the record that `{bind_state_dir}` then
   holds, and while the other owner's operation ran, another bind or release can have changed it. Escalate to
   `{escalation_owner}` with the output. A release that prints `kestrike-bind: Mappings(Instance)` or
-  `kestrike-bind: Wc(Interface("<symbol>"))` refused before any restore: run no bind and no release again,
-  leave the record in place, and escalate to `{escalation_owner}` with the output. A release
+  `kestrike-bind: Wc(Interface("<symbol>"))` refused before any restore. This sentence holds over the tool's
+  remedy line: run no bind and no release again, leave the record in place, and escalate to
+  `{escalation_owner}` with the output. A release
   that prints `Lock(Kind(WouldBlock))`, or one of the other refusals the Deviation states for the lock of
   `{bind_state_dir}`, refused ahead of every restore. It follows the Deviation's read of the lock's
   holder, which reads `/proc/locks` and takes no lock, and the Deviation's branches, with one
