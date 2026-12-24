@@ -198,6 +198,7 @@ mod verification {
                 },
                 producer_missing: Members::Unavailable,
                 recovery_io: Gauge::Unavailable,
+                instance: None,
             },
             entries: Vec::new(),
         }

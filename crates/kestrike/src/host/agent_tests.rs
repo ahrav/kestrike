@@ -1724,6 +1724,7 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
             ..HostSample::UNAVAILABLE.headroom
         },
         recovery_io: Gauge::known(5, 9),
+        instance: crate::failover::attachments::InstanceId::new("i-0123456789abcdef0"),
     };
     let withdrawn = Status {
         phase: Phase::Withdrawn,
@@ -1781,6 +1782,12 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
         "each entry carries its status's volume, shard, phase and exit"
     );
     assert_eq!(report.host.build, BUILD);
+    assert!(sample.instance.is_some());
+    assert_eq!(
+        (early.host.instance, report.host.instance),
+        (None, sample.instance),
+        "a report states the instance of its sample, and none where the sample holds none"
+    );
     assert_eq!(
         (
             report.host.headroom,

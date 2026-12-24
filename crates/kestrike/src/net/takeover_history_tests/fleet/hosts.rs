@@ -4161,6 +4161,7 @@ impl<'c> Fleet<'c> {
                 },
                 false => Gauge::Unavailable,
             },
+            instance: None,
         };
         let inputs = AgentInputs {
             statuses: &statuses,

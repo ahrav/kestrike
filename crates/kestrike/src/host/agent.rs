@@ -91,6 +91,7 @@ use super::duties::STATUS_US;
 use super::gate::HostGate;
 use super::link::{Inbound, Incarnation, Status};
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
+use crate::failover::attachments::InstanceId;
 use crate::failover::detect::Liveness;
 use crate::failover::detect::beat::{self, BeatKey, Entry, Header};
 use crate::failover::detect::host::{
@@ -152,6 +153,7 @@ impl Keys {
 pub struct HostSample {
     pub headroom: Headroom,
     pub recovery_io: Gauge,
+    pub instance: Option<InstanceId>,
 }
 
 impl HostSample {
@@ -166,6 +168,7 @@ impl HostSample {
             recovery: Gauge::Unavailable,
         },
         recovery_io: Gauge::Unavailable,
+        instance: None,
     };
 }
 
@@ -708,6 +711,7 @@ impl Agent {
             detector: Detector::of(&self.watch.census()),
             producer_missing: produced.unwrap_or(Members::Unavailable),
             recovery_io: inputs.host.recovery_io,
+            instance: inputs.host.instance,
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => out.report = Some(report),
