@@ -351,14 +351,6 @@ fn released(path: &Path, worker: &std::thread::JoinHandle<()>) -> bool {
     worker.is_finished()
 }
 
-/// `restaged_within` restages `model.qnt` on a worker thread, and [`FIFO_READS`] bounds the wait
-/// for the worker's result. On timeout, `restaged_within` attempts to unblock a FIFO open of
-/// `source` with [`released`] and fails the case, naming `state`.
-fn restaged_within(from: &Path, into: &Path, source: &Path, state: &str) -> Result<(), String> {
-    let (from, into) = (from.to_owned(), into.to_owned());
-    answered_within(source, state, move || restaged(&from, "model.qnt", &into))
-}
-
 pub(super) fn answered_within<T: Send + 'static>(
     source: &Path,
     state: &str,
@@ -610,7 +602,19 @@ fn a_refused_source_leaves_the_earlier_copy_as_it_stood() {
     ];
     for (state, plant) in refusals {
         plant();
-        let refusal = restaged_within(&from, &into, &source, state).expect_err(state);
+        #[cfg(target_os = "linux")]
+        let mut at_fifo =
+            (state == "fifo").then(|| crate::control_text::roots_tests::watched(&source));
+        let (staged_from, staged_into) = (from.clone(), into.clone());
+        let restage = move || restaged(&staged_from, "model.qnt", &staged_into);
+        let refusal = answered_within(&source, state, restage).expect_err(state);
+        #[cfg(target_os = "linux")]
+        if let Some(at_fifo) = &mut at_fifo {
+            assert_eq!(crate::control_text::roots_tests::opens(at_fifo), 0);
+        }
+        if matches!(state, "link" | "fifo") {
+            assert_eq!(refusal, "model.qnt: not a regular file", "{state}");
+        }
         assert!(refusal.starts_with("model.qnt"), "{state}: {refusal}");
         assert_eq!(fs::read(&copy).unwrap(), earlier, "{state}");
         assert_eq!(names(&into), ["model.qnt"], "{state}");
