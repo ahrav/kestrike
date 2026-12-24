@@ -48,9 +48,7 @@
 //!    boundary over those admitted pairs, which the tenure's serving authority starts from. The lineage arm then
 //!    reads the shard record again, and that read must still name the bumped tenure and this active volume: its
 //!    preempt named another host's key, and a takeover can commit over the bumped tenure while that preempt runs.
-//! 9. Fence every coverage page under the new session (`Fencing::fenced`), so the acknowledged invalidations
-//!    precede the tenure's service; the shard record read at step 1, or for the lineage arm its read after
-//!    Report #2, names the checkpoint, cut and ancestry the tenure's warm bootstrap reads ([`WarmSource`]).
+//! 9. `Fencing::fenced` fences every coverage page under the new session, so the acknowledged invalidations precede the tenure's service. In the lineage arm, [`WarmSource`] takes the checkpoint, cut and ancestry from the shard record reread after Report #2. Otherwise, it takes them from the record committed by step 6, whose bump changes only `E` from step 1.
 //!
 //! Invariants:
 //!
@@ -169,7 +167,7 @@ use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::reconcile::foreign;
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::records::{
-    ATTEMPTS_MAX, Layout, NamedCheckpoint, Reach, ShardRecord, VolumeRecord,
+    ATTEMPTS_MAX, Layout, NamedCheckpoint, PastLimit, Reach, ShardRecord, VolumeRecord,
 };
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::net::ownership::Shard;
@@ -347,6 +345,9 @@ pub enum Check {
     /// Step 1: the shard record names this reach, which the single-reach restart serves; the refusal comes before any
     /// bump or flip request.
     Reach(Reach),
+    /// Step 1: the shard record's cut or a suffix end lies past the last LSN this build's journal issues
+    /// (`ShardRecord::within_limit`). The restart refuses before the bump or any device command.
+    PastLimit(PastLimit),
     /// Step 1, or at step 5 or 8 the volume record reread in `admit`: the volume record retires the volume: a state other than active under the shard record
     /// ([`Trigger::VolumeState`]), attachment events outside the owner rule of step 1 ([`Trigger::Events`]), a
     /// modification ([`Trigger::Modification`]), or a layout below the floor ([`Trigger::Layout`]).
@@ -870,6 +871,7 @@ impl Restart<'_> {
         if record.attempts == 0 {
             return Err(Check::Fresh);
         }
+        record.within_limit().map_err(Check::PastLimit)?;
         Ok((shard, volume.value().clone()))
     }
 
@@ -1288,6 +1290,7 @@ pub(crate) fn disposition(check: &Check) -> Disposition {
         | Check::Deposed
         | Check::Fresh
         | Check::Reach(_)
+        | Check::PastLimit(_)
         | Check::SuffixOnly
         | Check::Named
         | Check::Local(_) => Disposition::Neither,

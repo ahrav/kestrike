@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-conservation-holds-after-every-turn",
+  "kind": "contract-change",
+  "changed": "The invariant of record conservation-holds-after-every-turn counts the allocator's hold set: ExtentAllocator::hold of crates/kestrike/src/storage/extent/allocator.rs keeps the extent of a fill whose write command the device failed with a Device or Short failure out of the free pool for the tenure, as an entry of the hold set that no slot names. Storage::holdings_into of crates/kestrike/src/storage/conservation.rs copies each hold entry into the snapshot's extents as an extent held by no slot, so the judge holds every held unit to one slot or one hold entry, and the allocator's free runs to the units that no slot and no hold entry holds. A unit that neither a slot nor a hold entry holds still fails the free runs, which the control a_freed_word_and_a_leaked_unit_fail_the_free_runs_of_a_live_storage holds. The record cites the two cases of storage::write_hold_tests, each_write_terminal_holds_or_returns_its_fill_s_extent and sixty_five_failed_fills_hold_to_the_cap_and_return_the_rest, which judge the snapshot behind holds.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "conservation-holds-after-every-turn"
+  }
+}
