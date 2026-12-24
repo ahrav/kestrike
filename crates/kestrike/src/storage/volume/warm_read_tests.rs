@@ -3093,7 +3093,7 @@ fn the_lowest_missed_lsn_is_one_a_replay_reads_and_the_end_of_an_overlong_suffix
         Suffix {
             session: first,
             start: 0,
-            certified: 1,
+            certified: 2,
             end: region + 2,
         },
         Suffix {
@@ -3114,6 +3114,7 @@ fn the_lowest_missed_lsn_is_one_a_replay_reads_and_the_end_of_an_overlong_suffix
         (&[region][..], 0, 0, None),
         (&[region, region + 3][..], 1, 0, Some(region + 3)),
         (&[region, 1, region + 3][..], 2, 0, Some(1)),
+        (&[region, 2, region + 3][..], 2, 0, Some(region + 3)),
         (&[region, 1, region + 3][..], 2, 2, Some(region + 3)),
     ] {
         assert_eq!(

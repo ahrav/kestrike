@@ -133,7 +133,7 @@ use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
 use super::super::record::{ValidRecordConfig, admits as reads};
 use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark as mark_units};
-use super::super::recovery::delta_replay::{SuffixReport, lsns};
+use super::super::recovery::delta_replay::{SuffixReport, lsns, replayed};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
@@ -329,8 +329,7 @@ pub(super) fn lowest_missed(
     report: &SuffixReport,
 ) -> Option<u64> {
     let read = |lsn: &u64| {
-        let mut suffixes = ancestry.as_slice().iter();
-        suffixes.any(|suffix| lsns(suffix, cut, layout).contains(lsn))
+        replayed(ancestry.as_slice(), cut, layout).any(|range| range.contains(lsn))
     };
     let missed = report.unread.iter().copied().filter(read).min();
     missed.filter(|_| report.missed > 0)

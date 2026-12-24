@@ -741,8 +741,8 @@ struct Warm {
     /// caller's storage, whatever its pool, under a plan that names none.
     slots: Option<(usize, [usize; 2])>,
     /// The warm load misreads this many blocks from the first block of the first tenure's suffix.
-    /// `Fault::CorruptSuccess` applies to both reads of the first selected block and the single read of each later
-    /// selected block, so each command reports success with other bytes and the media keep the written bytes.
+    /// `Fault::CorruptSuccess` applies to both reads of each selected block, so each command reports success with
+    /// other bytes and the media keep the written bytes.
     misread: u32,
     /// The tenure publishes a checkpoint of its membership and runs one store step of its suffix.
     checkpoint: bool,
@@ -1451,7 +1451,7 @@ fn every_fill_a_successor_acknowledges_after_a_store_step_on_a_foreign_read_is_s
 
 /// A successor whose load misread the predecessor's one suffix block, and so restored one entry fewer than the
 /// record holds, attempts a fill of a new key: every judged key is served by the third tenure, whose fault-free
-/// load reads the block the successor missed.
+/// load ends the predecessor's suffix at its certified end.
 #[test]
 fn every_fill_a_successor_acknowledges_behind_a_misread_suffix_block_is_served_after_host_loss() {
     let cap = layout().entries as u8;

@@ -1054,11 +1054,13 @@ whose two reads returned other bytes; each other unread unit or block had a read
   of this section clears the checkpoint, rewrites the record, formats the volume or releases a hold.
 - **Timeout:** `{recovery_wait}`.
 - **Deviation:** a later entry of the owner reads `serving`: a start's reads completed and the hold ended;
-  record the entry and stop. Where the record names no checkpoint now, that start opened cold: record that the
-  shard lost its warm set as well. A later entry with another refusal than `unreadable`: return to step 3.
+  record the entry and stop. Where the record names no checkpoint now, or that entry still reads
+  `entries.load_refusal` and `entries.load_cause`, the start opened cold: record that the shard lost its warm set
+  as well. A later entry that reads neither `serving` nor `unloadable` with `unreadable`: return to step 3.
   A held entry with no later incarnation or report of its owner within the timeout:
   the rerun is the supervisor's ([RB-activation](RB-activation.md)), and one incarnation shows no recurrence;
-  escalate with the one entry and say so. The record names no checkpoint: the fallback cleared it
+  escalate with the one entry and say so. The record names no checkpoint and no later entry reads `serving`: the
+  fallback cleared it
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)); return to step 2. The record names a
   suffix past the delta region, and the owner's next entry within the timeout still reads `unreadable` with the
   checkpoint named: a unit or block stayed unread, or the fallback held on another condition
