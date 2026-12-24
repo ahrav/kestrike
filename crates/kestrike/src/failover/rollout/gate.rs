@@ -2541,7 +2541,6 @@ impl Gate {
             .collect();
         let mut verified = Vec::new();
         let mut against = false;
-        let mut ended_owned = false;
         for ((admitted, backed), owned) in self.actions.iter_mut().zip(backed).zip(owned) {
             let transfer = target(&admitted.action).is_some();
             let ended = transfer && self.began.ended.contains(&admitted.action.id.bytes());
@@ -2559,7 +2558,7 @@ impl Gate {
                 verified.push(read.action);
             }
             if ended && !released {
-                ended_owned |= owned && admitted.clean();
+                against |= owned && admitted.clean();
                 continue;
             }
             against |= owned && unverified && !ended && read.countered(admitted);
@@ -2568,7 +2567,6 @@ impl Gate {
         if against {
             self.refute();
         }
-        self.changed |= ended_owned && self.halt != Some(Reason::Takeover);
         for action in verified {
             let (shard, generation, attempts) = action.shard;
             let Some(record) = observation.shard(shard).and_then(|fact| fact.record) else {
