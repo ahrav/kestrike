@@ -840,6 +840,7 @@ fn a_module_inside_a_function_body_is_no_module_of_the_scope() {
 }
 
 const SHARED_LINE: &str = "\
+#![rustfmt::skip::attributes(mod wide, mod narrow)]
 #[cfg(target_arch = \"x86_64\")] mod wide {
     #[test] fn t() {}
 }

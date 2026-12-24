@@ -367,6 +367,7 @@ impl ScopeViews {
     /// Whether the outermost delimiter group that holds `at` is a macro's input: `!` stands
     /// ahead of its opening delimiter, with the name of a `macro_rules!` definition between
     /// the two where the group holds that definition's rules.
+    /// The bracket behind `#!` belongs to an inner attribute.
     fn macro_input(&self, at: usize) -> bool {
         let masked = self.items.masked();
         let blank = |c: char| is_space(u32::from(c));
@@ -376,7 +377,8 @@ impl ScopeViews {
         };
         let ahead = masked[..group.start - 1].trim_end_matches(blank);
         let ahead = ahead.trim_end_matches(is_word).trim_end_matches(blank);
-        ahead.ends_with('!')
+        let called = ahead.strip_suffix('!');
+        called.is_some_and(|ahead| !ahead.trim_end_matches(blank).ends_with('#'))
     }
 
     /// Each kind and listed name of a `fn` or `mod` header that the scope's build can compile
