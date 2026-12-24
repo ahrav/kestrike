@@ -1,24 +1,28 @@
 use std::collections::BTreeMap;
 
+use crate::failover::loss::Phase;
 use crate::failover::records::{Ancestry, NamedCheckpoint, Reach, Record, ShardRecord, Suffix};
-use crate::failover::report::Members;
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::{CLASSES, Class};
-use crate::failover::zone_loop::plan::Survey;
-use crate::failover::zone_loop::status::ShardState;
+use crate::failover::report::tests::bare;
+use crate::failover::report::{Members, RecordedRole, VolumeEntry};
+use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+use crate::failover::zone_loop::plan::{Survey, Unit};
+use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::host::duties::tests::rewrite;
 use crate::net::ownership::session_of;
 use crate::storage::store::Key;
 
-use super::actuate::Cell;
-use super::observe::{error, id, volume};
+use super::actuate::{Cell, census_of};
+use super::config::config_of;
+use super::observe::{condition, error, id, volume};
 use super::slot_host::part_tick;
 
 const HOSTS: u64 = 6;
 const TICKS: usize = 40;
-const NARROW_END: u64 = 0xFFFF_FFFF;
+pub(super) const NARROW_END: u64 = 0xFFFF_FFFF;
 
-fn chain_ending_at(cell: &Cell, end: u64) {
+pub(super) fn chain_ending_at(cell: &Cell, end: u64) {
     rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| {
         let generation = u32::try_from(record.generation.get()).unwrap();
         let session = session_of(generation, 2);
@@ -62,21 +66,22 @@ fn written(cell: &Cell, before: &BTreeMap<Key, usize>) -> Vec<Key> {
     moved.map(|(key, _)| *key).collect()
 }
 
-fn planned_for_shard_1(survey: &Survey) -> Vec<String> {
-    let mut found: Vec<String> = (survey.plan().steps.iter())
+fn steps_for_shard_1(survey: &Survey) -> Vec<String> {
+    (survey.plan().steps.iter())
         .chain(&survey.plan().refused)
         .filter(|step| step.shard() == id(1))
         .map(|step| format!("{step:?}"))
-        .collect();
-    let row = survey.plan().shards.iter().find(|plan| plan.shard == id(1));
-    let state = row.map(|row| row.state);
-    if matches!(
-        state,
-        Some(ShardState::Replacing { .. } | ShardState::Enrolling { .. })
-    ) {
-        found.push(format!("{state:?}"));
-    }
-    found
+        .collect()
+}
+
+fn row(survey: &Survey, number: u32) -> (ShardState, Option<Blocker>, Unit) {
+    let rows = &survey.plan().shards;
+    let row = rows.iter().find(|plan| plan.shard == id(number)).unwrap();
+    (row.state, row.blocker, row.unit)
+}
+
+fn class_count(part: &crate::failover::report::status::ZonePart, class: Class) -> u32 {
+    part.classes[CLASSES.iter().position(|each| *each == class).unwrap()]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +120,7 @@ fn the_survey_reads_a_stored_record_of_each_format_from_5_to_7_and_its_row_takes
     };
     let shapes: [(u16, Shape, ShardState); 3] = [
         (5, unnamed, ShardState::NoCandidate),
-        (6, |record| record, ShardState::Protected),
+        (6, |record| record, ShardState::NoCandidate),
         (7, single, ShardState::Protected),
     ];
     for (format, shape, state) in shapes {
@@ -131,11 +136,13 @@ fn the_survey_reads_a_stored_record_of_each_format_from_5_to_7_and_its_row_takes
         let view = zone.shards.iter().find(|view| view.shard == id(1)).unwrap();
         let read = view.records.as_ref().unwrap().as_ref().unwrap().record;
         assert_eq!(read, cell.shard(1), "format {format}");
-        let row = survey.plan().shards.iter().find(|plan| plan.shard == id(1));
-        let row = row.unwrap();
-        assert_eq!((row.state, row.blocker), (state, None), "format {format}");
         assert_eq!(
-            planned_for_shard_1(&survey),
+            row(&survey, 1),
+            (state, None, Unit::Absent),
+            "format {format}"
+        );
+        assert_eq!(
+            steps_for_shard_1(&survey),
             Vec::<String>::new(),
             "format {format}"
         );
@@ -145,14 +152,117 @@ fn the_survey_reads_a_stored_record_of_each_format_from_5_to_7_and_its_row_takes
 }
 
 #[test]
+fn a_wide_shared_shard_counts_its_named_standby_only_while_that_host_publishes_the_standby_role() {
+    let mut cell = Cell::new(HOSTS, 1);
+    cell.run_until(240, Cell::designated);
+    let record = cell.shard(1);
+    let standby = record.standby.unwrap().get();
+    let publishes = |number: u64| match number == standby {
+        true => vec![VolumeEntry {
+            shard: id(1),
+            ..bare(record.active.as_str(), RecordedRole::Standby)
+        }],
+        false => Vec::new(),
+    };
+    let protection = |survey: &Survey| {
+        let rows = &survey.plan().shards;
+        let found = rows.iter().find(|plan| plan.shard == id(1)).unwrap();
+        (found.state, found.protected)
+    };
+    let narrow = cell.survey();
+    assert_eq!(protection(&narrow), (ShardState::Protected, true));
+    chain_ending_at(&cell, NARROW_END + 1);
+    assert_eq!(stored_version(&cell), 6);
+    let unpublished = cell.survey();
+    assert_eq!(protection(&unpublished), (ShardState::NoCandidate, false));
+    let published = cell.survey_of(publishes);
+    assert_eq!(protection(&published), (ShardState::Protected, true));
+    assert_eq!(steps_for_shard_1(&published), Vec::<String>::new());
+}
+
+#[test]
+fn a_wide_shard_keeps_the_readings_of_its_volume_and_plans_no_replacement_over_them() {
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    let blocked = (ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired));
+    let decided = (ShardState::Replacing { phase: Phase::Open }, None);
+    let arms = [(impaired, blocked, blocked), (error(), blocked, decided)];
+    for (listed, first, last) in arms {
+        for end in [NARROW_END, NARROW_END + 1] {
+            let mut cell = Cell::new(HOSTS, 1);
+            cell.run_until(240, Cell::designated);
+            chain_ending_at(&cell, end);
+            cell.fixture.world.volume(volume(1), listed);
+            let before = commits(&cell);
+            let survey = cell.survey();
+            let read = row(&survey, 1);
+            assert_eq!((read.0, read.1), first, "{listed:?} end {end:#x}");
+            if end == NARROW_END {
+                continue;
+            }
+            let mut read = row(&survey, 1);
+            for tick in 0..TICKS {
+                let (survey, outcomes) = cell.tick();
+                assert_eq!(
+                    steps_for_shard_1(&survey),
+                    Vec::<String>::new(),
+                    "{listed:?} tick {tick}"
+                );
+                assert!(outcomes.is_empty(), "{listed:?} tick {tick}: {outcomes:?}");
+                read = row(&survey, 1);
+            }
+            assert_eq!((read.0, read.1), last, "{listed:?}");
+            assert_eq!(written(&cell, &before), [], "{listed:?}");
+        }
+    }
+}
+
+#[test]
+fn a_wide_shard_holds_no_enrollment_unit_and_the_next_shard_takes_the_zone_s_one_unit() {
+    let designated_2 = |widen: bool| {
+        let mut config = config_of(8);
+        config.enroll_inflight_max = 1;
+        let mut cell = Cell::with(HOSTS, 2, true, config.validate().unwrap());
+        let mut held = false;
+        for _ in 0..TICKS {
+            let (survey, _) = cell.tick();
+            held = row(&survey, 1).2 == Unit::Held && census_of(cell.store()).is_some();
+            if held {
+                break;
+            }
+        }
+        assert!(held, "shard 1 takes the one unit first");
+        assert_eq!(cell.shard(2).standby, None);
+        if widen {
+            chain_ending_at(&cell, NARROW_END + 1);
+            assert_eq!(stored_version(&cell), 5);
+        }
+        let mut units = Vec::new();
+        for _ in 0..TICKS {
+            let (survey, _) = cell.tick();
+            units.push(row(&survey, 1).2);
+        }
+        (cell.shard(1).standby, cell.shard(2).standby, units)
+    };
+    let (first, second, _) = designated_2(false);
+    assert!(first.is_some() && second.is_some(), "{first:?} {second:?}");
+    let (first, second, units) = designated_2(true);
+    assert_eq!(first, None);
+    assert!(
+        second.is_some(),
+        "shard 2 waits behind the wide shard's unit"
+    );
+    assert_eq!(units, [Unit::Absent; TICKS]);
+}
+
+#[test]
 fn the_loop_leaves_a_shard_of_a_wide_stored_version_alone_and_its_status_reads_silent_at_lsn_ratio_1()
  {
     let arms = [
-        (Owed::Designation, 2, 5),
-        (Owed::Enrollment, 3, 6),
-        (Owed::Replacement, 3, 6),
+        (Owed::Designation, 2, 5, Class::Silent),
+        (Owed::Enrollment, 3, 6, Class::Silent),
+        (Owed::Replacement, 3, 6, Class::Cold),
     ];
-    for (owed, narrow, wide) in arms {
+    for (owed, narrow, wide, class) in arms {
         let (mut control, version) = cell_of(owed, NARROW_END);
         assert_eq!(version, narrow, "{owed:?}");
         let before = commits(&control);
@@ -166,7 +276,7 @@ fn the_loop_leaves_a_shard_of_a_wide_stored_version_alone_and_its_status_reads_s
             Owed::Replacement => moved.contains(&Key::Replacement(id(1))),
         };
         assert!(acted, "{owed:?}: {moved:?}");
-        let stepped = |survey: &Survey| !planned_for_shard_1(survey).is_empty();
+        let stepped = |survey: &Survey| !steps_for_shard_1(survey).is_empty();
         assert!(surveys.iter().any(stepped), "{owed:?}");
 
         let (mut cell, version) = cell_of(owed, NARROW_END + 1);
@@ -178,8 +288,13 @@ fn the_loop_leaves_a_shard_of_a_wide_stored_version_alone_and_its_status_reads_s
             let outcomes = cell.actuate(&round.survey);
             cell.after_actuate();
             assert_eq!(
-                planned_for_shard_1(&round.survey),
+                steps_for_shard_1(&round.survey),
                 Vec::<String>::new(),
+                "{owed:?} tick {tick}"
+            );
+            assert_eq!(
+                row(&round.survey, 1).2,
+                Unit::Absent,
                 "{owed:?} tick {tick}"
             );
             let ran: Vec<_> = (outcomes.iter())
@@ -190,8 +305,7 @@ fn the_loop_leaves_a_shard_of_a_wide_stored_version_alone_and_its_status_reads_s
         }
         assert_eq!(written(&cell, &before), [], "{owed:?}");
         let last = parts.last().unwrap();
-        let silent = CLASSES.iter().position(|class| *class == Class::Silent);
-        assert_eq!(last.classes[silent.unwrap()], 1, "{owed:?}");
+        assert_eq!(class_count(last, class), 1, "{owed:?}");
         let spent = Members::Known {
             used: NARROW_END,
             limit: NARROW_END,

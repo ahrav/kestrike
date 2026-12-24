@@ -1340,19 +1340,44 @@ impl<'a> Zone<'a> {
         })
     }
 
-    fn unwritten(&self, records: &ShardRecords) -> ShardPlan {
+    fn unwritten(&self, records: &'a ShardRecords) -> ShardPlan {
         let record = &records.record;
-        let protected = self.protected(records);
-        let state = match (record.attempts, protected) {
-            (0, _) => ShardState::Initial,
-            (_, true) => ShardState::Protected,
-            (_, false) => ShardState::NoCandidate,
+        let shard = record.shard;
+        let listed = |standby: Host| {
+            let report = (self.hosts.get(&standby)).and_then(|view| view.report.as_ref());
+            report.is_some_and(|report| lists_standby(report, shard.get(), record.active))
+        };
+        let protected = self.protected(records)
+            && (record.reach != Reach::Shared || record.standby.is_some_and(listed));
+        let (assessed, _) = self.assess(records, &[]);
+        let read = matches!(
+            assessed.state,
+            ShardState::RetirementRequested
+                | ShardState::ReplacementHeld
+                | ShardState::Replacing { .. }
+                | ShardState::ReplacementExhausted
+                | ShardState::LossUnconfirmed
+                | ShardState::VolumeImpaired
+        );
+        let (state, blocker) = match (read, record.attempts) {
+            (true, _) => (assessed.state, assessed.blocker),
+            (false, 0) => (ShardState::Initial, None),
+            (false, _) => {
+                let host_side = self.host_side(records, Self::owner_entry(records));
+                match protected {
+                    true => (
+                        ShardState::Protected,
+                        self.protected_blocker(records, host_side),
+                    ),
+                    false => (ShardState::NoCandidate, host_side),
+                }
+            }
         };
         ShardPlan {
-            shard: record.shard,
+            shard,
             state,
-            blocker: None,
-            target: self.census.slot(record.shard).map(|slot| slot.target),
+            blocker,
+            target: self.census.slot(shard).map(|slot| slot.target),
             protected,
             closed: None,
             unit: Unit::Absent,
@@ -2065,6 +2090,9 @@ impl<'a> Zone<'a> {
             let Ok(Some(records)) = &shard.records else {
                 continue;
             };
+            if !records.record.storable() {
+                continue;
+            }
             let judged = &records.judgement;
             let receipt = pending(records);
             let advances = match (plan.state, receipt) {
@@ -2935,10 +2963,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 unit: Unit::Absent,
             }),
             Ok(Some(records)) if !records.record.storable() => {
-                let unit = kept_unread(&zone, shard.shard, inflight);
-                inflight += usize::from(unit == Unit::Held);
-                let plan = zone.unwritten(records);
-                shards.push(ShardPlan { unit, ..plan });
+                shards.push(zone.unwritten(records));
             }
             Ok(Some(records)) => {
                 let ends = zone.ends(records);
