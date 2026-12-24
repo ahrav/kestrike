@@ -1103,7 +1103,7 @@ fn each_reply_of_a_batch_restarts_the_limit() {
     let replies = u32::try_from(files.count()).expect("a count of files fits 32 bits");
     assert!(
         PACE * replies > limit + Duration::from_secs(1),
-        "premise: {replies} paced replies outlast one limit by a second or more"
+        "premise: {replies} paced replies outlast one limit by more than a second"
     );
     let began = Instant::now();
     let start = scripted(&repo, &paced, &started);
