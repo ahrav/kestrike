@@ -623,6 +623,35 @@ fn a_recovered_entry_misses_before_live_and_serves_exact_bytes_at_live() {
     );
 }
 
+#[test]
+fn a_complete_read_counts_earlier_over_a_recovered_record_and_not_over_the_reader_s_own() {
+    let counted = |volume: &TestVolume<'_, '_>| {
+        let reads = volume.report();
+        (reads.complete, reads.complete_earlier)
+    };
+    let store = media(MEDIA);
+    let writer = narrow();
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::over(&writer, &buffers, Rc::clone(&store));
+    drop(publish(&writer, &mut dev, &key(1), &[1; 40]).unwrap());
+    let mut budget = super::super::super::budget::WorkBudget::new(1 << 20);
+    writer
+        .service_fills(crate::index::ShardIndex(0), 8, &mut budget)
+        .unwrap();
+    served(&writer, &mut dev.volume, &dev.control, 1);
+    assert_eq!(counted(&dev.volume), (1, 0), "the writer's own record");
+    writer.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(&writer);
+    relaunch(&store, whole(&entries), |storage, volume, control| {
+        settle(volume, control);
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+        live(storage, volume);
+        assert_eq!(counted(volume), (0, 0));
+        served(storage, volume, control, 1);
+        assert_eq!(counted(volume), (1, 1), "the writer's record");
+    });
+}
+
 /// A fill reservation at every stage of the warm bootstrap, the commit's own tick included, refuses
 /// `Bootstrapping` and changes no table, and no payload write is submitted; the first reservation after `Live`
 /// succeeds and takes no unit a restored extent holds.
