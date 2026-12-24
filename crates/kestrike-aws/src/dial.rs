@@ -13,6 +13,7 @@ use std::error;
 use std::fmt;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -23,6 +24,7 @@ use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{
     Buffers, ConnectionDetails, Connector, NextTimeout, RustlsConnector, TcpConnector, Transport,
+    time,
 };
 
 use crate::wire::Step;
@@ -135,34 +137,44 @@ fn mark(step: Step, error: ureq::Error) -> ureq::Error {
 }
 
 #[derive(Debug)]
-struct Drained<T>(T);
+struct Drained<T> {
+    transport: T,
+    probing: Arc<AtomicBool>,
+}
 
 impl<T: Transport> Transport for Drained<T> {
     fn buffers(&mut self) -> &mut dyn Buffers {
-        self.0.buffers()
+        self.transport.buffers()
     }
 
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
-        self.0.transmit_output(amount, timeout)
+        self.transport.transmit_output(amount, timeout)
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
-        self.0.await_input(timeout)
+        if self.probing.swap(false, Ordering::Relaxed) {
+            return Err(ureq::Error::Io(io::ErrorKind::WouldBlock.into()));
+        }
+        self.transport.await_input(timeout)
     }
 
     fn is_open(&mut self) -> bool {
-        self.0.buffers().input().is_empty() && self.0.is_open()
+        self.transport.buffers().input().is_empty() && self.transport.is_open()
     }
 
     fn is_tls(&self) -> bool {
-        self.0.is_tls()
+        self.transport.is_tls()
     }
 }
+
+/// `PROBE` bounds a write that the TLS layer still owes when `Whole` asks
+/// it for input.
+const PROBE: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 struct Whole<T> {
     transport: T,
-    filled: bool,
+    probing: Arc<AtomicBool>,
 }
 
 impl<T: Transport> Transport for Whole<T> {
@@ -175,17 +187,21 @@ impl<T: Transport> Transport for Whole<T> {
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
-        let buffers = self.transport.buffers();
-        let free = buffers.input_append_buf().len();
-        let held = buffers.input().len();
-        let progress = self.transport.await_input(timeout)?;
-        let read = self.transport.buffers().input().len().saturating_sub(held);
-        self.filled = read >= free;
-        Ok(progress)
+        self.transport.await_input(timeout)
     }
 
     fn is_open(&mut self) -> bool {
-        !self.filled && self.transport.is_open()
+        if !self.transport.is_open() {
+            return false;
+        }
+        let probe = NextTimeout {
+            after: time::Duration::Exact(PROBE),
+            reason: ureq::Timeout::Global,
+            ..NextTimeout::default()
+        };
+        self.probing.store(true, Ordering::Relaxed);
+        let _ = self.transport.await_input(probe);
+        !self.probing.swap(false, Ordering::Relaxed)
     }
 
     fn is_tls(&self) -> bool {
@@ -214,20 +230,21 @@ impl Connector<()> for Dial {
         if details.timeout.after.is_zero() {
             return Err(unsent(Step::Connect, io::ErrorKind::TimedOut));
         }
+        let probing = Arc::new(AtomicBool::new(false));
         let tcp = self
             .tcp
             .connect(details, chained)
             .map_err(|error| mark(Step::Connect, error))?
-            .map(Drained);
+            .map(|transport| Drained {
+                transport,
+                probing: Arc::clone(&probing),
+            });
         let tls = self
             .tls
             .connect(details, tcp)
             .map_err(|error| mark(Step::Handshake, error))?;
         Ok(tls.map(|transport| {
-            let whole = Whole {
-                transport,
-                filled: false,
-            };
+            let whole = Whole { transport, probing };
             Box::new(whole) as Self::Out
         }))
     }

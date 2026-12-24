@@ -1105,7 +1105,7 @@ fn keep_tls(
             }
             request.push(byte[0]);
         }
-        let mut records = Vec::new();
+        let (mut records, mut closed) = (Vec::new(), false);
         for (nth, message) in script(requests.fetch_add(1, Ordering::SeqCst))
             .iter()
             .enumerate()
@@ -1117,12 +1117,21 @@ fn keep_tls(
                 records.clear();
                 thread::sleep(gap);
             }
-            session.writer().write_all(message).unwrap();
+            if message.is_empty() {
+                session.send_close_notify();
+                closed = true;
+            } else {
+                session.writer().write_all(message).unwrap();
+            }
             while session.wants_write() {
                 session.write_tls(&mut records).unwrap();
             }
         }
         if stream.write_all(&records).is_err() {
+            return;
+        }
+        if closed {
+            let _ = stream.read_to_end(&mut Vec::new());
             return;
         }
     }
@@ -1207,7 +1216,7 @@ fn a_reply_held_inside_tls_behind_another_is_never_the_next_sends_reply() {
         ("0", input - 4, unasked, (2, 2)),
         ("0", input - 5, unasked, (2, 2)),
         ("0;x=aaaaaaaaaaaaaa", input - 4, unasked, (2, 2)),
-        ("0", input - 4, &b""[..], (2, 2)),
+        ("0", input - 4, &b""[..], (1, 2)),
         ("0", input - 5, &b""[..], (1, 2)),
     ];
     for (last_chunk, line, behind, counts) in rows {
@@ -1231,6 +1240,25 @@ fn a_reply_held_inside_tls_behind_another_is_never_the_next_sends_reply() {
         assert_eq!(second, "{\"own\":2}", "{row}");
         assert_eq!(server.counts(), counts, "{row}");
     }
+}
+
+#[test]
+fn a_connection_whose_peer_sent_close_notify_behind_a_reply_serves_no_later_send() {
+    let own = |body: &str| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        (head + body).into_bytes()
+    };
+    let alert = Vec::new();
+    let server = kept_tls(Duration::ZERO, move |nth| match nth {
+        0 => vec![own("{\"own\":1}"), alert.clone()],
+        _ => vec![own("{\"own\":2}")],
+    });
+    let wire = anchored();
+    let sends = [server.try_send(&wire), server.try_send(&wire)];
+    let bodies = sends.map(|sent| sent.map(|reply| String::from_utf8(reply.body).unwrap()));
+    let expected = ["{\"own\":1}", "{\"own\":2}"].map(|body| Ok(body.to_owned()));
+    assert_eq!(bodies, expected);
+    assert_eq!(server.counts(), (2, 2));
 }
 
 const SWITCHING: &str =

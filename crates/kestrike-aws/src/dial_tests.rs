@@ -10,6 +10,7 @@ use std::fs;
 use std::io;
 use std::net::SocketAddr;
 use std::panic;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -674,39 +675,86 @@ impl Transport for Scripted {
     }
 }
 
+fn drained(scripted: Scripted, probing: &Arc<AtomicBool>) -> Drained<Scripted> {
+    Drained {
+        transport: scripted,
+        probing: Arc::clone(probing),
+    }
+}
+
 #[test]
 fn a_tcp_buffer_that_holds_bytes_reads_as_closed_over_an_open_socket() {
-    let mut drained = Drained(Scripted::new(64, [b"behind"], true));
+    let probing = Arc::default();
+    let mut drained = drained(Scripted::new(64, [b"behind"], true), &probing);
     assert!(drained.is_open());
     assert!(drained.await_input(within(WAIT)).unwrap());
     assert_eq!(drained.buffers().input(), b"behind");
     assert!(!drained.is_open());
     drained.buffers().input_consume(6);
     assert!(drained.is_open());
-    assert!(!Drained(Scripted::new(64, [], false)).is_open());
+    assert!(!self::drained(Scripted::new(64, [], false), &probing).is_open());
 }
 
 #[test]
-fn a_read_that_fills_the_free_input_space_reads_as_closed_until_a_shorter_read() {
-    let reads: [&[u8]; 3] = [&[b'a'; 40], &[b'b'; 24], &[b'c'; 10]];
+fn a_probe_reads_nothing_from_the_socket_and_ends_at_the_tcp_transport() {
+    let probing = Arc::new(AtomicBool::new(false));
     let mut whole = Whole {
-        transport: Scripted::new(64, reads, true),
-        filled: false,
+        transport: drained(Scripted::new(64, [b"reply"], true), &probing),
+        probing,
     };
     assert!(whole.is_open());
+    assert!(!whole.probing.load(Ordering::SeqCst));
+    assert!(whole.buffers().input().is_empty());
     assert!(whole.await_input(within(WAIT)).unwrap());
-    assert!(whole.is_open());
-    assert!(whole.await_input(within(WAIT)).unwrap());
-    assert_eq!(whole.buffers().input().len(), 64);
+    assert_eq!(whole.buffers().input(), b"reply");
     assert!(!whole.is_open());
-    whole.buffers().input_consume(64);
-    assert!(!whole.is_open());
-    assert!(whole.await_input(within(WAIT)).unwrap());
-    assert_eq!(whole.buffers().input(), [b'c'; 10]);
+    whole.buffers().input_consume(5);
     assert!(whole.is_open());
-    let mut closed = Whole {
-        transport: Scripted::new(64, [], false),
-        filled: false,
-    };
-    assert!(!closed.is_open());
+}
+
+#[derive(Debug)]
+struct Holding {
+    below: Drained<Scripted>,
+    held: Option<Vec<u8>>,
+}
+
+impl Transport for Holding {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.below.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.below.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        let Some(held) = self.held.take() else {
+            return self.below.await_input(timeout);
+        };
+        let buffers = self.below.buffers();
+        buffers.input_append_buf()[..held.len()].copy_from_slice(&held);
+        buffers.input_appended(held.len());
+        Ok(!held.is_empty())
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.below.is_open()
+    }
+}
+
+#[test]
+fn a_layer_that_answers_a_probe_from_what_it_holds_reads_as_closed() {
+    for held in [&b"unasked"[..], &b""[..]] {
+        let probing = Arc::new(AtomicBool::new(false));
+        let transport = Holding {
+            below: drained(Scripted::new(64, [], true), &probing),
+            held: Some(held.to_vec()),
+        };
+        let mut whole = Whole { transport, probing };
+        assert!(!whole.is_open(), "{held:?}");
+        assert!(!whole.probing.load(Ordering::SeqCst));
+        assert_eq!(whole.buffers().input(), held);
+        whole.buffers().input_consume(held.len());
+        assert!(whole.is_open(), "{held:?}");
+    }
 }
