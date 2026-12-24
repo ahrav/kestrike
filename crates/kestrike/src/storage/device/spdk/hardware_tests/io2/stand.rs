@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::super::AbortOnUnwind;
-use super::super::cell::binding::OwnerLock;
+use super::super::cell::binding::{Host, OwnerLock};
 use super::super::cell::device::{
     Bound, Queued, Sessions, Spdk, arena, drawn, finish, no_iommu_allowed, reported, unbound,
 };
@@ -56,13 +56,27 @@ impl<'a> Volume<'a, '_> {
     /// Runs `run` over a fresh rig of this volume, whose drivers borrow the stand's owner lock shared, and keeps what the rig left: the sessions drawn and not taken, the reports of the drivers it started, its io figures and its stop state. A stand that an unproven stop left builds no rig and does not call `run`: it refuses with that cut, so no driver starts and no device is handed back over this volume again. The stop state is set where the rig ends with a registration or an unproven stop, and no rig clears it, whatever `run` wrote into the rig it was handed.
     pub(crate) fn rigged<T>(&mut self, run: impl FnOnce(&mut Spdk<'a, '_>) -> T) -> Result<T, Cut> {
         self.stopped()?;
-        let mut rig = cell_form::rig(
-            (&*self.lock, self.env, self.arena),
-            std::mem::take(&mut self.drawn),
-            (self.serial.clone(), self.run.clone()),
-            (self.cycle, self.bytes, self.depth),
-            std::mem::take(&mut self.started),
-        );
+        let mut rig = Spdk {
+            lock: &*self.lock,
+            host: Host::system(),
+            env: self.env,
+            arena: self.arena,
+            registration: None,
+            authorities: std::mem::take(&mut self.drawn),
+            pair: crate::storage::gate_fixture::own(),
+            records: None,
+            failed: None,
+            closed: 0,
+            serial: self.serial.clone(),
+            run: self.run.clone(),
+            cycle: self.cycle,
+            bytes: self.bytes,
+            depth: self.depth,
+            unstopped: false,
+            io: None,
+            started: std::mem::take(&mut self.started),
+            limits: None,
+        };
         let ran = run(&mut rig);
         let Spdk {
             registration,
@@ -82,17 +96,19 @@ impl<'a> Volume<'a, '_> {
     pub(super) fn benched<T>(&mut self, run: impl FnOnce(&mut Held<Bound<'a, '_>>) -> T) -> T {
         let dir = held_path(self.lock);
         let held = identity(self.lock);
-        let bench = cell_form::bench(
-            Sessions::new(self.lock),
-            (self.env, self.arena),
-            (self.serial.clone(), self.run.clone()),
-            (self.cycle, self.bytes, self.depth),
-            (
-                self.unstopped,
-                self.io.take(),
-                std::mem::take(&mut self.started),
-            ),
-        );
+        let bench = Bound {
+            sessions: Sessions::new(self.lock),
+            env: self.env,
+            arena: self.arena,
+            serial: self.serial.clone(),
+            run: self.run.clone(),
+            cycle: self.cycle,
+            bytes: self.bytes,
+            depth: self.depth,
+            unstopped: self.unstopped,
+            io: self.io.take(),
+            started: std::mem::take(&mut self.started),
+        };
         let mut bench = Held { bench, dir, held };
         let ran = run(&mut bench);
         let Bound {

@@ -131,7 +131,7 @@ fn asked_line(
 
 pub(crate) fn request_line(id: u64, run: &str, cycle: u64, request: Request) -> String {
     let op = match request.op {
-        Op::Fill | Op::Replace => "fill",
+        Op::Fill => "fill",
         Op::Invalidate => "invalidate",
         Op::Get => "read",
     };

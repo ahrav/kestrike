@@ -11,9 +11,8 @@
 //! most [`LINE_MAX_BYTES`] bytes ahead of its line feed, white space counted; the reader refuses a
 //! longer line at its number before parsing it.
 //!
-//! A `get` has outcome `hit`, `miss`, `refused`, `error` or `mismatched`. A `fill`, an `invalidate` and a `replace`
-//! each have outcome `acked`, `refused` or `error`, and an `invalidate` or a `replace` stands in `steady` or
-//! `restart` alone. A `get` has outcome `mismatched` when its read returns a key,
+//! A `get` has outcome `hit`, `miss`, `refused`, `error` or `mismatched`. A `fill` has outcome
+//! `acked`, `refused` or `error`. A `get` has outcome `mismatched` when its read returns a key,
 //! version, split or bytes that differ from those for the row's key. A `get` has outcome `error`
 //! when its read fails to complete. A file from a writer that predates `mismatched` can hold
 //! `error` for a completed read of other bytes.
@@ -100,8 +99,6 @@ impl PhaseName {
 pub enum Op {
     Get,
     Fill,
-    Invalidate,
-    Replace,
 }
 
 /// A `get` reads `Hit`, `Miss`, `Refused`, `Error` or `Mismatched`; a `fill` reads `Acked`,
@@ -144,7 +141,6 @@ pub enum Problem {
     Space,
     LongLine,
     FillPhaseGet,
-    MutationPhase,
 }
 
 impl Problem {
@@ -207,12 +203,6 @@ impl fmt::Display for Refusal {
             Problem::LongLine => write!(f, "is longer than {LINE_MAX_BYTES} bytes"),
             Problem::FillPhaseGet => {
                 write!(f, "holds a get in load or refill, which hold fills alone")
-            }
-            Problem::MutationPhase => {
-                write!(
-                    f,
-                    "holds an invalidate or a replace outside steady and restart"
-                )
             }
         }
     }
@@ -325,9 +315,6 @@ impl Samples {
                     }
                     if row.op == Op::Get && !phase.name.answers_misses() {
                         return Err(refuse(Problem::FillPhaseGet));
-                    }
-                    if matches!(row.op, Op::Invalidate | Op::Replace) && phase.name.closed_loop() {
-                        return Err(refuse(Problem::MutationPhase));
                     }
                     current.phase.rows.push(row);
                 }
@@ -540,14 +527,12 @@ fn row(items: &[Value]) -> Option<Row> {
     let op = match text(op)? {
         "get" => Op::Get,
         "fill" => Op::Fill,
-        "invalidate" => Op::Invalidate,
-        "replace" => Op::Replace,
         _ => return None,
     };
     let outcome = match (op, text(outcome)?) {
         (Op::Get, "hit") => Outcome::Hit,
         (Op::Get, "miss") => Outcome::Miss,
-        (Op::Fill | Op::Invalidate | Op::Replace, "acked") => Outcome::Acked,
+        (Op::Fill, "acked") => Outcome::Acked,
         (_, "refused") => Outcome::Refused,
         (_, "error") => Outcome::Error,
         (Op::Get, "mismatched") => Outcome::Mismatched,
