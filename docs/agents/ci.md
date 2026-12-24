@@ -5292,8 +5292,9 @@ thread writes in slices of at most 512 bytes and, before each slice, waits
 while standard output cannot take a write, by the rule the tool holds for
 its lines to standard error; a recorded signal ends that wait. The
 hook queues at most sixteen reads of 64 KiB for that thread and holds one
-more. While standard output takes no write it reads the pipe no further, so
-the row waits on its pipe, and each poll still reads the signal record and
+more. With the queue full and that read in hand it reads the pipe no
+further, so a row whose output standard output does not take waits on its
+pipe, and each poll still reads the signal record and
 the state of the row's `cargo`. Once that `cargo` has exited the hook reads
 at most 1 MiB more and ends the row's wait when the thread has written what
 it was handed; a signal recorded in that wait stops the row's group, as one
@@ -5316,7 +5317,10 @@ with no byte. A read and that close
 still take the kernel's lock of the pipe. While a process of the row holds
 that lock, as Linux holds it for a `splice` into the pipe whose source has
 no byte yet, the read or the close waits until the `splice` returns, and a
-signal sent meanwhile ends the push only then.
+signal sent meanwhile ends the push only then. The hook also reads the
+lines of one part of a row's output, the bytes up to a line feed and at
+most 256 MiB, in one step on that thread, and acts on a signal recorded
+meanwhile once that part is read.
 For the judges' row that adds a failure, and for a contract row that adds a
 failure while its output is no complete report, the hook writes the tip's captured
 output to its own standard output. A refused contract row whose report is
@@ -5837,12 +5841,14 @@ worktree is the base's, the first line names the comparison in the place of
 `cargo`, and the tip's worktree is removed. The same holds, with exit 1, where a probe
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
-the guard, the two scans and each Git read of a refused row's selecting
-paths (one `git ls-tree` of the tip, which the links cases' row leaves out,
-and then one `git diff` for each comparison base read) are not interrupted; the record is acted on when each
+the guard, and the two scans are not interrupted; the record is acted on when each
 returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
-pipe or a terminal on standard input waits for that input to end. No check
+pipe or a terminal on standard input waits for that input to end. Each Git
+read of a refused row's selecting paths (one `git ls-tree` of the tip, which
+the links cases' row leaves out, and then one `git diff` for each comparison
+base read) runs to its end as well: the tool reads the record ahead of each
+of them and once more before it lists the row's failure. No check
 has a time limit, and the reap behind the SIGKILL of a check other than a
 row's `cargo` and a compared command blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
 member of the group forks while it is delivered; on other systems such a
