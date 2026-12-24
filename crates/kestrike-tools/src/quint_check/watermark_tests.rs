@@ -1,14 +1,7 @@
 //! The tests compare watermark cases with the rows of `watermark_recorded.json`.
 
-use std::ffi::{OsStr, OsString};
-use std::path::Path;
-
-use super::super::case_tests::{array, object, text};
 use super::super::recorded_tests::{self, control};
-use super::super::{DISPATCH, names_tests};
 use super::*;
-use crate::json::Value;
-use crate::python::hexdigest;
 
 const DOCUMENT: &str = include_str!("watermark_recorded.json");
 
@@ -147,47 +140,7 @@ fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_an
 /// blob. The test always checks the shared argv, the `case.qnt` digest, and the mutation digest.
 #[test]
 fn each_added_case_shares_a_recorded_argv_and_renders_the_input_texts_of_its_row() {
-    let listed: Vec<&str> = names_tests::ADDED
-        .iter()
-        .filter(|case| case.family == FAMILY_NAME)
-        .map(|case| case.name.as_str())
-        .collect();
-    assert_eq!(listed, ADDED.map(|row| row[0]));
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
-    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
-    let model = "quint/watermark.qnt";
-    let (_, blob) = blobs.iter().find(|(path, _)| path == model).unwrap();
-    let same = recorded_tests::other_blob(&source.join("watermark.qnt"), blob).is_none();
-    let inputs = recorded_tests::rows(DOCUMENT, "inputs").unwrap();
-    let cases = cases(None).unwrap();
-    for [name, recorded, model, instance, mutations] in ADDED {
-        let named = |row: &&Value| text(object(row).get("name").unwrap()) == recorded;
-        let row = inputs.iter().find(named).expect(recorded);
-        let argv: Vec<OsString> = array(object(row).get("argv").unwrap())
-            .iter()
-            .map(|word| text(word).into())
-            .collect();
-        let case = cases.iter().find(|case| case.fields().name == name);
-        let case = case.expect(name);
-        let (quint, directory) = (OsStr::new("quint"), Path::new("/evidence"));
-        assert_eq!(
-            DISPATCH.command(case, quint, directory, Some(9999), None),
-            Ok(argv),
-            "{name}"
-        );
-        let f = case.fields();
-        let pairs = f.mutations.iter();
-        let pairs: String = pairs.map(|(old, new)| format!("{old}\0{new}\0")).collect();
-        assert_eq!(hexdigest(pairs.as_bytes()), mutations, "{name}");
-        let whole = Integer::from(f.recipe.len() + 1);
-        let violates = f.expected == Expected::Violation;
-        assert_eq!(f.trace, violates.then_some(whole), "{name}");
-        let texts = [("watermark.qnt", model), ("case.qnt", instance)]
-            .map(|(file, digest)| (file.to_owned(), digest.to_owned()));
-        let got = DISPATCH.inputs(case, &source).expect(name);
-        let held = recorded_tests::texts_hold(name, &got, &texts, "watermark.qnt", same);
-        assert_eq!(held, Ok(()), "{name}");
-    }
+    recorded_tests::added_hold(DOCUMENT, FAMILY_NAME, &ADDED, &cases(None).unwrap());
 }
 
 #[test]

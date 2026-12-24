@@ -5374,17 +5374,19 @@ further states: a wait shorter than the deadline, a second honored arm, a
 disarm that reaches the lock ahead of the worker with the clock at or past
 the deadline and reports the expiry by its own reading, which a later disarm
 that reads no deadline does not reach, and an idle wake with
-the clock past the deadline. Three
+the clock past the deadline. Four
 directed runs are checked with `BOUND` set to the recipe's length, each with
 its reachability case: `watchdog-run-idle-then-full-deadline` (an idle wake
 past the deadline, an arm, a partial wait, the expiry, the disarm that
 reports it and the refused arm), `watchdog-run-disarm-then-rearm` (an
 episode that disarms in time, then a second whose disarm arrives with the
 clock past its deadline, latches the expiry with one containment and leaves
-the worker ended at the next wake) and `watchdog-run-disarm-at-deadline` (an
-arm, a silent advance of the deadline's two ticks, the disarm whose reading
-at the deadline expires the arm with one containment, and a second disarm,
-which reports that expiry while `witnessDisarmWinsRace` is false).
+the worker ended at the next wake), `watchdog-run-latch-at-deadline` (an
+arm, a silent advance of the deadline's two ticks and the disarm whose
+reading at the deadline expires the arm with one containment and satisfies
+`witnessDisarmWinsRace`) and `watchdog-run-disarm-at-deadline` (the same
+three actions and a second disarm, which reports that expiry while
+`witnessDisarmWinsRace` is false).
 Five mutations each break the property that names the case: a worker that
 keeps running after its expiry (`ContainsAtMostOnce`), an idle worker that
 times the clock (`IdleNeverContains`), an arm that stamps reading zero
@@ -5393,7 +5395,7 @@ times the clock (`IdleNeverContains`), an arm that stamps reading zero
 (`WorkerOutlivesDisarm`). A sixth,
 `watchdog-mutant-disarm-reads-past-the-deadline`, expires a deadline in the
 disarm only where the clock reads past it, and fails the `runSafety` of the
-third run in the state its last action makes. These are finite checks at the stated bounds; no
+fourth run in the state its last action makes. These are finite checks at the stated bounds; no
 refinement mapping to the implementation is claimed.
 
 ### Replay against the rearmable worker

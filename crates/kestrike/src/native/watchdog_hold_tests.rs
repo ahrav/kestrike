@@ -1,25 +1,17 @@
 //! `Rearmable::disarm` reads the clock and clears the deadline's stamp in one hold of the watchdog's lock.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
-use super::{Rearmable, Shared, State, Supervisor, Timer};
+use super::latch_tests::Counting;
+use super::{Rearmable, Shared, State, Timer};
 
 const ROUNDS: usize = 16;
 /// `QUEUE` gives the notified worker time to contend for the watchdog's lock during the clock read.
 const QUEUE: Duration = Duration::from_millis(2);
 const BOUND: Duration = Duration::from_secs(20);
-
-#[derive(Default)]
-struct Counting(AtomicUsize);
-
-impl Supervisor for Counting {
-    fn contain(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-    }
-}
 
 #[derive(Default)]
 struct Probe {

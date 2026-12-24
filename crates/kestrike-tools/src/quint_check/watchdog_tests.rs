@@ -2,22 +2,29 @@
 //! of `quint/watchdog_check.py`, `b759a56f35bc1a810793f0a06845b41ab3742197`, which the tests compare
 //! with the frozen module's blob.
 
-use std::ffi::{OsStr, OsString};
-use std::path::Path;
-
-use super::super::case_tests::{array, object, text};
 use super::super::recorded_tests::{self, control};
-use super::super::{DISPATCH, Expected, names_tests};
 use super::*;
-use crate::json::Value;
-use crate::python::hexdigest;
 
 const DOCUMENT: &str = include_str!("watchdog_recorded.json");
 
 /// One row for each watchdog case of `added_cases.json`, in that document's order: the case, a
 /// recorded case with the same argv, and SHA-256 digests for `watchdog.qnt`, `case.qnt` and the
 /// case's mutations (hashed as concatenated `old\0new\0` pairs).
-const ADDED: [[&str; 5]; 3] = [
+const ADDED: [[&str; 5]; 5] = [
+    [
+        "watchdog-run-latch-at-deadline",
+        "watchdog-run-disarm-then-rearm",
+        "6f05d0e7fe0a68bc35d91ea7af23610037cb65d6a266f8b04f78345a6ebc88e4",
+        "0291b5bdd840210317e4db60ea5ddada5c0c3ca477e1400d665c79d30f37be8b",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ],
+    [
+        "watchdog-run-latch-at-deadline-reached",
+        "watchdog-run-disarm-then-rearm-reached",
+        "6f05d0e7fe0a68bc35d91ea7af23610037cb65d6a266f8b04f78345a6ebc88e4",
+        "6003f858f781896a0c540d8af9fa5afd96231ecb269170d345d6281d1cd14116",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    ],
     [
         "watchdog-run-disarm-at-deadline",
         "watchdog-run-disarm-then-rearm",
@@ -51,51 +58,12 @@ fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_an
 /// blob. The test always checks the shared argv, the `case.qnt` digest, and the mutation digest.
 #[test]
 fn each_added_case_shares_a_recorded_argv_and_renders_the_input_texts_of_its_row() {
-    let listed: Vec<&str> = names_tests::ADDED
-        .iter()
-        .filter(|case| case.family == FAMILY_NAME)
-        .map(|case| case.name.as_str())
-        .collect();
-    assert_eq!(listed, ADDED.map(|row| row[0]));
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
-    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
-    let model = "quint/watchdog.qnt";
-    let (_, blob) = blobs.iter().find(|(path, _)| path == model).unwrap();
-    let same = recorded_tests::other_blob(&source.join("watchdog.qnt"), blob).is_none();
-    let inputs = recorded_tests::rows(DOCUMENT, "inputs").unwrap();
-    let cases = cases(None).unwrap();
-    for [name, recorded, model, instance, mutations] in ADDED {
-        let named = |row: &&Value| text(object(row).get("name").unwrap()) == recorded;
-        let row = inputs.iter().find(named).expect(recorded);
-        let argv: Vec<OsString> = array(object(row).get("argv").unwrap())
-            .iter()
-            .map(|word| text(word).into())
-            .collect();
-        let case = cases.iter().find(|case| case.fields().name == name);
-        let case = case.expect(name);
-        let (quint, directory) = (OsStr::new("quint"), Path::new("/evidence"));
-        assert_eq!(
-            DISPATCH.command(case, quint, directory, Some(9999), None),
-            Ok(argv),
-            "{name}"
-        );
-        let f = case.fields();
-        let pairs = f.mutations.iter();
-        let pairs: String = pairs.map(|(old, new)| format!("{old}\0{new}\0")).collect();
-        assert_eq!(hexdigest(pairs.as_bytes()), mutations, "{name}");
-        let whole = Integer::from(f.recipe.len() + 1);
-        let violates = f.expected == Expected::Violation;
-        assert_eq!(f.trace, violates.then_some(whole), "{name}");
-        let texts = [("watchdog.qnt", model), ("case.qnt", instance)]
-            .map(|(file, digest)| (file.to_owned(), digest.to_owned()));
-        let got = DISPATCH.inputs(case, &source).expect(name);
-        let held = recorded_tests::texts_hold(name, &got, &texts, "watchdog.qnt", same);
-        assert_eq!(held, Ok(()), "{name}");
-    }
+    recorded_tests::added_hold(DOCUMENT, FAMILY_NAME, &ADDED, &cases(None).unwrap());
 }
 
 #[test]
-fn the_mutant_of_the_late_reading_holds_the_run_s_condition_and_a_missing_run_refuses() {
+fn the_mutant_of_the_late_reading_holds_the_boundary_run_s_condition_and_the_latch_run_is_that_run_s_start()
+ {
     let cases = cases(None).unwrap();
     let named = |name: &str| {
         cases
@@ -104,17 +72,17 @@ fn the_mutant_of_the_late_reading_holds_the_run_s_condition_and_a_missing_run_re
             .unwrap()
     };
     let run = named("watchdog-run-disarm-at-deadline").fields();
+    let latch = named("watchdog-run-latch-at-deadline").fields();
     let mutant = named("watchdog-mutant-disarm-reads-past-the-deadline").fields();
     assert_eq!(run.recipe, ["rearm", "pass(2)", "disarm", "disarm"]);
+    assert_eq!(latch.recipe, run.recipe[..3]);
+    assert!(latch.extra.contains(" and witnessDisarmWinsRace))"));
+    assert!(run.extra.contains(" and not(witnessDisarmWinsRace)))"));
     assert_eq!(
         (&mutant.recipe, &mutant.extra, &mutant.settings),
         (&run.recipe, &run.extra, &run.settings)
     );
     assert_eq!(mutant.invariant.as_deref(), Some("runSafety"));
-    assert_eq!(
-        reads_past(&[]).unwrap_err().to_string(),
-        "watchdog: no run is named watchdog-run-disarm-at-deadline"
-    );
 }
 
 #[test]

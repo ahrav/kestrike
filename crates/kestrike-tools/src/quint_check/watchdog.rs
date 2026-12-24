@@ -26,10 +26,16 @@ const AT_DEADLINE: &str = concat!(
     "and not(witnessDisarmWinsRace)",
 );
 
+const LATCH: (&str, &[&str]) = ("latch_at_deadline", RECIPES[4].1.split_at(3).0);
+
+/// `LATCH` ends at the first boundary disarm so `LATCHES` checks that disarm before `RECIPES[4]` repeats it.
+const LATCHES: &str = "st.expired and st.contained == 1 and st.now - st.armedAt == DEADLINE and witnessDisarmWinsRace";
+
 #[rustfmt::skip]
-const RUNS: [forms::Run; 3] = [
+const RUNS: [forms::Run; 4] = [
     (RECIPES[0], "st.expired and st.contained == 1 and witnessRefused and st.waits == 4"),
     (RECIPES[1], "st.expired and st.contained == 1 and st.latched and witnessEnded and st.arms == 2"),
+    (LATCH, LATCHES),
     (RECIPES[4], AT_DEADLINE),
 ];
 
@@ -68,23 +74,16 @@ const READS_PAST: forms::Mutation = (
     "s.now - s.armed > DEADLINE) {...woken(s)",
 );
 
-/// `READS_PAST` violates the `runSafety` condition of `RUNS[2]` after the recipe's final action, so the
+/// `READS_PAST` violates the `runSafety` condition of `RUNS[3]` after the recipe's final action, so the
 /// violating trace holds one state more than the recipe holds actions.
-///
-/// # Errors
-///
-/// A `Refusal` that names the run when `cases` holds no case of that name.
-fn reads_past(cases: &[Case]) -> Result<Case, Refusal> {
-    let ((row, recipe), _) = RUNS[2];
-    let run = format!("{FAMILY_NAME}-run-{}", row.replace('_', "-"));
-    let Some(checked) = cases.iter().find(|case| case.fields().name == run) else {
-        return Err(Refusal(format!("{FAMILY_NAME}: no run is named {run}")));
-    };
+fn reads_past() -> Result<Case, Refusal> {
+    let ((_, recipe), outcome) = RUNS[3];
     let name = format!("{FAMILY_NAME}-mutant-disarm-reads-past-the-deadline");
+    let [run, _] = forms::directed(FAMILY_NAME, &name, recipe, outcome)?;
     let trace = Some(Integer::from(recipe.len() + 1));
     let mutant = forms::mutant(FAMILY_NAME, name, "runSafety", &[recipe], READS_PAST, trace)?;
     let mut fields = mutant.fields().clone();
-    fields.extra.clone_from(&checked.fields().extra);
+    fields.extra.clone_from(&run.fields().extra);
     Case::try_from(fields)
 }
 
@@ -135,7 +134,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             trace,
         )?);
     }
-    cases.push(reads_past(&cases)?);
+    cases.push(reads_past()?);
     Ok(cases)
 }
 

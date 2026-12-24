@@ -52,6 +52,10 @@ impl Hold {
         *self.crossed.lock().unwrap() = crossed;
     }
 
+    pub(crate) fn held(&self) -> bool {
+        *self.crossed.lock().unwrap()
+    }
+
     /// `wake` runs `change` under the watchdog's lock, notifies the worker, and waits up to `BOUND` for
     /// `wakes` to change.
     pub(crate) fn wake(&self, shared: &Shared, change: impl FnOnce()) {

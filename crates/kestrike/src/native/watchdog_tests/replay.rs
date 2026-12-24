@@ -189,7 +189,6 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             .map_err(|e| e.to_string())?;
     observer.watched.set(watchdog.shared());
     let mut clock = 0;
-    let mut held = false;
     let mut reached = Vec::new();
     for (i, state) in states.iter().enumerate() {
         let model = &state[STATE];
@@ -220,7 +219,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 ""
             }
             "rearm" => {
-                script.release_at_reading(std::mem::take(&mut held));
+                script.release_at_reading(script.hold.held());
                 let armed = watchdog.rearm();
                 script.release_at_reading(false);
                 if armed {
@@ -254,7 +253,6 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 if driver != Driver::PassDropped {
                     if entries == 0 {
                         script.cross(&watchdog.shared(), now);
-                        held = true;
                     } else {
                         script.advance(now);
                     }
@@ -262,7 +260,6 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 "Passed"
             }
             "wake" => {
-                held = false;
                 script.advance_and_wake(&watchdog.shared(), now);
                 if entries > 0 {
                     "Ended"
