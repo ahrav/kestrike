@@ -152,7 +152,7 @@ mod launcher {
     pub(super) const USAGE: &str = "usage: campaign sim archive --output DIR [--cargo PATH]
        campaign sim run --archive DIR --manifest PATH [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim inspect BUNDLE --archive DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
-       campaign sim capabilities --archive DIR [--profile NAMES] [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
+       campaign sim capabilities --archive DIR [--profile NAME[,NAME...]] [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim replay BUNDLE --archive DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim replay --from-run DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim reduce --from-run DIR --output DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
