@@ -1154,17 +1154,24 @@ impl<'a> Zone<'a> {
         };
         let full = |filled: &VolumeRecord| shed_of(volume, filled, host, Some(listing)).is_err();
         if !volume.live_attaches().any(unbound) && bindings_hold(volume) {
-            return bound(volume, row.instance) || full(volume);
+            return self.row_bound(volume, host) || full(volume);
         }
         let rows = peers(self.view.directory.hosts().iter());
         match bind_listed(volume, &rows, Some(listing)) {
-            Ok(filled) => bound(&filled, row.instance) || full(&filled),
+            Ok(filled) => self.row_bound(&filled, host) || full(&filled),
             Err(ReconcileError::RowUnlisted) => true,
             Err(_) => {
                 let owner = records.record.owner;
                 Closed::reserving(volume, owner, host, self.bounds.bounds()).is_none()
             }
         }
+    }
+
+    /// `row_bound` returns whether an attach or ended entry of `volume` binds the instance the directory lists for
+    /// `host`. The planner skips an open attach when an existing entry binds `host`'s directory instance.
+    fn row_bound(&self, volume: &VolumeRecord, host: Host) -> bool {
+        let row = self.view.directory.host(host);
+        row.is_some_and(|row| bound(volume, row.instance))
     }
 
     /// BIND-LISTED for the `End` of `host`, over every directory row, which `ZoneLoop::end` hands
@@ -1874,7 +1881,11 @@ impl<'a> Zone<'a> {
             return Err((ShardState::Closed, Blocker::AttachClosed, bound));
         }
         let listing = self.view.listing(record.active);
-        attachable.retain(|(view, attach)| *attach == Attach::Live || self.opens(view, listing));
+        attachable.retain(|(view, attach)| {
+            let host = view.entry.host;
+            *attach == Attach::Live
+                || (self.opens(view, listing) && !self.row_bound(&records.active, host))
+        });
         if attachable.is_empty() {
             let blocker = match listing {
                 None => Blocker::ControlPlaneUnavailable,
@@ -2070,6 +2081,7 @@ impl<'a> Zone<'a> {
                         self.bounds.bounds(),
                     ) == Attach::Open
                     && view.is_some_and(|view| self.opens(view, listing))
+                    && !self.row_bound(&freed.active, slot.host)
             }
             None => matches!(
                 self.choose(&freed, need, incumbent, &Tally::default()),

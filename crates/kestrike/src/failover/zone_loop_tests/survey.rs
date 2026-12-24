@@ -9103,6 +9103,69 @@ fn a_plan_copies_the_record_for_a_first_record_s_check_only_where_it_holds_an_en
     assert!(bound < unbound, "{bound} {unbound}");
 }
 
+fn owner_binds(scene: &mut Scene, named: Option<u64>) {
+    let active = &mut scene.shards[0].active;
+    let seq = active.live(host(OWNER)).unwrap();
+    let entry = active.events.iter_mut().find(|event| event.seq == seq);
+    entry.unwrap().instance = named.map(instance);
+}
+
+fn records_attach(plan: &Plan) -> bool {
+    let recording = |step: &Step| matches!(step, Step::RecordAttach { .. });
+    plan.steps.iter().any(recording)
+}
+
+#[test]
+fn a_start_passes_over_a_candidate_whose_directory_instance_an_entry_binds() {
+    let scene = |named: u64| {
+        let mut scene = Scene::new(vec![records(1, OWNER, None, volume_record())]);
+        owner_binds(&mut scene, Some(named));
+        scene
+    };
+    assert_eq!(reserves(&scene(OWNER).plan()), [(1, 12)], "control");
+    assert_eq!(reserves(&scene(12).plan()), [(1, 16)]);
+}
+
+#[test]
+fn a_full_volume_ends_no_attach_for_an_entry_host_whose_directory_instance_an_entry_binds() {
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
+    let slotted = |named: u64| {
+        let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+        bind(&mut volume, c_host().get());
+        let mut scene = Scene::new(vec![records(1, OWNER, None, volume)]);
+        scene.census = census_of(&[(scene.shards[0].record, 12)]);
+        owner_binds(&mut scene, Some(named));
+        scene
+    };
+    let displacing = |named: u64| {
+        let mut volume = lineage(&[(c_host(), c_pair())]);
+        bind(&mut volume, c_host().get());
+        let mut scene = Scene::new(vec![records(1, OWNER, Some(13), volume)]);
+        scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+        owner_binds(&mut scene, Some(named));
+        scene
+    };
+    let scenes: [(&str, &dyn Fn(u64) -> Scene); 2] = [
+        ("an entry host", &slotted),
+        (
+            "an entry host that displaces the named standby",
+            &displacing,
+        ),
+    ];
+    for (name, scene) in scenes {
+        let open = scene(OWNER).plan();
+        assert_eq!(open.steps, [end], "{name}: control");
+        assert_eq!(state_of(&open, 1), shut, "{name}: control");
+        let barred = scene(12).plan();
+        assert_eq!(barred.steps, [], "{name}");
+        assert_eq!(state_of(&barred, 1), shut, "{name}");
+    }
+}
+
 /// A named standby whose live attach of the active volume holds no enrolled pair cannot take over, since the takeover
 /// refuses `Local::Unenrolled` before its write. Whether the census entry names that standby, names another host or
 /// is absent, the shard reads unprotected and enrolls a standby on the census entry's host, or on the named standby
