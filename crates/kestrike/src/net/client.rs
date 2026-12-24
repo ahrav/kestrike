@@ -862,8 +862,9 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             let Some((other, other_meta)) = partner else {
                 let accepted = match inbox.alone(&first) {
                     Some(frame) => {
-                        let taken = inbox.dispatch(&frame, now_us);
-                        inbox.finish(taken, frame.header(), lease, now_us)
+                        let header = frame.header();
+                        let taken = inbox.dispatch(&frame, &header, now_us);
+                        inbox.finish(taken, &header, lease, now_us)
                     }
                     None => false,
                 };
@@ -876,8 +877,9 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 report.dropped += 1;
                 let accepted = match inbox.alone(&first) {
                     Some(frame) => {
-                        let taken = inbox.dispatch(&frame, now_us);
-                        inbox.finish(taken, frame.header(), lease, now_us)
+                        let header = frame.header();
+                        let taken = inbox.dispatch(&frame, &header, now_us);
+                        inbox.finish(taken, &header, lease, now_us)
                     }
                     None => false,
                 };
@@ -893,8 +895,9 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             );
             let accepted = match verified_first {
                 Ok(frame) => {
-                    let taken = inbox.dispatch(&frame, now_us);
-                    inbox.finish(taken, frame.header(), lease, now_us)
+                    let header = frame.header();
+                    let taken = inbox.dispatch(&frame, &header, now_us);
+                    inbox.finish(taken, &header, lease, now_us)
                 }
                 Err(_) => false,
             };
@@ -902,8 +905,9 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             report.dropped += u32::from(!accepted);
             let accepted = match verified_second {
                 Ok(frame) => {
-                    let taken = inbox.dispatch(&frame, now_us);
-                    inbox.finish(taken, frame.header(), other, now_us)
+                    let header = frame.header();
+                    let taken = inbox.dispatch(&frame, &header, now_us);
+                    inbox.finish(taken, &header, other, now_us)
                 }
                 Err(_) => false,
             };
@@ -1339,18 +1343,18 @@ impl<'m> Inbox<'_, 'm> {
         parse(self.crc, lease.bytes(), meta.truncated).ok()
     }
 
-    /// One parsed datagram authenticated alone; `None` for a frame that failed to authenticate. The caller dispatches and completes it as it does each frame of a verified pair, decoding the header `finish` takes from the authenticated frame at the call site.
+    /// One parsed datagram authenticated alone; `None` for a frame that failed to authenticate. The caller dispatches and completes it as it does each frame of a verified pair, decoding its header once at the call site for both.
     fn alone<'f, 'b>(&self, frame: &'f Frame<'b>) -> Option<Authenticated<'f, 'b>> {
         self.ring
             .authenticate(frame, OWNER, self.endpoint, Direction::OwnerToClient)
             .ok()
     }
 
-    /// Completes a dispatched datagram, handing an admitted DATA frame's lease to the fetch core under its session, and returns whether the datagram was accepted.
+    /// Completes a dispatched datagram whose decoded header is `header`, handing an admitted DATA frame's lease to the fetch core under its session, and returns whether the datagram was accepted.
     fn finish(
         &mut self,
         taken: Taken,
-        header: Header,
+        header: &Header,
         lease: PacketLease<'m>,
         now_us: u64,
     ) -> bool {
@@ -1359,7 +1363,7 @@ impl<'m> Inbox<'_, 'm> {
             Taken::Accepted => true,
             Taken::Data(session, wanted) => {
                 self.fetch
-                    .data(self.requests, session, &header, wanted, lease, now_us);
+                    .data(self.requests, session, header, wanted, lease, now_us);
                 true
             }
         }
@@ -1410,9 +1414,8 @@ impl<'m> Inbox<'_, 'm> {
         self.routed().then_some(session)
     }
 
-    /// Hands one authenticated datagram to the session table, the shard route and the fetch or upload core, or merges an ownership frame into the shard routes, where the session table decides only whether a WrongOwner may withdraw a binding; an admitted DATA frame comes back for its lease once its body crc passed, when the fetch core wants it.
-    fn dispatch(&mut self, frame: &Authenticated<'_, '_>, now_us: u64) -> Taken {
-        let header = frame.header();
+    /// Hands one authenticated datagram, whose decoded header is `header`, to the session table, the shard route and the fetch or upload core, or merges an ownership frame into the shard routes, where the session table decides only whether a WrongOwner may withdraw a binding; an admitted DATA frame comes back for its lease once its body crc passed, when the fetch core wants it.
+    fn dispatch(&mut self, frame: &Authenticated<'_, '_>, header: &Header, now_us: u64) -> Taken {
         match header.kind {
             Kind::Challenge => match self.sessions.on_challenge(frame) {
                 Ok(confirm) => {
@@ -1456,18 +1459,18 @@ impl<'m> Inbox<'_, 'm> {
                     return Taken::Dropped;
                 };
                 match header.kind {
-                    Kind::Start => self.fetch.start(self.requests, session, &header, now_us),
+                    Kind::Start => self.fetch.start(self.requests, session, header, now_us),
                     Kind::Data => {
                         // The request check precedes the body crc: a fragment the window refuses drops before its body is summed, and a frame whose body crc failed drops after the session admitted it, so its sequence counts as seen.
-                        let wanted = self.fetch.wants(self.requests, session, &header);
+                        let wanted = self.fetch.wants(self.requests, session, header);
                         if wanted.is_some() && frame.frame().check_body(self.crc).is_err() {
                             return Taken::Dropped;
                         }
                         return Taken::Data(session, wanted);
                     }
-                    Kind::Complete => self.fetch.complete(self.requests, session, &header),
-                    Kind::Parked => self.fetch.parked(self.requests, session, &header),
-                    _ => self.fetch.error(self.requests, session, &header),
+                    Kind::Complete => self.fetch.complete(self.requests, session, header),
+                    Kind::Parked => self.fetch.parked(self.requests, session, header),
+                    _ => self.fetch.error(self.requests, session, header),
                 }
                 Taken::Accepted
             }
@@ -1476,13 +1479,13 @@ impl<'m> Inbox<'_, 'm> {
             | Kind::PutAck
             | Kind::PutResult
             | Kind::PutError => match self.admit_response(frame) {
-                Some(session) if self.upload.receive(self.requests, session, &header, now_us) => {
+                Some(session) if self.upload.receive(self.requests, session, header, now_us) => {
                     Taken::Accepted
                 }
                 _ => Taken::Dropped,
             },
             Kind::Invalidated => match self.admit_response(frame) {
-                Some(_) => received_invalidated(self.invalidated, &header),
+                Some(_) => received_invalidated(self.invalidated, header),
                 None => Taken::Dropped,
             },
             Kind::Holder | Kind::WrongOwner | Kind::Heartbeat | Kind::ProbeReply => {
