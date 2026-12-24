@@ -1328,7 +1328,9 @@ fn a_listed_line_rewritten_together_with_its_row_fails_the_hosted_step() {
 /// a second time, and that row enters against the first commit, which the chain holds. A
 /// comparison that reads the parent's whole tree once a row enters ends with the parent's
 /// refusal, and one that asks a first parent of the chain for its list alone faults the second
-/// commit's row.
+/// commit's row. A piece's slot is four words, so the pieces pass the limit at 32 bytes a slot
+/// and fit it where a pointer has 32 bits, where the tool has a verdict on that parent.
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn a_row_that_enters_has_the_first_parent_read_at_the_row_s_path_alone() {
     let repo = passing("no-python-range-entered");
@@ -1466,7 +1468,9 @@ fn a_row_beyond_those_that_enter_draws_its_fault_in_the_exact_room_of_a_commit_s
 /// second range holds a commit whose list gains no row: its first parent holds, at the listed
 /// path, a source of more pieces than the limit on one source holds, and the range passes the
 /// commit all the same. A comparison that reads a first parent's file at each listed path,
-/// and not at the paths of the rows that enter alone, ends with that source's refusal.
+/// and not at the paths of the rows that enter alone, ends with that source's refusal. The
+/// pieces of that source pass the limit where a pointer has 64 bits: where it has 32 they fit
+/// it, and the second range then passes under either comparison.
 #[test]
 fn a_row_for_a_line_of_a_literal_s_text_enters_and_a_listed_source_is_read_for_no_other_commit() {
     let repo = passing("no-python-range-literal");
