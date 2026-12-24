@@ -188,8 +188,8 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// under the root whose `path` takes its children from outside it, where a
 /// macro beside its plain child can declare a file that no key names, one
 /// whose `path` is absolute, with a macro alone below it, and one below an
-/// inline module with no `path`, whose children stand outside the root
-/// only where a `path` loads the file; a
+/// inline module with no `path`, in a file that the root loads by a
+/// `path`, whose children stand outside the root only under that lookup; a
 /// file outside the root that one declaration loads by a `path` and
 /// another, under the other side of a `cfg`, by its name; a path out of
 /// the root that writes a `..` behind a name, past a directory that no
@@ -255,6 +255,7 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     );
     let rooted = "#[path = \"/benches\"]\nmod held {\n    declare! { mod hidden; }\n}\n";
     let below = "mod outer {\n    #[path = \"../..\"]\n    mod held {\n        declare! { mod hidden; }\n    }\n}\n";
+    let by_path = format!("{}#[path = \"part.rs\"]\nmod part;\n", raises("lib"));
     let ungated = format!("{}mod tests;\n", raises("entry"));
     let omitted = raises("tests");
     // A file under the root that the corpus filter omits, and that no gate
@@ -332,7 +333,10 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
             "bin/tool.rs:2:5: an inline module of a file under the source root takes its children from outside it",
         ),
         (
-            &[("crates/app/src/part.rs", below)],
+            &[
+                ("crates/app/src/lib.rs", &by_path),
+                ("crates/app/src/part.rs", below),
+            ],
             "part.rs:3:9: an inline module of a file under the source root takes its children from outside it",
         ),
         (
@@ -412,13 +416,12 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     // test module, which the corpus filter omits as it does under the root:
     // a reader that ended at every omitted key would refuse it, and one that
     // followed the declarations of the omitted file would end at its
-    // child, which the filter omits and no gate of its own holds out.
+    // child, which names no file.
     let gated_tests = format!("{}#[cfg(test)]\nmod tests;\n", raises("entry"));
     let helped = format!("{}mod helper;\n", raises("tests"));
     let root = workspace(&[
         (ENTRY, &gated_tests),
         ("crates/app/benches/tool/tests.rs", &helped),
-        ("crates/app/benches/tool/tests/helper.rs", &omitted),
     ]);
     let gated_end = refusal(&root);
     fs::remove_dir_all(&root).unwrap();
