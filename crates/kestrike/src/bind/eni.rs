@@ -2968,7 +2968,7 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// - A route another device gains between this read and a route's command:
 ///   the command can still fail on it, or write over it. A release or a
 ///   rollback of another owner makes no route read and runs no route
-///   command in that gap while this replay's process runs to its return:
+///   command in that gap while each replay's process runs to its return:
 ///   each replay holds the host's route-step lock
 ///   from ahead of this read to behind its last route command
 ///   (`RouteStepLock` in `lock.rs`). Its address batch runs ahead of that

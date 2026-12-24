@@ -139,11 +139,12 @@ fn a_failed_bind_s_rollback_holds_the_route_step_lock_as_a_release_does() {
     );
 }
 
-/// A replay that cannot take the route-step lock fails its `network` step
+/// A release that cannot take the route-step lock fails its `network` step
 /// behind the addresses: it makes no route read, runs no route command and
 /// keeps the record, and its line names the lock and its directory ahead of
 /// the error. A directory stands at the lock's entry, which no acquisition
-/// opens as a lock file.
+/// opens as a lock file: the kernel answers `EISDIR` to its open for
+/// writing.
 #[test]
 fn a_release_that_cannot_take_the_route_step_lock_fails_its_network_step_ahead_of_the_route_read() {
     let fixture = Fixture::new(4096);
@@ -163,8 +164,9 @@ fn a_release_that_cannot_take_the_route_step_lock_fails_its_network_step_ahead_o
         })
     );
     let named = format!(
-        "network failed: the route-step lock in {}: ",
-        fixture.device_locks().display()
+        "network failed: the route-step lock in {}: {}; device now ",
+        fixture.device_locks().display(),
+        io::Error::from_raw_os_error(libc::EISDIR)
     );
     let line = answer.as_ref().map_err(ToString::to_string);
     assert_eq!(
@@ -178,8 +180,8 @@ fn a_release_that_cannot_take_the_route_step_lock_fails_its_network_step_ahead_o
         ),
         (Ok(()), true, true, true, Some(LAST_ADDRESS), false),
         "(the directory made at the lock's entry, the release fails at its network step, its line names the \
-         lock and its directory, the record kept, the last command run, a route read among the commands): \
-         {answer:?} behind {runs:?}"
+         lock and its directory ahead of the kernel's error, the record kept, the last command run, a route \
+         read among the commands): {answer:?} behind {runs:?}"
     );
 }
 

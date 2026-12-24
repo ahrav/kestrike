@@ -1510,8 +1510,8 @@ impl<K: Kernel> Binder<K> {
     /// route-step lock ([`RouteStepLock`]) in the device lock directory and
     /// holds it from ahead of the route read to its return, behind its last
     /// route command, so no replay of another owner on the host makes its
-    /// route read or runs a route command in between, while this replay's
-    /// process runs to that return. The caller holds its
+    /// route read or runs a route command in between, while each replay's
+    /// process runs to its return. The caller holds its
     /// owner lock and the ENI's device lock by then, and the replay acquires
     /// no lock under this one. The lock waits for its holder. An
     /// acquisition that fails, as on a lock directory that no longer passes
