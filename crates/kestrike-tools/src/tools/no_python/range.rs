@@ -33,25 +33,29 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 }
 
 /// `chain` lists the commits on `head`'s first-parent chain that are unreachable from `base`,
-/// oldest first, each with its first parent's id. `head` and `base` are full object ids. A
-/// commit with no parent is one whose stored header is whole and names none: a shallow history
-/// leaves the parents of its boundary commits out, and a range that holds such a commit, or a
-/// commit stored with no whole header, has no verdict.
+/// oldest first, each with its first parent's id. `head` and `base` are full object ids.
+/// `chain` reads the stored header of a commit only where Git lists the commit with no
+/// parent, in the range and, in a shallow repository, in the base's history: it checks the
+/// header of no other commit. Such a commit has no parent where that header is whole and
+/// names none. A shallow history leaves the parents of its boundary commits out, so a range
+/// that holds a listed commit whose header names a parent, or one whose header is not
+/// whole, has no verdict.
 ///
-/// On the base's side `chain` asks Git whether the repository is shallow and takes `false`
-/// for a whole history and `true` for a shallow one. In a shallow repository it reads each
-/// commit of the base's history that Git gives no parent. Where the stored header of one
-/// names a parent, the history is cut there, and what the whole history holds below the cut
-/// is not left out of the range. The range then has a verdict only where its oldest commit
-/// descends from each such commit, so that none of its commits can stand below a cut. `chain`
-/// fetches nothing and shortens no range. One child gives every such commit of the base's
-/// history, each as [`headers`] keeps it.
+/// For a range that holds a commit, `chain` asks Git on the base's side whether the
+/// repository is shallow and takes `false` for a whole history and `true` for a shallow one.
+/// In a shallow repository it reads each commit of the base's history that Git gives no
+/// parent. Where the stored header of one names a parent, the history is cut there, and what
+/// the whole history holds below the cut may no longer be excluded by the base walk. The
+/// range then has a verdict only where its oldest commit descends from each such commit, so
+/// that none of its commits can stand below a cut. `chain` fetches nothing and shortens no
+/// range. One child gives every such commit of the base's history, each as [`headers`]
+/// keeps it.
 ///
 /// # Errors
 ///
 /// `chain` returns the errors of [`output`], an error for a reply line that is not a
-/// commit id followed by parent ids, an error for a commit whose stored header names a
-/// parent that the reply leaves out or is not whole, an error for a reply to the question of
+/// commit id followed by parent ids, an error for a commit that the reply lists with no
+/// parent and whose header names one or is not whole, an error for a reply to the question of
 /// a shallow repository that is neither word, as the reply of a Git that does not know the
 /// question, an error for a shallow history in which Git names no commit without a parent
 /// for the base, and an error for a base whose history is cut where a commit of the range

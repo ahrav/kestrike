@@ -654,7 +654,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   its last, so an `as` that opens one renames the words that its pieces leave as well.
 ///   The reader expands no macro: it reads which spelled words may stand last.
 ///   The reader ends a `use` at a `$(` of any other form, a separator of two other pieces as
-///   `=>` among them, and a rename behind it passes. The keyword `use` opens an import. A
+///   `=>` among them, and a rename behind it passes. A repetition's separator is passed
+///   unread, so a name that stands as one, as `G` in `$(as TOOL, P::)G+`, is brought under
+///   no name, and a start by the new name passes. The keyword `use` opens an import. A
 ///   name `r#use` and a parameter `$use` open none, so a cast by such a name is no rename;
 ///   inside an import, behind the keyword with no `;` between, the pieces behind such a word
 ///   are read as a `use` with no repetition is read, up to the first piece that such a `use`
@@ -669,9 +671,11 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   macro's repetition whose separator is `>`, `<` or `=>`, as in a list of `$t` whose
 ///   repetition is separated by `>`, is not read as one, in the list behind `new` or in a
 ///   generic list of the argument's path: the reader does not find where such a list ends,
-///   and the start passes. A repetition in the start itself is not read either, in its
-///   receiver, around the list behind `new` or in its argument's path, as in
-///   `Command::new($($module::PROGRAM)::+)`, and such a start passes;
+///   and the list can hide a start. A repetition in the start itself is not read either, in
+///   its receiver, around the list behind `new` or in its argument's path, and can hide one
+///   as well, as in `Command::new($($module::PROGRAM)::+)`. Not each such form hides its
+///   start: `Command::new::<($($t)>+)>("python3")` and
+///   `$($module::)*Command::new("python3")` draw their lines;
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
 /// - the opening of a string literal that spells a script's text, its first line opening with

@@ -1597,16 +1597,31 @@ fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
 }
 
 /// A source of two constants, the first under the name `constant`, each with one of the two
-/// `values`, and a macro whose text holds `text` and a start by `name`. The start's line is
-/// the second that `started` gives.
-fn started(constant: &str, values: [&str; 2], text: &str, name: &str) -> (String, String) {
+/// `values`, and a macro with the matcher `matcher` whose text holds `text` and a start by
+/// `name`. The start's line is the second that `started_under` gives. The reader reads the
+/// pieces that a source spells and expands no macro, so a case of such a source holds the
+/// tokens of `text`, not what a call of the macro expands to, and the macro need not
+/// compile.
+fn started_under(
+    matcher: &str,
+    constant: &str,
+    values: [&str; 2],
+    text: &str,
+    name: &str,
+) -> (String, String) {
     let start = format!("        Command::new({name});");
     let source = format!(
         "const {constant}: &str = \"{}\";\nconst OTHER: &str = \"{}\";\n\nmacro_rules! start \
-         {{\n    ($($use:ident),*) => {{\n        {text}\n{start}\n    }};\n}}\n",
+         {{\n    ({matcher}) => {{\n        {text}\n{start}\n    }};\n}}\n",
         values[0], values[1]
     );
     (source, start)
+}
+
+/// The source of [`started_under`] with a matcher of one repeated parameter `$use`, whatever
+/// parameters `text` names.
+fn started(constant: &str, values: [&str; 2], text: &str, name: &str) -> (String, String) {
+    started_under("$($use:ident),*", constant, values, text, name)
 }
 
 /// A `*` in the path of a `use` brings every name of a module and spells none, so inside a
@@ -1711,20 +1726,32 @@ fn a_name_and_a_parameter_spelled_use_end_no_use_that_holds_them() {
 /// stands behind a `}` that the `use` did not open, in a `use` with a repetition. Each start
 /// draws its line, written by hand, and none with the values of the two constants changed
 /// about. A reader that reads no piece of an import a second time passes all three starts.
+/// Each source's macro has a matcher that names the parameters of its text.
 #[test]
 fn a_parameter_ahead_of_as_brings_its_word_behind_a_word_use_that_is_no_keyword() {
-    for (constant, import, name) in [
-        ("r#use", "use crate::bins::{$($use as TOOL),+};", "TOOL"),
-        ("P", "use crate::{$(r#use::$P as T),+};", "T"),
+    for (matcher, constant, import, name) in [
         (
+            "$($use:ident),+",
+            "r#use",
+            "use crate::bins::{$($use as TOOL),+};",
+            "TOOL",
+        ),
+        (
+            "$($P:ident),+",
+            "P",
+            "use crate::{$(r#use::$P as T),+};",
+            "T",
+        ),
+        (
+            "$use:ident, $P:ident, $($m:ident),*",
             "P",
             "let _ = stringify!(use $($m)* $use Self},} $P as T);",
             "T",
         ),
     ] {
-        let (source, start) = started(constant, ["python3", "git"], import, name);
+        let (source, start) = started_under(matcher, constant, ["python3", "git"], import, name);
         assert_eq!(launched(&source), [start], "{import}");
-        let (source, _) = started(constant, ["git", "python3"], import, name);
+        let (source, _) = started_under(matcher, constant, ["git", "python3"], import, name);
         assert_eq!(launched(&source), [] as [&str; 0], "{import}");
     }
 }
@@ -1738,30 +1765,40 @@ fn a_parameter_ahead_of_as_brings_its_word_behind_a_word_use_that_is_no_keyword(
 /// separator is two pieces or at a group with no mark, and the rename behind it counts: each
 /// start draws its line, written by hand. In the last of them the rename stands behind a
 /// repetition of its own, which the walk taken up at the name reads: a reader that opens a
-/// walk at the keyword alone passes that start.
+/// walk at the keyword alone passes that start. Each source's macro has a matcher that names
+/// the parameters of its text, and none where the text names no parameter.
 #[test]
 fn a_word_use_that_is_no_keyword_opens_a_walk_inside_an_import_alone() {
     let values = ["python3", "git"];
-    for (constant, text, name) in [
-        ("r#use", "let _ = r#use as TOOL;", "TOOL"),
-        ("r#use", "let _ = $use as TOOL;", "TOOL"),
-        ("P", "let _ = r#use::P as T;", "T"),
+    for (matcher, constant, text, name) in [
+        ("", "r#use", "let _ = r#use as TOOL;", "TOOL"),
+        ("$use:ident", "r#use", "let _ = $use as TOOL;", "TOOL"),
+        ("", "P", "let _ = r#use::P as T;", "T"),
         (
+            "",
             "P",
             "use a::b;\n        let _ = <r#use::P as T>::run();",
             "T",
         ),
     ] {
-        let (source, _) = started(constant, values, text, name);
+        let (source, _) = started_under(matcher, constant, values, text, name);
         assert_eq!(launched(&source), [] as [&str; 0], "{text}");
     }
-    for (constant, text) in [
-        ("r#use", "use crate::{$($m)=>+, r#use as T};"),
-        ("P", "use crate::{$(r#use::$P as T)=>+};"),
-        ("P", "let _ = stringify!(use a::b $(x) r#use::P as T);"),
-        ("P", "use crate::{$($m)=>+, r#use::P$(::$n)? as T};"),
+    for (matcher, constant, text) in [
+        (
+            "$($m:ident),+",
+            "r#use",
+            "use crate::{$($m)=>+, r#use as T};",
+        ),
+        ("$($P:ident),+", "P", "use crate::{$(r#use::$P as T)=>+};"),
+        ("", "P", "let _ = stringify!(use a::b $(x) r#use::P as T);"),
+        (
+            "$($m:ident),+; $($n:ident)?",
+            "P",
+            "use crate::{$($m)=>+, r#use::P$(::$n)? as T};",
+        ),
     ] {
-        let (source, start) = started(constant, values, text, "T");
+        let (source, start) = started_under(matcher, constant, values, text, "T");
         assert_eq!(launched(&source), [start], "{text}");
     }
 }
