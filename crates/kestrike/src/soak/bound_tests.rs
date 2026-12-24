@@ -606,6 +606,34 @@ fn the_smoke_soak_s_watermark_is_the_structural_floor_of_one_promise() {
 }
 
 #[test]
+fn every_composition_holds_the_chunk_length_and_the_header_version_its_volumes_were_written_with() {
+    const PLANNED: &str = "a change of this value makes every cached object of every volume unreadable: it is a \
+                           planned cold open of each volume, and the row RECORD-FORMAT of \
+                           docs/storage-assumptions.md says how it is done";
+    assert_eq!(
+        crate::storage::RECORD_HEADER_VERSION,
+        3,
+        "the record header version that the build writes and reads: {PLANNED}"
+    );
+    let soak = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery())
+        .expect("the smoke configuration");
+    let fixture = crate::storage::test_volume_with(1 << 20, 64, 4);
+    let chunks = [
+        ("the soak's composition", soak.volume().record.chunk_len),
+        (
+            "the fixture volume, which the measurement cell and the io2 journal open through `volume_on`",
+            fixture.record.chunk_len,
+        ),
+    ];
+    for (composition, chunk_len) in chunks {
+        assert_eq!(
+            chunk_len, 8192,
+            "the chunk length of {composition}: {PLANNED}"
+        );
+    }
+}
+
+#[test]
 fn a_capacity_the_volume_can_never_fill_is_a_configuration_error() {
     let config = SoakConfig {
         capacity: usize::MAX / 2,
