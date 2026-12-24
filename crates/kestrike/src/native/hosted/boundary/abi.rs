@@ -336,9 +336,9 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::BackoffCeiling => 119,              // `backoff_ceiling_us`
         Refused::SilenceFloor => 120,                // `silence_floor_us`
         Refused::EntryRoom => 121,                   // `body_cap`
-        Refused::Entries | Refused::EntryBytes(_) => START_CONFIG_ENTRIES, // `entries`
-        Refused::EngineBytes { .. } => 123,          // `dataplane.engine_bytes`
-        Refused::Slots => 124,                       // `slots`
+        Refused::Entries | Refused::EntryBytes(_) | Refused::EntryStorage => START_CONFIG_ENTRIES, // `entries`
+        Refused::EngineBytes { .. } => 123, // `dataplane.engine_bytes`
+        Refused::Slots => 124,              // `slots`
     }
 }
 

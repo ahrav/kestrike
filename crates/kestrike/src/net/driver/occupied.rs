@@ -5,8 +5,9 @@
 //! - ONE BIT AN ENTRY: an entry is a member from its [`set`](Occupied::set) to its [`clear`](Occupied::clear).
 //! - LOW TO HIGH, BY RUNS: a [`Walk`] reads the members in entry order, each once. It takes them a run at a time: the lowest member above the run before it, with the members adjacent to it in its word, as they stand when the walk reaches them. So a walk reads a member cleared under it or behind it once, reads no member cleared ahead of the run it stands in, and still reads one cleared ahead of it inside that run. Inside a run the walk is a count from one entry to the next, so a set whose every entry is a member is read as a walk of every entry is, but for one run taken from the set in 64 entries.
 //! - NO WORD ABOVE THE HIGHEST: a walk reads no word above the highest that ever held a member, so it reads no more words than the table's high-water mark spans, whatever the table's entries.
-//! - Construction allocates the words once; `set`, `clear` and a walk allocate nothing.
+//! - Construction allocates nothing: the words stand in room that [`Occupied::room`] reserved for them, once, by a reservation that returns the allocator's refusal, and [`Occupied::new`] fills them into it. `set`, `clear` and a walk allocate nothing.
 
+use std::collections::TryReserveError;
 use std::ops::Range;
 
 use crate::net::put::next_set;
@@ -25,16 +26,45 @@ pub(super) struct Walk {
     run: Range<u32>,
 }
 
+/// The room of a set's words, reserved ahead of the set and holding none: what [`Occupied::room`] gives and [`Occupied::new`] fills.
+pub(super) struct Room {
+    words: Vec<u64>,
+    /// The words the set holds.
+    count: usize,
+}
+
+impl Room {
+    /// The words the room holds room for.
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.words.capacity()
+    }
+}
+
 impl Occupied {
     /// The bytes a set over `entries` entries allocates.
     pub(super) fn bytes(entries: u32) -> usize {
         entries.div_ceil(u64::BITS) as usize * size_of::<u64>()
     }
 
-    /// The empty set over `entries` entries.
-    pub(super) fn new(entries: u32) -> Self {
+    /// Room for the set over `entries` entries: one reservation, of exactly the set's words.
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of the words, with nothing kept.
+    pub(super) fn room(entries: u32) -> Result<Room, TryReserveError> {
+        let count = entries.div_ceil(u64::BITS) as usize;
+        let mut words = Vec::new();
+        words.try_reserve_exact(count)?;
+        Ok(Room { words, count })
+    }
+
+    /// The empty set, its words filled into `room`, where they become the set's boxed slice as they stand.
+    pub(super) fn new(room: Room) -> Self {
+        let Room { mut words, count } = room;
+        words.resize(count, 0);
         Self {
-            words: vec![0; entries.div_ceil(u64::BITS) as usize].into(),
+            words: words.into_boxed_slice(),
             high: 0,
         }
     }

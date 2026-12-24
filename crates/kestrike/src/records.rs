@@ -3,7 +3,7 @@
 //! A slot's generation advances by one each time its record is removed, until it reaches the array's generation limit, so a handle to a removed record never names its successor.
 //! A slot whose generation would pass the array's generation limit retires permanently; the array keeps its construction length.
 //! Construction allocates the entries and the free list once; insert, lookup and removal allocate nothing.
-//! The array has two constructors, one that aborts where the allocator refuses and one that returns the refusal; both read one definition of what a fresh array holds.
+//! The array has two constructors, one that aborts where the allocator refuses and one that returns the refusal; both read one definition of what a fresh array holds. The second comes in two steps, for a caller that reserves ahead of the place where it fills: [`Records::room`], which returns the refusal, and [`Records::filling`], which allocates nothing.
 //! Every slot at or above the array's high-water mark has always been free, so a scan over every record stops there.
 
 use std::collections::TryReserveError;
@@ -26,6 +26,22 @@ pub(crate) struct Records<T> {
 struct Entry<T> {
     generation: u64,
     value: Option<T>,
+}
+
+/// The room of an array of records, reserved ahead of the array and holding none: its entries' and its free list's, each for exactly the array's slots. [`Records::room`] gives it and [`Records::filling`] makes the array in it.
+pub(crate) struct Room<T> {
+    entries: Vec<Entry<T>>,
+    free: Vec<u32>,
+    /// The slots of the array.
+    count: u32,
+}
+
+impl<T> Room<T> {
+    /// The entries and the free slots the room holds room for.
+    #[cfg(test)]
+    pub(crate) fn capacities(&self) -> [usize; 2] {
+        [self.entries.capacity(), self.free.capacity()]
+    }
 }
 
 impl<T> Records<T> {
@@ -55,7 +71,7 @@ impl<T> Records<T> {
         }
     }
 
-    /// The array [`with_generation_limit`](Self::with_generation_limit) builds, or the allocator's refusal with nothing kept. Each of the two reservations asks room for exactly `count`, and the array is filled into that room, so the free list holds every slot without growing and the entries become the array's boxed slice as they stand.
+    /// The array [`with_generation_limit`](Self::with_generation_limit) builds, or the allocator's refusal with nothing kept: [`room`](Self::room) for `count` slots, filled at once.
     ///
     /// # Errors
     ///
@@ -64,18 +80,41 @@ impl<T> Records<T> {
         count: u32,
         limit: u64,
     ) -> Result<Self, TryReserveError> {
+        Ok(Self::filling(Self::room(count)?, limit))
+    }
+
+    /// Room for an array of `count` slots. Each of the two reservations asks room for exactly `count`, the entries' and the free list's.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the entries' reservation or of the free list's, with nothing kept.
+    pub(crate) fn room(count: u32) -> Result<Room<T>, TryReserveError> {
         let (mut entries, mut free) = (Vec::new(), Vec::new());
         entries.try_reserve_exact(count as usize)?;
         free.try_reserve_exact(count as usize)?;
+        Ok(Room {
+            entries,
+            free,
+            count,
+        })
+    }
+
+    /// The array [`with_generation_limit`](Self::with_generation_limit) builds for the slots of `room`, filled into that room: the free list holds every slot without growing and the entries become the array's boxed slice as they stand, so the fill allocates nothing.
+    pub(crate) fn filling(room: Room<T>, limit: u64) -> Self {
+        let Room {
+            mut entries,
+            mut free,
+            count,
+        } = room;
         entries.extend((0..count).map(|_| Self::fresh()));
         free.extend(Self::free_order(count));
-        Ok(Self {
+        Self {
             entries: entries.into_boxed_slice(),
             free,
             live: 0,
             high_water: 0,
             limit,
-        })
+        }
     }
 
     /// The entry of a slot of a fresh array, which both constructors fill with: free, at generation 0.

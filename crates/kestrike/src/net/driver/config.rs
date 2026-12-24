@@ -1,10 +1,12 @@
-//! What a request driver is built from: its configuration, the memory its clients take, the one key function of the closed set, and the refusals of a build.
+//! What a request driver is built from: its configuration, the memory its clients take, the memory of its own table, the one key function of the closed set, and the refusals of a build.
 //!
 //! Invariants owned by this module:
 //!
 //! - ONE ORDER OF SLOTS: [`slots_stand`] holds a slot list to one form. Every slot holds an endpoint, every endpoint stands in exactly one slot, and the declared shard numbers rise strictly in slot order, so no number repeats and two configurations of one shard set list their slots in one order. Nothing is sorted. A zero is no shard number: [`Shard`] holds none.
 //! - THE KEY FUNCTION READS BYTE 0: [`key_number`] maps a key to a slot by the slot count alone, from the key's first byte, as its text states, so it names at most 256 slots.
+//! - THE TABLE'S MEMORY IS RESERVED AHEAD OF THE BUILD: [`TableMemory::reserve`] is the one place that allocates the blocks of a driver's table that grow with its entries, each by a reservation that returns the allocator's refusal, so a caller meets that refusal where it reserves and never inside the build. The memory is room alone: the build fills each block into its room, where it built the block before, and allocates none of them.
 
+use std::collections::{TryReserveError, VecDeque};
 use std::sync::Arc;
 
 use crate::net::client::route::ShardRoutes;
@@ -16,9 +18,13 @@ use crate::net::memory::ValidEndpointConfig;
 use crate::net::ownership::Shard;
 use crate::net::packet::PacketPool;
 use crate::net::upload::SourceSlot;
+use crate::records::{self, Records};
 use crate::storage::EngineBudgetExceeded;
 
 use super::Limits;
+use super::invalidates::{self, Invalidates};
+use super::occupied::{self, Occupied};
+use super::operation::Operation;
 use super::policy::SessionPolicy;
 #[cfg(test)]
 use crate::net::driver_tests::{Plant, planted};
@@ -112,7 +118,65 @@ pub struct PeerMemory<'m> {
     pub sources: Box<[SourceSlot<'m>]>,
 }
 
-/// The memory a driver's clients borrow or take: the parts of a [`ClientMemory`](crate::net::ClientMemory) for each endpoint, with each client's request table built from `endpoint` and charged to the driver's budget.
+/// The memory of a driver's own table, reserved ahead of the driver's build: the room of the operation records with their free IDs, of the set of the occupied entries, of the waiting queue and of the index of sent pending invalidates. Each of its six blocks is allocated here, once, by a reservation of exactly the room its count of entries asks. The memory holds no value: the driver's build fills each block into its room, and no call of the driver grows one.
+///
+/// A caller that must not meet the allocator's refusal behind a step it cannot take back reserves this first: the hosted start reserves it on its calling thread, ahead of its polling thread and of every native stage, and the thread that builds the driver is the one that first writes the blocks. The driver's build charges their bytes to its budget as its text states.
+pub struct TableMemory {
+    /// The entries the memory was reserved for.
+    entries: u32,
+    operations: records::Room<Operation>,
+    occupied: occupied::Room,
+    /// The waiting queue itself, which holds no entry until a submit.
+    waiting: VecDeque<u32>,
+    invalidates: invalidates::Room,
+}
+
+impl TableMemory {
+    /// The memory of a table of `entries` operations.
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of one block, with every block reserved ahead of it dropped and nothing kept.
+    pub fn reserve(entries: u32) -> Result<Self, TryReserveError> {
+        let operations = Records::room(entries)?;
+        let occupied = Occupied::room(entries)?;
+        let mut waiting = VecDeque::new();
+        waiting.try_reserve_exact(entries as usize)?;
+        Ok(Self {
+            entries,
+            operations,
+            occupied,
+            waiting,
+            invalidates: Invalidates::room(entries)?,
+        })
+    }
+
+    /// The entries the memory was reserved for, which a build over it takes as its configuration's own count.
+    pub fn entries(&self) -> u32 {
+        self.entries
+    }
+
+    /// The table's four parts, each filled into its room: the records at generation 0 with every ID free, the empty set, the empty queue and the index with none filed. The fill allocates nothing.
+    pub(super) fn filled(self) -> (Records<Operation>, Occupied, VecDeque<u32>, Invalidates) {
+        (
+            Records::filling(self.operations, u64::MAX),
+            Occupied::new(self.occupied),
+            self.waiting,
+            Invalidates::new(self.invalidates),
+        )
+    }
+
+    /// The room of each of the six blocks, in the order they are reserved: the operation records, the free IDs, the occupied words, the waiting queue, and the index's buckets and links.
+    #[cfg(test)]
+    pub(crate) fn rooms(&self) -> [usize; 6] {
+        let [records, free] = self.operations.capacities();
+        let [heads, links] = self.invalidates.capacities();
+        let (words, waiting) = (self.occupied.capacity(), self.waiting.capacity());
+        [records, free, words, waiting, heads, links]
+    }
+}
+
+/// The memory a driver's clients borrow or take: the parts of a [`ClientMemory`](crate::net::ClientMemory) for each endpoint, with each client's request table built from `endpoint` and charged to the driver's budget; and the memory of the driver's own table.
 pub struct DriverMemory<'m> {
     /// The one receive view, which every client shares through the driver's hub.
     pub receive: &'m PacketPool<'m>,
@@ -122,12 +186,14 @@ pub struct DriverMemory<'m> {
     pub peers: Vec<PeerMemory<'m>>,
     /// The shard routes every client shares, of at least [`routes_needed`] routes, in which the build holds a place for each slot's declared shard.
     pub routes: Arc<ShardRoutes>,
+    /// The memory of the driver's own table, reserved for the configuration's count of entries.
+    pub table: TableMemory,
 }
 
 /// Why a driver could not be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriverError {
-    /// The table would hold no operation.
+    /// The table would hold no operation, or the memory's table was reserved for another count of entries than the configuration's.
     Entries,
     /// There is no client, there are more than a peer index names, or the memory holds another count of boards and sources than there are clients.
     Clients,

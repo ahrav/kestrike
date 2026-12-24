@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::super::handle::{Counters, Handle, Shell};
 use super::super::lock::SCRIPTED_US;
 use super::super::runtime::{OnLoan, Parts, serve};
-use super::{Custody, Gate, Scripted, dark_start, link_config, link_up};
+use super::{Custody, Gate, Scripted, dark_start, link_config, link_up, storage};
 use crate::native::burst_tests::{LOCAL, PEERS};
 use crate::native::mock::{self, Counted, Forged, MockPort, iova};
 use crate::native::{Burst, Link, PortCounts, Role, Wire};
@@ -113,6 +113,7 @@ fn over_mock_port(
         view,
         releases,
         arena,
+        storage: storage(&charged.config),
     };
     let (mut budget, mut turns) = (charged.budget, 0);
     let between = |_| {

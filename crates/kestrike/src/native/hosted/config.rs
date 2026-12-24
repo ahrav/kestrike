@@ -270,6 +270,8 @@ pub enum ConfigError {
     Entries,
     /// The entries' bytes cannot be counted: the buffers' `entries × (metadata_cap + body_cap)` bytes, the entries' fixed bytes or the sum of the two overflow, where `requested` reads `usize::MAX`. The one refusal of a budget's charge that names `entries`.
     EntryBytes(EngineBudgetExceeded),
+    /// The process could not reserve the room a start takes for what grows with its entries, on its calling thread, ahead of its polling thread and of every native stage: the allocator refused a block of the polling side or of the request driver's table. No check of the configuration's values gives this kind; the start does, behind every check and its reservation of the process's one environment. Nothing of the room is kept, no native step was taken and the process's start is unspent: a smaller count starts in the same process, and so does this one once the process has the memory to give. It names `entries`, and the C boundary gives it the number of [`Entries`](Self::Entries).
+    EntryStorage,
     /// The start's budget is short: a charge passes what `dataplane.engine_bytes` leaves. `exceeded` is the budget's own refusal, with the bytes needed as `used` and `requested` together and the stated limit, and `part` names the first part of the start's charges past the limit: `entries` where the completion table's entries, their buffers, records and waiters, are it.
     EngineBytes {
         exceeded: EngineBudgetExceeded,
@@ -312,7 +314,7 @@ impl ConfigError {
             Self::SilenceFloor => "silence_floor_us",
             Self::Sources | Self::PacketRoom(_) => "dataplane.pools",
             Self::EntryRoom => "body_cap",
-            Self::Entries | Self::EntryBytes(_) => "entries",
+            Self::Entries | Self::EntryBytes(_) | Self::EntryStorage => "entries",
             Self::EngineBytes { .. } => "dataplane.engine_bytes",
         }
     }
@@ -344,8 +346,7 @@ thread_local! {
 const ENTRY_FIXED_BYTES: usize = RECORD_BYTES + WAITER_BYTES;
 
 impl Valid {
-    /// The checked configuration, for a case's reads.
-    #[cfg(test)]
+    /// The checked configuration, for the room a start reserves from it ahead of its table and for a case's reads.
     pub(crate) fn config(&self) -> &Config {
         &self.config
     }

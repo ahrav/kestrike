@@ -2,10 +2,12 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - BOUNDED: the buckets and one link for each table entry are allocated at construction, [`Invalidates::bytes`] of them, which the driver's build charges. No later call allocates. The bucket count never changes and a filed entry never moves to another bucket, so nothing grows and nothing is hashed again.
+//! - BOUNDED: the buckets and one link for each table entry stand in room that [`Invalidates::room`] reserved for them, [`Invalidates::bytes`] of them, which the driver's build charges, each by one reservation that returns the allocator's refusal. [`Invalidates::new`] fills them into that room, and no later call allocates. The bucket count never changes and a filed entry never moves to another bucket, so nothing grows and nothing is hashed again.
 //! - UNSEEDED: an entry's bucket is a fixed function of its key and interval, so equal histories file alike in every run.
 //! - ONE PLACE AN ENTRY: an entry is filed at most once, in the chain of the bucket its link names, and a chain holds exactly the filed entries of its bucket, each once. [`Invalidates::unfile`] of an entry that is not filed changes nothing.
 //! - ENTRIES, NO KEYS: the index holds entry numbers. [`Invalidates::filed`] yields every filed entry of one bucket, those of other keys that share the bucket among them, and its caller compares the key and the interval of the record each entry names. Several entries of one key and interval can stand in one chain, and a lookup yields them all. The index bounds their number by nothing: that each stands at an endpoint of its own rests on the driver's deferral test and its read of `Router::moved_from`.
+
+use std::collections::TryReserveError;
 
 /// No entry: the end of a chain, and the bucket of an entry that is not filed. No table entry bears this number, since a table of `u32` entries ends below it, and no bucket does, since [`buckets`] gives at most `1 << 31`.
 const NONE: u32 = u32::MAX;
@@ -34,6 +36,22 @@ pub(super) struct Invalidates {
     filed: u32,
 }
 
+/// The room of an index's buckets and links, reserved ahead of the index and holding none: what [`Invalidates::room`] gives and [`Invalidates::new`] fills.
+pub(super) struct Room {
+    heads: Vec<u32>,
+    links: Vec<Link>,
+    /// The table entries the index is over.
+    entries: u32,
+}
+
+impl Room {
+    /// The buckets and the links the room holds room for.
+    #[cfg(test)]
+    pub(super) fn capacities(&self) -> [usize; 2] {
+        [self.heads.capacity(), self.links.capacity()]
+    }
+}
+
 impl Invalidates {
     /// The bytes an index over `entries` table entries allocates.
     pub(super) fn bytes(entries: u32) -> usize {
@@ -41,15 +59,38 @@ impl Invalidates {
             .saturating_add((entries as usize).saturating_mul(size_of::<Link>()))
     }
 
-    /// An index over `entries` table entries with none filed.
-    pub(super) fn new(entries: u32) -> Self {
+    /// Room for an index over `entries` table entries: two reservations, of exactly the buckets and of exactly the links.
+    ///
+    /// # Errors
+    ///
+    /// The allocator's refusal of the buckets or of the links, with nothing kept.
+    pub(super) fn room(entries: u32) -> Result<Room, TryReserveError> {
+        let (mut heads, mut links) = (Vec::new(), Vec::new());
+        heads.try_reserve_exact(buckets(entries))?;
+        links.try_reserve_exact(entries as usize)?;
+        Ok(Room {
+            heads,
+            links,
+            entries,
+        })
+    }
+
+    /// An index with none filed, its buckets and links filled into `room`, where they become the index's boxed slices as they stand.
+    pub(super) fn new(room: Room) -> Self {
+        let Room {
+            mut heads,
+            mut links,
+            entries,
+        } = room;
         let unfiled = Link {
             bucket: NONE,
             next: NONE,
         };
+        heads.resize(buckets(entries), NONE);
+        links.resize(entries as usize, unfiled);
         Self {
-            heads: vec![NONE; buckets(entries)].into(),
-            links: vec![unfiled; entries as usize].into(),
+            heads: heads.into_boxed_slice(),
+            links: links.into_boxed_slice(),
             filed: 0,
         }
     }
@@ -133,6 +174,13 @@ mod tests {
     /// What an entry is filed under: a key and an interval.
     type Filed = ([u8; 32], u64, u64);
 
+    /// An index over `entries` table entries with none filed, whose room the allocator gives.
+    fn empty(entries: u32) -> Invalidates {
+        Invalidates::new(
+            Invalidates::room(entries).expect("the allocator gives the index its room"),
+        )
+    }
+
     /// The `n`-th key and interval of a history's pool: keys that differ in their first byte alone, in their last byte alone or in both, under one of two intervals.
     fn pooled(n: u64) -> Filed {
         let mut key = [0; 32];
@@ -168,7 +216,7 @@ mod tests {
     fn history(seed: u64, entries: u32, pool: u64, steps: u32) {
         let mut draws = SplitMix64::new(seed);
         let before = crate::instrument::allocated_bytes();
-        let mut index = Invalidates::new(entries);
+        let mut index = empty(entries);
         let built = crate::instrument::allocated_bytes() - before;
         assert_eq!(built, Invalidates::bytes(entries), "the build's bytes");
         let mut model = BTreeMap::new();
@@ -219,7 +267,7 @@ mod tests {
     #[test]
     fn a_removal_inside_a_chain_keeps_the_entries_around_it_and_an_entry_is_used_again() {
         let (one, other) = (pooled(0), pooled(4));
-        let mut index = Invalidates::new(4);
+        let mut index = empty(4);
         for entry in [0, 1, 2] {
             index.file(entry, &one.0, one.1, one.2);
         }
@@ -261,7 +309,7 @@ mod tests {
                 key.copy_from_slice(&bytes[..32]);
                 (key, bound(4), bound(5))
             };
-            let mut index = Invalidates::new(256);
+            let mut index = empty(256);
             for n in 0..=255 {
                 let (key, low, high) = member(n);
                 index.file(u32::from(n), &key, low, high);
