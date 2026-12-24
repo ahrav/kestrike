@@ -279,7 +279,7 @@ fn resident_units(storage: &Storage<TestPlatform>) -> Vec<u64> {
 }
 
 /// The device unit of the slot `storage`'s index binds `key` to, through a lookup, or `None` when it misses.
-fn bound_unit(storage: &Storage<TestPlatform>, key: &[u8; 32]) -> Option<u64> {
+pub(crate) fn bound_unit(storage: &Storage<TestPlatform>, key: &[u8; 32]) -> Option<u64> {
     let mut reader = storage.register().expect("a registration");
     let lease = reader.lookup(key, 4, &mut WorkBudget::new(1 << 16)).ok()?;
     let mut facts = Vec::new();
@@ -914,7 +914,7 @@ fn a_bring_up_driven_turn_by_turn_ends_where_bring_up_ends() {
     for (case, pinned) in [
         (Case::Warm, (15, 0, 1)),
         (Case::Fresh, (8, 3, 1)),
-        (Case::Damaged, (9, 0, 1)),
+        (Case::Damaged, (10, 0, 1)),
         (Case::Unrecorded, (3, 0, 1)),
     ] {
         let (whole, target) = bring_up_case(case, Drive::Whole);

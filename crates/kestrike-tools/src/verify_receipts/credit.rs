@@ -6,15 +6,16 @@
 //! its tool provenance, counts executions, and holds an `ok` outcome for each test and control
 //! of each record.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::Path;
 
-use super::admit::quint_blocks;
+use super::admit::quint_withheld;
 use super::checker::PROFILED;
 use super::completion::Completion;
 use super::controls::control_gaps;
 use super::envelope::{
-    Executed, console_gaps, evidence_text, filled, get, iterated, namespace_ids,
+    ARCHIVE_ROWS, Executed, console_gaps, evidence_text, filled, get, iterated, namespace_ids,
     qualification_gaps, shown,
 };
 use super::evidence::{opened, read_once};
@@ -24,7 +25,7 @@ use super::shared::READ_LIMIT;
 use super::values::{items, key, member, members, said};
 use super::workspace::{contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
-use crate::qualified_envelope::Domain;
+use crate::qualified_envelope::{Domain, archive_rows_gap};
 use crate::text::text;
 use crate::{python, tla_check};
 
@@ -188,7 +189,8 @@ fn sorted(members: &Object) -> Vec<&(Text, Value)> {
 }
 
 /// `blocked_lines` returns one line for each case that `withheld`, the object of
-/// [`quint_blocks`], holds, in the order of the records' ids and then of the cases' names:
+/// [`super::admit::quint_blocks`], holds, in the order of the records' ids and then of the
+/// cases' names:
 /// `- <record>: <case> withheld at <gate>; no credit`.
 ///
 /// # Errors
@@ -236,6 +238,7 @@ enum Read {
 struct Judged {
     pins: Read,
     console: Read,
+    rows: Read,
 }
 
 /// `input_refusals` refuses, as `unbound-input`, each name of `required` that `inputs` lacks,
@@ -254,6 +257,7 @@ fn input_refusals(
     let mut judged = Judged {
         pins: Read::Unnamed,
         console: Read::Unnamed,
+        rows: Read::Unnamed,
     };
     for name in required {
         if inputs.get_text(name).is_none() {
@@ -296,6 +300,7 @@ fn input_refusals(
         let kept = match name.to_str() {
             Some("pins.txt") => &mut judged.pins,
             Some("run.txt") if console => &mut judged.console,
+            Some(ARCHIVE_ROWS) => &mut judged.rows,
             _ => continue,
         };
         if !committed {
@@ -501,8 +506,8 @@ fn record_refusals(
     Ok(())
 }
 
-/// `lane_records` returns the records of `catalog` whose `job` is the lane's and whose id
-/// `blocks` leaves out. When `modules` is `Some`, a record also needs a `module` in `modules`
+/// `lane_records` returns the records of `catalog` whose `job` is the lane's and whose id is
+/// none of `withheld`. When `modules` is `Some`, a record also needs a `module` in `modules`
 /// if `lane.module` is `Some`, or a null or absent `module` if it is `None`.
 ///
 /// # Errors
@@ -514,7 +519,7 @@ fn record_refusals(
 fn lane_records<'a>(
     catalog: &'a Value,
     lane: &Lane<'_>,
-    blocks: &Object,
+    withheld: &HashSet<Text>,
     modules: Option<&[Text]>,
 ) -> Result<Vec<&'a Value>, Fault> {
     let mut records = Vec::new();
@@ -522,8 +527,7 @@ fn lane_records<'a>(
         if !matches!(member(record, "job")?, Value::String(job) if job == lane.job) {
             continue;
         }
-        if matches!(key(member(record, "id")?)?, Value::String(id) if blocks.get_text(id).is_some())
-        {
+        if matches!(key(member(record, "id")?)?, Value::String(id) if withheld.contains(id)) {
             continue;
         }
         let credited = match modules {
@@ -572,7 +576,7 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 /// of the rules below, in their order. A keyed lane, Loom or a profiled checker, takes a module
 /// filter: the records whose module [`credited_modules`] names when `lane.module` is `Some`,
 /// and the records with a null or absent module when it is `None`. A Quint lane excludes
-/// records that [`quint_blocks`] names.
+/// records whose ids [`quint_withheld`] names.
 ///
 /// 1. `uncovered-lane`, under the lane's name, for a lane outside the enveloped domains with
 ///    zero records.
@@ -621,12 +625,12 @@ pub fn credit<'a>(
         Some(module) if keyed => credited_modules(job, module, answers)?,
         _ => Vec::new(),
     };
-    let blocks = if job == "quint" {
-        quint_blocks(lane.top, catalog)?
+    let withheld = if job == "quint" {
+        quint_withheld(lane.top, catalog)?
     } else {
-        Object::new()
+        HashSet::new()
     };
-    let records = lane_records(catalog, lane, &blocks, keyed.then_some(&modules))?;
+    let records = lane_records(catalog, lane, &withheld, keyed.then_some(&modules))?;
     let enveloped = Domain::from_name(job);
     if records.is_empty() && enveloped.is_none() {
         let name = match lane.module {
@@ -730,6 +734,11 @@ pub fn credit<'a>(
         }
     }
     if let Some(domain) = enveloped {
+        if let Read::Bound(rows) = &judged.rows
+            && let Some(gap) = archive_rows_gap(rows)
+        {
+            refusals.refuse("unqualified", gap.sentence(&Text::from(ARCHIVE_ROWS)));
+        }
         for (code, reason) in qualification_gaps(domain, receipt, inventory, lane.top)? {
             refusals.refuse(code, reason);
         }
