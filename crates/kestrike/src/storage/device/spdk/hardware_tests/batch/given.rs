@@ -89,8 +89,10 @@ The second stands behind the admission, ahead of the retirement of an earlier ru
 cell-record and cell-samples. Neither reads a byte again, and neither stands ahead of the sweep of its staging
 names that the owner lock's acquisition runs. The command
 keeps the directory of its admission open to its end, and holds to that directory's device and inode the
-directory of each lock it takes behind the admission by the state path's name: the tenure's and the one it
-publishes under. Where another directory took the state path behind the admission, the tenure is refused
+directory of the tenure's lock, which is taken by the state path's name, and of the lock it publishes under.
+Where no tenure's lock is still held behind the release, it takes the lock it publishes under through the
+directory it keeps open, and publishes only where the state path still names that directory. Where another
+directory took the state path behind the admission, the tenure is refused
 behind its lock, in the words of the cell's measure command, ahead of the frame's custody mark and of every act
 of the run in that directory, the command exits 1, and no record is published there. Two limits
 remain: a manifest that is replaced and put back between two of the walks is not seen, and a file that another

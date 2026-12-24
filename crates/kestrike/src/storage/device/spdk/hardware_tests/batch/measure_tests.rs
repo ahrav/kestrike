@@ -27,7 +27,9 @@ use super::super::cell::tools::children_awaited;
 use super::given::given;
 use super::given_tests::{Inputs, on_a_thread, pair};
 use super::judged_tests::{self, opened};
-use super::measure::{Closing, REFUSAL, admitted, bound, measured, recorded, sealed, sealed_dir};
+use super::measure::{
+    Closing, REFUSAL, admitted, bound, measured, recorded, sealed, sealed_dir, sealing_of,
+};
 use super::record;
 use super::requests::Row;
 use super::run::{self, Bench};
@@ -463,7 +465,7 @@ fn the_command_holds_the_log_ahead_of_the_run() {
     assert_eq!(OWN.matches("bound(var, host, ").count(), 1, "one call");
 }
 
-/// The command binds as the cell's measure command does and ends as it does: the gate under the kind word of the workload file, the manifest's read, the state directory, the admission under the state directory's lifecycle lock, the checks ahead of the bind, the bind, the cell's frame over the standing frame's inputs, the release behind the close, the unwinding of a refused bind, the hold behind an unproven stop and the parting stand in both commands in one order. The batch makes that admission through its own `admitted`, whose probe holds the inputs to the locked directory ahead of the device's read, hands the cell's `admitted_alone` that probe, and returns the inputs' refusal in its own words and not behind the device's variable; the later check of the inputs stands in `bound` behind the claim, so the module calls `held_inputs` at those two places. Both keep the lifecycle lock until the tenure's run holds the owner lock, where the run's first act drops it, and drop it behind the conclusion where no tenure ran; both hand the frame the device and inode of the admitted directory, and both advance the store past the last session an open took, which the frame does for them. The record is published once, behind the release, from the line that `sealed` gives a whole run alone, and the command's status is the publication's. The command starts neither the tape, the tools image nor the judge. The compared text holds no literal, so the claim's refusal is also held as the source writes it: the state directory's variable and the words the command says under it stand there once. The claim is made once in `bound`, and its name stands there five times, in its statement and in the two reads of its device and inode: a second claim, a drop of the claim or a move of it changes a count. The counts read the source's tokens and observe no descriptor.
+/// The command binds as the cell's measure command does and ends as it does: the gate under the kind word of the workload file, the manifest's read, the state directory, the admission under the state directory's lifecycle lock, the checks ahead of the bind, the bind, the cell's frame over the standing frame's inputs, the release behind the close, the unwinding of a refused bind, the hold behind an unproven stop and the parting stand in both commands in one order. The batch makes that admission through its own `admitted`, whose probe holds the inputs to the locked directory ahead of the device's read, hands the cell's `admitted_alone` that probe, and returns the inputs' refusal in its own words and not behind the device's variable; the later check of the inputs stands in `bound` behind the claim, so the module calls `held_inputs` at those two places. Both keep the lifecycle lock until the tenure's run holds the owner lock, where the run's first act drops it, and drop it behind the conclusion where no tenure ran; both hand the frame the device and inode of the admitted directory, and both advance the store past the last session an open took, which the frame does for them. The record is published once, behind the release, from the line that `sealed` gives a whole run alone, and the command's status is the publication's. The command starts neither the tape, the tools image nor the judge. The compared text holds no literal, so the claim's refusal is also held as the source writes it: the state directory's variable and the words the command says under it stand there once. The claim is made once in `bound`, and its name stands there six times, in its statement, in the two reads of its device and inode and in the call of `sealing_of`, which takes the publication's lock through it where no custody lock is held: a second claim, a drop of the claim or a move of it changes a count. The body of `sealing_of` is held as written: the custody lock first, and else the claim's own lock, kept only where the state path names the claimed directory. The counts read the source's tokens and observe no descriptor.
 #[test]
 fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     let end = "\n}\n";
@@ -551,7 +553,7 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
             "opens:ran.opens,",
             "cut:ran.cut,",
             "concluded(ran,",
-            "};drop(cycle);letsealing=custody.or_else(||OwnerLock::acquire(&base.state).ok());",
+            "};drop(cycle);letsealing=sealing_of(custody,&claim,&base.state);",
             "letheld=sealed_dir(sealing.as_ref(),claim.dir());",
             "cut:match&ran{Ok(ran)=>ran.cut.as_ref().map(|cut|cut.what.as_str()),Err(refused)=>Some(refused),},",
             "open:ran.as_ref().ok().and_then(|ran|ran.opens.last()),",
@@ -571,7 +573,15 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     let words = "\"{name}: the directory the admission lock holds: {kind:?}\"";
     assert_eq!(OWN.matches(words).count(), 1, "{words}");
     assert_eq!(own.matches("Claim::of(").count(), 1, "one claim");
-    assert_eq!(own.matches("claim").count(), 5, "the claim's uses: {own}");
+    assert_eq!(own.matches("claim").count(), 6, "the claim's uses: {own}");
+    let sealing = body(OWN, "\npub(super) fn sealing_of(", end);
+    let taken = "{custody.or_else(||{letlock=claim.locked().ok()?;letnamed=std::fs::metadata(state);letnamed=named.is_ok_and(|meta|(meta.dev(),meta.ino())==claim.dir());named.then_some(lock)})";
+    assert!(sealing.ends_with(taken), "{sealing}");
+    assert_eq!(
+        OWN.matches("OwnerLock::acquire(").count(),
+        0,
+        "no lock by a name"
+    );
     assert_eq!(OWN.matches("install_run()").count(), 1);
     assert!(own.ends_with("parted(sealing,unstopped);exit"), "{own}");
     let recorded = body(OWN, "\npub(super) fn recorded(", end);
@@ -932,4 +942,70 @@ fn a_run_behind_the_admission_is_whole_in_the_admitted_directory_and_cut_where_a
         assert_eq!(ran.lines.len(), 2, "{:?}", ran.lines);
     }
     assert_eq!(sealed_dir(None, (0, 0)), None, "no lock, no record");
+}
+
+/// The name of the owner lock's file in a state directory, and of a staging record that the lock's acquisition sweeps.
+const LOCK: &str = "bind.lock";
+const STAGED: &str = "mappings.tmp";
+
+/// A file of the case's own at `path`, with `mode` and no byte, made by no lock's acquisition.
+fn planted(path: &Path, mode: u32) {
+    std::fs::write(path, "").unwrap();
+    std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+}
+
+/// The command's publication with no custody lock, by the steps the command takes over the directories of `dirs`: the admission's lock on the state directory, the cell's [`Claim`] made through it and the lock's drop, as the release leaves the command; then, where `swapped`, the other directory takes the state path; then the lock the command publishes under, by `sealing_of`, the directory it publishes in and the publication of a whole run's line. It returns the command's status and the record that stands in the admitted directory. The other directory's lock is taken nowhere in these steps but by the publication's own acquisition.
+fn published(dirs: &Swapped, swapped: bool) -> (i32, Option<String>) {
+    let admission = OwnerLock::acquire(dirs.state.path()).unwrap();
+    let claim = Claim::of(&admission).unwrap();
+    drop(admission);
+    if swapped {
+        dirs.swap();
+    }
+    let sealing = sealing_of(None, &claim, dirs.state.path());
+    let held = sealed_dir(sealing.as_ref(), claim.dir());
+    let name = record::name("batch-7", 4);
+    let line = "{\"row\": \"hit\"}\n".to_owned();
+    let exit = recorded(held.as_deref(), &name, Ok(line));
+    (exit, state::read(dirs.held(), &name).unwrap())
+}
+
+/// A directory that takes the state path behind the release and ahead of the publication's lock gains no lock file and loses no staging record, and no record is published. The replacement holds no `bind.lock` and one staging record that the owner lock's acquisition would sweep, an empty `mappings.tmp` of the case's own user with one link; the case takes no lock of it. The publication takes its lock through the claim's descriptor, so it opens the claimed directory's lock file, reads that the state path names another directory and publishes nothing: every entry of the replacement stands by name, inode, mode and bytes, with no `bind.lock` beside them, and the admitted directory holds no record. A publication that took its lock by the state path's name would make `bind.lock` in the replacement and sweep the staging record ahead of its check. The premise that such a record is swept is held in a directory of its own, whose lock the case takes. With no replacement the same steps publish the record in the state directory with status 0.
+#[test]
+fn a_directory_that_took_the_state_path_behind_the_release_gains_no_lock_file_and_keeps_its_staging_record()
+ {
+    // The case takes the lock of one directory more than once: no child of this process starts meanwhile and keeps a lock's descriptor past its drop.
+    let _live = Live::enter();
+    let control = Scratch::new();
+    planted(&control.path().join(STAGED), 0o600);
+    drop(OwnerLock::acquire(control.path()).unwrap());
+    let swept = !control.path().join(STAGED).exists() && control.path().join(LOCK).exists();
+    assert!(
+        swept,
+        "premise: an acquisition makes the lock file and sweeps"
+    );
+    let dirs = Swapped::new();
+    planted(&dirs.another().join(STAGED), 0o600);
+    let stood = entries(dirs.another());
+    let locked = stood.iter().any(|entry| entry.0 == Path::new(LOCK));
+    assert!(!locked, "premise: the replacement holds no lock file");
+    assert_eq!(published(&dirs, true), (1, None), "no record is published");
+    assert_eq!(entries(dirs.another()), stood, "the replacement's entries");
+    let whole = Swapped::new();
+    let line = Some("{\"row\": \"hit\"}\n".to_owned());
+    assert_eq!(published(&whole, false), (0, line), "no replacement");
+}
+
+/// A directory that takes the state path behind the release and holds a lock file keeps that file's mode. The replacement's `bind.lock` is a file of the case's own with mode 0644, made by no acquisition; an acquisition of the owner lock by the state path's name would tighten it to 0600 ahead of the publication's check. The publication takes its lock through the claim's descriptor: no record is published, and every entry of the replacement stands as it stood, the lock file with its mode.
+#[test]
+fn a_lock_file_of_a_directory_that_took_the_state_path_behind_the_release_keeps_its_mode() {
+    // The case takes the lock of one directory more than once: no child of this process starts meanwhile and keeps a lock's descriptor past its drop.
+    let _live = Live::enter();
+    let dirs = Swapped::new();
+    planted(&dirs.another().join(LOCK), 0o644);
+    let stood = entries(dirs.another());
+    assert_eq!(published(&dirs, true), (1, None), "no record is published");
+    assert_eq!(entries(dirs.another()), stood, "the replacement's entries");
+    let mode = std::fs::metadata(dirs.another().join(LOCK)).unwrap().mode();
+    assert_eq!(mode & 0o7777, 0o644, "the lock file's mode");
 }
