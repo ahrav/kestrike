@@ -2683,6 +2683,10 @@ fn a_status_row_is_read_behind_a_row_with_no_outer_pipe_or_with_a_leading_blank(
         "Note | x",
         "Note",
         "a note of one cell",
+        "<b>Note</b> | x |",
+        "<b>Note</b>",
+        "<https://example.test> | x",
+        "< 5 | x",
         "#tag | x",
     ] {
         let rows = format!("{loose}\n| Status | VERIFIED |");
@@ -2714,6 +2718,9 @@ fn a_status_row_is_read_behind_a_row_with_no_outer_pipe_or_with_a_leading_blank(
         "> a | b\n| Status | VERIFIED |",
         "- a | b\n| Status | VERIFIED |",
         "<div> a | b\n| Status | VERIFIED |",
+        "<!-- note --> | y\n| Status | VERIFIED |",
+        "<pre>\n| Status | VERIFIED |",
+        "<b>\n| Status | VERIFIED |",
         "    | Status | VERIFIED |",
     ] {
         let read = paged(&planted, [STATUS_ROW, rows], "DRAFT");
