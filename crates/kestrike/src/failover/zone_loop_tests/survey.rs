@@ -7392,6 +7392,29 @@ fn replacements_take_inflight_units_for_provider_work_alone() {
     );
 }
 
+#[test]
+fn a_wide_shard_s_issued_receipt_keeps_its_replacement_unit_and_takes_no_step() {
+    use crate::failover::loss::{Phase, Receipt};
+    use crate::storage::store_tests::ending_at;
+    const NARROW_END: u64 = 0xFFFF_FFFF;
+    let at_one = bounds_with(|config| config.replacements_inflight_max = 1);
+    let (stepped, waits): (&[u32], &[u32]) = (&[1], &[]);
+    for (end, replaced) in [(NARROW_END, stepped), (NARROW_END + 1, waits)] {
+        let mut scene = Scene::standby_needs(2);
+        scene.shards[1].judgement.health = Some(Health::Lost);
+        scene.shards[0].receipt = Some(Receipt {
+            phase: Phase::Issued,
+            ..receipt()
+        });
+        scene.shards[0].record = ending_at(scene.shards[0].record, end);
+        assert_eq!(
+            replaced_shards(&scene.plan_under(&at_one)),
+            replaced,
+            "end {end:#x}"
+        );
+    }
+}
+
 /// REPLACE and LAYOUT-LISTED in the plan, at `replacements_inflight_max = 1`: a created receipt whose volume's row
 /// of the listing refuses its layout, by a capacity that leaves the layout fewer than two payload units or by a
 /// layout tag that states another layout or none, keeps its step, holds no in-flight unit and gets no host, so
