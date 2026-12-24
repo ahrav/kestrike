@@ -2698,10 +2698,11 @@ fn a_write_and_a_close_that_together_outlast_the_bound_give_the_code_of_an_unrea
         let target = match stage {
             1 => micros(PART),
             2 => micros(BOTH),
-            _ => u64::MAX,
+            _ => micros(BOUND),
         };
-        let read = PACE.load(Ordering::SeqCst).saturating_add(micros(time));
-        PACE.store(read.min(target), Ordering::SeqCst);
+        let stands = PACE.load(Ordering::SeqCst);
+        let read = stands.saturating_add(micros(time));
+        PACE.store(read.min(target).max(stands), Ordering::SeqCst);
         if read >= target {
             thread::sleep(Duration::from_millis(1));
         }
