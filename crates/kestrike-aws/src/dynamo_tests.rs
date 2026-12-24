@@ -284,6 +284,18 @@ fn open_refuses_a_failed_call_a_coded_reply_and_an_unusable_table_id() {
 }
 
 #[test]
+fn an_open_that_ends_at_its_lookup_prints_the_step_in_its_line() {
+    fn unreachable(_: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        Err(std::io::ErrorKind::HostUnreachable.into())
+    }
+    let client = store_client(Https::resolving(unreachable), "absent.invalid:80", DEADLINE);
+    let line = Table::open(client, NAME).unwrap_err().to_string();
+    let head = "DescribeTable call failed: Fault { action: \"DescribeTable\", stage: Connect, \
+                step: lookup, kind: HostUnreachable, elapsed: ";
+    assert!(line.starts_with(head), "{line}");
+}
+
+#[test]
 fn open_refuses_an_unusable_reply_or_a_table_keyed_otherwise() {
     let valid = described(&json!({}));
     let tagged =
@@ -1672,6 +1684,7 @@ fn coded_server_fault() -> Scripted {
         tls: false,
         requests: 1,
         expect: Expect::Reply(500, body),
+        step: None,
     }
 }
 

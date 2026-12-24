@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -16,7 +16,7 @@ use crate::client::{Call, Client, Stage};
 use crate::clock::{Clock, basic, parse_utc};
 use crate::config::{Config, Service};
 use crate::credentials::{REFRESH_WAIT, Role};
-use crate::wire::{Lost, Reply, Request, Wire};
+use crate::wire::{Lost, Reply, Request, Step, Wire};
 
 pub(crate) enum Answer {
     Reply(Vec<u8>),
@@ -398,6 +398,32 @@ pub(crate) fn origin() -> SystemTime {
     parse_utc("2026-01-01T00:00:00Z").unwrap()
 }
 
+/// The first `now()` fixes the baseline; `set` replaces the offset from
+/// that baseline in whole milliseconds.
+pub(crate) struct Hand {
+    start: OnceLock<Instant>,
+    ahead_ms: AtomicU64,
+}
+
+impl Hand {
+    pub(crate) const fn new() -> Self {
+        Self {
+            start: OnceLock::new(),
+            ahead_ms: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn now(&self) -> Instant {
+        let ahead = Duration::from_millis(self.ahead_ms.load(Ordering::SeqCst));
+        *self.start.get_or_init(Instant::now) + ahead
+    }
+
+    pub(crate) fn set(&self, ahead: Duration) {
+        let ahead = u64::try_from(ahead.as_millis()).unwrap();
+        self.ahead_ms.store(ahead, Ordering::SeqCst);
+    }
+}
+
 pub(crate) const CAP: usize = 1024;
 
 pub(crate) fn service(deadline: Duration) -> Service {
@@ -496,6 +522,7 @@ pub(crate) struct Scripted {
     pub(crate) tls: bool,
     pub(crate) requests: usize,
     pub(crate) expect: Expect,
+    pub(crate) step: Option<Step>,
 }
 
 impl Scripted {
@@ -507,6 +534,7 @@ impl Scripted {
             tls: false,
             requests,
             expect,
+            step: None,
         }
     }
 
@@ -607,9 +635,11 @@ pub(crate) fn faults(deadline: Duration) -> Vec<Scripted> {
             tls: false,
             requests: 0,
             expect: Expect::Lost(Stage::Connect, ErrorKind::ConnectionRefused),
+            step: Some(Step::Connect),
         },
         Scripted {
             tls: true,
+            step: Some(Step::Handshake),
             ..Scripted::at(
                 "TLS failure",
                 greet(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
@@ -619,6 +649,7 @@ pub(crate) fn faults(deadline: Duration) -> Vec<Scripted> {
         },
         Scripted {
             tls: true,
+            step: Some(Step::Handshake),
             ..Scripted::at(
                 "silent TLS peer",
                 greet(b""),
