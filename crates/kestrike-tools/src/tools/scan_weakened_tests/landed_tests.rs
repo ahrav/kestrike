@@ -438,3 +438,61 @@ fn a_last_change_with_a_parent_that_declares_no_table_compares_nothing_and_names
         Ok(None)
     );
 }
+
+#[test]
+fn a_prefixed_raw_literal_stays_one_literal_whatever_text_it_holds() {
+    let row = "(\"Link\", (1, 2), (3, 4))";
+    let rows = read(&[("Link", [1, 2, 3, 4])]);
+    let closed = "it holds a comment that never closes".to_owned();
+    for (open, close) in [
+        ("br\"", "\""),
+        ("cr\"", "\""),
+        ("br#\"", "\"#"),
+        ("cr#\"", "\"#"),
+    ] {
+        let literal = format!("const NOTE: &[u8] = {open}const TABLE: &[Row] = &[];{close};\n");
+        assert_eq!(table(&literal, "TABLE"), Ok(None), "{open}");
+        let above = format!("{literal}const TABLE: &[Row] = &[{row}];\n");
+        assert_eq!(table(&above, "TABLE"), Ok(Some(rows.clone())), "{open}");
+        let commented = format!("{literal}// const TABLE: &[Row] = &[{row}];\n");
+        assert_eq!(table(&commented, "TABLE"), Ok(None), "{open}");
+        let unclosed = format!("{literal}/* const TABLE");
+        assert_eq!(table(&unclosed, "TABLE"), Err(closed.clone()), "{open}");
+    }
+}
+
+#[test]
+fn a_raw_identifier_declares_the_table_and_a_longer_name_declares_another() {
+    for name in ["TABLE", "LANDED"] {
+        for item in ["const", "static", "static mut"] {
+            let text = format!("{item} r#{name}: &[Row] = &[];");
+            assert_eq!(table(&text, name), Err(form(name)), "{text}");
+        }
+        let twice = format!("const {name}: &[Row] = &[];\nconst r#{name}: &[Row] = &[];");
+        let reason = format!("it declares {name} more than once");
+        assert_eq!(table(&twice, name), Err(reason));
+    }
+    let longer = "const TABLE\u{c9}: &[Row] = &[(\"Probe\", (9, 9), (9, 9))];\n";
+    assert_eq!(table(longer, "TABLE"), Ok(None));
+    let beside = format!("{longer}const TABLE: &[Row] = &[];\n");
+    assert_eq!(table(&beside, "TABLE"), Ok(Some(Vec::new())));
+}
+
+#[test]
+fn a_listed_file_whose_object_the_repository_lacks_is_refused_at_the_head_and_ahead_of_the_change()
+{
+    let history = History::new("landed-missing");
+    let start = history.commit(None, &[]);
+    let first = history.commit(Some(&file(T0, OTHER)), &[&start]);
+    let entry = format!("100644,{},{SOURCE}", "1234567890".repeat(4));
+    history.said(&["update-index", "--add", "--cacheinfo", &entry]);
+    let tree = history.said(&["write-tree", "--missing-ok"]);
+    let identity = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let mut args = identity.to_vec();
+    args.extend(["commit-tree", &tree, "-m", "case", "-p", &first]);
+    let lost = history.said(&args);
+    let reason = "the repository lacks the object of the file";
+    assert_eq!(history.judged(&lost), refused(&lost, reason));
+    let head = history.commit(Some(&file(T1, T0)), &[&lost]);
+    assert_eq!(history.judged(&head), refused(&lost, reason));
+}

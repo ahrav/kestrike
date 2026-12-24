@@ -3885,3 +3885,24 @@ fn a_last_change_with_a_parent_that_declares_no_table_prints_a_notice_and_exits_
     );
     assert_eq!(run.stderr, notice);
 }
+
+#[test]
+fn a_scan_from_a_subdirectory_holds_the_landed_table_as_a_scan_from_the_top_does() {
+    let repo = Repo::new("landed-subdirectory");
+    repo.change(&[(LANDED_SOURCE, &tables(3, 2))]);
+    let stale = repo.change(&[(LANDED_SOURCE, &tables(4, 9))]);
+    let root = repo.scan_head(&stale);
+    assert_eq!(root.code, Some(2), "{}", root.stderr);
+    let lacks = "LANDED lacks (\"Link\", (3, 3), (3, 3))";
+    assert!(root.stderr.contains(lacks), "{}", root.stderr);
+    let scripts = repo.repo.join("scripts");
+    let args = ["--base", repo.base.as_str(), "--head", stale.as_str()];
+    for env in [&[][..], &[("GIT_LITERAL_PATHSPECS", "1")]] {
+        let nested = repo.scan_with(&args, env, Some(&scripts));
+        assert_eq!(nested.code, root.code, "{}", nested.stderr);
+        assert_eq!(
+            (&nested.stdout, &nested.stderr),
+            (&root.stdout, &root.stderr)
+        );
+    }
+}

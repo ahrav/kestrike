@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use crate::environ::Environ;
-use crate::git::{blob_texts, git_text};
+use crate::git::{blob_bytes, git_text};
 use crate::rust_text::{Lexeme, lexemes};
 
 use super::Failure;
@@ -61,11 +61,13 @@ fn tokens(source: &str) -> Result<Vec<Token<'_>>, String> {
             at = end;
             continue;
         }
-        let rest = &source[at..];
-        let word = rest
-            .bytes()
-            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-            .count();
+        let next = spans.peek().map_or(source.len(), |&(_, start, _)| start);
+        let rest = &source[at..next];
+        let word: usize = rest
+            .chars()
+            .take_while(|here| here.is_alphanumeric() || *here == '_')
+            .map(char::len_utf8)
+            .sum();
         if word > 0 {
             found.push(Token::Word(&rest[..word]));
             at += word;
@@ -175,15 +177,20 @@ impl<'s> Cursor<'_, 's> {
 pub(super) fn table(source: &str, name: &str) -> Result<Option<Vec<Row>>, String> {
     let tokens = tokens(source)?;
     let declares = |at: &usize| {
-        let mut rest = tokens[*at..].iter();
-        matches!(rest.next(), Some(Token::Word("const" | "static")))
-            && match rest.next() {
-                Some(Token::Word("mut")) => {
-                    matches!(rest.next(), Some(Token::Word(word)) if *word == name)
-                }
-                Some(Token::Word(word)) => *word == name,
-                _ => false,
-            }
+        let mut rest = tokens[*at..].iter().peekable();
+        if !matches!(rest.next(), Some(Token::Word("const" | "static"))) {
+            return false;
+        }
+        if matches!(rest.peek(), Some(Token::Word("mut"))) {
+            rest.next();
+        }
+        let mut raw = rest.clone();
+        if matches!(raw.next(), Some(Token::Word("r")))
+            && matches!(raw.next(), Some(Token::Mark('#')))
+        {
+            rest = raw;
+        }
+        matches!(rest.next(), Some(Token::Word(word)) if *word == name)
     };
     let mut places = (0..tokens.len()).filter(declares);
     let Some(at) = places.next() else {
@@ -238,21 +245,30 @@ fn source(environ: &Environ, commit: &str) -> Result<Option<String>, Failure> {
     if files(environ, commit, &[SOURCE])?.is_empty() {
         return Ok(None);
     }
-    Ok(blob_texts(environ, &[format!("{commit}:{SOURCE}")])?.pop())
+    let mut read = blob_bytes(environ, &[format!("{commit}:{SOURCE}")])?;
+    let Some(bytes) = read.pop().flatten() else {
+        return Err(refusal(
+            commit,
+            "the repository lacks the object of the file",
+        ));
+    };
+    let text = String::from_utf8(bytes).map_err(|_| refusal(commit, "it is no UTF-8 text"))?;
+    Ok(Some(text))
 }
 
 /// `changes` lists each commit of Git's simplified history of [`SOURCE`] from `head`, child before parent,
 /// with the commit's parents in that history. Git steps over a commit whose file equals a parent's file,
 /// so each listed parent holds the file that the commit's own parent on that side holds.
 fn changes(environ: &Environ, head: &str) -> Result<Vec<(String, Vec<String>)>, Failure> {
+    let path = format!(":(top,literal){SOURCE}");
     let args = [
-        "--literal-pathspecs",
+        "--no-literal-pathspecs",
         "rev-list",
         "--parents",
         "--topo-order",
         head,
         "--",
-        SOURCE,
+        path.as_str(),
     ];
     let listed = git_text(environ, &args)?;
     let commits = listed.lines().map(|line| {
