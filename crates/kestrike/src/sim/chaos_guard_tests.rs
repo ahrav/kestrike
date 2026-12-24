@@ -1913,6 +1913,10 @@ fn attempt_crate(declared: &str, extra: &[(&str, &str)]) -> Vec<(String, String)
         .fold(files, |files, (file, source)| added(files, file, source))
 }
 
+/// A row of the fixtures of a test-only `path`: the declaration planted in
+/// `storage/mod.rs`, further files of the crate, and the findings.
+type Gated<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+
 /// Each fixture breaks one rule of the attempt guard over a small crate,
 /// and the guard reports that rule's finding alone. A call under a `cfg`
 /// that no build without `test` compiles, or in a file only such a
@@ -2265,7 +2269,7 @@ fn each_attempt_fixture_fails_its_own_rule() {
     // test-only `path` that stays under `src` is none. A walk that passed
     // such a declaration by would leave the file it names to no guard.
     let tests_file = "#[path = \"../../benches/probe/entry.rs\"]\nmod probe;";
-    let gated: [(&str, &[(&str, &str)], &[&str]); 4] = [
+    let gated: [Gated<'_>; 4] = [
         (
             "#[cfg(test)]\n#[path = \"../../benches/probe/entry.rs\"]\nmod probe;",
             &[],
