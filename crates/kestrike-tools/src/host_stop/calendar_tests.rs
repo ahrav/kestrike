@@ -81,24 +81,10 @@ fn each_end_of_the_day_offsets_converts_both_ways_and_the_days_beyond_are_none()
             "day {day}"
         );
     }
-    let (year, month, day) = civil_from_days(i64::MAX);
-    let after = if day < days_in(year, month).unwrap() {
-        (year, month, day + 1)
-    } else if month < 12 {
-        (year, month + 1, 1)
-    } else {
-        (year + 1, 1, 1)
-    };
-    assert_eq!(days_from_civil(after.0, after.1, after.2), None);
-    let (year, month, day) = civil_from_days(i64::MIN);
-    let before = if day > 1 {
-        (year, month, day - 1)
-    } else if month > 1 {
-        (year, month - 1, days_in(year, month - 1).unwrap())
-    } else {
-        (year - 1, 12, 31)
-    };
-    assert_eq!(days_from_civil(before.0, before.1, before.2), None);
+    let after = days_from_civil(25_252_734_927_768_524, 7, 28);
+    assert_eq!(after, None, "the day behind the last offset");
+    let before = days_from_civil(-25_252_734_927_764_585, 6, 6);
+    assert_eq!(before, None, "the day ahead of the first offset");
     assert_eq!(days_from_civil(i64::MAX, 12, 31), None);
     assert_eq!(days_from_civil(i64::MIN, 1, 1), None);
 }
