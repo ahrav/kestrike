@@ -4414,16 +4414,16 @@ fn wide() -> Shape {
 }
 
 /// [`wide`] under the shape record of `members`.
-fn wide_under(ebs: crate::storage::AttachShape) -> Shape {
-    let members = serde_json::json!({
-        "read_ops": ebs.read_ops,
-        "read_commands": ebs.read_commands,
-        "read_ahead": ebs.read_ahead,
-        "buffer_bytes": ebs.buffer_bytes,
-        "table_depth": ebs.table_depth,
-        "metadata_commands": ebs.metadata_commands,
+fn wide_under(members: crate::storage::AttachShape) -> Shape {
+    let json = serde_json::json!({
+        "read_ops": members.read_ops,
+        "read_commands": members.read_commands,
+        "read_ahead": members.read_ahead,
+        "buffer_bytes": members.buffer_bytes,
+        "table_depth": members.table_depth,
+        "metadata_commands": members.metadata_commands,
     });
-    let record = super::super::cell::shape::Record::parse(members.to_string().as_bytes());
+    let record = super::super::cell::shape::Record::parse(json.to_string().as_bytes());
     Shape {
         bytes: 4 * shape().bytes,
         concurrency: 32,
@@ -4432,7 +4432,7 @@ fn wide_under(ebs: crate::storage::AttachShape) -> Shape {
     }
 }
 
-/// The endpoint at the width of the workload that the `ebs` kind's first seal fixes: a concurrency of 32 under the product's attach shape, over an arena of 16 response buffers and 33 receive-write buffers. Each start check of the owner holds on the endpoint's values, the storage the sizing builds and the receive pool, with both sides stated. Under the cell's own pools for that shape the read-backed count is 22 and the receive-write buffers hold the fill records and one. The case below runs a tenure over the sized arena, and the one behind it holds the tenure's `bounds` refusal to the cell's pools for a record of 8 read operations.
+/// The endpoint at the width of the workload that the `ebs` kind's first seal fixes: a concurrency of 32 under the product's attach shape, over an arena of 16 response buffers and 33 receive-write buffers. Each start check of the owner holds on the endpoint's values, the storage the sizing builds and the receive pool, with both sides stated. Under the cell's own pools for that shape the read-backed count is 22 and the receive-write buffers hold the fill records and one. The two cases below run a tenure over each arena, and the one behind them holds the tenure's `bounds` refusal to the cell's pools for a record of 8 read operations.
 #[test]
 fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_each_start_check() {
     let ebs = crate::storage::AttachShape::EBS;
@@ -4561,6 +4561,32 @@ fn a_tenure_at_a_concurrency_of_thirty_two_opens_fresh_over_sixteen_response_and
     assert_eq!(
         (config.put.puts, config.request_slots),
         (32, 40),
+        "the endpoint the tenure starts"
+    );
+    let setup = owner_setup();
+    let mut rig = Sim::shaped(&arena, &wide);
+    let run = Run {
+        shape: wide,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "{tenured:?}"
+    );
+}
+
+/// Over the cell's own pools for the product's shape a tenure at a concurrency of 32 opens fresh: the pools hold 88 receive-write buffers, above the 33 that 32 fill records and one need, and 44 response buffers, which back 22 of the endpoint's request slots beside its PUT cap of 32.
+#[test]
+fn a_tenure_at_a_concurrency_of_thirty_two_opens_fresh_over_the_cell_s_own_pools_for_the_product_s_shape()
+ {
+    let wide = wide();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let config = endpoint(&widened(&wide), &arena);
+    assert_eq!(
+        (config.put.puts, config.get_reserve, config.request_slots),
+        (32, 22, 54),
         "the endpoint the tenure starts"
     );
     let setup = owner_setup();

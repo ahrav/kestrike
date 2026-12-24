@@ -663,7 +663,11 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
             SMOKE.pressure, EBS.read_ops
         )
     );
-    assert!(SMOKE.capacity > held, "the smoke ledger holds the shape");
+    assert_eq!(
+        (held, SMOKE.capacity),
+        (45, 48),
+        "the smoke ledger holds the shape's 45 entries and three more"
+    );
     for (pressure, capacities) in [(4, [44, 45, 46]), (6, [46, 47, 48])] {
         let held = pressure + 41;
         for capacity in capacities {

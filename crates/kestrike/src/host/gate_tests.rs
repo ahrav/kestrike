@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,12 +26,11 @@ use crate::host::serve::{
     Attachment, Custody, Endpoint, Served, bring_up, serve, start_up, start_up_with_nonce,
 };
 use crate::net::link::{Faults, LinkEnd, network};
-use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, WIDE_OWNER, collect, entries, packet_arena};
+use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, WIDE_OWNER, collect, configured_client};
 use crate::net::{
-    Caps, Client, ClientConfig, ClientMemory, ClientRequest, DatagramError, Datagrams,
-    EndpointConfig, FetchConfig, Outcome as Fetched, Outgoing, OwnerConfig, PacketLease,
-    PacketPool, PressureRefusals, Received, Releases, RequestCensus, SessionState, ShardRoutes,
-    UploadConfig,
+    Caps, Client, ClientConfig, DatagramError, Datagrams, FetchConfig, Outcome as Fetched,
+    Outgoing, OwnerConfig, PacketLease, PacketPool, PressureRefusals, Received, Releases,
+    RequestCensus, SessionState, ShardRoutes, UploadConfig,
 };
 use crate::storage::device::sim::{
     Media, Mode, SCRIPT, SimConfig, SimControl, StatusForm, media, sim_attached,
@@ -48,9 +48,8 @@ use crate::storage::warm_sim::{
     object_key, shard_store, storage_changed, storage_with_fills, tenure_a_with,
 };
 use crate::storage::{
-    AttachError, AttachShape, BufferArena, Disk, EngineBudget, MetadataOutcome, OpenReason,
-    Operation, PoolKind, Readiness, ServingClock, ShapeMember, ShapeRefusal, Storage, TableError,
-    Volume,
+    AttachError, AttachShape, Bound, BufferArena, Disk, EngineBudget, MetadataOutcome, OpenReason,
+    Operation, Readiness, ServingClock, ShapeMember, ShapeRefusal, Storage, TableError, Volume,
 };
 
 const EBS: AttachShape = AttachShape::EBS;
@@ -83,15 +82,10 @@ fn device_over(
 }
 
 fn arena(read_len: u32, receive_len: u32) -> BufferArena<TestPlatform> {
-    arena_receiving(9, (read_len, receive_len))
+    arena_of((16, 9), (read_len, receive_len))
 }
 
-/// [`arena`] with `receive` receive-write buffers, which an attach holds to one more than the storage's fill records.
-fn arena_receiving(receive: u32, lens: (u32, u32)) -> BufferArena<TestPlatform> {
-    arena_of((16, receive), lens)
-}
-
-/// [`arena_receiving`] with `read` read-response buffers, of which an owner's start holds two for each request slot a read backs.
+/// An arena of `read` read-response buffers, of which an owner's start holds two for each request slot a read backs, and `receive` receive-write buffers, which an attach holds to one more than the storage's fill records.
 fn arena_of(
     (read, receive): (u32, u32),
     (read_len, receive_len): (u32, u32),
@@ -236,13 +230,13 @@ fn an_attach_under_the_serving_gate_runs_with_the_ebs_bounds() {
     let gate = HostGate::serving();
     let registry = shared_table(Vec::new());
     let (disk, control) = device(&registry, 40, 262_144);
-    let arena = arena_of((80, 9), (262_144, 262_144));
+    let arena = arena_of((82, 9), (262_144, 262_144));
     let clock = Driving::new(&control, []);
     let tenure = acquired(&gate, disk, &arena, &clock);
     let storage = storage_of(EBS);
     let wire = Wire::new();
     let receive = wire.pool();
-    // Of 43 request slots the PUT cap of two leaves 41 for reads to back, one more than the 40 read operations, which the arena's 80 response buffers back at two a read, so the owner's start refuses and returns the volume.
+    // Of 43 request slots the PUT cap of two leaves 41 for reads to back, one more than the 40 read operations. The arena's 82 response buffers back 41 at two a read, so the read operations alone refuse the owner's start, which returns the volume.
     let refusing = Endpoint {
         config: crate::net::OwnerConfig {
             request_slots: 43,
@@ -264,9 +258,9 @@ fn an_attach_under_the_serving_gate_runs_with_the_ebs_bounds() {
     let Exit::Fault(text) = &unbrought.exit else {
         panic!("the start ended {:?}", unbrought.exit);
     };
-    assert!(
-        text.starts_with("owner start: Capacity { slots: 43, puts: 2, read_ops: 40, buffers: 80"),
-        "{text}"
+    assert_eq!(
+        text,
+        "owner start: Capacity { slots: 43, puts: 2, read_ops: 40, buffers: 82 }"
     );
     let Custody::Volume { volume, .. } = &unbrought.custody else {
         panic!("a refused owner start returns the volume");
@@ -295,7 +289,7 @@ fn a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_bes
     let gate = HostGate::serving();
     let registry = shared_table(Vec::new());
     let (disk, control) = device(&registry, u32::from(EBS.table_depth), EBS.buffer_bytes);
-    let arena = arena_receiving(33, (EBS.buffer_bytes, EBS.buffer_bytes));
+    let arena = arena_of((16, 33), (EBS.buffer_bytes, EBS.buffer_bytes));
     let clock = Driving::new(&control, []);
     let tenure = acquired(&gate, disk, &arena, &clock);
 
@@ -348,10 +342,10 @@ fn a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_bes
     assert_eq!(exit, Exit::Stopped);
 }
 
-/// The first principal's client over `end` with `slots` request slots, each holding a window of four fragments in `pool`, the receive view of `packets`.
+/// The first principal's client over `end` with `slots` request slots, each holding a window of four fragments in `pool`.
 fn client_of<'m>(
     slots: u32,
-    (packets, pool, releases): (&BufferArena<TestPlatform>, &'m PacketPool<'m>, &'m Releases),
+    (pool, releases): (&'m PacketPool<'m>, &'m Releases),
     end: LinkEnd<'m>,
 ) -> Client<'m, LinkEnd<'m>> {
     let config = ClientConfig {
@@ -375,27 +369,26 @@ fn client_of<'m>(
         bootstrap_attempts: 4,
         batch: 8,
     };
-    let table = EndpointConfig {
-        peers: 1,
-        request_slots: slots,
-        peer_requests: slots,
-        receive_reserve: 8,
-        batch: 8,
+    let capacity = 8.try_into().expect("a positive capacity");
+    let routes = ShardRoutes::new(capacity, &mut EngineBudget::new(1 << 20));
+    let routes = std::sync::Arc::new(routes.expect("the routes fit the budget"));
+    let nonce = |nonce: &mut [u8; 16]| {
+        nonce[0] = 2;
+        Ok(())
     };
-    let table = table.validate::<ClientRequest>(packets.config());
-    let mut budget = EngineBudget::new(1 << 24);
-    let routes = ShardRoutes::new(8.try_into().expect("a positive capacity"), &mut budget);
-    let memory = ClientMemory {
-        receive: pool,
+    configured_client(
+        0,
+        config,
+        pool,
         releases,
-        requests: (table.expect("a valid table").request_table(&mut budget)).expect("a table"),
-        sources: Box::default(),
-        routes: std::sync::Arc::new(routes.expect("the routes fit the budget")),
-    };
-    Client::initialize(config, memory, end, &entries()[..1], 1, &mut budget).expect("a client")
+        end,
+        Box::default(),
+        nonce,
+        routes,
+    )
 }
 
-/// Under the serving gate one client holds 32 GETs of 32 keys live at once. The owner restarts over a warm volume of 32 resident objects with the shape's storage, a device that grants the shape's table and an arena of two response buffers for each of the shape's read operations, under a request table of 40 slots that one peer may fill and a PUT cap of two. While the device executes no command, the 32 reads stand at it and the owner's census reads 32 active requests with no GET refused for pressure; once the device runs, each GET completes with its object's bytes.
+/// Under the serving gate one client holds 32 GETs of 32 keys live at once. The owner restarts over a warm volume of 32 resident objects with the shape's storage, a device that grants the shape's table and an arena of two response buffers for each of the shape's read operations, under a request table of 40 slots that one peer may fill and a PUT cap of two. While the device executes no command, it holds a command of 32 distinct read operations and the owner's census reads 32 active requests with no GET refused for pressure; once the device runs, each GET completes with its object's bytes.
 #[test]
 fn thirty_two_gets_of_one_client_stand_live_at_the_device_under_the_serving_gate_and_each_completes_with_its_bytes()
  {
@@ -413,14 +406,11 @@ fn thirty_two_gets_of_one_client_stand_live_at_the_device_under_the_serving_gate
     let tenure = recovered_as(&gate, restart, (disk, &arena, &clock), Box::new(ZeroClock));
 
     let storage = storage_of(EBS);
-    let (wire, client_packets) = (Wire::new(), packet_arena(136, 16384));
-    let receive = wire.pool();
-    let client_pool = PacketPool::new(&client_packets, PoolKind::PacketReceive, 8);
-    let client_pool = client_pool.expect("a receive view");
+    let (wire, client_wire) = (Wire::new(), Wire::holding(136));
+    let (receive, client_pool) = (wire.pool(), client_wire.pool());
     let releases = Releases::new(32, &mut EngineBudget::new(1 << 20)).expect("a release board");
     let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
-    let memory = (&client_packets, &client_pool, &releases);
-    let client = RefCell::new(client_of(32, memory, client_end));
+    let client = RefCell::new(client_of(32, (&client_pool, &releases), client_end));
     // One round of the world outside the owner, 100 microseconds long: the link, the client and, unless `frozen`, the device.
     let (turn, frozen) = (Cell::new(0_u64), Cell::new(false));
     let round = || {
@@ -481,13 +471,19 @@ fn thirty_two_gets_of_one_client_stand_live_at_the_device_under_the_serving_gate
                     }));
                 }
             } else if frozen.get() {
-                let held = control.held();
-                let reads = held.iter().filter(|held| held.operation == Operation::Read);
-                let reads = reads.count();
+                // The read operations with a command at the device: a held command the volume bound to no read counts for none.
+                let bound = owner.volume_bound().0;
+                let reads: BTreeSet<u32> = (control.held().iter())
+                    .filter_map(|held| bound.iter().find(|(token, _)| *token == held.token))
+                    .filter_map(|(_, bound)| match bound {
+                        Bound::Read { slot, .. } => Some(*slot),
+                        _ => None,
+                    })
+                    .collect();
                 let refused = owner.serve_report().refused_pressure;
-                standing = Some((reads, owner.census(), refused));
+                standing = Some((reads.len(), owner.census(), refused));
                 // The device runs again once every GET's read stands at it, or 1,000 rounds behind the GETs where one never does.
-                frozen.set(reads < 32 && now < asked + 100_000);
+                frozen.set(reads.len() < 32 && now < asked + 100_000);
             } else {
                 for (_, get, bytes) in &mut gets {
                     collect(&mut client, *get, bytes);
@@ -511,7 +507,7 @@ fn thirty_two_gets_of_one_client_stand_live_at_the_device_under_the_serving_gate
     assert_eq!(
         standing,
         Some((32, census, PressureRefusals::default())),
-        "the reads at the device, the owner's census and its pressure refusals while the device stood still"
+        "the read operations at the device, the owner's census and its pressure refusals while the device stood still"
     );
     let client = client.into_inner();
     for (n, get, bytes) in gets {

@@ -68,7 +68,7 @@ impl AttachShape {
     ///   GET records, the draining ones among them, number fewer than the reads its volume backs, so 32 records
     ///   serve a client's 32 GETs in flight and 8 serve the records that drain while its next GETs arrive. Nothing
     ///   holds the draining records to 8: a GET that finds 40 GET records live is refused for request pressure.
-    /// - `read_commands`, 32: each single-extent read needs one table slot. [`Volume::write_room`](crate::storage::Volume::write_room) counts lent read slots toward fill-write capacity, 37 slots at the most on an idle volume.
+    /// - `read_commands`, 32: each single-extent read needs one table slot, so 32 reads hold a command at once and a read past them holds its read operation and waits for a slot. [`Volume::write_room`](crate::storage::Volume::write_room) counts lent read slots toward fill-write capacity, 37 slots at the most on an idle volume.
     /// - `read_ahead`, 0: a read's one command carries its whole extent.
     /// - `metadata_commands`, 1: the least attach admits.
     /// - `write_join`, 0: disables write joining.
@@ -77,10 +77,11 @@ impl AttachShape {
     ///   `depth - read_commands - metadata_commands - report_commands` that attach gives fills' writes. A device
     ///   whose queue grants fewer than 40 commands is refused before the attach.
     ///
-    /// The cost stands in the arena: an owner's start holds two response buffers for each request slot a read
-    /// backs, so the arena that backs the 40 read operations holds 80 read-response buffers, 20,971,520 bytes.
-    /// A PUT's record holds a slot of the owner's request table and no read operation record, so under a table of
-    /// 40 slots each PUT in flight leaves one slot fewer for GETs.
+    /// The cost stands in the arena: an owner's start holds [`BUFFERS_PER_READ`](crate::net::BUFFERS_PER_READ)
+    /// response buffers for each request slot a read backs ([`OwnerError::Capacity`](crate::net::OwnerError::Capacity)),
+    /// so the arena that backs the 40 read operations holds 80 read-response buffers, 20,971,520 bytes. A PUT's
+    /// record holds a slot of the owner's request table and no read operation record, so under an owner's request
+    /// table of 40 slots each PUT in flight leaves one slot fewer for GETs.
     pub const EBS: Self = Self {
         read_ops: 40,
         read_commands: 32,

@@ -2909,6 +2909,7 @@
             "host::gate::tests::a_composition_of_eight_read_operations_is_refused_under_the_serving_gate_at_its_first_departing_member",
             "host::gate::tests::a_table_of_forty_slots_starts_under_the_serving_gate_with_thirty_two_puts_beside_eight_read_backed_slots",
             "host::gate::tests::an_attach_under_the_serving_gate_runs_with_the_ebs_bounds",
+            "host::gate::tests::the_serving_gate_refuses_each_input_that_departs_from_the_shape",
             "host::gate::tests::thirty_two_gets_of_one_client_stand_live_at_the_device_under_the_serving_gate_and_each_completes_with_its_bytes",
             "host::incarnation::tests::a_bring_up_held_on_a_clock_refusal_writes_its_line_to_the_sink_and_nothing_to_the_record",
             "host::incarnation::tests::a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back",

@@ -404,10 +404,10 @@ pub(super) fn arena_with<P: Platform>(
     reservations: Option<ReservationLimits>,
 ) -> Result<BufferArena<P>, String> {
     let mut pools = vec![
-        // Two response buffers for each of the shape's read operations.
+        // The pool an owner's start asks of an arena that backs every read operation of the shape. A soak read holds one buffer at a time.
         PoolSpec {
             kind: PoolKind::ReadResponse,
-            count: 2 * SHAPE.read_ops,
+            count: crate::net::BUFFERS_PER_READ * SHAPE.read_ops,
             buffer_len: SHAPE.buffer_bytes,
         },
         PoolSpec {
