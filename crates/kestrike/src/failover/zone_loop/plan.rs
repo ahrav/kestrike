@@ -1654,6 +1654,7 @@ impl<'a> Zone<'a> {
                         .err()
                 })
                 .map(|(_, blocker, _)| blocker)
+                .or((!self.waits(records, host)).then_some(Blocker::NoEligibleHost))
                 .or((self.moving.holds(host)).then_some(Blocker::NoEligibleHost))
                 .or((self.hosts.get(&host))
                     .is_some_and(|view| Self::unwithdrawn(view, records))

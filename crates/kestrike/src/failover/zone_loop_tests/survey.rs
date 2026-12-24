@@ -6331,7 +6331,7 @@ fn a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan
 
 #[test]
 fn a_slot_host_that_displaces_a_draining_named_standby_is_designated_once_its_wait_entry_stands() {
-    let displaced = |waits: bool, named_waits: bool| {
+    let displaced = |waits: bool, named: Option<bool>| {
         let mut scene = Scene::new(vec![records(
             1,
             OWNER,
@@ -6345,9 +6345,9 @@ fn a_slot_host_that_displaces_a_draining_named_standby_is_designated_once_its_wa
             let waiting = wait_entry(1, volume(1));
             scene.reports.get_mut(&12).unwrap().entries.push(waiting);
         }
-        if named_waits {
+        if named.is_some() {
             let waiting = VolumeEntry {
-                named: Some(true),
+                named,
                 ..wait_entry(1, volume(1))
             };
             scene.reports.get_mut(&13).unwrap().entries.push(waiting);
@@ -6359,13 +6359,55 @@ fn a_slot_host_that_displaces_a_draining_named_standby_is_designated_once_its_wa
         host: host(12),
         target: Target::of(&shard_record(1, OWNER, Some(13))),
     };
-    assert_eq!(displaced(true, false).steps, [designate]);
+    assert_eq!(displaced(true, None).steps, [designate]);
     assert_eq!(
-        displaced(false, true).steps,
+        displaced(false, Some(true)).steps,
         [designate],
         "beside a named standby that waits, the census entry selects the slot host"
     );
-    let held = displaced(false, false);
+    let enrolled = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Enrolled,
+        host: host(12),
+    };
+    for named in [None, Some(false)] {
+        let held = displaced(false, named);
+        let row = (enrolled, Some(Blocker::NoEligibleHost));
+        assert_eq!(state_of(&held, 1), row, "{named:?}");
+        assert!(held.steps.is_empty(), "{named:?}: {:?}", held.steps);
+    }
+}
+
+#[test]
+fn an_enrolled_slot_host_beside_a_named_standby_whose_attach_ended_is_designated_once_its_wait_entry_stands()
+ {
+    let ended = |waits: bool| {
+        let mut scene = Scene::new(vec![records(
+            1,
+            OWNER,
+            Some(13),
+            lineage(&[(host(12), c_pair())]),
+        )]);
+        let active = &mut scene.shards[0].active;
+        active.volume = volume(1);
+        let seq = active.live(host(13)).unwrap();
+        let entry = active.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().kind = EventKind::Ended;
+        assert!(active.live(host(13)).is_none() && active.enrolled(host(12)).is_some());
+        scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+        if waits {
+            let waiting = wait_entry(1, volume(1));
+            scene.reports.get_mut(&12).unwrap().entries.push(waiting);
+        }
+        scene.plan()
+    };
+    let designate = Step::Designate {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&shard_record(1, OWNER, Some(13))),
+    };
+    assert_eq!(ended(true).steps, [designate]);
+    let held = ended(false);
     let enrolled = ShardState::Enrolling {
         need: Need::Standby,
         phase: EnrollPhase::Enrolled,

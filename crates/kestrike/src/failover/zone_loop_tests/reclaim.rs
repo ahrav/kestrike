@@ -893,6 +893,7 @@ fn the_owner_and_the_named_standby_keep_their_attaches_and_a_deposed_owner_ranks
 #[test]
 fn a_designation_that_races_the_end_write_replans_and_enrolls_another_host() {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());
     let standby = cell.shard(1).standby.unwrap();
     let before = cell.snapshot();

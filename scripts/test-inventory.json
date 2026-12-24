@@ -2370,6 +2370,7 @@
             "failover::zone_loop::tests::survey::an_ended_entry_with_its_pair_recorded_or_no_usable_listing_takes_no_detach_or_release",
             "failover::zone_loop::tests::survey::an_ended_named_standby_holds_no_place_under_its_hosts_standby_limit",
             "failover::zone_loop::tests::survey::an_ended_role_host_takes_no_detach_or_release_and_a_non_role_twin_does",
+            "failover::zone_loop::tests::survey::an_enrolled_slot_host_beside_a_named_standby_whose_attach_ended_is_designated_once_its_wait_entry_stands",
             "failover::zone_loop::tests::survey::an_entry_host_whose_own_history_closes_its_attach_yields_the_slot",
             "failover::zone_loop::tests::survey::an_unenrolled_named_standby_beside_a_failed_entry_host_stays_the_incumbent",
             "failover::zone_loop::tests::survey::an_unenrolled_named_standby_beside_an_entry_of_the_owner_stays_the_incumbent",
