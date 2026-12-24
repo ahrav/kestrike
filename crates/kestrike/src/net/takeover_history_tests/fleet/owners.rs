@@ -1825,21 +1825,45 @@ impl Fleet<'_> {
         use super::hosts::{Scenario, Up};
         use super::reconcile::{Call, Status};
         let mut due = Vec::new();
+        let waited = std::mem::take(&mut self.roleless);
         for at in 0..self.cells.len() {
             let placement = self.cells[at].placement;
             let volume = self.volume_now(at);
+            let record = {
+                let store = self.store.0.borrow();
+                let item = store.current(&crate::storage::store::Key::Shard(placement.shard));
+                item.and_then(|item| ShardRecord::decode(&item.value).ok())
+            };
+            let unnamed = |host| {
+                let named =
+                    |record: &ShardRecord| record.owner == host || record.standby == Some(host);
+                record.as_ref().is_some_and(|record| !named(record))
+            };
+            let attached = |host| {
+                let member = self.member_of(host)?;
+                let of = self.topology.members[member];
+                let seq = volume.live(host)?;
+                let bound = volume.event(seq).and_then(|entry| entry.instance) == Some(of.instance);
+                let running = self.hosts[member].up == Up::Running;
+                (bound && running && of.zone == placement.zone).then_some((member, of.instance))
+            };
             let unenrolled = (volume.live_hosts())
                 .filter(|&host| volume.enrolled(host).is_none())
-                .filter_map(|host| {
-                    let member = self.member_of(host)?;
-                    let of = self.topology.members[member];
-                    let seq = volume.live(host)?;
-                    let bound =
-                        volume.event(seq).and_then(|entry| entry.instance) == Some(of.instance);
-                    let running = self.hosts[member].up == Up::Running;
-                    (bound && running && of.zone == placement.zone).then_some((member, of.instance))
-                });
+                .filter_map(attached);
             let unenrolled: Vec<_> = unenrolled.collect();
+            let roleless = (volume.live_hosts())
+                .filter(|&host| volume.enrolled(host).is_some())
+                .filter(|&host| unnamed(host))
+                .filter_map(attached);
+            let roleless: Vec<_> = roleless.map(|(member, _)| member).collect();
+            for member in roleless {
+                let waits = self.cells[at].holder != member
+                    && !self.parked_on(at).contains(&member)
+                    && self.cells[at].local_of(member).is_some();
+                if waits {
+                    due.push((at, member));
+                }
+            }
             if unenrolled.is_empty() {
                 continue;
             }
@@ -1865,6 +1889,7 @@ impl Fleet<'_> {
             }
             let of = self.topology.members[member];
             let placement = self.cells[at].placement;
+            let enrolled = self.volume_now(at).enrolled(of.host).is_some();
             let aimed = || {
                 let (repaired, need) = self.repaired()?;
                 let named = (self.cells[at].planned.iter()).any(|(host, _)| *host == of.host);
@@ -1873,6 +1898,7 @@ impl Fleet<'_> {
             let cell = match self.config.scenario {
                 Scenario::Crash(cell)
                     if cell.call == Call::Enroll
+                        && !enrolled
                         && self.recon.crashed.is_empty()
                         && self.log.host_losses > 0
                         && self.reconcilers[0].status == Status::Running =>
@@ -1927,6 +1953,8 @@ impl Fleet<'_> {
             if exit != Exit::Stopped {
                 self.end_wait(at, member);
                 self.note_waited(member, at, &exit);
+            } else if enrolled {
+                self.roleless.insert((at, member));
             }
             assert!(
                 failed.borrow().is_empty(),
@@ -1969,6 +1997,12 @@ impl Fleet<'_> {
                 && local.pair() == pair
             {
                 self.cells[at].enrolled(member, pair, Stored(Ok(local)));
+            }
+        }
+        for (at, member) in waited {
+            let named = (self.cells[at].waiting).is_some_and(|(of, ..)| of == member);
+            if !named && !self.roleless.contains(&(at, member)) {
+                self.forget_published(at, member);
             }
         }
     }

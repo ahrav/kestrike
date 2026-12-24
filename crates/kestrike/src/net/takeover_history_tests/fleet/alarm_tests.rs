@@ -1013,9 +1013,18 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
         let [(successor, round)] = named[..] else {
             panic!("shard {shard}: one designation: {named:?}");
         };
+        let ended = round.map(|round| round + reconcile::TICK_ROUNDS);
         assert!(
-            successor != HOLDER && *until == round && Some(*from) < round,
-            "shard {shard}: the run from {from} ends at {until:?}, the round H{} is named",
+            successor != HOLDER && *until == ended && Some(*from) < round,
+            "shard {shard}: the run from {from} ends at {until:?}, the tick behind the round H{} is named",
+            successor - 1001
+        );
+        let relieved = (report.hosts.held.iter()).find(|&&(_, host, _)| host != HOLDER);
+        let relieved = relieved.map(|&(round, ..)| round);
+        assert!(
+            matches!((round, relieved), (Some(named), Some(relieved)) if named < relieved),
+            "shard {shard}: H{} is named in round {round:?}, behind its own wait entry and while H3 holds s3, \
+             which another host takes in round {relieved:?}",
             successor - 1001
         );
     }
