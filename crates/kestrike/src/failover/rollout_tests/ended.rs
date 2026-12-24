@@ -784,15 +784,30 @@ fn a_reopen_whose_log_leaves_a_displaced_transfer_out_keeps_the_halt_it_owes() {
         (Some(Reason::Takeover), 0)
     );
     world.later(1);
-    assert_eq!(
-        read(&mut reopened, &mut world),
-        (Some(Reason::Takeover), 0)
-    );
+    assert_eq!(read(&mut reopened, &mut world), (Some(Reason::Takeover), 0));
     world.later(1);
     let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
     for _ in 0..3 {
         world.later(1);
         assert_eq!(read(&mut reopened, &mut world), (None, 0));
+    }
+}
+
+#[test]
+fn a_role_changed_lineage_read_ahead_of_the_ended_exit_counts_once_the_exit_is_read() {
+    for status in [ExitStatus::Exited, ExitStatus::Overtaken] {
+        let (mut world, mut gate, action) = admitted();
+        world.later(20);
+        serve(&mut world, action.shard.2, Some(Ended::RoleChanged));
+        assert_eq!(read(&mut gate, &mut world), (None, 1), "{status:?}");
+        world.later(1);
+        let entry = waiting(&world, Some(kept(&action, status, 0)));
+        leave(&mut world, entry);
+        let expected = match status {
+            ExitStatus::Exited => (None, 0),
+            _ => (Some(Reason::Takeover), 1),
+        };
+        assert_eq!(read(&mut gate, &mut world), expected, "{status:?}");
     }
 }
