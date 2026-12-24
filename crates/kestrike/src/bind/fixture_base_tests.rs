@@ -964,6 +964,83 @@ fn a_statx_answer_whose_mask_reports_no_mount_id_is_unread() {
     );
 }
 
+/// Answers each later `statx` system call of this thread that asks for the mount ID alone, as [`mount_of`]
+/// asks, with `errno`. Every other call reaches the kernel, the standard library's `statx` for a level's
+/// metadata among them, which asks for other fields.
+fn refuse_mount_reads(errno: libc::c_int) {
+    let statement = |code: u32, jf: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt: 0,
+        jf,
+        k,
+    };
+    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    let unless = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    // The system call's number is the first word of `seccomp_data`. `statx` takes its mask as the fourth
+    // argument, the 64-bit field at byte 40, and a load reads the 32 bits at its offset in native order.
+    let mask = if cfg!(target_endian = "big") { 44 } else { 40 };
+    let statx = u32::try_from(libc::SYS_statx).expect("a system call number");
+    let refused = crate::bind::tool_tests::errno_action(errno);
+    crate::seccomp::install(
+        &[
+            statement(load, 0, 0),
+            statement(unless, 3, statx),
+            statement(load, 0, mask),
+            statement(unless, 1, libc::STATX_MNT_ID),
+            statement(libc::BPF_RET, 0, refused),
+            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        ],
+        0,
+    );
+}
+
+/// [`checked`] and [`select`] hand the walk the kernel's own mount reader, so where `statx` gives that
+/// reader no mount ID they refuse a level directly below the sticky directory, the selection returns the
+/// home fallback, and a base of private levels passes. `ENOSYS`, the answer of a kernel that has no `statx`,
+/// reaches the reader as the call's failure or, where the C library answers such a call from `fstatat`, as
+/// an answer whose mask reports no mount ID. `EPERM`, the answer of a sandbox's filter, reaches it as the
+/// call's failure. A fresh child isolates the filters from the test runner.
+#[test]
+fn checked_and_select_refuse_a_level_directly_below_a_sticky_directory_where_statx_reads_no_mount_id()
+ {
+    let Some(sticky) = shared_sticky() else {
+        return not_run(NO_SHARED_STICKY);
+    };
+    let id = "bind::fixture::base_tests::checked_and_select_refuse_a_level_directly_below_a_sticky_directory_where_statx_reads_no_mount_id";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let temp = Own(own_dir(sticky, "scratch-no-mount-id", 0o700));
+        let temp = &temp.0;
+        let home = Own(own_dir(
+            &private_home_base(),
+            "scratch-no-mount-home",
+            0o700,
+        ));
+        let home = &home.0;
+        assert_eq!(
+            (checked(temp, euid()), select(temp, Some(home), euid())),
+            (Ok(temp.clone()), Ok(temp.clone())),
+            "the control: with the kernel's own answers the level passes and is selected"
+        );
+        for errno in [libc::ENOSYS, libc::EPERM] {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    refuse_mount_reads(errno);
+                    assert_eq!(
+                        (
+                            checked(temp, euid()),
+                            select(temp, Some(home), euid()),
+                            checked(home, euid())
+                        ),
+                        (Err(temp.clone()), Ok(home.join(HOME_BASE)), Ok(home.clone())),
+                        "errno {errno} for the mount reader's `statx`: (the level is refused, the selection \
+                         returns the home fallback, a base of private levels passes)"
+                    );
+                });
+            });
+        }
+    });
+}
+
 fn reports_tmpfs(_: &std::ffi::CStr, found: &mut libc::statfs) -> libc::c_int {
     found.f_type = libc::TMPFS_MAGIC;
     0
