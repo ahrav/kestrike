@@ -9,7 +9,8 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened};
 use super::{Closed, Ended, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
+    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
+    private_canonical_outside_proc, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -962,7 +963,7 @@ pub(super) fn receipted<W>(
         instance,
         boot,
         nvme,
-    } = current(host, read?)?;
+    } = current(host, lock.state_dir(), read?)?;
     let opened = held_store(host, lock, held, nvme)?;
     Ok((receipt, RecordedHost { instance, boot }, opened))
 }
@@ -1133,7 +1134,7 @@ pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String
     let recorded = lock
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"))?;
-    current(host, recorded)
+    current(host, lock.state_dir(), recorded)
 }
 
 /// `current` returns a `Recorded` containing the NVMe binding only when the recorded instance and boot match the
@@ -1145,11 +1146,35 @@ pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String
 /// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's mount
 /// table cannot be read or checked. Otherwise the instance or boot differs from the recorded value, or the
 /// mappings lack an NVMe binding.
-fn current(host: &Host, recorded: Mappings) -> Result<Recorded, String> {
+/// For a record from another boot, the error's second line names the release of `state_dir`.
+fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded, String> {
     let (instance, boot) = host.shown_instance_and_boot().ok_or("instance and boot")?;
     recorded
         .check_current(&instance, &boot)
-        .map_err(|error| format!("mappings: {error:?}"))?;
+        .map_err(|error| match error {
+            MappingsError::Boot => {
+                let release = match shell_word(state_dir) {
+                    Some(dir) => format!("kestrike-bind --release --state-dir {dir}"),
+                    None => "kestrike-bind --release with --state-dir naming the directory of \
+                             KESTRIKE_MAPPINGS"
+                        .to_owned(),
+                };
+                format!(
+                    "mappings: Boot\nkestrike-soak: remedy: the record is of an earlier boot of \
+                     this instance; a release clears such a record where each device it names is \
+                     on its kernel driver, and restores the devices of a record of this boot \
+                     instead, so keep every other bind, release and client start off the \
+                     directory from this line until the release has returned; where a bind or a \
+                     release has run there since this line, or that hold cannot be kept, release \
+                     nothing and escalate with this output to the owner of the host's bindings; \
+                     where the release prints cleared the record of the earlier boot, run the \
+                     bind again and then the soak, and where it prints anything else, run no \
+                     bind and escalate with its output; the release, to which each other owner's \
+                     state directory on this host is added as --other-state-dir: {release}"
+                )
+            }
+            error => format!("mappings: {error:?}"),
+        })?;
     let nvme = recorded.nvme.ok_or("the mappings record no volume")?;
     Ok(Recorded {
         instance: recorded.instance,

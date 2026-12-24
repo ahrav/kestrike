@@ -8,8 +8,9 @@ use std::collections::BTreeSet;
 
 use super::record::listed;
 use super::{
-    CELL_GRADES, DELEGATE, EXCEPTION_KEYS, GAMEDAY, KINDS, REAL_PATH, RESOLVED, acceptance_cell,
-    acceptance_stop, dated, dated_source, filled, same_person, worst,
+    CELL_GRADES, DELEGATE, EXCEPTION_KEYS, GAMEDAY, KINDS, OLDEST, REAL_PATH, RESOLVED,
+    RUNBOOKS_ITEM, RUNBOOKS_SOURCE, acceptance_cell, acceptance_stop, dated, dated_source, filled,
+    same_person, worst,
 };
 use crate::hit_gate::Refusal;
 use crate::host_stop::{civil_from_days, days_from_civil};
@@ -625,7 +626,7 @@ fn monitor_item(_: &Text, item: &Value) -> Result<bool, Refusal> {
 }
 
 fn runbook_item(id: &Text, item: &Value) -> Result<bool, Refusal> {
-    Ok(*id == "operator-procedures" || prefixed(item, "runbook:")?)
+    Ok(*id == "operator-procedures" || *id == RUNBOOKS_ITEM || prefixed(item, "runbook:")?)
 }
 
 fn hit_gate_item(_: &Text, item: &Value) -> Result<bool, Refusal> {
@@ -698,7 +699,8 @@ fn accepts(accepted: &Value) -> Result<bool, Refusal> {
 /// `valid_until` returns the least, as texts, of the `expiry` of each accepted exception and, for each
 /// `VERIFIED` item with a non-null `max_age_days`, a [`dated_source`] and an identity `date` true by
 /// [`python::truthy`], the day `max_age_days` days after that date, an inclusive bound; `None` where
-/// neither limit applies. A sum outside the calendar of [`date_of`] gives its last day. A sole limit
+/// neither limit applies. An item whose source is [`RUNBOOKS_SOURCE`] is aged from its [`OLDEST`]
+/// member, the earliest rehearsal among the entries its grade read, in its identity's place. A sum outside the calendar of [`date_of`] gives its last day. A sole limit
 /// that is a null `expiry` gives `None`. `exceptions` are the entries [`register`] returns for the
 /// same judgment, and `valid_until` takes each entry's `state` as given.
 ///
@@ -731,9 +733,17 @@ pub fn valid_until(items: &Object, exceptions: &[Value]) -> Result<Option<Text>,
             continue;
         }
         let age = read("max_age_days")?;
-        if matches!(age, Value::Null) || !dated_source(read("source")?)? {
+        if matches!(age, Value::Null) {
             continue;
         }
+        let source = read("source")?;
+        let when = if is(source, RUNBOOKS_SOURCE) {
+            got(item, OLDEST, AN_ITEM)?
+        } else if dated_source(source)? {
+            when
+        } else {
+            continue;
+        };
         if let Some(when) = when.filter(|when| python::truthy(when)) {
             limits.push(aged(when, age)?);
         }

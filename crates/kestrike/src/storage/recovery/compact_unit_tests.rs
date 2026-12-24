@@ -1536,7 +1536,11 @@ fn a_compact_unit_past_a_window_s_room_whose_42nd_row_is_malformed_adds_none_of_
             }
         });
         let (load, held) = held_windows(&slot, &every(&slot.units));
-        assert_eq!(held, [(0, 0, 0), (1, 0, 0), (2, 0, 1)], "{write:?}");
+        assert_eq!(
+            held,
+            [(0, 0, 0), (1, 0, 0), (1, 0, 0), (2, 0, 1)],
+            "{write:?}: each of the unit's two reads holds none of its rows"
+        );
         let (damage, load) = damaged(load);
         let content = UnitDamage::Content { unit: 1 };
         assert_eq!(
@@ -2170,3 +2174,5 @@ fn an_entry_cut_before_failed_or_unread_trailing_compact_units_counts_its_rest_t
         }
     }
 }
+
+mod second_read;
