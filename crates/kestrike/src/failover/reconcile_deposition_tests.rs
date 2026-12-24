@@ -1583,3 +1583,65 @@ fn a_removed_gone_entry_s_relisted_instance_takes_no_detach_witness_and_retires_
         "the listing without the instance"
     );
 }
+
+#[test]
+fn a_gone_entry_between_its_host_s_ended_entry_and_its_mark_is_no_shed_candidate() {
+    use crate::failover::standbys::Closed;
+    use EventKind::{Detach, Ended, Gone};
+    let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
+    let older = instance_of(b_host());
+    let front = [
+        event(Ended, b_host(), Some(older)),
+        event(Gone, b_host(), Some(instance_of(d_host()))),
+        event(Detach, b_host(), None),
+    ];
+    let other = Host::new(shard_record().owner.get() + GENERATED).unwrap();
+    let gone_other = event(Gone, other, Some(instance_of(other)));
+    let rows: [(&str, Events<'_>, Option<Closed>); 2] = [
+        ("the only gone entry", &[], Some(Closed::EntryCap)),
+        (
+            "another gone entry leaves in its place",
+            &[gone_other],
+            None,
+        ),
+    ];
+    for (row, behind, closed) in rows {
+        let store = capped(&front, behind, 16, true);
+        let pinned = RecordedPair {
+            host: b_host(),
+            pair: b_pair(),
+            attach: 0,
+        };
+        rewrite_volume(&store, |volume| volume.pairs.push(pinned));
+        let before = volume_now(&store);
+        assert_eq!(
+            VolumeRecord::decode(&before.encode()),
+            Ok(before.clone()),
+            "{row}"
+        );
+        let fenced = |held: &VolumeRecord| (held.deposed(b_host()), held.preemptable(&pinned));
+        assert_eq!(fenced(&before), (None, false), "{row}");
+        let mut steps = steps(&store);
+        let witness = witness(&mut steps, &store).unwrap();
+        let (written, at) = (commits(&store), version(&store));
+        let shown = rows_of(&[older, instance_of(c_host())]);
+        let wrote = mark(&mut steps, &witness, [(15, &shown), (20, &shown)], SETTLE);
+        let after = volume_now(&store);
+        assert_eq!(fenced(&after), (None, false), "{row}: {after:?}");
+        assert_eq!(after.events[..3], before.events[..3], "{row}");
+        match closed {
+            None => {
+                assert_eq!((wrote, marked(&store)), (Ok(()), true), "{row}");
+                assert!(after.latest(other).is_none(), "{row}: {after:?}");
+            }
+            Some(_) => {
+                assert_eq!(wrote, Err(ReconcileError::Conflict), "{row}");
+                assert_eq!((commits(&store), version(&store)), (written, at), "{row}");
+                assert_eq!(after, before, "{row}: a write");
+            }
+        }
+        let candidates: Vec<usize> = before.removable_gone(other).collect();
+        assert!(!candidates.contains(&1), "{row}: {candidates:?}");
+        assert_eq!(Closed::of(&before, other, &bounds), closed, "{row}");
+    }
+}

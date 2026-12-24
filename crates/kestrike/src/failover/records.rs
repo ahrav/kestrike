@@ -1882,13 +1882,17 @@ impl VolumeRecord {
                 let last = self.events[at + 1..]
                     .iter()
                     .all(|later| later.host != event.host);
-                let exposed = self.events[..at]
+                let earlier = self.events[..at]
                     .iter()
-                    .rfind(|earlier| earlier.host == event.host)
-                    .is_some_and(|earlier| KINDS.contains(&earlier.kind));
+                    .rfind(|earlier| earlier.host == event.host);
+                let exposed = earlier.is_some_and(|earlier| KINDS.contains(&earlier.kind));
+                let ended = earlier.is_some_and(|earlier| {
+                    earlier.kind == EventKind::Ended && earlier.instance.is_some()
+                });
                 event.kind == EventKind::Gone
                     && event.instance.is_some()
                     && (event.host == host || !last || !exposed)
+                    && !(ended && self.shed_closes(at, None))
             })
             .map(|(at, _)| at)
     }
