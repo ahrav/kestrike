@@ -3116,7 +3116,7 @@
    "region": [{"written": true}, {"after": "fn scan("}, {"before": "#[cfg(test)]"}],
    "in": ["if !matches!(name, \"--image\" | \"--range\") {",
           "Ok(report) if report.whole() => ExitCode::SUCCESS,\n        Ok(_) => ExitCode::FAILURE,",
-          "eprintln!(\"kestrike-inspect: {step} {shown}: {error}\");\n            ExitCode::from(2)"]},
+          "refused(format_args!(\"{step} {shown}: {error}\"))"]},
   {"case": "the_committed_device_guide_reads_a_volume_s_records_by_the_inspector_s_report_lines_and_exits",
    "document": "crates/kestrike/src/storage/record/inspect.rs",
    "region": [{"written": true}, {"after": "impl std::fmt::Display for Report {"}],

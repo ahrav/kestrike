@@ -239,6 +239,96 @@ fn a_report_that_standard_output_refuses_exits_2_and_names_the_write() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_report_or_a_diagnostic_that_cannot_be_written_exits_2() {
+    let dir = scratch("unwritable-output");
+    let image = dir.join("golden.img");
+    fs::write(&image, golden()).unwrap();
+    assert_eq!(
+        status(&scan(&image)),
+        Some(0),
+        "premise: the image scans to exit 0"
+    );
+    let report = dir.join("report");
+    fs::write(&report, b"").unwrap();
+    let read_only = fs::File::open(&report).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args(["--image".as_ref(), image.as_os_str()])
+        .stdout(read_only)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        status(&output),
+        Some(2),
+        "a standard output open for reading alone: {stderr}"
+    );
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
+
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("premise: /dev/full opens for writing");
+    let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .arg("--bogus")
+        .stderr(full)
+        .output()
+        .unwrap();
+    assert_eq!(
+        status(&refused),
+        Some(2),
+        "a usage error whose diagnostic /dev/full refuses: {refused:?}"
+    );
+    assert_eq!(refused.stdout, b"");
+    assert_eq!(fs::read(&image).unwrap(), golden());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = scratch("output-limit");
+    let image = dir.join("golden.img");
+    fs::write(&image, golden()).unwrap();
+    let report = dir.join("report");
+    let limited = |script: &str, words: &[&OsStr], out: fs::File| {
+        Command::new("/bin/sh")
+            .env_clear()
+            .current_dir(&dir)
+            .args(["-c", script, "sh"])
+            .args(words)
+            .stdout(out)
+            .output()
+            .unwrap()
+    };
+    let created = fs::File::create(&report).unwrap();
+    let premise = limited("ulimit -f 0; echo report", &[], created);
+    assert_eq!(
+        premise.status.signal(),
+        Some(libc::SIGXFSZ),
+        "premise: a write at the limit ends a process by the limit's signal: {premise:?}"
+    );
+    let words: [&OsStr; 3] = [
+        OsStr::new(env!("CARGO_BIN_EXE_kestrike-inspect")),
+        "--image".as_ref(),
+        image.as_os_str(),
+    ];
+    let opened = fs::OpenOptions::new().write(true).open(&report).unwrap();
+    let output = limited("ulimit -f 0; exec \"$@\"", &words, opened);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(2), "{output:?}");
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
+    assert_eq!(fs::read(&report).unwrap(), b"");
+    let unused = fs::File::open(&report).unwrap();
+    let refused = limited("ulimit -f 0; exec \"$@\" 2>>report", &words[..1], unused);
+    assert_eq!(status(&refused), Some(2), "{refused:?}");
+    assert_eq!(fs::read(&report).unwrap(), b"");
+    assert_eq!(fs::read(&image).unwrap(), golden());
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Image V represents the start of a volume: root blocks at 0 and 4,096, zeros to 32,768, then three
 /// checkpoint units, two delta blocks and three objects, each padded to whole units. The first object
 /// states a chunk length of 8,192 bytes and every other record 4,096.

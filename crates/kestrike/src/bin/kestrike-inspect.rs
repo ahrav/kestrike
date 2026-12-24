@@ -22,8 +22,9 @@
 
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -634,9 +635,14 @@ const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
   exit 1: a record failed, no record found, or the root slots read and none whole
   exit 2: a usage, open, size, read or write error";
 
-fn usage(message: &str) -> ExitCode {
-    eprintln!("kestrike-inspect: {message}; {SCAN_USAGE}");
+/// `refused` returns status 2 even when writing to stderr fails.
+fn refused(sentence: std::fmt::Arguments<'_>) -> ExitCode {
+    let _ = writeln!(io::stderr(), "kestrike-inspect: {sentence}");
     ExitCode::from(2)
+}
+
+fn usage(message: &str) -> ExitCode {
+    refused(format_args!("{message}; {SCAN_USAGE}"))
 }
 
 fn main() -> ExitCode {
@@ -653,6 +659,10 @@ fn main() -> ExitCode {
 
 /// The image scan over `args`, the command line behind the program's name.
 fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+    // `limits_as_errors` makes writes at the process's file size limit return an error.
+    if kestrike::soak::limits_as_errors().is_err() {
+        return ExitCode::from(2);
+    }
     let (mut image, mut range) = (None::<PathBuf>, None);
     while let Some(arg) = args.next() {
         let Some(name) = arg.to_str() else {
@@ -707,28 +717,20 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
         .open(&path)
     {
         Ok(file) => file,
-        Err(error) => {
-            eprintln!("kestrike-inspect: opening {shown}: {error}");
-            return ExitCode::from(2);
-        }
+        Err(error) => return refused(format_args!("opening {shown}: {error}")),
     };
     match file.metadata().map(|meta| meta.file_type()) {
         Ok(kind) if kind.is_file() || kind.is_block_device() => {}
         Ok(_) => {
-            eprintln!("kestrike-inspect: sizing {shown}: not a regular file or block device");
-            return ExitCode::from(2);
+            return refused(format_args!(
+                "sizing {shown}: not a regular file or block device"
+            ));
         }
-        Err(error) => {
-            eprintln!("kestrike-inspect: sizing {shown}: {error}");
-            return ExitCode::from(2);
-        }
+        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
     }
     let len = match file.seek(SeekFrom::End(0)) {
         Ok(len) => len,
-        Err(error) => {
-            eprintln!("kestrike-inspect: sizing {shown}: {error}");
-            return ExitCode::from(2);
-        }
+        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
     };
     let (start, end) = range.unwrap_or((0, len));
     let window = match Window::new(start, end, len) {
@@ -739,7 +741,10 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             ));
         }
     };
-    let mut out = BufWriter::new(io::stdout().lock());
+    let mut out = match io::stdout().as_fd().try_clone_to_owned() {
+        Ok(out) => BufWriter::new(File::from(out)),
+        Err(error) => return refused(format_args!("standard output: {error}")),
+    };
     let mut output_failed = false;
     let mut emit =
         |line: &dyn Display| writeln!(out, "{line}").inspect_err(|_| output_failed = true);
@@ -760,8 +765,7 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             } else {
                 "reading"
             };
-            eprintln!("kestrike-inspect: {step} {shown}: {error}");
-            ExitCode::from(2)
+            refused(format_args!("{step} {shown}: {error}"))
         }
     }
 }
