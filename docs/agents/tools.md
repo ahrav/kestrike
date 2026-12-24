@@ -3636,7 +3636,9 @@ head says its citation resolves: a quotation of `docs/DECISIONS.md` or of one of
 the working tree, and each other quotation in the tree of the record's commit, from Git's object
 store with replacement objects and lazy fetches off. `moved` reads every quotation in the working tree
 and reports each one that stands on no line of its path there. A quotation behind its own record's
-path is a fault of both readings. `bash scripts/tool.sh record-places -h` states the
+path is a fault of both readings. So is a row of a table whose code span or quotation holds a bar
+that no backslash precedes: GitHub's Markdown ends the cell at that bar and leaves each cell beyond
+the header's count off the rendered page. `bash scripts/tool.sh record-places -h` states the
 form of a record, the report's lines, the exit statuses and what a pass leaves unchecked.
 
 The tool holds the two records and one cited file at a time, each of at most 134,217,728 bytes. A

@@ -3,9 +3,18 @@
 //!
 //! Code spans and quotations each occupy a single line. The span that opens first holds the
 //! marks inside it as text.
+//!
+//! A line whose first character behind its indentation is `|` is a row of a table. GitHub's
+//! Markdown ends a cell of the row at each bar that no backslash precedes, inside a code span or
+//! a quotation too, and leaves each cell beyond the header's count off the rendered page, so
+//! [`read`] reports a row whose code span or quotation holds such a bar.
 
 /// `CELL` marks an unspecified guarantee.
 pub(super) const CELL: &str = "not stated";
+
+/// The fault of a table row whose code span or quotation holds a bar that no backslash precedes.
+const BAR: &str =
+    "a bar inside a quotation or a code span ends the table cell on the rendered page";
 
 /// The record's commit follows these three words. White space of any length separates them from
 /// each other and from the code span, a line break included.
@@ -93,6 +102,13 @@ fn tokens(line: &str) -> Vec<Token<'_>> {
     found
 }
 
+/// `barred` holds where `span` holds a bar that no backslash precedes.
+fn barred(span: &str) -> bool {
+    let mut before = span.split('|');
+    before.next_back();
+    before.any(|text| !text.ends_with('\\'))
+}
+
 /// `path` satisfies [`is_path`] and differs from the record's own path, and `words` is nonempty
 /// and differs from [`CELL`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,7 +133,8 @@ pub(super) struct Record {
 
 /// A heading line starts with `#` and clears the path. Commit-prefix matching uses plain text
 /// since the last code span or quotation, across line breaks. A quotation whose path equals
-/// `own`, the record's own path, is a fault.
+/// `own`, the record's own path, is a fault. A table row with a [`barred`] code span or quotation
+/// is the fault [`BAR`], once for the row and ahead of the row's other faults.
 pub(super) fn read(own: &str, text: &str) -> Record {
     let mut record = Record::default();
     let mut path: Option<&str> = None;
@@ -127,7 +144,15 @@ pub(super) fn read(own: &str, text: &str) -> Record {
         if line.starts_with('#') {
             path = None;
         }
-        for token in tokens(line) {
+        let found = tokens(line);
+        let cut = |token: &Token<'_>| match token {
+            Token::Code(span) | Token::Quoted(span) => barred(span),
+            Token::Plain(_) | Token::Fault(_) => false,
+        };
+        if line.trim_start().starts_with('|') && found.iter().any(cut) {
+            record.faults.push((number, BAR.to_owned()));
+        }
+        for token in found {
             match token {
                 Token::Plain(words) => {
                     before.push_str(words);

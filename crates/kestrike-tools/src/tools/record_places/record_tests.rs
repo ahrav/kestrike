@@ -214,6 +214,33 @@ fn a_quotation_behind_the_record_s_own_path_is_a_fault() {
     assert_eq!(record.cells, 1);
 }
 
+/// GitHub's Markdown splits a table row at each bar that no backslash precedes, ahead of its reading of
+/// code spans, and leaves the cells beyond the header's count off the page: of the row
+/// `| a | "x.retain(|y| z)" |` under a header of two cells it renders `a` and `"x.retain(`.
+#[test]
+fn a_row_whose_quotation_or_code_span_holds_a_bar_is_a_fault_once() {
+    let bar = "a bar inside a quotation or a code span ends the table cell on the rendered page";
+    let quoted = "| a | `src/a.rs`: \"x.retain(|y| z)\" \"p || q\" |\n";
+    let record = read(quoted);
+    assert_eq!(record.faults, [(1, bar.to_owned())]);
+    let kept = [
+        place(1, "src/a.rs", "x.retain(|y| z)"),
+        place(1, "src/a.rs", "p || q"),
+    ];
+    assert_eq!(record.places, kept);
+    assert_eq!(
+        faults("  | a | `x | y` |\n| b | `src/a.rs`: “p | q” |\n"),
+        [(1, bar.to_owned()), (2, bar.to_owned())]
+    );
+    // The bars between a row's cells, a bar behind a backslash, and a bar of a line that is no row.
+    assert_eq!(faults("| a | `src/a.rs`: \"x\" | `y` |\n"), []);
+    assert_eq!(
+        faults("| a | `x \\| y` | `src/a.rs`: \"p \\|\\| q\" |\n"),
+        []
+    );
+    assert_eq!(faults("`src/a.rs`: \"x.retain(|y| z)\" and `p | q`\n"), []);
+}
+
 #[test]
 fn a_path_is_two_or_more_plain_parts() {
     for path in [

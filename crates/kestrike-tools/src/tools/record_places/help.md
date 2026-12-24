@@ -28,6 +28,12 @@ span behind those words is a declaration: a second one, and a sole one that is n
 id, leave `pinned` with no verdict. A line's fault ends the words a declaration can follow: an
 unclosed span ends them at its line's end and a stray closing mark where it stands.
 
+A line whose first character behind its indentation is `|` is a row of a table. GitHub's
+Markdown ends a cell of a row at each bar that no backslash precedes, inside a code span or a
+quotation too, and leaves each cell beyond the header's count off the rendered page. So a row
+whose code span or quotation holds such a bar is a fault, reported once for the row: quote
+words of the source line that hold no bar.
+
 A quotation stands on a line of its path's text where the line holds the quotation's bytes in
 one run. A quotation that stands on two lines or more stands, and the report names its lines.
 
@@ -72,6 +78,7 @@ lines, in the order of the record's lines, and then the record's count line:
   RECORD:LINE: the line ends inside a quotation
   RECORD:LINE: the line ends inside a code span
   RECORD:LINE: a closing quotation mark stands outside a quotation
+  RECORD:LINE: a bar inside a quotation or a code span ends the table cell on the rendered page
   RECORD: 2 of 2 quotations stand at commit ID and 1 of 1 in the tree, 0 on more than one line; 0 cells read "not stated"
 
 A line that names several lines is no fault. Each other line above the count line is one. A
