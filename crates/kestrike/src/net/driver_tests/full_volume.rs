@@ -151,11 +151,23 @@ struct Run {
 }
 
 fn run(sizes: Sizes, population: usize, fills: u32, len: impl Fn(u32) -> usize) -> Run {
+    let turnover = (TWO_VOLUMES / population) as u32;
+    run_over(sizes, turnover, |_| population, fills, len)
+}
+
+const TWO_VOLUMES: usize = 2 * 1008 * 4096;
+
+fn run_over(
+    sizes: Sizes,
+    turnover: u32,
+    population: impl Fn(u32) -> usize,
+    fills: u32,
+    len: impl Fn(u32) -> usize,
+) -> Run {
     let mut outcome = None;
     scene_sized(0x5EED_F011, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
-        let turnover = (2 * 1008 * 4096 / population) as u32;
-        fill(&mut scene, 0..turnover, |_| population);
+        fill(&mut scene, 0..turnover, population);
         let report = |scene: &Scene<'_, '_>| -> PutReport {
             scene.owner.as_ref().expect("an owner stands").put_report()
         };
@@ -221,6 +233,21 @@ fn nine_small_fills_to_one_large_over_small_objects_refuse_no_large_fill() {
         .filter(|n| large(**n))
         .collect();
     assert!(large_refused.is_empty(), "{ran:?}");
+    assert_eq!(
+        (ran.ended.published, refused(&ran)),
+        (400, (0, 0, 0, 0)),
+        "{ran:?}"
+    );
+}
+
+fn nine_to_one(n: u32) -> usize {
+    if n % 10 == 9 { LARGE } else { SMALL }
+}
+
+#[test]
+fn nine_small_fills_to_one_large_over_a_volume_of_small_and_large_objects_all_publish() {
+    let turnover = (TWO_VOLUMES * 10 / (9 * SMALL + LARGE)) as u32;
+    let ran = run_over(FULL, turnover, nine_to_one, 400, nine_to_one);
     assert_eq!(
         (ran.ended.published, refused(&ran)),
         (400, (0, 0, 0, 0)),

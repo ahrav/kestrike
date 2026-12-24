@@ -10,10 +10,10 @@ use super::attempt_tests::invalidate;
 use super::budget::{BudgetDimension, WorkBudget};
 use super::checkpoint::SuffixLimits;
 use super::config::StorageConfig;
-use super::evict::{Commit, OBSERVE_COMMIT, SELECT_MIN};
+use super::evict::{Commit, INTERPOSE_BEFORE_COMMIT, OBSERVE_COMMIT, SELECT_MIN};
 use super::lookup_tests::{key, lookup, publish, replace};
 use super::maintain::{DomainReport, MaintainReport, MaintainStage, RemovedMember};
-use super::maintain_tests::{fill_big, ready, storage_arena, storage_with};
+use super::maintain_tests::{behind_wide, fill_big, ready, storage_arena, storage_with};
 use super::owner::Storage;
 use super::owner_fixture::{PUTS, Shape, sequence_storage_for_puts, sequence_storage_retiring};
 use super::publication::FillPublishError;
@@ -25,7 +25,8 @@ use super::reserve::ReserveError;
 use super::test_platform::TestPlatform;
 use super::volume::VolumeWatermarks;
 use super::volume_fixture::{Device, arena_with};
-use super::{LookupError, Maintained};
+use super::word::VISITED;
+use super::{ExtentLease, LookupError, Maintained, Registration};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix, slot_units};
 use crate::index::{HASH_CHARGE, IndexConfig, KeyHasher, ShardIndex};
 
@@ -703,4 +704,359 @@ fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fill
         first.headroom.done && first.more_work,
         "a stage the queue ends is done with work left, as a call's one eviction is: {first:?}"
     );
+}
+
+const WIDE: u8 = 200;
+
+struct Leased {
+    storage: Leaked,
+    members: Vec<u8>,
+    leases: Vec<ExtentLease<'static, TestPlatform>>,
+    reader: Registration<'static, TestPlatform>,
+}
+
+fn wide_at_the_hand(allowance: u64, leased: usize) -> Leased {
+    let (storage, keys) = behind_wide(4, allowance);
+    let storage: Leaked = Box::leak(Box::new(storage));
+    let mut reader = storage.register().unwrap();
+    let (members, retired) = keys.split_at(keys.len() - leased);
+    let leases = (retired.iter())
+        .map(|&n| {
+            let lease = lookup(&mut reader, &key(n), RETRIES).unwrap();
+            invalidate(storage, &key(n)).unwrap();
+            lease
+        })
+        .collect();
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (
+            domain.free_units,
+            domain.retired_units,
+            domain.retired_limit,
+            domain.members
+        ),
+        (1, leased as u64, allowance, 1 + members.len()),
+        "premise: one unit is free, and the leases hold their members' units retired: {domain:?}"
+    );
+    Leased {
+        storage,
+        members: members.to_vec(),
+        leases,
+        reader,
+    }
+}
+
+fn fingerprint(storage: &Storage<TestPlatform>, n: u8) -> u64 {
+    storage.route(&key(n)).unwrap().fingerprint()
+}
+
+fn removals(
+    storage: &Storage<TestPlatform>,
+    budget: &mut WorkBudget,
+) -> (MaintainReport, Vec<u64>) {
+    let mut report = MaintainReport::default();
+    let mut removed = Vec::new();
+    let maintained = storage.maintain_into(budget, &mut report, |member| {
+        removed.push(member.fingerprint);
+    });
+    assert_eq!(maintained, Ok(None));
+    (report, removed)
+}
+
+fn claim_a_unit(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
+    storage
+        .reserve(Some(4), Some(100), &mut generous())
+        .map(|owner| owner.cancel().unwrap())
+}
+
+fn hand(storage: &Storage<TestPlatform>) -> u32 {
+    let mut access = storage.live_pool().unwrap().lock().unwrap();
+    access.tables().domain.hand
+}
+
+fn oldest_first(storage: &Storage<TestPlatform>) -> Vec<usize> {
+    let mut access = storage.live_pool().unwrap().lock().unwrap();
+    let mut tables = access.tables();
+    let mut members = tables.queue().members();
+    members.reverse();
+    members
+}
+
+#[test]
+fn one_unit_members_behind_a_wide_member_the_allowance_refuses_are_taken_and_a_fill_is_admitted_under_the_lease()
+ {
+    for (allowance, leased) in [(3, 1), (5, 3)] {
+        let scene = wide_at_the_hand(allowance, leased);
+        let storage = scene.storage;
+        let wide = fingerprint(storage, WIDE);
+        let mut calls = Vec::new();
+        for _ in 0..10 {
+            let (report, removed) = removals(storage, &mut generous());
+            assert!(
+                !removed.contains(&wide),
+                "allowance {allowance}: the lease leaves one unit of room, and the wide member holds two"
+            );
+            calls.push((report.evicted, claim_a_unit(storage)));
+        }
+        let mut expected = vec![(1, Err(ReserveError::CleanReserve))];
+        expected.extend([(1, Ok(())); 3]);
+        expected.extend([(0, Ok(())); 6]);
+        assert_eq!(
+            calls, expected,
+            "allowance {allowance}: each of the first four calls takes the oldest one-unit member, whose unit \
+             the next call returns, and the fifth reads four free units in one run against the watermark of 4"
+        );
+        let domain = storage.domain_report().unwrap();
+        assert_eq!(
+            (
+                domain.free_units,
+                domain.retired_units,
+                domain.in_flight,
+                domain.members
+            ),
+            (5, leased as u64, 0, 1 + scene.members.len() - 4),
+            "allowance {allowance}: {domain:?}"
+        );
+        let mut reader = storage.register().unwrap();
+        let kept = lookup(&mut reader, &key(WIDE), RETRIES).map(drop);
+        assert_eq!(kept, Ok(()), "the wide member stays resident");
+        drop(scene.leases);
+        drop(scene.reader);
+    }
+}
+
+#[test]
+fn a_wide_member_the_allowance_refused_is_the_first_victim_once_the_retired_units_return() {
+    let scene = wide_at_the_hand(3, 1);
+    let storage = scene.storage;
+    let (wide, behind) = (oldest_first(storage)[0], scene.members[0]);
+    let (_, removed) = removals(storage, &mut generous());
+    assert_eq!(
+        (removed, hand(storage)),
+        (vec![fingerprint(storage, behind)], wide as u32),
+        "under the lease the call passes the wide member over, takes the one-unit member behind it, and \
+         rests the hand on the wide member"
+    );
+    drop(scene.leases);
+    drop(scene.reader);
+    let (report, removed) = removals(storage, &mut generous());
+    assert_eq!(
+        removed,
+        vec![fingerprint(storage, WIDE)],
+        "both retired units returned ahead of the stage, so the two-unit member fits the allowance of 3 and \
+         its units in flight meet the watermark: {report:?}"
+    );
+}
+
+#[test]
+fn a_search_the_budget_ends_leaves_the_hand_where_it_stopped_and_the_next_step_takes_that_member() {
+    let scene = wide_at_the_hand(3, 1);
+    let storage = scene.storage;
+    let oldest = oldest_first(storage);
+    let one_visit = SELECT_MIN + storage.commit_bundle();
+    let step = storage
+        .evict_step(&mut WorkBudget::new(one_visit), |_, _| true)
+        .unwrap();
+    assert_eq!(
+        (
+            step.visited,
+            step.passed_over,
+            step.commit,
+            step.budget_exhausted,
+            step.beyond_allowance
+        ),
+        (1, 1, None, true, false),
+        "the step's one funded visit reads the wide member, which the allowance refuses"
+    );
+    assert_eq!(
+        hand(storage),
+        oldest[1] as u32,
+        "the hand stays on the member the search stopped at"
+    );
+    let step = storage
+        .evict_step(&mut WorkBudget::new(one_visit), |_, _| true)
+        .unwrap();
+    assert!(
+        matches!(step.commit, Some(Commit::Evicted { victim, .. }) if victim.slot_index() == oldest[1]),
+        "the next step's one visit takes the one-unit member at the hand: {step:?}"
+    );
+    let scene = wide_at_the_hand(3, 1);
+    let storage = scene.storage;
+    storage
+        .maintain
+        .stage
+        .store(MaintainStage::Headroom as usize, Ordering::Relaxed);
+    let minimum = storage.maintain_minimum();
+    let report = open(storage, &mut WorkBudget::new(minimum));
+    assert_eq!(
+        (
+            report.started_in,
+            report.headroom.visited,
+            report.evicted,
+            report.headroom.done,
+            report.beyond_allowance,
+            report.more_work
+        ),
+        (MaintainStage::Headroom, 1, 0, false, false, true),
+        "a call at the minimum funds one visit, and its stage ends unfinished with work left: {report:?}"
+    );
+}
+
+#[test]
+fn a_queue_the_allowance_refuses_whole_costs_each_call_one_pass_and_names_the_allowance() {
+    let scene = wide_at_the_hand(3, 2);
+    let storage = scene.storage;
+    let wide = oldest_first(storage)[0];
+    let queue = 1 + scene.members.len();
+    for call in 0..3 {
+        let report = open(storage, &mut generous());
+        assert_eq!(
+            (
+                report.evicted,
+                report.headroom.visited,
+                report.beyond_allowance,
+                report.headroom.done,
+                report.blocked_by_readers_or_io,
+                report.contended,
+                report.clock_unavailable
+            ),
+            (0, queue, true, true, false, 0, false),
+            "call {call}: two retired units of 3 leave no room, and the step visits each of the {queue} \
+             members once: {report:?}"
+        );
+        assert_eq!(hand(storage), wide as u32, "call {call}");
+        assert_eq!(
+            report.more_work,
+            call == 0,
+            "call {call}: the first call certifies the two invalidations, and a later one leaves no work: \
+             {report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_leased_member_behind_a_passed_over_member_stays_and_the_next_free_member_is_the_victim() {
+    let mut scene = wide_at_the_hand(3, 1);
+    let storage = scene.storage;
+    let held = lookup(&mut scene.reader, &key(scene.members[0]), RETRIES).unwrap();
+    let (report, removed) = removals(storage, &mut generous());
+    assert_eq!(
+        removed,
+        vec![fingerprint(storage, scene.members[1])],
+        "{report:?}"
+    );
+    assert!(report.held >= 1, "{report:?}");
+    let mut reader = storage.register().unwrap();
+    for n in [WIDE, scene.members[0]] {
+        assert_eq!(lookup(&mut reader, &key(n), RETRIES).map(drop), Ok(()));
+    }
+    drop(held);
+}
+
+thread_local! {
+    static REFUSING: Cell<Option<Leaked>> = const { Cell::new(None) };
+}
+
+#[test]
+fn a_commit_a_poisoned_shard_refuses_behind_a_passed_over_member_leaves_the_hand_past_its_candidate()
+ {
+    let scene = wide_at_the_hand(3, 1);
+    let storage = scene.storage;
+    let oldest = oldest_first(storage);
+    REFUSING.set(Some(storage));
+    INTERPOSE_BEFORE_COMMIT.with(|hook| {
+        hook.set(Some(|| {
+            let storage = REFUSING.take().unwrap();
+            super::attempt_tests::gate(storage)
+                .try_lock()
+                .unwrap()
+                .poison();
+        }))
+    });
+    let step = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+    assert_eq!(
+        (step.commit, step.passed_over, step.visited),
+        (Some(Commit::Poisoned), 1, 2),
+        "the step passes the wide member over and its shard refuses the member behind it"
+    );
+    assert_eq!(
+        hand(storage),
+        oldest[2] as u32,
+        "the hand rests past the refused candidate, so the next step tries another member"
+    );
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(domain.members, oldest.len(), "{domain:?}");
+}
+
+#[test]
+fn a_poisoned_capture_mutex_behind_the_second_victim_counts_with_contended_and_the_stage_goes_on() {
+    let (_, report) = ended_by(|storage| {
+        let poisoned = std::panic::catch_unwind(|| {
+            let _guard = storage.live_pool().unwrap().capture_lock().unwrap();
+            panic!("a holder of the capture mutex panics");
+        });
+        assert!(poisoned.is_err());
+    });
+    assert_eq!(
+        (report.evicted, report.contended, report.headroom.done),
+        (5, 4, true),
+        "the stage reads the mutex behind each victim, and victims 2 to 5 find it poisoned: {report:?}"
+    );
+}
+
+#[test]
+fn a_read_member_the_allowance_refuses_keeps_its_visited_bit_and_one_that_fits_is_cleared_and_taken_by_the_next_call()
+ {
+    let marks = VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 1,
+        retired_units: 3,
+    };
+    let two_units = crate::storage::IO_UNIT + 1;
+    let storage: Leaked = Box::leak(Box::new(storage_arena(
+        16,
+        Some(marks),
+        two_units,
+        1,
+        0,
+        40,
+    )));
+    publish(storage, key(WIDE), u64::MAX, &vec![0; two_units]);
+    let second = publish(storage, key(WIDE + 1), u64::MAX, &vec![0; two_units]).slot_index();
+    let keys = fill_big(storage);
+    let mut reader = storage.register().unwrap();
+    for n in [WIDE + 1, keys[0]] {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+    let newest = *keys.last().unwrap();
+    let lease = lookup(&mut reader, &key(newest), RETRIES).unwrap();
+    invalidate(storage, &key(newest)).unwrap();
+    let read = |slot: usize| {
+        let word = storage.live_pool().unwrap().records()[slot]
+            .ident
+            .load(Ordering::Relaxed);
+        word & VISITED != 0
+    };
+    assert!(
+        read(second),
+        "premise: a lookup marks the second two-unit member"
+    );
+    let (report, removed) = removals(storage, &mut generous());
+    assert_eq!(
+        removed,
+        vec![fingerprint(storage, keys[1])],
+        "one unit of room beside the leased unit: the pass retains both two-unit members, clears the read \
+         one-unit member and takes the unread one behind it: {report:?}"
+    );
+    let (report, removed) = removals(storage, &mut generous());
+    assert_eq!(
+        removed,
+        vec![fingerprint(storage, keys[0])],
+        "the next call takes the one-unit member whose bit the pass cleared: {report:?}"
+    );
+    assert!(
+        read(second),
+        "the two-unit member the allowance refuses keeps its visited bit through both calls"
+    );
+    drop(lease);
 }

@@ -535,6 +535,10 @@ impl<S: PolicySlot> Queue<'_, S> {
     pub(crate) fn members_len(&self) -> usize {
         self.domain.members as usize
     }
+
+    pub(crate) fn is_member(&self, slot: usize) -> bool {
+        member(self.bits(slot))
+    }
 }
 
 /// Checks every structural invariant of one domain over `nodes`, one per

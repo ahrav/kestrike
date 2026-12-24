@@ -445,6 +445,7 @@ pub struct MaintainReport {
     /// at its placeable watermark by evictions in flight, or no candidate
     /// among held or detached members.
     pub blocked_by_readers_or_io: bool,
+    pub beyond_allowance: bool,
     /// The budget stopped execution before a stage or a repeated Headroom
     /// step.
     /// `budget_exhausted` equals `stopped_by.is_some()`.
@@ -1102,6 +1103,7 @@ impl<P: Platform> Storage<P> {
                 // Reclaim's stage carries that work.
                 refused.store(0, Ordering::Relaxed);
                 report.headroom.done = true;
+                report.beyond_allowance = true;
                 report.blocked_by_readers_or_io |= evicted.blocked_by_readers_or_io;
                 return;
             }
@@ -1141,7 +1143,8 @@ impl<P: Platform> Storage<P> {
             match self.queue_admits_repeat() {
                 Ok(true) => {}
                 Ok(false) => return,
-                Err(_) => {
+                Err(GateError::Poisoned) => report.contended += 1,
+                Err(GateError::Contended) => {
                     report.contended += 1;
                     report.headroom.done = false;
                     return;
@@ -1160,11 +1163,7 @@ impl<P: Platform> Storage<P> {
     }
 
     fn queue_admits_repeat(&self) -> Result<bool, GateError> {
-        let queue = match self.pool.capture_lock() {
-            Ok(capture) => capture.suffix.backlog(|| None),
-            Err(GateError::Poisoned) => None,
-            Err(GateError::Contended) => return Err(GateError::Contended),
-        };
+        let queue = self.pool.capture_lock()?.suffix.backlog(|| None);
         Ok(queue
             .is_none_or(|queue| queue.blocks < queue.limit / SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE))
     }
