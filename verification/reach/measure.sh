@@ -33,6 +33,10 @@ TMOUT=
 # The status reads and the stop traps compare `status` and `line` as strings:
 # empty for a missing answer, `0` for success. A startup file's integer
 # attribute turns an empty value into `0`.
+# The stop traps read an empty `stop` or `report` as an absent descriptor, and
+# the exit trap reads an empty `answer` as an absent directory. With `0` in
+# place of the empty value, a trap would write to or read descriptor 0, or
+# remove the path `0`.
 # Bash assigns `holder_PID` at each `coproc holder` and reads `TMOUT` at each
 # `read`. Through a name reference, the coprocess's ID goes into another
 # variable, and another variable's value bounds each `read`.
@@ -153,8 +157,9 @@ stop=
 report=
 status=
 line=
-# The stop trap uses a reported nonzero status as its exit code. A reported
-# 0 selects the signal exit code.
+# A stop trap exits with the last nonempty line that the script or the trap
+# read from the status end. Where that line is `0` or the status end gave
+# none, the trap exits with its signal's code.
 trap 'trap "" HUP INT TERM
 (builtin printf H >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
