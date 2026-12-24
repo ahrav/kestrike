@@ -1352,9 +1352,8 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     }
     let base = crate::bind::fixture::temp_base();
     let root = crate::scratch::own_dir(&base, "child-scratch", 0o700);
-    let scratch = root.to_str().expect("the scratch base is UTF-8");
     let kept = || format!("its scratch directory is kept at {}", root.display());
-    let started = ExactChild::spawn(id, &[("TMPDIR", scratch)]);
+    let started = ExactChild::spawn(id, &[("TMPDIR", root.as_os_str())]);
     let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}; {}", kept()));
     let outcome = child.finish(std::time::Instant::now() + deadline);
     if let Outcome::Unreaped { .. } = outcome {
