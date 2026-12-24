@@ -1087,6 +1087,41 @@ fn an_attach_recorded_during_the_wait_is_bound_by_the_takeover_it_precedes() {
     }
 }
 
+#[test]
+fn a_takeover_refused_for_an_attach_of_the_wait_completes_once_that_host_is_fenced() {
+    let store = store(shard_record(), with_c());
+    fence_owner(&store);
+    fence_page_zero(&store);
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let attached = store.clone();
+    let now = Cell::new(0);
+    let stood = stood(
+        &store,
+        &standby(c_host(), c_record(), &registry, &now),
+        &mut |period, stop| {
+            match period {
+                2 => record_d(&attached),
+                3 => return Some(witness),
+                4 => {
+                    assert_eq!(shard_now(&attached), shard_record(), "a refused takeover");
+                    assert!(volume_now(&attached).live(d_host()).is_some());
+                    fence_owner(&attached);
+                    assert!(volume_now(&attached).fenced(d_host()));
+                }
+                9 => stop.store(true, Ordering::Release),
+                _ => {}
+            }
+            None
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.exit, None, "no takeover behind the second mark");
+    assert_eq!(shard_now(&store).owner, c_host());
+    assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+    assert_eq!(stood.recovery.attempts, Some(2));
+}
+
 /// A role read that names the host owner ends the arm `Rerun(RoleChanged)` in its first period, whatever the
 /// caller read before, with no write and no device command.
 #[test]

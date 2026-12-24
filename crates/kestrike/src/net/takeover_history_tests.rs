@@ -5700,6 +5700,49 @@ fn a_deposed_tenure_s_fill_fails_behind_its_host_s_mark_with_the_reservation_scr
 }
 
 #[test]
+fn a_registered_holder_s_fill_lands_beside_another_host_s_mark_and_fails_behind_its_own() {
+    use crate::failover::records::VolumeRecord;
+    use crate::storage::AuthorityRefusal;
+    for own_mark in [false, true] {
+        let mut world = World::new(4, false);
+        serve_taken(&mut world, c_host(), |world, c, _| {
+            assert_eq!(c.read_all(world).len(), 4);
+            assert!(c.open_suffix(&world.records));
+            world.designate_fresh();
+            c.idle_device();
+            if own_mark {
+                crate::failover::takeover::tests::fence_of(&world.records, world.shard);
+            }
+            let key = crate::storage::store::Key::Volume(c.volume);
+            let held = world
+                .records
+                .0
+                .borrow()
+                .current(&key)
+                .map(|item| item.value.clone());
+            let held = VolumeRecord::decode(&held.expect("the volume's record")).unwrap();
+            let marked = [restart_tests::host(), c_host()].map(|host| held.fenced(host));
+            assert_eq!(marked, [true, own_mark], "the displaced hosts' marks");
+            assert!(!c.deposed(), "C holds the reservation");
+            let media = world.a.media.borrow().clone();
+            let writes = c.control.accepted(Operation::Write);
+            (c.scripts_conflict, c.detaches) = (false, true);
+            assert_eq!(c.fill(world, 9), !own_mark, "own mark {own_mark}");
+            assert!(
+                c.control.accepted(Operation::Write) > writes,
+                "own mark {own_mark}: the fill reached the device"
+            );
+            assert!(!c.deposed());
+            let changed = world.a.media.borrow()[..] != media[..];
+            assert_eq!(changed, !own_mark, "own mark {own_mark}");
+            let refusal = c.owner.authority_report().refusal;
+            let conflict = own_mark.then_some(AuthorityRefusal::Conflict);
+            assert_eq!(refusal, conflict, "own mark {own_mark}");
+        });
+    }
+}
+
+#[test]
 fn a_deposed_tenure_s_fill_fails_at_the_reservation_with_the_mark_s_refusal_off() {
     let (world, changed, _, _) = deposed_fill(true, false);
     assert!(!changed, "a write of the preempted host landed");

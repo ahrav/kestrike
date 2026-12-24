@@ -3498,7 +3498,15 @@
             "failover::zone_loop::tests::fence_waits::an_owner_whose_live_attach_no_pair_pins_is_not_ended_and_alarms_fence_at_the_bound",
             "failover::zone_loop::tests::fence_waits::a_marked_host_that_lists_again_alarms_fence_also_where_its_detach_finds_no_budget",
             "failover::zone_loop::tests::fence_waits::a_new_tenure_of_the_owner_on_the_same_attach_starts_the_held_end_s_clock_anew",
-            "failover::zone_loop::tests::takeover_set::a_former_owner_that_a_transfer_left_ended_and_unmarked_holds_the_next_takeover_until_its_mark"
+            "failover::zone_loop::tests::takeover_set::a_former_owner_that_a_transfer_left_ended_and_unmarked_holds_the_next_takeover_until_its_mark",
+            "failover::zone_loop::tests::fence_waits::an_overdue_end_that_a_transfer_makes_stale_counts_no_fence_for_the_former_owner",
+            "failover::zone_loop::tests::fence_waits::an_overdue_end_whose_volume_write_landed_unanswered_counts_no_fence_on_that_tick",
+            "failover::zone_loop::tests::fence_waits::a_marked_host_that_lists_again_behind_the_drop_of_its_pair_alarms_fence",
+            "failover::zone_loop::tests::fence_waits::a_second_shard_that_names_the_volume_counts_its_own_bound",
+            "failover::zone_loop::tests::fence_waits::an_owner_s_entry_that_takes_no_mark_alarms_fence_by_the_owner_with_no_nomination",
+            "failover::zone_loop::tests::fence_waits::a_second_host_s_refused_detach_alarms_fence_at_the_bound_once_the_nomination_has_lapsed",
+            "failover::zone_loop::tests::fence_waits::an_end_behind_a_long_refusal_leaves_the_detach_a_whole_bound_of_its_own",
+            "host::standby_tests::a_takeover_refused_for_an_attach_of_the_wait_completes_once_that_host_is_fenced"
           ]
         },
         "inspect_cli": {
@@ -4953,7 +4961,8 @@
             "net::world_tests::replay::tests::a_panic_under_a_violation_is_never_kept",
             "net::world_tests::replay::tests::a_truncated_bundle_whose_rerun_completes_is_unreducible",
             "net::takeover_history_tests::a_deposed_tenure_s_fill_fails_behind_its_host_s_mark_with_the_reservation_script_off",
-            "net::takeover_history_tests::a_deposed_tenure_s_fill_fails_at_the_reservation_with_the_mark_s_refusal_off"
+            "net::takeover_history_tests::a_deposed_tenure_s_fill_fails_at_the_reservation_with_the_mark_s_refusal_off",
+            "net::takeover_history_tests::a_registered_holder_s_fill_lands_beside_another_host_s_mark_and_fails_behind_its_own"
           ]
         },
         "sim_worker": {

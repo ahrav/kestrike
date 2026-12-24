@@ -129,7 +129,7 @@ pub(super) fn first_at(
     found.next().map(|(at, _)| *at)
 }
 
-fn owner_step(owner: Host) -> impl Fn(&Outcome) -> bool {
+pub(super) fn owner_step(owner: Host) -> impl Fn(&Outcome) -> bool {
     move |outcome: &Outcome| match outcome.step {
         Step::End { host, .. } | Step::Detach { host, .. } | Step::ReleaseAttach { host, .. } => {
             host == owner

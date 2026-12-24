@@ -628,3 +628,92 @@ fn a_second_shard_that_names_the_volume_counts_its_own_bound() {
     );
     assert_eq!(own, Some(from + fence_us), "the second shard, from {from}");
 }
+
+#[test]
+fn an_owner_s_entry_that_takes_no_mark_alarms_fence_by_the_owner_with_no_nomination() {
+    for kind in [EventKind::Ended, EventKind::Detach, EventKind::Force] {
+        let mut case = Case::new(false, false);
+        let owner = case.host;
+        plant_volume(&case.cell, 1, |held| {
+            let entry = held.events.iter_mut().rfind(|entry| entry.host == owner);
+            let entry = entry.unwrap();
+            entry.instance = None;
+            match kind {
+                EventKind::Ended => entry.kind = kind,
+                _ => drop(held.push(kind, owner, ERA)),
+            }
+        });
+        let before = case.cell.volume(1);
+        let seen = run(&mut case.cell, None, 3, |_| false);
+        for (at, outcomes) in &seen {
+            assert!(
+                outcomes.iter().any(alarmed(owner, Reason::Fence)),
+                "{kind:?} at {at}: {outcomes:?}"
+            );
+        }
+        assert_eq!(detach_calls(&case.cell, owner), 0, "{kind:?}");
+        assert_eq!(case.cell.volume(1), before, "{kind:?}: no write");
+    }
+}
+
+#[test]
+fn a_second_host_s_refused_detach_alarms_fence_at_the_bound_once_the_nomination_has_lapsed() {
+    let mut case = Case::new(true, true);
+    let (host, fence_us) = (case.host, case.bounds.fence_us());
+    let tick_us = case.bounds.config().tick_us;
+    case.hold(Wait::SharedInstance, true);
+    let from = case.cell.now_us;
+    let past = from + fence_us + 3 * tick_us;
+    let seen = run(&mut case.cell, None, TICKS, |cell| cell.now_us > past);
+    let detach = |outcome: &Outcome, reason: Reason| {
+        matches!(outcome.step, Step::Detach { host: of, .. } if of == host)
+            && outcome.verdict == Verdict::Alarm(reason)
+    };
+    let alarm = first_at(&seen, |outcome| detach(outcome, Reason::Fence));
+    assert!(
+        alarm.is_some_and(
+            |at| at + tick_us >= from + fence_us && at <= from + fence_us + 2 * tick_us
+        ),
+        "{alarm:?}, the wait from {from}"
+    );
+    for (at, outcomes) in &seen {
+        let refused = outcomes.iter().any(|of| detach(of, Reason::Binding));
+        assert!(
+            refused,
+            "the refusal keeps its own row at {at}: {outcomes:?}"
+        );
+    }
+    assert_eq!(detach_calls(&case.cell, host), 0);
+}
+
+#[test]
+fn an_end_behind_a_long_refusal_leaves_the_detach_a_whole_bound_of_its_own() {
+    for second in [false, true] {
+        let mut case = Case::new(second, false);
+        let (host, standby) = (case.host, case.standby);
+        let (fence_us, tick_us) = (case.bounds.fence_us(), case.bounds.config().tick_us);
+        case.hold(Wait::SharedInstance, true);
+        let near = case.cell.now_us + fence_us - 3 * tick_us;
+        let held = run(&mut case.cell, Some(standby), TICKS, |cell| {
+            cell.now_us >= near
+        });
+        let fence = |seen: &[(u64, Vec<Outcome>)]| first_at(seen, alarmed(host, Reason::Fence));
+        assert_eq!(
+            fence(&held),
+            None,
+            "second host {second}: ahead of the bound"
+        );
+        case.hold(Wait::SharedInstance, false);
+        case.hold(Wait::DetachLingers, true);
+        let past = case.cell.now_us + fence_us + 6 * tick_us;
+        let seen = run(&mut case.cell, Some(standby), TICKS, |cell| {
+            cell.now_us > past
+        });
+        let sent = first_at(&seen, super::takeover_fence::requested(host));
+        let (sent, alarm) = (sent.expect("a detach"), fence(&seen).expect("an alarm"));
+        assert!(
+            alarm >= sent + fence_us && alarm <= sent + fence_us + 2 * tick_us,
+            "second host {second}: the alarm at {alarm}, the first request at {sent}"
+        );
+    }
+}

@@ -5,6 +5,7 @@ use std::cell::RefCell;
 
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::Pair;
+use crate::failover::fresh::tests::registrant;
 use crate::failover::identity::Exhid;
 use crate::failover::records::{ERA, EventKind, Host, Unmarked};
 use crate::failover::restart::{Driver, Failed};
@@ -23,13 +24,9 @@ use super::takeover_detach::{
 };
 use super::takeover_fence::{
     FRESH_US, TICKS, advanced_end, alarmed, attachments, detach_calls, fenced_cell, fill_to,
-    first_at, free_host, nominated_tick, nomination, requested, run, ticks_to,
+    first_at, free_host, nominated_tick, nomination, owner_step, requested, run, ticks_to,
 };
 use super::world::DetachFault;
-
-fn registrant(pair: Pair, cntlid: u16, holder: bool) -> crate::failover::evidence::Registrant {
-    crate::failover::fresh::tests::registrant(pair, cntlid, holder)
-}
 
 pub(super) fn attach(cell: &mut Cell, host: Host) -> Pair {
     let bound = instance(host.get());
@@ -351,6 +348,7 @@ fn an_entry_that_takes_no_mark_alarms_fence_by_its_host_while_the_fence_runs() {
     for row in [
         "an ended entry with no instance",
         "a detach after a pinned attach",
+        "a force-detach after a pinned attach",
     ] {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
@@ -362,21 +360,16 @@ fn an_entry_that_takes_no_mark_alarms_fence_by_its_host_while_the_fence_runs() {
             entry.instance = None;
             match row {
                 "an ended entry with no instance" => entry.kind = EventKind::Ended,
-                _ => drop(held.push(EventKind::Detach, third, ERA)),
+                "a detach after a pinned attach" => {
+                    drop(held.push(EventKind::Detach, third, ERA));
+                }
+                _ => drop(held.push(EventKind::Force, third, ERA)),
             }
         });
         let before = cell.volume(1);
         let quiet = run(&mut cell, None, 20, |_| false);
-        let stepped = |seen: &[(u64, Vec<Outcome>)]| {
-            let of = |outcome: &Outcome| match outcome.step {
-                Step::End { host, .. }
-                | Step::Detach { host, .. }
-                | Step::ReleaseAttach { host, .. } => host == third,
-                _ => false,
-            };
-            seen.iter().any(|(_, outcomes)| outcomes.iter().any(of))
-        };
-        assert!(!stepped(&quiet), "{row}: {quiet:?}");
+        let stepped = first_at(&quiet, owner_step(third));
+        assert_eq!(stepped, None, "{row}: {quiet:?}");
         let seen = run(&mut cell, Some(standby), 40, |_| false);
         assert!(
             cell.volume(1).live(owner).is_some() && detach_calls(&cell, owner) == 0,
@@ -408,15 +401,6 @@ fn an_entry_that_takes_no_mark_alarms_fence_by_its_host_while_the_fence_runs() {
             "{row}"
         );
         cell.clean();
-    }
-}
-
-fn stepped(host: Host) -> impl Fn(&Outcome) -> bool {
-    move |outcome: &Outcome| match outcome.step {
-        Step::End { host: of, .. }
-        | Step::Detach { host: of, .. }
-        | Step::ReleaseAttach { host: of, .. } => of == host,
-        _ => false,
     }
 }
 
@@ -611,7 +595,7 @@ fn only_a_takeover_refused_unfenced_ends_a_second_displaced_host() {
         let outcomes = ticks_to(&mut cell, standby, entry, 40);
         for host in [owner, third] {
             assert!(
-                !outcomes.iter().any(stepped(host)),
+                !outcomes.iter().any(owner_step(host)),
                 "row {row}: {outcomes:?}"
             );
             assert!(cell.volume(1).live(host).is_some(), "row {row}");
@@ -706,7 +690,7 @@ fn a_shard_name_that_lands_between_an_end_s_two_volume_reads_ends_no_displaced_h
             "second {second}: no volume write but the name"
         );
         let advanced =
-            |outcome: &Outcome| stepped(host)(outcome) && outcome.verdict == Verdict::Advance;
+            |outcome: &Outcome| owner_step(host)(outcome) && outcome.verdict == Verdict::Advance;
         assert!(
             !outcomes.iter().any(advanced),
             "second {second}: {outcomes:?}"
