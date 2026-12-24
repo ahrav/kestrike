@@ -119,7 +119,16 @@ of the probe stands as it is, since memory that stays allocated keeps the
 rule: no label of eth_ena_dev_init frees the register-read response. The
 pinned code's other leak, of the host information on a failure of
 ena_device_init behind line 1915, is closed by the free behind the reset of
-err_admin_init.
+that function's label.
+
+The patch adds one symbol to the driver's object,
+ena_probe_reset_before_free, which no code reads. The functions the patch
+changes are static or keep their names, so their names tell a build nothing
+of the text an object was compiled from. A build that links the driver's
+archive reads its symbol table for this symbol, as it does for the symbol
+of 0005-ena-return-failed-statistics-command.patch. A later change of the
+probe's error paths renames the symbol: an install built from the earlier
+text then reads as one without it.
 
 Upstream DPDK holds the three paths, each with no reset, at the head of its
 main branch, at its tag v26.11 and at the heads of its stable branches
@@ -189,10 +198,20 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  	}
  
  	return;
-@@ -1866,6 +1870,27 @@ static size_t ena_get_metrics_entries(struct ena_adapter *adapter)
+@@ -1866,6 +1870,37 @@ static size_t ena_get_metrics_entries(struct ena_adapter *adapter)
  	return metrics_num;
  }
  
++/*
++ * Marks in the symbol table of this file's object that a failed probe
++ * resets the device ahead of each free of memory whose address the device
++ * holds, by the function below, and frees none of that memory behind a
++ * reset that did not complete. A build that links the driver reads the
++ * symbol out of the driver's archive. A change of the probe's error paths
++ * renames it.
++ */
++const char ena_probe_reset_before_free[] = "1";
++
 +/*
 + * Resets the device behind a failed probe, ahead of each free of memory
 + * whose address the device holds: the admin queues, the response buffer of
@@ -217,7 +236,7 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  static int ena_device_init(struct ena_adapter *adapter,
  			   struct rte_pci_device *pdev,
  			   struct ena_com_dev_get_features_ctx *get_feat_ctx)
-@@ -1941,9 +1966,16 @@ static int ena_device_init(struct ena_adapter *adapter,
+@@ -1941,9 +1976,16 @@ static int ena_device_init(struct ena_adapter *adapter,
  	return 0;
  
  err_admin_init:
@@ -236,7 +255,7 @@ diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev
  	ena_com_mmio_reg_read_request_destroy(ena_dev);
  
  	return rc;
-@@ -2482,11 +2514,12 @@ err_indirect_table_destroy:
+@@ -2482,11 +2524,12 @@ err_indirect_table_destroy:
  err_rss_destroy:
  	ena_com_rss_destroy(ena_dev);
  err_delete_debug_area:

@@ -1065,83 +1065,115 @@ fn the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none() {
     assert_eq!(crate::COMMIT_PATCHES, env!("SPDK_SYS_COMMIT_PATCHES"));
 }
 
-/// The library's `ENA_STATISTICS_MARK` is the mark's name as the build script handed it, which
-/// is the name the script reads the driver's archive for, and its `ENA_STATISTICS_MARKED` is
-/// whether the script handed that name a second time, as it does for a linked driver archive
-/// that defines it. A library that read one of the two variables for the other fails in a build
-/// over an archive without the mark, where the second holds no bytes.
+/// The library's `ENA_STATISTICS_MARK` and `ENA_PROBE_MARK` are each the mark's name as the
+/// build script handed it, which is the name the script reads the driver's archive for, and
+/// `ENA_STATISTICS_MARKED` and `ENA_PROBE_MARKED` are each whether the script handed that name
+/// a second time, as it does for a linked driver archive that defines it. A library that read
+/// one of a mark's two variables for the other, or one mark's variables for the other mark's,
+/// fails in a build over an archive that defines one mark alone.
 #[test]
-fn the_library_s_ena_statistics_mark_is_the_one_the_build_handed_it() {
-    let handed = env!("SPDK_SYS_ENA_STATISTICS_MARKED");
+fn the_library_s_ena_marks_are_the_ones_the_build_handed_it() {
+    for (mark, name, marked, in_build, handed) in [
+        (
+            crate::ENA_STATISTICS_MARK,
+            env!("SPDK_SYS_ENA_STATISTICS_MARK"),
+            crate::ENA_STATISTICS_MARKED,
+            crate::metadata::ENA_STATISTICS_MARK,
+            env!("SPDK_SYS_ENA_STATISTICS_MARKED"),
+        ),
+        (
+            crate::ENA_PROBE_MARK,
+            env!("SPDK_SYS_ENA_PROBE_MARK"),
+            crate::ENA_PROBE_MARKED,
+            crate::metadata::ENA_PROBE_MARK,
+            env!("SPDK_SYS_ENA_PROBE_MARKED"),
+        ),
+    ] {
+        assert_eq!(mark, in_build);
+        assert_eq!(mark, name);
+        assert!(handed.is_empty() || handed == mark, "{handed}");
+        assert_eq!(marked, !handed.is_empty(), "{mark}");
+    }
     assert_eq!(
-        crate::ENA_STATISTICS_MARK,
-        crate::metadata::ENA_STATISTICS_MARK
+        crate::ENA_PROBE_MARKED,
+        cfg!(spdk_sys_ena_probe_marked),
+        "the probe's mark and the configuration the build set for it"
     );
-    assert_eq!(
-        crate::ENA_STATISTICS_MARK,
-        env!("SPDK_SYS_ENA_STATISTICS_MARK")
-    );
-    assert!(
-        handed.is_empty() || handed == crate::ENA_STATISTICS_MARK,
-        "{handed}"
-    );
-    assert_eq!(crate::ENA_STATISTICS_MARKED, !handed.is_empty());
 }
 
-/// The build reads the linked ENA driver's archive for the mark of the patch set's statistics
-/// reads, hands the library what it found and refuses no install for it. Over a copy of the
-/// host's install the build passes and its script's lines hold the mark's name once and the
-/// second variable once, whatever the host's driver holds. With the copy's driver archive
-/// replaced by one whose object defines the mark, under a changed measure of the archives, the
-/// build passes and the second variable holds the name. With it replaced by an archive whose
-/// object defines another symbol alone, a stand-in for a driver that defines no mark,
-/// the build passes all the same, the second variable holds no bytes, and the library of that
-/// build holds `ENA_STATISTICS_MARKED` as false: the case of the two constants passes inside it,
-/// and the nested run is held to that case's own passing line. A build script that refused the
-/// archive without the mark, handed the mark for every archive or for none, or read the archive
-/// for another name than the patch's, and a library that read the name's variable for the
-/// fact's, fail here.
+/// The build reads the linked ENA driver's archive for the two marks of the patch set, of its
+/// statistics reads and of its failed probe, hands the library what it found of each and
+/// refuses no install for either. Over a copy of the host's install the build passes and its
+/// script's lines hold each mark's name once and each mark's second variable once, whatever the
+/// host's driver holds. With the copy's driver archive replaced by one whose object defines the
+/// statistics mark alone, under a changed measure of the archives, the build passes, that
+/// mark's second variable holds its name and the probe's holds no bytes. With an archive whose
+/// object defines both, each second variable holds its name. With one whose object defines
+/// another symbol alone, a stand-in for a driver that defines no mark, the build passes all the
+/// same, each second variable holds no bytes, and the library of that build holds
+/// `ENA_STATISTICS_MARKED` and `ENA_PROBE_MARKED` as false: the case of the four constants
+/// passes inside it, and the nested run is held to that case's own passing line. The script
+/// sets `cfg(spdk_sys_ena_probe_marked)` in the builds whose archive defines the probe's mark
+/// and in no other. A build script that refused the archive without a mark, handed a mark for
+/// every archive or for none, handed one mark's finding for the other's, or read the archive
+/// for another name than the patch's, and a library that read a name's variable for the fact's,
+/// fail here.
 #[cfg(not(spdk_sys_asan))]
 #[test]
-fn the_build_hands_the_library_whether_the_linked_ena_driver_defines_the_statistics_mark() {
-    const NAME: &str =
-        "cargo::rustc-env=SPDK_SYS_ENA_STATISTICS_MARK=ena_xstats_return_failed_command";
-    const MARKED: &str = "cargo::rustc-env=SPDK_SYS_ENA_STATISTICS_MARKED=";
-    const CONSTANT: &str =
-        "select_tests::the_library_s_ena_statistics_mark_is_the_one_the_build_handed_it";
-    let warm = Warm::new("ena-statistics-mark");
+fn the_build_hands_the_library_whether_the_linked_ena_driver_defines_each_mark() {
+    const STATISTICS: &str = "ena_xstats_return_failed_command";
+    const PROBE: &str = "ena_probe_reset_before_free";
+    const CONFIGURED: &str = "cargo::rustc-cfg=spdk_sys_ena_probe_marked";
+    const CONSTANT: &str = "select_tests::the_library_s_ena_marks_are_the_ones_the_build_handed_it";
+    let warm = Warm::new("ena-marks");
     let driver = std::format!("lib{}.a", crate::metadata::ENA_ARCHIVE);
     let driver = warm.lib.join(driver);
-    // What the script handed for the fact, behind a build that passed and named the mark once.
+    // What the script handed for each mark's fact, the statistics mark's first, behind a build
+    // that passed, named each mark once and set the configuration with the probe's fact.
     let handed = |measure: &str| {
         let built = warm.cargo(&["build"], measure, None);
         assert!(built.passed, "{measure} builds:\n{}", built.stderr);
         let lines = built.script.unwrap().out.with_file_name("output");
         let lines = std::fs::read_to_string(lines).unwrap();
-        let named = lines.lines().filter(|line| *line == NAME).count();
-        assert_eq!(named, 1, "{measure}: {lines}");
-        let mut facts = lines.lines().filter_map(|line| line.strip_prefix(MARKED));
-        let fact = facts.next().map(ToString::to_string);
-        assert_eq!(facts.next(), None, "{measure}: {lines}");
-        fact.unwrap_or_else(|| std::panic!("{measure} hands no fact: {lines}"))
+        let facts = [("STATISTICS", STATISTICS), ("PROBE", PROBE)].map(|(variable, mark)| {
+            let name = std::format!("cargo::rustc-env=SPDK_SYS_ENA_{variable}_MARK={mark}");
+            let named = lines.lines().filter(|line| **line == name).count();
+            assert_eq!(named, 1, "{measure}: {lines}");
+            let marked = std::format!("cargo::rustc-env=SPDK_SYS_ENA_{variable}_MARKED=");
+            let mut facts = lines.lines().filter_map(|line| line.strip_prefix(&marked));
+            let fact = facts.next().map(ToString::to_string);
+            assert_eq!(facts.next(), None, "{measure}: {lines}");
+            fact.unwrap_or_else(|| std::panic!("{measure} hands no fact of {mark}: {lines}"))
+        });
+        let configured = lines.lines().filter(|line| *line == CONFIGURED).count();
+        assert_eq!(
+            configured,
+            usize::from(!facts[1].is_empty()),
+            "{measure}: {lines}"
+        );
+        facts
     };
-    let installed = handed("the install's own driver");
+    let [statistics, probe] = handed("the install's own driver");
     assert!(
-        installed.is_empty() || installed == "ena_xstats_return_failed_command",
-        "{installed}"
+        statistics.is_empty() || statistics == STATISTICS,
+        "{statistics}"
     );
-    one_object_archive(
-        &warm.tree.0,
-        &driver,
-        "const char ena_xstats_return_failed_command[] = \"1\";\n",
-    );
+    assert!(probe.is_empty() || probe == PROBE, "{probe}");
+    let definition = |mark: &str| std::format!("const char {mark}[] = \"1\";\n");
+    one_object_archive(&warm.tree.0, &driver, &definition(STATISTICS));
     assert_eq!(
-        handed("a driver that defines the mark"),
-        "ena_xstats_return_failed_command"
+        handed("a driver that defines the statistics mark alone"),
+        [STATISTICS, ""]
+    );
+    let both = std::format!("{}{}", definition(STATISTICS), definition(PROBE));
+    one_object_archive(&warm.tree.0, &driver, &both);
+    assert_eq!(
+        handed("a driver that defines both marks"),
+        [STATISTICS, PROBE]
     );
     one_object_archive(&warm.tree.0, &driver, "int ena_xstats_of_an_earlier_set;\n");
     let earlier = "a driver of an earlier patch set";
-    assert_eq!(handed(earlier), "");
+    assert_eq!(handed(earlier), ["", ""]);
     let constant = warm.cargo(&["test", CONSTANT, "--lib"], earlier, None);
     // The status alone would pass a run whose filter names no case.
     let passing = std::format!("test {CONSTANT} ... ok");
@@ -4032,19 +4064,25 @@ fn defining(directory: &Path, definition: &str) -> Vec<String> {
     defined
 }
 
-/// A patch of the checkout defines the mark the build reads the ENA driver's archive for: over
-/// every patch of `native/patches`, one added line opens with the definition of a constant of
-/// the mark's name, behind the header of the driver's file. The case reads the patches' text: it
-/// compiles no C and applies no hunk. A name in the build that no patch defines would read every
-/// install as one without the mark, an install built from this tree among them.
+/// Each mark the build reads the ENA driver's archive for is defined by a patch of the checkout:
+/// over every patch of `native/patches`, one added line opens with the definition of a constant
+/// of the mark's name, behind the header of the driver's file. The case reads the patches' text:
+/// it compiles no C and applies no hunk. A name in the build that no patch defines would read
+/// every install as one without the mark, an install built from this tree among them.
 #[test]
-fn one_patch_of_the_checkout_defines_the_statistics_mark_in_the_ena_driver_s_file() {
+fn one_patch_of_the_checkout_defines_each_mark_in_the_ena_driver_s_file() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/patches");
-    let definition = std::format!("+const char {}[] = ", crate::metadata::ENA_STATISTICS_MARK);
-    assert_eq!(
-        defining(&directory, &definition),
-        ["dpdk/drivers/net/ena/ena_ethdev.c"]
-    );
+    for mark in [
+        crate::metadata::ENA_STATISTICS_MARK,
+        crate::metadata::ENA_PROBE_MARK,
+    ] {
+        let definition = std::format!("+const char {mark}[] = ");
+        assert_eq!(
+            defining(&directory, &definition),
+            ["dpdk/drivers/net/ena/ena_ethdev.c"],
+            "{mark}"
+        );
+    }
 }
 
 /// The scan of the case above counts the patches the install applies and no other entry. Beside

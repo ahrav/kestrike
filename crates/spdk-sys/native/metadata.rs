@@ -466,14 +466,23 @@ pub const ENA_ARCHIVE: &str = "rte_net_ena";
 /// in the patch and here: an install built from the earlier text then reads as unmarked.
 pub const ENA_STATISTICS_MARK: &str = "ena_xstats_return_failed_command";
 
+/// The symbol a patch of `native/patches` defines in the ENA driver's object beside the reset
+/// of the driver's failed probe. An object built from that patch resets the device ahead of each
+/// free of memory whose address the device holds on a probe's error paths, and frees none of
+/// that memory behind a reset that did not complete. The patched functions are static or keep
+/// their names, so the mark is what tells such a driver from an earlier one in an archive's
+/// symbol table. It is a convention of the patch set, as [`ENA_STATISTICS_MARK`] is, and a later
+/// change of the probe's error paths renames it, in the patch and here.
+pub const ENA_PROBE_MARK: &str = "ena_probe_reset_before_free";
+
 /// Whether `symbols`, the `nm --format=posix` listing of the install's `librte_net_ena.a`, holds
-/// a record that defines [`ENA_STATISTICS_MARK`]: the name alone in the first field, with the
-/// type of a symbol a member defines. `U` is a member's reference to a symbol it does not
-/// define, and `w` and `v` are its weak references to one, which no member need define.
-pub fn ena_statistics_marked(symbols: &str) -> bool {
+/// a record that defines `mark`, one of the two marks above: the name alone in the first field,
+/// with the type of a symbol a member defines. `U` is a member's reference to a symbol it does
+/// not define, and `w` and `v` are its weak references to one, which no member need define.
+pub fn ena_marked(symbols: &str, mark: &str) -> bool {
     symbols.lines().any(|record| {
         let mut fields = record.split_whitespace();
-        fields.next() == Some(ENA_STATISTICS_MARK)
+        fields.next() == Some(mark)
             && fields
                 .next()
                 .is_some_and(|kind| !["U", "w", "v"].contains(&kind))

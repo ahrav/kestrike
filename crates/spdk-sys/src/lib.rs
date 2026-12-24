@@ -56,9 +56,10 @@
 //! shims compile with the install's own pkg-config flags.
 //!
 //! The build checks the installed NVMe and environment archives for
-//! patch-specific symbols. It reads the ENA driver's archive for the mark of
-//! the patch set's statistics reads and refuses no install for it:
-//! [`ENA_STATISTICS_MARKED`] states what it found.
+//! patch-specific symbols. It reads the ENA driver's archive for the two marks
+//! of the patch set, of its statistics reads and of its failed probe, and
+//! refuses no install for either: [`ENA_STATISTICS_MARKED`] and
+//! [`ENA_PROBE_MARKED`] state what it found.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of
@@ -275,6 +276,25 @@ pub const ENA_STATISTICS_MARK: &str = env!("SPDK_SYS_ENA_STATISTICS_MARK");
 /// renames the mark, in the patch and in the build, so `true` is read
 /// against the patch set that defines the name this build looked for.
 pub const ENA_STATISTICS_MARKED: bool = !env!("SPDK_SYS_ENA_STATISTICS_MARKED").is_empty();
+
+/// The symbol that a patch of `native/patches` defines in the ENA driver's
+/// object beside the reset of the driver's failed probe. A driver built from
+/// that patch resets the device ahead of each free of memory whose address
+/// the device holds on a probe's error paths, and frees none of that memory
+/// behind a reset that did not complete. The mark is a convention of the
+/// patch set, as [`ENA_STATISTICS_MARK`] is, and a later change of the
+/// probe's error paths renames it.
+pub const ENA_PROBE_MARK: &str = env!("SPDK_SYS_ENA_PROBE_MARK");
+
+/// Whether the ENA driver this build linked defines [`ENA_PROBE_MARK`], read
+/// as [`ENA_STATISTICS_MARKED`] is and `false` in the same three cases. The
+/// build refuses no install for it. The driver's probe of an allowed device
+/// runs inside the environment's initialization, ahead of every read of this
+/// constant by a port: over a driver without the mark, a probe that fails
+/// behind the setup of its admin queue may free memory whose address the
+/// device still holds. A caller that starts over such a driver says so and
+/// goes on.
+pub const ENA_PROBE_MARKED: bool = !env!("SPDK_SYS_ENA_PROBE_MARKED").is_empty();
 
 #[cfg(test)]
 extern crate std;
