@@ -2498,8 +2498,10 @@ tlc_prefix() {
 }
 
 tlc_tools() {
-  local prefix
+  local prefix cache=$HOME/.cache/kestrike-tlc
   prefix=$(tlc_prefix)
+  [[ $prefix == "$cache"/* && ${prefix#"$cache"/} =~ ^[0-9a-f]{16}-[0-9a-f]{16}$ ]] \
+    || fail "the TLC tool cache entry is not 16 hexadecimal digits of each declared digest under $cache: $prefix; the lane makes and removes no other path"
   [ -f "$prefix/tla2tools.jar" ] || tlc_install "$prefix"
 }
 

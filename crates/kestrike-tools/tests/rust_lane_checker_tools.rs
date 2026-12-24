@@ -296,7 +296,10 @@ struct Install {
 enum JavaDigest {
     Whole,
     Cut,
+    Leaving,
 }
+
+const LEAVING: &str = "../../../victim/";
 
 fn tool_of<'a>(declared: &'a mut Object, tool: &str) -> &'a mut Object {
     match declared.get_mut(tool) {
@@ -392,6 +395,9 @@ fn tlc_install(lane: &Lane, java: JavaDigest, token: Option<&str>) -> Install {
         if tool == "java" && matches!(java, JavaDigest::Cut) {
             digest.truncate(63);
         }
+        if tool == "java" && matches!(java, JavaDigest::Leaving) {
+            digest.replace_range(..16, LEAVING);
+        }
         prefixes.push(digest[..16].to_owned());
         let declared_tool = tool_of(object, tool);
         declared_tool.insert("sha256", Value::String(digest.into()));
@@ -404,6 +410,12 @@ fn tlc_install(lane: &Lane, java: JavaDigest, token: Option<&str>) -> Install {
     let entry = lane
         .path("home/.cache/kestrike-tlc")
         .join(prefixes.join("-"));
+    if matches!(java, JavaDigest::Leaving) {
+        for made in [lane.path("home/.cache/kestrike-tlc"), entry.clone()] {
+            fs::create_dir_all(&made).expect("a directory of the case is made");
+        }
+        fs::write(entry.join("kept"), "outside the cache\n").expect("the outside file");
+    }
     fs::write(root.join(DECLARATION), json::line(&declared)).expect("the declaration is written");
     executable(&lane.bin().join("curl"), CURL);
     executable(&lane.bin().join("tar"), TAR);
@@ -581,4 +593,27 @@ fn a_malformed_tlc_digest_refuses_the_install() {
     assert_eq!(step.code, Some(0), "{}", shown(&control, &step));
     assert!(kind(&entry).is_dir());
     assert_eq!(unpacks, Some(unpack(&entry)));
+}
+
+#[test]
+fn a_declared_digest_that_names_a_path_outside_the_cache_removes_nothing_and_fetches_nothing() {
+    let lane = Lane::new();
+    let Install {
+        step, entry, calls, ..
+    } = tlc_install(&lane, JavaDigest::Leaving, Some(TOKEN));
+    let outside = lane.path("victim");
+    assert_eq!(
+        fs::canonicalize(&entry)
+            .ok()
+            .and_then(|entry| entry.parent().map(Path::to_owned)),
+        fs::canonicalize(&outside).ok(),
+        "the entry that the declared name leads to, outside the cache directory, stands behind the lane"
+    );
+    assert_eq!(step.code, Some(1), "{}", shown(&lane, &step));
+    let failure = lane.read("evidence/failure.txt");
+    let reason = "the TLC tool cache entry is not 16 hexadecimal digits of each declared digest under ../home/.cache/kestrike-tlc: ../home/.cache/kestrike-tlc/../../../victim/-";
+    assert!(failure.contains(reason), "{failure}");
+    assert_eq!(read(&entry.join("kept")), "outside the cache\n");
+    assert_eq!(listed(&outside).len(), 1, "{}", shown(&lane, &step));
+    assert_eq!(calls.len(), 0);
 }
