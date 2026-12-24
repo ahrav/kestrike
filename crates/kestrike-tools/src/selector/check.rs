@@ -478,7 +478,9 @@ fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         let registered = counted(
             rows.iter()
                 .filter(|(row_cfg, ..)| cfgs.contains(&row_cfg.as_str()))
-                .filter(|(_, target, id, _)| !(target == "cell_unit" && cell_command(id)))
+                .filter(|(row_cfg, target, id, _)| {
+                    !(row_cfg == "ordinary" && target == "cell_unit" && cell_command(id))
+                })
                 .map(|(_, _, id, cause)| (last_segment(id), Cause::of(cause))),
         );
         for (name, cause) in excess(&registered, expected) {
@@ -2333,11 +2335,12 @@ fn module_below(path: &Path, start: usize) -> Result<Option<&'static str>, Error
 
 /// `command_refusals` returns the words of each rule of a command module that `item` breaks, in the order
 /// the check reports them. Its caller passes an `item` whose form [`unit_tests`] accepts.
-fn command_refusals(item: &UnitTest) -> Vec<&'static str> {
+fn command_refusals(item: &UnitTest, counted: Build) -> Vec<&'static str> {
     [
         (item.rules != handing("command_unit_test"), OTHER_COMMAND),
         (item.module.is_some(), OTHER_PLACE),
         (item.after_test, BEHIND_TEST),
+        (item.form != Ok(counted), OTHER_BUILD),
     ]
     .into_iter()
     .filter_map(|(broken, words)| broken.then_some(words))
@@ -2633,7 +2636,8 @@ impl TestPrefixes {
     /// Within `module`, the library target builds the tests `kept` selects. `builds` returns true
     /// for the remaining tests, which the dedicated target builds.
     fn builds(&self, name: &Text) -> bool {
-        name.starts_with(&self.module) && !self.kept(name)
+        let whole = text!(name, "::") == self.module;
+        (whole || name.starts_with(&self.module)) && !self.kept(name)
     }
 
     fn library_lacks(&self, module: &Text) -> bool {
@@ -3450,7 +3454,7 @@ impl Split {
                 .is_none_or(|name| *prefix == format!("{module}::{own}::{name}::"));
             let counted = self.counted(file);
             let refusals = if self.commands {
-                command_refusals(item)
+                command_refusals(item, counted)
             } else {
                 keeper_refusals(item, placed, counted)
             };
@@ -5045,8 +5049,7 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
             let moved = if path.last() == Some(&"modules") {
                 routings.iter().any(|routing| routing.library_lacks(&name))
             } else {
-                let below = text!(name, "::");
-                routings.iter().any(|routing| routing.builds(&below))
+                routings.iter().any(|routing| routing.builds(&name))
             };
             if moved {
                 problems.push(text!(
