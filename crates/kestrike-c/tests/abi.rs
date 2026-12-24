@@ -8,7 +8,8 @@
 //! the boundary's Rust types give and, on aarch64, to the committed rows of
 //! `abi/layout.aarch64`; on another target it compares Rust with the two
 //! compilers alone. A coverage case reads the header's text and requires a
-//! committed row for every struct and member. The symbol pin reads `nm -D
+//! committed row for every struct and member, each member's under its type,
+//! on every target. The symbol pin reads `nm -D
 //! --defined-only` of the library [`shipped::library`] builds and holds the
 //! names equal to [`EXPORTS`] in both directions, each under [`PREFIX`]. It
 //! prints the SHA-256 of the object it read, and the flag's case reads the
@@ -51,7 +52,7 @@ use kestrike::storage::{BufferConfigError, EngineBudgetExceeded, HugepageSize, P
 use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
 /// The committed layout of every struct of the header on aarch64 Linux, in
-/// the rows' closed form.
+/// the rows' closed form, each member's row closed by the member's type.
 const LAYOUT: &str = include_str!("abi/layout.aarch64");
 
 /// One row of a layout: a struct's name with its size and alignment, or a
@@ -75,32 +76,43 @@ fn number(word: &str) -> Option<usize> {
 
 /// Reads `table` through the rows' one closed form, `struct <name> size
 /// <bytes> alignment <bytes>` and, behind its struct's row, `field <struct>
-/// <member> offset <bytes> width <bytes>`, and names the first line of
-/// another form.
-fn rows(table: &str) -> Result<Vec<Row>, String> {
-    let mut rows: Vec<Row> = Vec::new();
+/// <member> offset <bytes> width <bytes>`, which a committed row closes
+/// with `type` and the member's type as the header spells it; names the
+/// first line of another form. Beside the rows stand the structs they lay
+/// out, each member under its type and name where its row holds the type
+/// and under its name alone where not.
+fn rows(table: &str) -> Result<(Vec<Row>, Structs), String> {
+    let (mut rows, mut structs): (Vec<Row>, Structs) = Default::default();
     for line in table.lines() {
-        let words: Vec<&str> = line.split(' ').collect();
-        let own = |record: &str| rows.last().is_some_and(|last| last.0 == record);
+        let typed = line.split_once(" type ");
+        let (row, kind) = typed.map_or((line, None), |(row, kind)| (row, Some(kind)));
+        let words: Vec<&str> = row.split(' ').collect();
+        let spelled = kind.is_none_or(|kind| !kind.split(' ').any(str::is_empty));
         let row = match words[..] {
-            ["struct", record, "size", size, "alignment", alignment] if named(record) => {
+            ["struct", record, "size", size, "alignment", alignment]
+                if named(record) && kind.is_none() =>
+            {
+                structs.push((record.to_owned(), Vec::new()));
                 number(size)
                     .zip(number(alignment))
                     .map(|(size, alignment)| (record.to_owned(), None, size, alignment))
             }
             ["field", record, member, "offset", offset, "width", width]
-                if own(record) && named(member) =>
+                if named(member) && spelled =>
             {
-                let member = Some(member.to_owned());
-                number(offset)
-                    .zip(number(width))
-                    .map(|(offset, width)| (record.to_owned(), member, offset, width))
+                let typed = kind.map_or(member.to_owned(), |kind| format!("{kind} {member}"));
+                let own = structs.last_mut().filter(|own| own.0 == record);
+                let placed = own.zip(number(offset).zip(number(width)));
+                placed.map(|(own, (offset, width))| {
+                    own.1.push(typed);
+                    (record.to_owned(), Some(member.to_owned()), offset, width)
+                })
             }
             _ => None,
         };
         rows.push(row.ok_or_else(|| format!("a line of another form: `{line}`"))?);
     }
-    Ok(rows)
+    Ok((rows, structs))
 }
 
 /// The width of the member that `read` borrows from its record and the
@@ -281,18 +293,6 @@ fn declared(header: &str) -> Result<Structs, String> {
         Some(word) => Err(format!("a `{word}` outside the structs' one form")),
         None => Ok(structs),
     }
-}
-
-/// The structs `rows` lay out, each with its members' names, in their order.
-fn laid_out(rows: &[Row]) -> Structs {
-    let mut structs: Structs = Vec::new();
-    for (record, member, ..) in rows {
-        match (member, structs.last_mut()) {
-            (Some(member), Some((_, members))) => members.push(member.clone()),
-            _ => structs.push((record.clone(), Vec::new())),
-        }
-    }
-    structs
 }
 
 /// `structs` with each member's name alone, its type left out.
@@ -916,8 +916,8 @@ mod pins {
 
     use super::{
         EXPORTS, LANGUAGES, LAYOUT, Row, STRICT, alike, compiled, declared, defined, digest,
-        exported, header, kept, laid_out, names, object, printed, probe, reading, rows, rust,
-        shipped, stated, written,
+        exported, header, kept, names, object, printed, probe, reading, rows, rust, shipped,
+        stated, written,
     };
 
     /// The stored plants, each beside the case of this target that reads it
@@ -938,8 +938,9 @@ mod pins {
         ),
     ];
 
-    /// The committed rows, which are of the closed form.
-    fn committed() -> Vec<Row> {
+    /// The committed rows, which are of the closed form, and the structs
+    /// they lay out, each member under its committed type.
+    fn committed() -> (Vec<Row>, super::Structs) {
         rows(LAYOUT).expect("the committed rows are of the one closed form")
     }
 
@@ -954,24 +955,26 @@ mod pins {
         for (compiler, language) in LANGUAGES {
             let printed = printed(compiler, &language, &[], &probe(), &[]);
             let read = rows(&printed);
-            let read = read.unwrap_or_else(|other| panic!("{compiler}'s probe printed {other}"));
+            let (read, _) =
+                read.unwrap_or_else(|other| panic!("{compiler}'s probe printed {other}"));
             assert_eq!(alike(compiler, &read, &rust), Ok(()));
         }
         if cfg!(target_arch = "aarch64") {
-            assert_eq!(alike("the committed table", &committed(), &rust), Ok(()));
+            assert_eq!(alike("the committed table", &committed().0, &rust), Ok(()));
         }
     }
 
     /// The coverage of the layout pin. The header's text, read through the
     /// one closed form of a struct and of a member, declares the structs
-    /// and the members the committed rows lay out, name for name and in
-    /// order: every struct and every member has its row. Each member's
-    /// type, as the header spells it, is the type of the Rust record's
-    /// member of that name. The case prints both counts.
+    /// and the members the committed rows lay out, in order and each under
+    /// the type its committed row holds: every struct and every member has
+    /// its row, and a member's type moves no less than its place does.
+    /// Each member's type, as the header spells it, is also the type of the
+    /// Rust record's member of that name. The case prints both counts.
     #[test]
     fn the_committed_rows_hold_every_struct_and_member_of_the_header_s_text() {
         let declared = declared(&header()).expect("the header's structs are of the closed form");
-        let pinned = laid_out(&committed());
+        let (_, pinned) = committed();
         let members = |structs: &super::Structs| -> usize {
             structs.iter().map(|(_, members)| members.len()).sum()
         };
@@ -982,7 +985,7 @@ mod pins {
             pinned.len(),
             members(&pinned)
         );
-        assert_eq!(names(&declared), pinned);
+        assert_eq!(declared, pinned, "the committed rows, member by member");
         assert_eq!(
             declared,
             rust().1,
@@ -991,12 +994,14 @@ mod pins {
     }
 
     /// A member retyped at an equal width reads red in the coverage case,
-    /// though no row of the layout moves: another signedness, another
-    /// pointee and an array of other elements each leave the names as they
-    /// stood and the member's type another than the Rust member's.
+    /// though no row's numbers move: another signedness, another pointee
+    /// and an array of other elements each leave the names as they stood
+    /// and the member's type another than the Rust member's, and another
+    /// than its committed row's, which a Rust record retyped alike leaves
+    /// red.
     #[test]
     fn control_a_member_retyped_at_an_equal_width_reads_red() {
-        let (header, (_, typed)) = (header(), rust());
+        let (header, (_, typed), (_, pinned)) = (header(), rust(), committed());
         for (stated, retyped) in [
             ("\tuint32_t count;\n", "\tint32_t count;\n"),
             ("\tconst uint8_t *key;\n", "\tconst uint32_t *key;\n"),
@@ -1007,6 +1012,7 @@ mod pins {
             let planted = planted.expect("a member retyped at an equal width");
             assert_eq!(names(&planted), names(&typed), "{retyped}");
             assert_ne!(planted, typed, "{retyped}");
+            assert_ne!(planted, pinned, "{retyped}: the committed type");
         }
     }
 
@@ -1188,9 +1194,14 @@ mod pins {
     fn control_each_closed_form_refuses_what_stands_outside_it() {
         let pool = "struct kestrike_pool size 12 alignment 4";
         let kind = "field kestrike_pool kind offset 0 width 4";
+        let typed = vec![(
+            "kestrike_pool".to_owned(),
+            vec!["const uint8_t * kind".to_owned()],
+        )];
+        let read = rows(&format!("{pool}\n{kind} type const uint8_t *\n"));
         assert_eq!(
-            rows(&format!("{pool}\n{kind}\n")).map(|rows| rows.len()),
-            Ok(2)
+            read.map(|(rows, structs)| (rows.len(), structs)),
+            Ok((2, typed))
         );
         for other in [
             "struct kestrike_pool size 12",
@@ -1201,6 +1212,9 @@ mod pins {
             kind,
             format!("{pool}\nfield kestrike_peer port offset 4 width 2").as_str(),
             format!("{pool}\n\n{kind}").as_str(),
+            format!("{pool}\n{kind} type").as_str(),
+            format!("{pool}\n{kind} type ").as_str(),
+            format!("{pool}\n{kind} uint32_t").as_str(),
         ] {
             let refused = rows(other).expect_err(other);
             assert!(
@@ -1241,7 +1255,7 @@ mod pins {
         );
         let more = header.replacen(member, &format!("{member}\tuint32_t spare;\n"), 1);
         let more = declared(&more).expect("a member of the closed form");
-        assert_ne!(names(&more), laid_out(&committed()));
+        assert_ne!(more, committed().1);
         for other in [
             "#undef KESTRIKE_OK",
             "#define KESTRIKE_OK (0)",
