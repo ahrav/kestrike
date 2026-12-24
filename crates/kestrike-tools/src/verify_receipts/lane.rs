@@ -7,7 +7,7 @@
 //! `cfg` the reader cannot weigh, [`no_scope`] for a module path or a name that leads to no
 //! scope, and every other class is a file the walk failed to read or a comment that never closes.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -17,18 +17,18 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::fault::Fault;
-use super::items::{ATTRIBUTE, Items, Kind};
+use super::items::{ATTRIBUTE, Items, Kind, NAME_CHARACTER};
 use super::shared::spelled;
 use super::views::rust_views;
-use crate::classes::{SPACE, captures_bounded, compiled};
+use crate::classes::{SPACE, captures_bounded, compiled, is_word};
 use crate::control_text::{
     Declared, Formula, Input, Refusal, Root, Siblings, attributed, body_opens_inner, cfg_formula,
-    cfg_truth, cfg_weigh, gated_listing_walk, nested, outermost,
+    cfg_truth, cfg_weigh, gated_listing_walk, listed_name, nested, outermost,
 };
 use crate::json::Value;
 use crate::python;
 use crate::rust_text::Lexeme;
-use crate::text::{Text, text, words};
+use crate::text::{Text, is_space, text, words};
 
 /// An architecture of the hosts that run the workspace lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -276,10 +276,13 @@ pub fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
     Ok(held)
 }
 
-static TEST_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^[ \t]*#\[test\]"));
-
 /// One attribute of an item's attribute lines in masked code.
 static DIRECT_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| compiled(ATTRIBUTE));
+
+/// A `fn` or `mod` keyword and the name behind it in masked code: group 1 captures the
+/// keyword and group 2 the name as written.
+static HEADER_WORDS: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"(fn|mod){SPACE}+((?:r#)?{NAME_CHARACTER}+)")));
 
 /// Whether one direct attribute of `masked`, an item's attribute lines in masked code, is the
 /// whole `#[test]`. The same text inside another attribute's brackets or in a literal is no
@@ -294,6 +297,8 @@ pub struct ScopeViews {
     code: String,
     items: Items,
     groups: Vec<Range<usize>>,
+    /// Each kind and listed name that [`ScopeViews::unread`] finds, computed on first use.
+    unread: OnceCell<Vec<(Kind, String, Unowned)>>,
 }
 
 /// Why the listing reader takes no answer from one declaration: the forms that the
@@ -305,6 +310,11 @@ enum Unowned {
     Run,
     /// The function's body opens with an inner attribute.
     Body,
+    /// The keyword stands at the scope's outer depth behind a qualifier or other code on its
+    /// line, where the item pattern reads a header behind its attributes and visibility.
+    Form,
+    /// The keyword and the name stand in the input of a macro at the scope's outer depth.
+    Macro,
 }
 
 impl Unowned {
@@ -318,6 +328,11 @@ impl Unowned {
                 "with a body that opens with an inner attribute, which the reader weighs for \
                  no function"
             }
+            Self::Form => {
+                "behind a qualifier or other code on its line, a form the reader takes no \
+                 header from"
+            }
+            Self::Macro => "in the input of a macro, which the reader expands for no declaration",
         }
     }
 }
@@ -328,6 +343,7 @@ impl ScopeViews {
             code: code.to_owned(),
             items: Items::new(masked),
             groups: nested(masked),
+            unread: OnceCell::new(),
         }
     }
 
@@ -343,6 +359,62 @@ impl ScopeViews {
         outermost(&self.groups, at)
     }
 
+    /// Whether the outermost delimiter group that holds `at` is a macro's input: `!` stands
+    /// ahead of its opening delimiter, with the name of a `macro_rules!` definition between
+    /// the two where the group holds that definition's rules.
+    fn macro_input(&self, at: usize) -> bool {
+        let masked = self.items.masked();
+        let blank = |c: char| is_space(u32::from(c));
+        let held = self.groups.partition_point(|group| group.end <= at);
+        let Some(group) = self.groups.get(held) else {
+            return false;
+        };
+        let ahead = masked[..group.start - 1].trim_end_matches(blank);
+        let ahead = ahead.trim_end_matches(is_word).trim_end_matches(blank);
+        ahead.ends_with('!')
+    }
+
+    /// Each kind and listed name of a `fn` or `mod` header that the scope's build can compile
+    /// and that [`Items`] holds no item for, with the form it stands in: [`Unowned::Form`]
+    /// for a keyword at the scope's outer depth, and [`Unowned::Macro`] for a keyword inside
+    /// a macro's input. A header inside any other delimiter group belongs to that group's
+    /// item.
+    fn unread(&self) -> &[(Kind, String, Unowned)] {
+        self.unread.get_or_init(|| {
+            let masked = self.items.masked();
+            let items = self.items.index().flat_map(|(_, _, items)| items);
+            let read: HashSet<usize> = items.map(|item| item.name().start).collect();
+            let mut found = Vec::new();
+            for header in HEADER_WORDS.captures_iter(masked) {
+                let word = header.get(1).expect("the keyword always takes part");
+                let name = header.get(2).expect("the name always takes part");
+                let ahead = &masked[..word.start()];
+                if ahead.ends_with("r#") || ahead.ends_with(is_word) {
+                    continue;
+                }
+                let form = if self.outside_groups(word.start()) {
+                    if read.contains(&name.start()) {
+                        continue;
+                    }
+                    Unowned::Form
+                } else if self.macro_input(word.start()) {
+                    Unowned::Macro
+                } else {
+                    continue;
+                };
+                let kind = if word.as_str() == "fn" {
+                    Kind::Fn
+                } else {
+                    Kind::Mod
+                };
+                if let Some(listed) = listed_name(name.as_str()) {
+                    found.push((kind, listed, form));
+                }
+            }
+            found
+        })
+    }
+
     /// The attribute lines of each `kind` item that libtest lists as `name` and that the scope
     /// declares directly and outside every brace block, with whether one of its direct
     /// attributes is the whole `#[test]`. The name is compared with the one spelling libtest
@@ -351,9 +423,15 @@ impl ScopeViews {
     /// One item owns one whole run of attributes. `Err` where a declaration of the name
     /// stands in a form the reader takes no answer from, as the control-text reader refuses
     /// it: an attribute directly ahead of its attribute lines, on a line that is none of
-    /// them, and a function's body that opens with an inner attribute. No other declaration
+    /// them, and a function's body that opens with an inner attribute. `Err` as well for a
+    /// header of the name that [`ScopeViews::unread`] finds. No other declaration
     /// of the name answers in its place.
     fn declared(&self, kind: Kind, name: &str) -> Result<Vec<(&str, bool)>, Unowned> {
+        let mut unread = self.unread().iter();
+        if let Some((_, _, form)) = unread.find(|(held, listed, _)| *held == kind && listed == name)
+        {
+            return Err(*form);
+        }
         let masked = self.items.masked();
         let whole = 0..masked.len();
         let mut found = Vec::new();
@@ -722,8 +800,8 @@ impl<'a> LaneRoot<'a> {
     /// `module`, or `None` if the search finds none. The search visits scopes breadth first from
     /// `module` and skips paths for which `scope_views` returns a [`no_scope`] fault. In item
     /// index order, a `mod` joins the scopes to read, and a `fn` is a candidate where one of its
-    /// items, outside every brace block and under no unbuilt attribute, holds `#[test]` at a
-    /// line's start in its attribute lines. The search skips a candidate when `lane_compiles`
+    /// items, outside every delimiter group and under no unbuilt attribute, carries the whole
+    /// `#[test]` as a direct attribute. The search skips a candidate when `lane_compiles`
     /// returns an [`unweighed`] fault. The search examines function declarations in the
     /// unexpanded source.
     ///
@@ -785,7 +863,7 @@ impl<'a> LaneRoot<'a> {
                 let candidate = found.iter().any(|item| {
                     scope.outside_groups(item.span().start)
                         && !item.unbuilt()
-                        && TEST_ATTRIBUTE.is_match(&scope.code[item.attributes()])
+                        && marked(&scope.items.masked()[item.attributes()])
                 });
                 if !candidate {
                     continue;

@@ -20,13 +20,14 @@ pub(super) const ATTRIBUTE: &str = r"#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\]
 
 /// `NAME_CHARACTER` matches ASCII letters, digits, `_`, and characters outside ASCII other than
 /// white space, U+200E and U+200F.
-const NAME_CHARACTER: &str = r"[^\x00-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7f\s\x{200e}\x{200f}]";
+pub(super) const NAME_CHARACTER: &str =
+    r"[^\x00-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7f\s\x{200e}\x{200f}]";
 
 /// Group 1 holds the attribute lines, among which blank lines may stand; group 2 or 3 the
 /// keyword, group 4 the name as written, and group 5 the `;` or `{` behind it, or the empty text.
 static ITEM: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?m)^((?:[ \t]*(?:{ATTRIBUTE}[ \t]*)*\n)*)[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?(?:(?:async{SPACE}+)?(fn)|(mod)){SPACE}+((?:r#)?{NAME_CHARACTER}+){SPACE}*([;{{]?)"
+        r"(?m)^((?:[ \t]*(?:{ATTRIBUTE}[ \t]*)*\n)*(?:[ \t]*(?:{ATTRIBUTE}[ \t]*)+)?)[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?(?:(?:async{SPACE}+)?(fn)|(mod)){SPACE}+((?:r#)?{NAME_CHARACTER}+){SPACE}*([;{{]?)"
     ))
 });
 
@@ -93,7 +94,8 @@ impl Item {
         self.span.clone()
     }
 
-    /// The attribute lines, which start where the header starts.
+    /// The item's attribute lines and the attributes on its header line. The range starts at
+    /// the first byte of the `ITEM` match.
     pub fn attributes(&self) -> Range<usize> {
         self.attributes.clone()
     }

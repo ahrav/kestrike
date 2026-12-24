@@ -807,26 +807,141 @@ fn an_inner_cfg_on_the_way_outside_the_tables_is_an_unweighed_fault_with_its_fil
 }
 
 #[test]
-fn a_module_inside_a_function_body_or_a_macro_s_input_is_no_module_of_the_scope() {
+fn a_module_inside_a_function_body_is_no_module_of_the_scope() {
     let scratch = Scratch::new("lane-nested-declarations");
     let source = scratch.0.join("lib.rs");
     let out = " {\n    #![cfg(any())]\n}\n";
     let held = " {\n        #[test]\n        fn t() {}\n    }\n";
-    let text = format!(
-        "mod cpu{out}fn helper() {{\n    mod cpu{held}}}\nmod braced{out}discard! {{\n    mod braced{held}}}\nmod listed{out}keep!(\n    mod listed{held});\n"
-    );
+    let text = format!("mod cpu{out}fn helper() {{\n    mod cpu{held}}}\n");
     let root = LaneRoot::new(&text, &scratch.0, &source);
     for arch in Arch::LANE {
-        for module in ["cpu", "braced", "listed"] {
-            let test = format!("{module}::t");
-            assert_eq!(root.lane_compiles(&test, arch, false), Ok(false), "{test}");
-            assert_eq!(
-                root.lane_compiles(module, arch, true),
-                Ok(false),
-                "{module}"
-            );
-            assert_eq!(root.lane_witness(module, arch), Ok(None), "{module}");
-        }
+        assert_eq!(root.lane_compiles("cpu::t", arch, false), Ok(false));
+        assert_eq!(root.lane_compiles("cpu", arch, true), Ok(false));
+        assert_eq!(root.lane_witness("cpu", arch), Ok(None));
+    }
+}
+
+const SHARED_LINE: &str = "\
+#[cfg(target_arch = \"x86_64\")] mod wide {
+    #[test] fn t() {}
+}
+#[cfg(target_arch = \"aarch64\")]
+mod wide {}
+#[cfg(target_arch = \"aarch64\")] pub(crate) mod narrow {
+    #[cfg(unix)] #[test] fn t() {}
+}
+#[cfg(target_arch = \"x86_64\")]
+mod narrow {}
+mod leaves {
+    #[cfg(windows)]
+    #[test]
+    fn t() {}
+    #[test] fn t() {}
+}
+";
+
+#[test]
+fn a_declaration_whose_attributes_share_its_header_s_line_is_read_and_weighed() {
+    let scratch = Scratch::new("lane-shared-line");
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new(SHARED_LINE, &scratch.0, &source);
+    let asked = [("wide", true), ("narrow", true), ("leaves::t", false)];
+    let answers = asked.map(|(test, module)| {
+        let [x86_64, aarch64] = Arch::LANE.map(|arch| root.lane_compiles(test, arch, module));
+        (test, x86_64, aarch64)
+    });
+    let compiled = asked.map(|(test, _)| (test, Ok(true), Ok(true)));
+    assert_eq!(answers, compiled);
+    let compiled = |test: &str, arch| root.lane_compiles(test, arch, false);
+    assert_eq!(compiled("wide::t", Arch::X86_64), Ok(true));
+    assert_eq!(compiled("narrow::t", Arch::Aarch64), Ok(true));
+    let witness = |module: &str| both(|arch| root.lane_witness(module, arch));
+    assert_eq!(witness("wide"), (Some("wide::t".to_owned()), None));
+    assert_eq!(witness("narrow"), (None, Some("narrow::t".to_owned())));
+    let leaf = Some("leaves::t".to_owned());
+    assert_eq!(witness("leaves"), (leaf.clone(), leaf));
+}
+
+const UNREAD_FORMS: &str = "\
+#[cfg(windows)]
+mod behind {}
+struct Held; mod behind {
+    #[test]
+    fn t() {}
+}
+#[cfg(windows)]
+mod spaced {}
+pub (crate) mod spaced {
+    #[test]
+    fn t() {}
+}
+mod leaves {
+    #[cfg(windows)]
+    #[test]
+    fn t() {}
+    #[test]
+    const fn t() {}
+}
+keep! {
+    mod cpu {
+        #[test]
+        fn t() {}
+    }
+}
+#[cfg(windows)]
+mod cpu {}
+mod called {
+    keep!(
+        #[test]
+        fn t() {}
+    );
+    #[cfg(windows)]
+    #[test]
+    fn t() {}
+    keep![
+        mod inner {}
+    ];
+}
+macro_rules! made {
+    () => {
+        mod ruled {}
+    };
+}
+#[cfg(windows)]
+mod ruled {}
+";
+
+#[test]
+fn a_declaration_in_a_form_the_reader_takes_no_header_from_is_a_fault_of_the_lookup() {
+    let scratch = Scratch::new("lane-unread-forms");
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new(UNREAD_FORMS, &scratch.0, &source);
+    let form =
+        "behind a qualifier or other code on its line, a form the reader takes no header from";
+    let input = "in the input of a macro, which the reader expands for no declaration";
+    let top = "the crate root";
+    for (test, module, place, item, clause) in [
+        ("behind", true, top, "mod behind", form),
+        ("behind::t", false, top, "mod behind", form),
+        ("spaced", true, top, "mod spaced", form),
+        ("leaves::t", false, "leaves", "fn t", form),
+        ("cpu", true, top, "mod cpu", input),
+        ("cpu::t", false, top, "mod cpu", input),
+        ("called::t", false, "called", "fn t", input),
+        ("called::inner", true, "called", "mod inner", input),
+        ("ruled", true, top, "mod ruled", input),
+    ] {
+        let answers = Arch::LANE.map(|arch| {
+            let answer = root.lane_compiles(test, arch, module);
+            answer.map_err(|fault| (unweighed(&fault), told(&fault).1.to_owned()))
+        });
+        let words = format!("{place} declares the {item} for {test} {clause}");
+        let refused = Err((true, words));
+        assert_eq!(answers, [refused.clone(), refused], "{test}");
+    }
+    for module in ["behind", "spaced", "leaves", "cpu", "called", "ruled"] {
+        let found = Arch::LANE.map(|arch| root.lane_witness(module, arch));
+        assert_eq!(found, [Ok(None), Ok(None)], "{module}");
     }
 }
 
@@ -985,23 +1100,6 @@ fn an_inline_module_named_with_a_combining_mark_is_read_by_its_brace_group() {
             assert_eq!(root.lane_compiles(&id, build, false), Ok(true), "{id}");
             assert_eq!(root.lane_witness(listed, build), Ok(Some(id)));
         }
-    }
-}
-
-#[test]
-fn an_item_inside_a_macro_call_s_parentheses_or_brackets_is_no_item_of_the_scope() {
-    let scratch = Scratch::new("lane-grouped-items");
-    let source = scratch.0.join("lib.rs");
-    let text = "mod tests {\n    discard!(\n    #[test]\n    fn t() {}\n    );\n    keep![\n    mod inner {\n        #[test]\n        fn u() {}\n    }\n    ];\n}\n";
-    let root = LaneRoot::new(text, &scratch.0, &source);
-    for arch in Arch::LANE {
-        let fault = root.lane_compiles("tests::t", arch, false).unwrap_err();
-        let undeclared = "tests declares no fn t for tests::t";
-        assert_eq!(told(&fault), ("LookupError", undeclared));
-        let fault = root.lane_compiles("tests::inner", arch, true).unwrap_err();
-        let undeclared = "tests declares no mod inner for tests::inner";
-        assert_eq!(told(&fault), ("LookupError", undeclared));
-        assert_eq!(root.lane_witness("tests", arch), Ok(None));
     }
 }
 
