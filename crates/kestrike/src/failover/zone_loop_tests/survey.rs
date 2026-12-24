@@ -5164,7 +5164,7 @@ fn the_state_precedence_takes_the_first_state_that_holds() {
 }
 
 #[test]
-fn a_lone_candidate_whose_last_three_reports_read_unhealthy_takes_no_reservation() {
+fn a_lone_candidate_whose_held_report_reads_unhealthy_takes_no_reservation() {
     let planned = |count: u32| {
         let mut scene = only(12);
         let mut sealed = plenty(12);
@@ -5176,15 +5176,17 @@ fn a_lone_candidate_whose_last_three_reports_read_unhealthy_takes_no_reservation
         twelve.unwrap().unhealthy = count;
         plan_with(&observation, &bounds_with(|_| {}))
     };
-    assert_eq!(reserves(&planned(2)), [(1, 12)]);
-    let held = planned(3);
-    assert_eq!(reserves(&held), []);
+    assert_eq!(reserves(&planned(0)), [(1, 12)]);
     let none = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
-    assert_eq!(state_of(&held, 1), none);
+    for count in [1, 3] {
+        let held = planned(count);
+        assert_eq!(reserves(&held), [], "count {count}");
+        assert_eq!(state_of(&held, 1), none, "count {count}");
+    }
 }
 
 #[test]
-fn a_census_entry_host_at_the_unhealthy_count_holds_no_in_flight_unit_and_gets_no_capacity_end() {
+fn a_census_entry_host_at_the_unhealthy_count_fails_for_its_slot_and_gets_no_capacity_end() {
     let at_count = |scene: &Scene, count: u32, bounds: &ZoneBounds| {
         let mut observation = scene.observation();
         let hosts = &mut observation.zone.as_mut().unwrap().hosts;
@@ -5202,14 +5204,23 @@ fn a_census_entry_host_at_the_unhealthy_count_holds_no_in_flight_unit_and_gets_n
     assert_eq!((below.inflight, reserves(&below)), (1, vec![]));
     let held = at_count(&scene, 3, &one);
     assert_eq!(held.inflight, 0);
-    assert_eq!(reserves(&held).len(), 1, "{:?}", held.steps);
-    assert_eq!(reserves(&held)[0].0, 2);
-    assert_eq!(state_of(&held, 1).1, Some(Blocker::NoEligibleHost));
+    let [(1, other)] = reserves(&held)[..] else {
+        panic!("{:?}", held.steps);
+    };
+    assert_ne!(other, 12);
+    let (state, blocker) = state_of(&held, 1);
+    let starts = matches!(
+        state,
+        ShardState::Enrolling { phase: EnrollPhase::Unreserved, host: named, .. } if named == host(other)
+    );
+    assert!(starts && blocker.is_none(), "{state:?} {blocker:?}");
 
     let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
     bind(&mut volume, c_host().get());
     let mut slotted = Scene::new(vec![records(1, OWNER, None, volume)]);
     slotted.census = census_of(&[(slotted.shards[0].record, 12)]);
+    let listed = |entry: &HostEntry| [OWNER, 12].contains(&entry.host.get());
+    slotted.listing.hosts.retain(listed);
     let bounds = bounds_with(|_| {});
     let end = Step::End {
         shard: shard(1),
@@ -5218,8 +5229,43 @@ fn a_census_entry_host_at_the_unhealthy_count_holds_no_in_flight_unit_and_gets_n
     assert_eq!(at_count(&slotted, 2, &bounds).steps, [end]);
     let kept = at_count(&slotted, 3, &bounds);
     assert_eq!(kept.steps, []);
-    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
-    assert_eq!(state_of(&kept, 1), shut);
+    let none = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
+    assert_eq!(state_of(&kept, 1), none);
+}
+
+#[test]
+fn a_named_standby_whose_pair_is_unenrolled_keeps_its_enrollment_at_the_unhealthy_count() {
+    let at_count = |scene: &Scene, count: u32| {
+        let mut observation = scene.observation();
+        let hosts = &mut observation.zone.as_mut().unwrap().hosts;
+        let named = hosts.iter_mut().find(|view| view.entry.host == host(16));
+        named.unwrap().unhealthy = count;
+        plan_with(&observation, &bounds_with(|_| {}))
+    };
+    let mut active = volume_record();
+    live_attach(&mut active, 16, false);
+    let mut slotted = Scene::new(vec![records(1, OWNER, Some(16), active.clone())]);
+    slotted.census = census_of(&[(slotted.shards[0].record, 16)]);
+    let attached = listed_live(Scene::new(vec![records(1, OWNER, Some(16), active)]));
+    let target = Target::of(&slotted.shards[0].record);
+    let (shard, host) = (shard(1), host(16));
+    let attach = Step::Attach {
+        shard,
+        host,
+        target,
+    };
+    let reserve = Step::Reserve {
+        shard,
+        host,
+        target,
+    };
+    for (scene, step, inflight) in [(&slotted, attach, 1), (&attached, reserve, 0)] {
+        for count in [0, 3, 9] {
+            let plan = at_count(scene, count);
+            assert_eq!((&plan.steps[..], plan.inflight), (&[step][..], inflight));
+            assert_eq!(state_of(&plan, 1).1, None, "{step:?} at count {count}");
+        }
+    }
 }
 
 #[test]

@@ -173,30 +173,54 @@ fn a_zone_whose_every_host_reads_unhealthy_names_the_reason_and_moves_no_role() 
     }
 }
 
+/// The census entry's host of shard 1 keeps its attach unenrolled and seals two unhealthy reports, one below the
+/// count.
+fn entry_below_the_count(cell: &mut Cell) -> Host {
+    let entry = slot_host(cell, 1).unwrap();
+    cell.unenrolled.push(entry.get());
+    declare(cell, &[entry.get()], Health::Unhealthy);
+    for at in 0..2 {
+        cell.tick();
+        assert_eq!(slot_host(cell, 1), Some(entry), "report {at}");
+    }
+    entry
+}
+
 #[test]
-fn a_census_entry_s_host_that_reads_unhealthy_takes_no_step_until_a_report_reads_healthy() {
+fn a_census_entry_s_host_at_the_unhealthy_count_yields_its_slot_to_a_host_that_can_take_it() {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(40, |cell| slot_host(cell, 1).is_some());
+    let entry = entry_below_the_count(&mut cell);
+    cell.run_until(4, |cell| slot_host(cell, 1) != Some(entry));
+    assert!(cell.volume(1).live(entry).is_some());
+    assert_eq!(cell.shard(1).standby, None);
+    cell.run_until(10, Cell::designated);
+    assert_eq!(cell.shard(1).standby, slot_host(&cell, 1));
+    assert_ne!(cell.shard(1).standby, Some(entry));
+}
+
+#[test]
+fn a_census_entry_s_host_at_the_unhealthy_count_keeps_its_entry_where_placement_admits_no_other_host()
+ {
     let mut cell = Cell::new(6, 1);
     cell.fixture.waiting = true;
     cell.run_until(80, Cell::designated);
-    let slot = |cell: &Cell| slot_host(cell, 1);
     let first = cell.shard(1).standby.unwrap();
     cell.lose(first.get());
-    cell.run_until(40, |cell| slot(cell).is_some_and(|host| host != first));
-    let entry = slot(&cell).unwrap();
-    cell.unenrolled.push(entry.get());
-    declare(&mut cell, &[entry.get()], Health::Unhealthy);
-    for _ in 0..6 {
-        cell.tick();
-    }
-    assert!(cell.volume(1).live(entry).is_some());
-    cell.unenrolled.clear();
+    cell.run_until(40, |cell| {
+        slot_host(cell, 1).is_some_and(|host| host != first)
+    });
+    let entry = entry_below_the_count(&mut cell);
+    let placement = (ShardState::NoCandidate, Some(Blocker::Placement));
     for at in 0..8 {
         let (survey, _) = cell.tick();
+        assert_eq!(state_of(survey.plan(), 1), placement, "tick {at}");
         assert_eq!(steps(&survey), [0u32; 0], "tick {at}");
-        assert_eq!(cell.shard(1).standby, Some(first), "tick {at}");
-        assert_eq!(slot(&cell), Some(entry), "tick {at}");
+        let held = (cell.shard(1).standby, slot_host(&cell, 1));
+        assert_eq!(held, (Some(first), Some(entry)), "tick {at}");
     }
-    assert!(cell.volume(1).enrolled(entry).is_some());
+    cell.unenrolled.clear();
     declare(&mut cell, &[entry.get()], Health::Healthy);
     cell.run_until(10, |cell| cell.shard(1).standby == Some(entry));
 }
@@ -237,6 +261,40 @@ fn the_successor_of_a_standby_that_yields_as_unhealthy_is_designated_once_its_ow
     assert!(survey.plan().steps.iter().any(designates));
     assert_eq!(survey.plan().shards[0].unit, Unit::Held);
     assert_eq!(cell.shard(1).standby, Some(successor));
+}
+
+#[test]
+fn a_successor_whose_report_reads_unhealthy_takes_no_designation_and_at_the_count_another_host_takes_its_slot()
+ {
+    let mut cell = Cell::new(8, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(80, Cell::designated);
+    let named = cell.shard(1).standby.unwrap();
+    let others = (1..=8).filter(|&number| number != named.get());
+    cell.fixture
+        .stopped
+        .extend(others.map(|number| (number, 1)));
+    declare(&mut cell, &[named.get()], Health::Unhealthy);
+    let slot = |cell: &Cell| slot_host(cell, 1);
+    let enrolled = |cell: &Cell| {
+        slot(cell).is_some_and(|host| host != named && cell.volume(1).enrolled(host).is_some())
+    };
+    cell.run_until(20, enrolled);
+    let successor = slot(&cell).unwrap();
+    cell.fixture.stopped.clear();
+    declare(&mut cell, &[successor.get()], Health::Unhealthy);
+    for at in 0..2 {
+        let (survey, _) = cell.tick();
+        assert_eq!(steps(&survey), [0u32; 0], "report {at}");
+        let held = (cell.shard(1).standby, slot(&cell));
+        assert_eq!(held, (Some(named), Some(successor)), "report {at}");
+    }
+    let moved = |cell: &Cell| {
+        let standby = cell.shard(1).standby;
+        standby.is_some_and(|host| host != named && host != successor)
+    };
+    cell.run_until(20, moved);
+    assert_eq!(slot(&cell), cell.shard(1).standby);
 }
 
 #[test]

@@ -238,6 +238,7 @@ use crate::failover::zone_loop::plan::{
     next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
+use crate::failover::zone_loop::silent::UNHEALTHY_REPORTS;
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
@@ -513,6 +514,11 @@ fn report(view: &ZoneView, host: Host) -> Option<&HostReport> {
 fn lost(view: &ZoneView, host: Host) -> bool {
     let found = view.hosts.iter().find(|held| held.entry.host == host);
     found.is_some_and(|held| held.verdict == HostEvidence::Lost)
+}
+
+fn unhealthy(view: &ZoneView, host: Host) -> bool {
+    let found = view.hosts.iter().find(|held| held.entry.host == host);
+    found.is_some_and(|held| held.unhealthy >= UNHEALTHY_REPORTS)
 }
 
 pub(super) fn listing(view: &ZoneView, volume: VolumeId) -> Option<&[String]> {
@@ -845,14 +851,19 @@ pub(super) struct Tick<'a> {
 impl Tick<'_> {
     /// The loss evidence a reservation or a release of `shard`'s census entry takes for `host`: the host reads
     /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`),
-    /// the survey read it as the shard's silent standby (SILENT-STANDBY), or this call ended its attach of the
-    /// shard's active volume.
+    /// the survey read it as the shard's silent standby (SILENT-STANDBY), it stands at the unhealthy count while the
+    /// record names another standby or none, or this call ended its attach of the shard's active volume.
     fn lost(&self, shard: Shard, host: Host) -> bool {
         let held = records(self.view, shard);
         let yields = held.is_some_and(|held| drained(self.view, held, host));
         let named = held.is_some_and(|held| held.record.standby == Some(host));
         let silent = named && self.silent.contains(&shard);
-        lost(self.view, host) || yields || silent || self.ended.contains(&(shard, host))
+        let unhealthy = !named && unhealthy(self.view, host);
+        lost(self.view, host)
+            || yields
+            || silent
+            || unhealthy
+            || self.ended.contains(&(shard, host))
     }
 }
 

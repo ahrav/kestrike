@@ -1196,13 +1196,14 @@ impl<'a> Zone<'a> {
     }
 
     /// Whether `host` has failed for the census slot of `records`' shard: it reads `Lost`, its own entries close its
-    /// attach of the active volume, it yields the slot under DRAIN-YIELDS (`drained`), or it is the shard's silent
-    /// standby (SILENT-STANDBY).
+    /// attach of the active volume, it yields the slot under DRAIN-YIELDS (`drained`), it is the shard's silent
+    /// standby (SILENT-STANDBY), or it stands at the unhealthy count while the record names another standby or none.
     fn slot_failed(&self, records: &ShardRecords, host: Host) -> bool {
         self.lost(host)
             || standbys::own_entry_closed(&records.active, host)
             || drained(self.view, records, host)
             || self.silent(records) == Some(host)
+            || (records.record.standby != Some(host) && self.unhealthy(host))
     }
 
     /// What the shard's census slot reads of the in-flight units of `enroll_inflight_max`, with the slot: `None`
@@ -1244,7 +1245,6 @@ impl<'a> Zone<'a> {
             record.reach == Reach::Shared
                 && slot.target == Target::of(record)
                 && !self.slot_failed(records, slot.host)
-                && !self.unhealthy(slot.host)
                 && (record.standby != Some(slot.host) || enrolling(slot.host))
                 && !self.stalled(records)
                 && !(self.hosts.get(&slot.host))
@@ -1661,7 +1661,9 @@ impl<'a> Zone<'a> {
                 .or((self.hosts.get(&host))
                     .is_some_and(|view| self.undated(view, records))
                     .then_some(Blocker::NoEligibleHost))
-                .or((self.unhealthy(host)).then_some(Blocker::NoEligibleHost));
+                .or((self.hosts.get(&host))
+                    .is_some_and(|view| view.unhealthy > 0 && volume.enrolled(host).is_some())
+                    .then_some(Blocker::NoEligibleHost));
             let unopened = blocker == Some(Blocker::NoEligibleHost);
             let blocker = blocker
                 .filter(|_| !unopened)
@@ -1718,7 +1720,7 @@ impl<'a> Zone<'a> {
             .filter(|view| !self.undated(view, records))
             .filter(|view| self.silent(records) != Some(view.entry.host))
             .filter(|view| self.waits(records, view.entry.host))
-            .filter(|view| view.unhealthy < UNHEALTHY_REPORTS)
+            .filter(|view| view.unhealthy == 0 || keeps(view.entry.host))
             .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
             .filter(|view| !self.moving.holds(view.entry.host))
             .filter(|view| !self.stuck(records, view.entry.host));
@@ -1946,7 +1948,6 @@ impl<'a> Zone<'a> {
             Some(slot) => {
                 let view = self.hosts.get(&slot.host);
                 !self.moving.holds(slot.host)
-                    && !self.unhealthy(slot.host)
                     && !self.holds_device(slot.host, records)
                     && !view.is_some_and(|view| Self::unwithdrawn(view, records))
                     && Attach::reserving(
