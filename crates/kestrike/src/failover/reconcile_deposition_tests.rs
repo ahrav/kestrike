@@ -2092,3 +2092,47 @@ fn the_room_holds_exactly_where_each_owed_mark_lands_behind_the_ones_ahead_of_it
         }
     }
 }
+
+#[test]
+fn a_mark_at_the_cap_sheds_no_gone_entry_that_fences_a_host_with_an_older_attach() {
+    use crate::failover::reconcile::mark_room;
+    use EventKind::{Attach, Detach, Gone};
+    let x = generated(2);
+    let owner = shard_record().owner;
+    let mixed = [
+        event(Attach, x, None),
+        event(Detach, x, None),
+        event(Gone, x, Some(instance_of(x))),
+        event(Detach, x, None),
+    ];
+    let y = event(Gone, generated(3), Some(instance_of(generated(3))));
+    for (row, behind, room) in [
+        ("alone", &[][..], false),
+        ("beside another", &[y][..], true),
+    ] {
+        let live = volume_now(&capped(&mixed, behind, 16, false));
+        assert_eq!(
+            VolumeRecord::decode(&live.encode()),
+            Ok(live.clone()),
+            "{row}"
+        );
+        assert!(live.fenced(x), "{row}");
+        let own = Some(instance_of(owner));
+        let found = mark_room(&live, (c_host(), owner), own, &[], &shown());
+        assert_eq!(found, room, "{row}");
+        let store = capped(&mixed, behind, 16, true);
+        let before = volume_now(&store);
+        let mut steps = steps(&store);
+        let witness = witness(&mut steps, &store).unwrap();
+        let shown = shown();
+        let wrote = mark(&mut steps, &witness, [(15, &shown), (20, &shown)], SETTLE);
+        let after = volume_now(&store);
+        assert_eq!(wrote.is_ok(), room, "{row}: {wrote:?}");
+        assert!(
+            after.fenced(x),
+            "{row}: the mark unfences the host: {after:?}"
+        );
+        assert_eq!(after == before, !room, "{row}");
+        assert_eq!(after.fenced(owner), room, "{row}");
+    }
+}
