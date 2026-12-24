@@ -21310,6 +21310,7 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
     let at = |name: &str| scratch.path().join(name);
     let (held, other, aside) = (at("held"), at("other"), at("aside"));
     let base = base(&held);
+    let stride = base.limit_s * 1_000_000 / 16;
     let unit = |ordinal: u64| super::units::unit_name(&base, ordinal);
     let (own, foreign, unstated) = (unit(1), unit(2), unit(3));
     let record = Record::sample();
@@ -21331,7 +21332,7 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
             &base,
             &directory_held(&held),
             units,
-            &mut counting(),
+            &mut stepping(stride),
             || Ok(release),
             (Some(BOOT), false),
         );
@@ -21381,6 +21382,8 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
             assert_eq!(read, listed, "{row}: one read of each listed unit");
             let held_id = held_id(&held);
             assert!(units.placed.read.iter().all(|(_, state)| *state == held_id));
+            let listings = if listed.is_empty() { 1 } else { 2 };
+            assert_eq!(units.placed.listings, listings, "{row}: the listings");
         }
     }
 
@@ -21396,17 +21399,24 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
     };
     assert_eq!(run(&mut units, false), 1, "a directory that took the path");
     assert_eq!(units.placed.stopped.len(), 0, "the former directory's unit");
+    assert_eq!(
+        units.placed.listings, 2,
+        "the former directory's unit: the listings"
+    );
     assert_eq!(std::fs::read(mappings_path(&aside)).ok(), stood);
 
     let live = [&foreign, &unstated].map(|unit| (unit.clone(), Ok(UNSTATED.to_owned())));
     let mut units = Placed::of(live.to_vec());
     let state = held_id(&held);
-    let refused = stopped(&base, state, &mut units, &mut counting(), |_| (true, None));
+    let refused = stopped(&base, state, &mut units, &mut stepping(stride), |_| {
+        (true, None)
+    });
     let refusal = refused.unwrap_err();
     for unit in [&foreign, &unstated] {
         let named = format!("stop left the unit {unit} running: it states no ");
         assert_eq!(refusal.matches(&named).count(), 1, "{refusal}");
     }
+    assert_eq!(units.listings, 2, "the refused units' listings");
 }
 
 struct Swapped {

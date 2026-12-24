@@ -66,8 +66,9 @@ Required variables:
   KESTRIKE_CELL_SEED         one of the workload's seeds
   KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 lowercase hexadecimal digits
   KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable of at most 1 GiB, an absolute path:
-                             a build with both `measure-tape tape` and `measure-judge samples`; the judge
-                             first runs behind the phases and the release
+                             a build with both `measure-tape tape` and `measure-judge samples`,
+                             whose judge prints GETS lines only under its flag --gets; the judge first
+                             runs behind the phases and the release
   KESTRIKE_CELL_TOP          the checkout the tools binary runs on, an absolute path
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
   KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other:
@@ -324,9 +325,14 @@ Exit 0: every phase ran, generator is of the probe's form, the samples file was 
 exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands.
 Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no
 MEASURE line and a RECORD whose measures is 0 and whose verdict is none.
-The command runs the judge without its flag --gets, so the judge prints MEASURE lines alone and the command
-takes no other line. A phase's gets and those of them that ended refused and error are read from a run of
-`measure-judge samples --gets` over the published samples file.
+The command runs the judge without its flag --gets. In that run a tools build that meets the condition under
+KESTRIKE_CELL_TOOLS prints MEASURE lines alone, and the command takes no other line: a GETS line there ends the
+command with exit 1. A tools build that takes --gets prints, in a run of `measure-judge samples --gets` over the
+published samples file that exits 0, one GETS line for each phase behind its MEASURE lines: the phase's gets and
+those of them that ended refused and error. A run of it that exits 1 gives no count, and it exits 1 for a file
+with a phase left open or absent, for one in which a get ended mismatched and for one in which one measure
+counts more than 2^25 rows, the judge's limit of rows of one measure. A GETS line counts every get row of its
+phase, and its counts are held to no limit of rows.
 A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's,
 or more bytes than its class holds, whether the read then completed or failed; its read completed under another
 key than the one asked; it completed under another version than its first chunk's; it completed with another

@@ -3030,9 +3030,11 @@ fn a_boundary_refuses_a_reply_no_operation_produces_and_counts_a_formers_hit_or_
         late((Op::Fill, Outcome::Mismatched)) && late((Op::Invalidate, Outcome::Mismatched)),
         "a mismatched read counts as late under whatever operation it is filed"
     );
+    let ahead = [(Op::Get, Outcome::Mismatched), (Op::Get, Outcome::Miss)];
+    let record = takeover((session(3, 2), session(3, 6)), None, &ahead);
     assert!(
-        late((Op::Get, Outcome::Mismatched)),
-        "the boundary holds outcomes alone: a mismatched reply reads late whenever its read handed off its bytes"
+        record.boundary(B).unwrap().late(),
+        "a mismatched reply filed ahead of a miss reads late"
     );
     assert!(late((Op::Get, Outcome::Acked)));
 }

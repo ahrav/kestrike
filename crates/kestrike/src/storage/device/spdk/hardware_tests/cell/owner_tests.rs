@@ -12,6 +12,7 @@ use super::sim::Sim;
 use super::state;
 use crate::failover::records::NamedCheckpoint;
 use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
+use crate::storage::layout::ObjectGeometry;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -4455,6 +4456,31 @@ fn drained<'a>(
     all
 }
 
+/// After a get starts, `failed_behind_its_first` drains `ops`. It lets the sole command ready at `Stage::Execute` complete and faults each later command at that stage with `Kernel(-5)`.
+///
+/// # Panics
+///
+/// `failed_behind_its_first` panics unless one command is ready at the call and at least one later command is faulted.
+fn failed_behind_its_first<'a>(
+    ops: &mut Local<'_, '_, 'a, Sim<'a>>,
+    control: &SimControl,
+) -> Vec<(u64, Outcome)> {
+    use crate::storage::device::sim::{Fault, Stage};
+    let first = control.ready(Stage::Execute);
+    assert_eq!(first.len(), 1, "the get's first command");
+    let mut later = 0;
+    let ended = drained(ops, || {
+        for token in control.ready(Stage::Execute) {
+            if token != first[0] {
+                control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                later += 1;
+            }
+        }
+    });
+    assert!(later > 0, "a command behind the first failed");
+    ended
+}
+
 #[test]
 fn a_granted_fill_revoked_in_flight_returns_its_record_to_the_same_seam() {
     failed_in_flight(true);
@@ -5180,9 +5206,8 @@ fn a_get_whose_first_chunk_differs_reads_mismatched_though_every_later_chunk_mat
 }
 
 #[test]
-fn a_get_that_handed_off_other_bytes_and_then_failed_reads_mismatched_and_one_of_matching_bytes_error()
+fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_error_behind_the_pattern_s_bytes_within_it()
  {
-    use crate::storage::device::sim::{Fault, Stage};
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -5198,34 +5223,48 @@ fn a_get_that_handed_off_other_bytes_and_then_failed_reads_mismatched_and_one_of
     let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
     assert_eq!(acked, [Outcome::Acked]);
     let control = rig.control().unwrap().clone();
-    let short = Request {
-        class: 0,
+    let chunk = BUFFER_BYTES as usize;
+    let (_, config, _) = shape().plan(false).unwrap();
+    let stored = ObjectGeometry::new((metadata + body) as u64, &config.record()).unwrap();
+    assert_eq!(stored.extents(), 1, "the record is one extent");
+    let handed = chunk - stored.header_bytes(0) as usize;
+    let first = Class {
+        metadata,
+        body: handed - metadata,
+    };
+    let under_first = Class {
+        metadata,
+        body: handed - metadata - 1,
+    };
+    let classes = [classes[0], classes[1], first, under_first];
+    assert!(
+        classes[0].staged() < handed,
+        "the first chunk passes the short class"
+    );
+    assert!(
+        first.staged() == handed && handed < metadata + body,
+        "the first chunk fills the third class, and the record passes it"
+    );
+    assert_eq!(
+        under_first.staged() + 1,
+        handed,
+        "the first chunk passes the fourth class by one byte"
+    );
+    let under = |class: usize| Request {
+        class,
         ..request(Op::Get, 1)
     };
-    let chunk = BUFFER_BYTES as usize;
-    assert!(
-        classes[0].staged() < chunk,
-        "one chunk passes the short class"
-    );
-    for (seed, get, outcome) in [
-        (SEED ^ 1, request(Op::Get, 1), Outcome::Mismatched),
-        (SEED, request(Op::Get, 1), Outcome::Error),
-        (SEED, short, Outcome::Mismatched),
-    ] {
+    let rows = [
+        (SEED ^ 1, under(1), Outcome::Mismatched),
+        (SEED, under(1), Outcome::Error),
+        (SEED, under(0), Outcome::Mismatched),
+        (SEED, under(2), Outcome::Error),
+        (SEED, under(3), Outcome::Mismatched),
+    ];
+    for (seed, get, outcome) in rows {
         let mut ops = Local::new(&mut rig, &mut tenure, seed, &classes).unwrap();
         assert_eq!(ops.start(0, get), None);
-        let first = control.ready(Stage::Execute);
-        assert_eq!(first.len(), 1, "the get's first command");
-        let mut later = 0;
-        let ended = drained(&mut ops, || {
-            for token in control.ready(Stage::Execute) {
-                if token != first[0] {
-                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-                    later += 1;
-                }
-            }
-        });
-        assert!(later > 0, "seed {seed}: a command behind the first failed");
+        let ended = failed_behind_its_first(&mut ops, &control);
         assert_eq!(ended, [(0, outcome)], "seed {seed} class {}", get.class);
     }
     let hit = drive(
@@ -5237,8 +5276,48 @@ fn a_get_that_handed_off_other_bytes_and_then_failed_reads_mismatched_and_one_of
     assert_eq!(
         hit,
         [Outcome::Hit],
-        "the record stands behind both failures"
+        "the record stands behind the five failed gets"
     );
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_get_under_a_class_whose_two_lengths_sum_past_usize_is_judged_against_usize_max() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let fill = [request(Op::Fill, 1)];
+    let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
+    assert_eq!(acked, [Outcome::Acked]);
+    let control = rig.control().unwrap().clone();
+    let classes = shape().classes;
+    let vast = [Class {
+        metadata: usize::MAX,
+        body: 1,
+    }];
+    assert_eq!(vast[0].staged(), usize::MAX);
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.classes = &vast;
+    let get = Request {
+        class: 0,
+        ..request(Op::Get, 1)
+    };
+    assert_eq!(ops.start(0, get), None);
+    let failed = failed_behind_its_first(&mut ops, &control);
+    assert_eq!(
+        failed,
+        [(0, Outcome::Error)],
+        "the failed read's one chunk stands within usize::MAX bytes"
+    );
+    ops.keep_hits = true;
+    assert_eq!(ops.start(1, get), None);
+    let kept = drained(&mut ops, || {});
+    assert_eq!(kept, [(1, Outcome::Mismatched)], "the kept read");
+    let verified = ops.verified.take().expect("a complete read of the key");
+    assert_eq!((verified.version, verified.bytes.len()), (get.version, 0));
+    drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
 

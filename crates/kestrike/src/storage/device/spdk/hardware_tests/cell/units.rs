@@ -915,10 +915,15 @@ pub(crate) fn awaited_by(
 /// and inode of the state directory whose lifecycle lock the caller holds. It polls until the listing holds none
 /// of those units. `ended` records the unit name and reason when [`Units::launched_over`] returns `Err`.
 ///
+/// After each listing, `ended` keeps a recorded unit and its reason if a row of that listing names the unit or
+/// names no unit ([`Live::may_be`]). `ended` applies the same rule to each name whose stop request returned
+/// [`Stopped::Ended`].
+///
 /// # Errors
 ///
 /// `ended` returns an error if [`Units::active`] or [`Units::stop`] fails, or if a row names no unit of the cycle.
 /// `ended` also returns an error if the clock reading after a listing is missing or at least `limit_us`.
+/// Each error names each recorded unit that the last listing may still show, with its reason.
 pub(crate) fn ended(
     base: &Base,
     state: (u64, u64),
@@ -951,8 +956,9 @@ pub(crate) fn ended_by(
         let listed = units
             .active(&prefix(base), limit_us)
             .map_err(|error| beside(error, &left))?;
-        left.retain(|(unit, _)| listed.iter().any(|live| live.may_be(unit)));
-        asked.retain(|unit: &String| listed.iter().any(|live| live.may_be(unit)));
+        let shown = |unit: &String| listed.iter().any(|live| live.may_be(unit));
+        left.retain(|(unit, _)| shown(unit));
+        asked.retain(shown);
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
         if !clock().is_some_and(|now| now < limit_us) {

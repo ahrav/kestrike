@@ -387,7 +387,6 @@ impl Boundary<'_> {
         })
     }
 
-    /// `late` classifies the former owner's replies by reply timing: an `Acked`, `Hit`, or `Mismatched` reply counts as late if it arrives after exclusion.
     pub(crate) fn late(&self) -> bool {
         (self.replies.iter()).any(|(_, outcome)| {
             matches!(outcome, Outcome::Acked | Outcome::Hit | Outcome::Mismatched)
