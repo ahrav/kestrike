@@ -3525,9 +3525,8 @@ later in the loop's body, or one in a compound assignment's target, reads by
 its place in the text. The
 cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
-beside the cell's sources, and those two are the scan's scope. Cases of other
-modules of the library's test process start children with no spawn guard. A
-child that such a case forks outside the guard while a cell case holds a
+beside the cell's sources. A
+child that a case forks outside the guard while a cell case holds a
 ledger open inherits a reference to the ledger's open file description. The
 lock belongs to that description, so the reference keeps the ledger locked
 behind the cell case's close of its descriptor, whether the case took the lock
@@ -3535,14 +3534,65 @@ ahead of the fork or behind it. The child drops its reference where it
 executes (the descriptor is close-on-exec), closes the descriptor or exits,
 and the lock ends with the last reference. So a cell case that closes a ledger
 and opens it again
-meanwhile reads `the ledger has another writer`. The scan's cases are cases of
+meanwhile reads `the ledger has another writer`.
+
+The library case,
+`every_process_start_in_the_library_s_sources_outside_the_cell_has_its_credit_or_its_row`
+of the cases' `library.rs`, holds every other Rust source under
+`crates/kestrike/src/` to the same rule. It reads those sources under a second
+reading of syntax, the library reading, which differs from the cell's in five
+rules:
+
+- It reads a `spawn`, `output` or `status` method call with no argument, and a
+  path call that ends in one of those names, as a start only in a source whose
+  tokens write `process::Command`, `process::{`, `process::*` or `process as`.
+  A source that writes none of them and takes a command from a function of
+  another file, or under a name another item gives it, has that command's
+  start unread.
+- It passes a name of the cell reading's list of calls, as `fork`, `unshare`
+  or `syscall`, where the name stands behind one `.`, behind `fn` or `mod`
+  outside an `extern` block, or ahead of `::`, and it passes `kept_threads`
+  ahead of `::` and an identifier other than `child` or `self`. A call
+  written `libc::fork()`, a bare `fork()`, a `use` item's leaf of that name
+  and a binding of that name read as starts.
+- Where no guard is held, it credits to the spawner a call that names the
+  spawner's type with `spawn` or `spawn_under`, or whose path ends in
+  `exact_child::run`, in place of the whole path the cell's reading asks for.
+  It reports `mod`, `as`, `type`, `struct`, `enum` or `union` ahead of
+  `exact_child` or `ExactChild`, since such a word declares that name or gives
+  it to another item; the spawner's own two declarations stand in rows.
+- It credits a start to the one-case child in two places. The first is behind
+  a statement `crate::exact_child::child_only();`, written by that whole path
+  with no argument and no attribute, in the outermost block of the function,
+  closure or async block that holds the start, or of a closure or async block
+  of the same function around it. The second is in a closure that is the last
+  argument of a call the reading reads as the spawner's `run`. `child_only`
+  panics unless the process has the marker that the spawner sets in a case's
+  child, and such a child runs one case, so a process it forks, a thread that
+  takes a descriptor table of its own and a command it spawns hold references
+  to that case's descriptors alone. A start among a macro's tokens, one in a
+  named function inside the function that holds the statement, and one ahead
+  of the statement take no such credit.
+- It names the literal of an `include!` it reads as an item and of a reported
+  `path` attribute in the start's token.
+
+Each start the library reading leaves uncredited stands in a row of `LEFT` in
+`library.rs`: the source, the token, the count of such starts in the source
+and the reason they stand. The case fails where a source's uncredited starts
+of a token have no row or another count than their row's, where a row has no
+such start, where two rows name one source and token, and where a row has no
+reason. A row whose reason is that the walk reads the included file must name,
+from its source's directory, a source the walk read. The count holds the
+number of starts and not their lines, and a reason is prose that a reader
+checks against the source: the case reads no caller of a production start and
+no process a source's cases run in. The cell's own sources stay with the
+cell's case and its reading. The scan's cases are cases of
 the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
 them, and the `workspace` job runs them with every case of the crate once its
 workflow is enabled. The pre-push hook runs them for a push that changes a
-path at or under the cell's directory, a file under
-`crates/kestrike-tools/tests/cell_start_scan/` or
-`crates/kestrike/src/exact_child.rs`, as
+path at or under `crates/kestrike/src/` or a file under
+`crates/kestrike-tools/tests/cell_start_scan/`, as
 [the pre-push checks](#pre-push-checks) list.
 
 ## Lane admission
@@ -5059,24 +5109,27 @@ require:
   `cargo test --locked --package kestrike-tools --test tools -- cell_start_scan::`,
   built into `target/tools` as the host stop controller's row above is. This
   row runs last. The
-  cases parse each Rust source under the measurement cell's test directory
-  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
+  cases parse each Rust source under the cache crate's source directory
+  `crates/kestrike/src/` and fail on a
   process start there that their read of the source's syntax credits neither
-  to a live spawn guard of its function nor to the cache crate's spawner
-  written by its whole path, a check the cell's own tests leave to these cases. A
+  to a live spawn guard of its function, nor to the cache crate's spawner, nor
+  to a one-case child, and that stands in no row of the cases' list of the
+  starts they leave, a check the crate's own tests leave to these cases;
+  [the cell start scan](#the-cell-start-scan) states the two readings. A
   change at or under the cases'
   directory `crates/kestrike-tools/tests/cell_start_scan/` runs them at any
   tip; at a tip that lacks the cases the filter matches no case, and the
-  weakened-test scan blocks the removal. A change at or under the cell's
-  directory, or to `crates/kestrike/src/exact_child.rs`, the cache crate's
-  guarded spawner, which the cases read beside the cell's sources, runs them
+  weakened-test scan blocks the removal. A change at or under
+  `crates/kestrike/src/`, which holds the cell's directory and
+  `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
+  runs them
   at a tip that holds `crates/kestrike-tools/tests/cell_start_scan/mod.rs`.
   The package and its `tools` test executable compile again at each tip, whose
   worktree has a new path and new file times, so the first row of a tip that runs
   that executable builds it into `target/tools` from that worktree, and a later
   row of the same tip with the same settings runs what that build left; the
-  entry of 2026-12-15 under "Tooling" of `docs/DECISIONS.md` records the time of
-  the row's command as the tip's first such build and the reason it runs. On a
+  entries of 2026-12-15 and 2026-12-24 under "Tooling" of `docs/DECISIONS.md`
+  record the time of the row's command and the reason it runs. On a
   host other than Linux the row
   prints that the hook runs the cases on Linux alone and runs nothing.
 
@@ -5153,9 +5206,8 @@ case's base select the row. Add a new input to the row and its selection case.
 The cell start scan's row runs the `tools` test
 executable alone. Its lists hold its cases' directory
 `crates/kestrike-tools/tests/cell_start_scan/` and what those cases read from
-the tree: the cell's directory
-`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and the file
-`crates/kestrike/src/exact_child.rs`. Its cases take `scratch_root` from
+the tree: the cache crate's source directory `crates/kestrike/src/`. Its cases
+take `scratch_root` from
 `crates/kestrike-tools/tests/scratch_support.rs` and `fresh` from
 `crates/kestrike-tools/tests/pre_push_checks/push.rs`, neither of which this
 row names, so a writer who changes one of them runs the row's command by hand.

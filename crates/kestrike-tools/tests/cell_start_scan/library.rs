@@ -17,7 +17,7 @@ type Found = Vec<(String, Start)>;
 const BIND_TOOL: &str = "a case of the bind tool's own test executable, where no case of the \
     library runs";
 const WORKER: &str = "the simulation worker, the root of the test executable `sim_worker`, which \
-    runs on one thread and holds no case of the cell";
+    takes no harness and runs no case of the cell";
 const INCLUDED: &str = "the file it names is a Rust source under the library's directory, which \
     the walk reads";
 const SPAWNER: &str = "the spawner's own module, which the spawner's case holds to its imports \
@@ -56,9 +56,9 @@ const LEFT: &[Row] = &[
         "bind/host.rs",
         ".spawn()",
         1,
-        "production code: the bind tool runs each tool of the host through this start. A case \
-         that reaches it holds the guard, as `stand_ins` of `interrupted_listing_tests.rs` \
-         does, or runs in a one-case child",
+        "production code: the bind tool starts each tool of the host here. The scan reads no \
+         caller of it; `stand_ins` of `interrupted_listing_tests.rs` starts through it under \
+         the guard",
     ),
     ("bind/host.rs", "spawn", 3, OWN_START),
     (

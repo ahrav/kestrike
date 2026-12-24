@@ -267,8 +267,7 @@ Beside the section, three rules hold:
   `workspace` job runs them with every case of the crate.
 - Before pushing a change under
   `crates/kestrike-tools/tests/cell_start_scan/` or
-  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`, or to
-  `crates/kestrike/src/exact_child.rs`, run
+  `crates/kestrike/src/`, run
   `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`.
   The pre-push hook runs those cases on Linux on the pushed tips that need
   them. Where the hook skips them, as on a host other than Linux, and the tip
