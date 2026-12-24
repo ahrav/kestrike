@@ -3412,7 +3412,7 @@
    "document": "crates/kestrike/src/bin/kestrike-inspect.rs",
    "region": [{"written": true}, {"after": "fn words("}, {"before": "#[cfg(test)]"}],
    "in": ["let names = [\"--image\", \"--range\", \"--serial\", \"--sha256\"];",
-          "Some(Ok(Some(differs))) => return refused(format_args!(\"{shown}: {differs}\")),",
+          "Ok(Some(differs)) => return refused(format_args!(\"{shown}: {differs}\")),",
           "Ok(_) => format!(\"{name} is the image {shown}: the scan writes no line to its image\"),",
           "&& let Err(code) = apart(opened, &shown)",
           "Ok(report) if report.whole() => ExitCode::SUCCESS,\n        Ok(_) => ExitCode::FAILURE,",

@@ -65,6 +65,15 @@ pub enum Stated {
     Sha256(Sha256Value),
 }
 
+impl fmt::Display for Stated {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Serial(serial) => write!(f, "serial {serial}"),
+            Self::Sha256(digest) => write!(f, "sha256 {digest}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Differs {
     SerialOfFile,

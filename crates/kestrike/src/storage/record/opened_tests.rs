@@ -370,6 +370,15 @@ fn the_image_line_names_a_file_by_device_inode_and_length_and_a_device_by_number
 }
 
 #[test]
+fn a_stated_value_prints_its_kind_and_its_value() {
+    assert_eq!(
+        serial(VOLUME_SERIAL).to_string(),
+        "serial vol0123456789abcdef0"
+    );
+    assert_eq!(sha256(ABC).to_string(), format!("sha256 {ABC}"));
+}
+
+#[test]
 fn a_stated_digest_is_64_lowercase_hexadecimal_digits() {
     assert_eq!(
         Sha256Value::stated(ABC)

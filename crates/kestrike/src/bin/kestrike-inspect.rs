@@ -972,15 +972,13 @@ fn scan(args: impl Iterator<Item = OsString>) -> ExitCode {
             ));
         }
     };
-    let compared = match words
-        .stated
-        .as_ref()
-        .map(|stated| opened.differs(&file, stated))
-    {
-        None => "nothing compared",
-        Some(Ok(None)) => "the image is the stated one",
-        Some(Ok(Some(differs))) => return refused(format_args!("{shown}: {differs}")),
-        Some(Err(error)) => return refused(format_args!("reading {shown}: {error}")),
+    let compared = match &words.stated {
+        None => "nothing compared".to_owned(),
+        Some(stated) => match opened.differs(&file, stated) {
+            Ok(None) => format!("{stated} as stated"),
+            Ok(Some(differs)) => return refused(format_args!("{shown}: {differs}")),
+            Err(error) => return refused(format_args!("reading {shown}: {error}")),
+        },
     };
     let mut out = match io::stdout().as_fd().try_clone_to_owned() {
         Ok(out) => BufWriter::new(File::from(out)),

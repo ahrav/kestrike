@@ -1126,7 +1126,7 @@ mod opened {
         assert_eq!(ended, Some(0), "{stderr}");
         assert_eq!(
             compared.lines().next(),
-            Some(named(&image, "the image is the stated one").as_str())
+            Some(named(&image, &format!("sha256 {GOLDEN_SHA256} as stated")).as_str())
         );
         assert_eq!(
             compared.lines().skip(1).collect::<Vec<_>>(),
@@ -1205,7 +1205,7 @@ mod opened {
             Some(0),
             "premise: the link names the proven image: {stderr}"
         );
-        let proven_line = named(&proven, "the image is the stated one")
+        let proven_line = named(&proven, &format!("sha256 {GOLDEN_SHA256} as stated"))
             .replace(&format!("{proven:?}"), &format!("{link:?}"));
         assert_eq!(stdout.lines().next(), Some(proven_line.as_str()));
 
