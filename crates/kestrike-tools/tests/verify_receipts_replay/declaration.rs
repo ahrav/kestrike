@@ -16,7 +16,9 @@
 //! ledgers hold no such entry, so no case here runs that read.
 //!
 //! The cases of the link policy put a link, a file, a FIFO or nothing where the declaration or
-//! its directory stands and run `admit` with no base, which asks Git nothing.
+//! its directory stands and run `admit` with no base, which asks Git nothing. So does the case
+//! of a lane that no record names, which keeps the fixture's credit step under three spellings
+//! of its condition over a checkout with no Quint record and no declaration.
 
 use std::ffi::OsString;
 use std::fs;
@@ -28,6 +30,7 @@ use rustix::fs::{CWD, Mode, mkfifoat};
 
 use super::json::{self, Value};
 use super::pointer::{self, EXPECTED, WORKFLOW};
+use super::row::{member, text};
 use super::runner::{Seam, committed};
 use super::{CRASH, CommandLine, NOTICE};
 
@@ -257,11 +260,9 @@ enum Place<'a> {
     NoDirectory,
 }
 
-/// `unrecorded` takes the fixture's one Quint record out of the catalog of the checkout at
-/// `top` and gives its workflow the recorded checkout's `quint` job, which holds no credit
-/// step, and the recorded gate's `needs`, which name no `quint`: the admission refuses a
-/// credited lane that no record names, and the checkout is otherwise one it admits.
-fn unrecorded(top: &Path) {
+/// `recordless` takes the fixture's one Quint record out of the catalog of the checkout at
+/// `top`.
+fn recordless(top: &Path) {
     let text = fs::read_to_string(top.join(CATALOG)).expect("the catalog reads");
     let Ok(Value::Object(mut catalog)) = json::parse(&text) else {
         panic!("the catalog is an object");
@@ -280,6 +281,15 @@ fn unrecorded(top: &Path) {
         "the fixture holds one Quint record"
     );
     pointer::write(top, CATALOG, &json::line(&Value::Object(catalog)));
+}
+
+/// `unrecorded` takes the fixture's one Quint record out of the catalog of the checkout at
+/// `top`, by [`recordless`], and gives its workflow the recorded checkout's `quint` job, which
+/// holds no credit step, and the recorded gate's `needs`, which name no `quint`: the admission
+/// refuses a lane whose job starts the credit command and that no record names, and the
+/// checkout is otherwise one it admits.
+fn unrecorded(top: &Path) {
+    recordless(top);
     let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the workflow reads");
     let uncredited = workflow
         .replace(pointer::QUINT_JOB, "  quint:\n    steps:\n")
@@ -472,4 +482,58 @@ fn a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob
     let gate = (2, vec![format!("{CRASH}{EMPTY_GATE}")]);
     let judged = placed_under(Place::Text(&refused()), Some(&GLOB), false);
     assert_eq!(judged, gate);
+}
+
+/// The step of the fixture's `quint` job that starts the credit command, to its condition, as
+/// [`pointer::QUINT_JOB`] spells it.
+const CREDIT_STEP: &str = "      - name: Credit the lane\n        if: always()\n";
+
+/// `refusals` is the refusals of the report on a run's standard output, each by its code, its
+/// record and its reason, in the report's order.
+fn refusals(stdout: &[u8]) -> Vec<(String, String, String)> {
+    let report = std::str::from_utf8(stdout).expect("the report is UTF-8");
+    let report = json::parse(report).expect("the report is JSON");
+    let Value::Array(refusals) = member(&report, "refusals") else {
+        panic!("the report holds its refusals");
+    };
+    let read = |refusal: &Value| {
+        let field = |name| text(member(refusal, name));
+        (field("code"), field("record"), field("reason"))
+    };
+    refusals.iter().map(read).collect()
+}
+
+/// A lane whose job starts the credit command stands under a record of the catalog or is
+/// refused as uncovered, whatever the spelling of the condition of its credit step. The
+/// fixture keeps the credit step of its `quint` job and loses its one Quint record and its
+/// declaration. The step's condition stands as the fixture spells it, `if: always()`, then
+/// with a second space behind the colon, then as an expression. Each run ends at exit 1 in
+/// the one refusal `uncovered-lane` under the lane's name, with no crash, under the upload
+/// that lists the directory of the shard runs and under the glob spelling. An admission that
+/// finds a lane's credit step by the one exact text `if: always()` reads no credit step under
+/// the other two spellings, passes over the lane and admits the checkout at exit 0.
+#[test]
+fn a_lane_whose_job_starts_the_credit_command_is_uncovered_under_each_spelling_of_its_condition() {
+    let reason = "no record names the credited lane quint; its credit step would credit nothing";
+    let uncovered = vec![("uncovered-lane".into(), "quint".into(), reason.to_owned())];
+    assert_eq!(pointer::QUINT_JOB.matches(CREDIT_STEP).count(), 1);
+    for condition in ["if: always()", "if:  always()", "if: ${{ always() }}"] {
+        let step = CREDIT_STEP.replace("if: always()", condition);
+        let job = pointer::QUINT_JOB.replace(CREDIT_STEP, &step);
+        for unlisted in [None, Some(&GLOB[..])] {
+            let (scratch, _removed) = CommandLine.scratch();
+            let top = checkout(&scratch, unlisted);
+            recordless(&top);
+            fs::remove_file(top.join(EXPECTED)).expect("the declaration is removed");
+            let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the workflow reads");
+            assert_eq!(workflow.matches(pointer::QUINT_JOB).count(), 1);
+            pointer::write(&top, WORKFLOW, &workflow.replace(pointer::QUINT_JOB, &job));
+            let environ = [("PATH".into(), "/usr/bin:/bin".into())];
+            let (code, stdout, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
+            let ended = (code, refusals(&stdout), said(&top, stderr));
+            let held: (u8, Vec<(String, String, String)>, Vec<String>) =
+                (1, uncovered.clone(), Vec::new());
+            assert_eq!(ended, held, "{condition:?}, {unlisted:?}");
+        }
+    }
 }
