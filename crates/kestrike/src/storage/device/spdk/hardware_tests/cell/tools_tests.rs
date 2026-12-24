@@ -1472,7 +1472,9 @@ fn unset_outputs(text: &str) -> Vec<usize> {
         text[..at.min(text.len())].matches('\n').count() + 1
     };
     let mut unset = Vec::new();
+    let mut imported = false;
     for (at, start) in tokens.iter().enumerate() {
+        imported = (imported || *start == "use") && *start != ";";
         if at == 0 {
             continue;
         }
@@ -1483,6 +1485,7 @@ fn unset_outputs(text: &str) -> Vec<usize> {
             }
             ("status" | "spawn", "::") if called && at >= 2 && tokens[at - 2] == "Command" => false,
             ("spawned", "::") if !called => false,
+            ("spawned", _) if !called && imported => false,
             ("spawned", before) if called && !matches!(before, "." | "fn") => {
                 let mut depth = 0_usize;
                 let close = tokens[at + 1..].iter().position(|token| {
@@ -1650,6 +1653,31 @@ fn every_process_start_of_the_cell_s_test_files_sets_its_standard_output() {
         unset_outputs(lent),
         [3, 4, 9, 11, 12, 14, 15],
         "starts through the start function: a named command, a chain with no output, a first argument's output, an argument under an attribute, and the function's path as a value, under another name and imported"
+    );
+    let renamed = concat!(
+        "use super::binding::{spawn_quiet, spawned as started};\n",
+        "fn renamed() {\n",
+        "    let child = started(&mut quiet, &mut command);\n",
+        "}\n",
+    );
+    let valued = concat!(
+        "use super::{\n    binding::{spawn_quiet, spawned},\n    units::Ran,\n};\n",
+        "fn valued() {\n",
+        "    let start = spawned;\n",
+        "    let child = start(&mut quiet, &mut command);\n",
+        "}\n",
+    );
+    let ended = concat!(
+        "use super::binding::spawn_quiet;\n",
+        "fn ended() {\n",
+        "    let seen = spawned.is_some();\n",
+        "}\n",
+    );
+    let found = [renamed, valued, ended].map(unset_outputs);
+    assert_eq!(
+        found,
+        [vec![1], vec![2], vec![]],
+        "the start function in a grouped import: under another name and called by it, as a value, and its name behind an import's end"
     );
 }
 
