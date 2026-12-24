@@ -957,4 +957,6 @@ that clears the record of an earlier boot writes no driver file and runs
 none of those checks, so it clears under another kernel or other VFIO
 modules than the record's manifest names.
 The tool refuses a mappings file whose `format` differs from the one
-this build writes.
+this build writes. It can also refuse a file of its own `format` whose
+values break a rule its read holds, though an earlier build of that
+format admitted the file; the refusal names the field.

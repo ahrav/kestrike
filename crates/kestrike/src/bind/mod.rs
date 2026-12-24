@@ -56,7 +56,10 @@
 //!   stamps them (`Host::shown_instance_and_boot`).
 //! - The dataplane ENI is the one secondary interface the configured ENI ID
 //!   names in the instance metadata, which lists exactly one IPv4 address
-//!   for it, inside its subnet and on its device. Its permanent MAC names
+//!   for it, inside its subnet, the address of one station (not the
+//!   unspecified address, a loopback or a multicast address, or the limited
+//!   broadcast address), and on
+//!   its device. Its permanent MAC names
 //!   one network device on `ena` with a PCI ID the pinned driver supports,
 //!   alone in its IOMMU group, carrying neither the main IPv4 table's
 //!   default route, an IPv6 default route, nor a global IPv6 address. Bind

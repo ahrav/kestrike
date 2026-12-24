@@ -945,8 +945,64 @@ fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
     Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())
 }
 
-pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
-    bind::fixture::spawn_quiet()
+pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {
+    (lock.0.check_authority_directory())
+        .map(drop)
+        .map_err(|error| format!("{error:?}"))
+}
+
+#[cfg(test)]
+pub(crate) fn scratch_base(base: PathBuf) -> PathBuf {
+    bind::fixture::disk_base(base)
+}
+
+#[cfg(test)]
+pub(crate) type Roots = bind::authority_tests::Roots;
+
+#[cfg(test)]
+pub(crate) fn volatile_at(root: PathBuf) -> Roots {
+    Roots::named(vec![root])
+}
+
+#[cfg(test)]
+pub(crate) type Typed = bind::authority_tests::Typed;
+
+#[cfg(test)]
+pub(crate) fn typed_as(dir: &Path, answer: Result<libc::c_long, i32>) -> Typed {
+    Typed::new(dir, answer)
+}
+
+/// [`spawn_quiet`] is the one constructor of a `Quiet`, so a borrow of one shows that its lender holds the spawn guard.
+pub(crate) struct Quiet {
+    _spawn_guard: MutexGuard<'static, u32>,
+}
+
+/// The returned `Quiet` holds the spawn guard until drop. Drop it before calling another function that acquires the guard.
+#[must_use = "the spawn guard ends where this value drops"]
+pub(crate) fn spawn_quiet() -> Quiet {
+    Quiet {
+        _spawn_guard: bind::fixture::spawn_quiet(),
+    }
+}
+
+/// The `Quiet` borrow keeps the spawn guard live throughout `command.spawn()`.
+pub(crate) fn spawned(
+    _quiet: &mut Quiet,
+    command: &mut std::process::Command,
+) -> io::Result<std::process::Child> {
+    command.spawn()
+}
+
+/// The `Quiet` borrow keeps the spawn guard live throughout `libc::unshare(flags)`.
+///
+/// # Safety
+///
+/// On success with `CLONE_FILES`, the calling thread uses a private descriptor table. The same descriptor number can then identify different open files on different threads. Owners and borrowers must use each descriptor in the table containing its entry; owners must close it in that table. The caller is responsible for the effect of every other flag in `flags` on the calling thread.
+#[cfg(test)]
+#[must_use = "a result other than 0 is a refused call"]
+pub(crate) unsafe fn unshared(_quiet: &mut Quiet, flags: libc::c_int) -> libc::c_int {
+    // SAFETY: The caller's contract covers the effect of `flags` on this thread.
+    unsafe { libc::unshare(flags) }
 }
 
 /// The measure command's kinds accept a stated serial or a volume ID as a device serial.
@@ -1710,6 +1766,40 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     volume: &crate::storage::Volume<'_, '_, P, D>,
 ) -> Option<u32> {
     Some(volume.recovery_report().warm_reads_peak)
+}
+
+pub(crate) const WAITS: &str = "Recovery::Waits";
+
+pub(crate) fn ended_code(ended: crate::failover::report::Ended) -> String {
+    format!("Exit::{ended:?}")
+}
+
+struct Written<'c, C>(&'c C);
+
+impl<C: crate::storage::Coded> std::fmt::Display for Written<'_, C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.write_code(f)
+    }
+}
+
+pub(crate) fn retire_code(check: &impl crate::storage::Coded) -> String {
+    let text = Written(check).to_string();
+    let name = text.split(' ').next().unwrap_or_default();
+    let retire = ended_code(crate::failover::report::Ended::Retire);
+    format!("{retire} {name}")
+}
+
+pub(crate) fn gated_returned(code: &str) -> bool {
+    use crate::failover::evidence::NotSole;
+    use crate::failover::report::Ended;
+    use crate::failover::restart::Check;
+    use crate::storage::{MetadataOutcome, OpenReason};
+    let holding = Check::NotHolding(NotSole::ForeignHolder);
+    let stale = OpenReason::Metadata(MetadataOutcome::StaleSession);
+    code == WAITS
+        || code == ended_code(Ended::Retired)
+        || code == retire_code(&holding)
+        || code == stale.to_string()
 }
 
 #[cfg(test)]
