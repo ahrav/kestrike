@@ -666,7 +666,7 @@ so is a `null` in place of any field's value.
 | `writer` | The nonzero host number the reconciler status names as its writer. |
 | `status_key` | The absolute path of the status key file. |
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. |
-| `directory` | The absolute path of the fleet directory file. |
+| `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
 | `report_period_us` | The host report producers' sealing period. |
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. |
 | `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. |
