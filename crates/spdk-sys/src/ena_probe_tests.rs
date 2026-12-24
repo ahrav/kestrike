@@ -202,6 +202,16 @@ const ROWS: [Row; 5] = [
 /// reset that did not complete reads as that zone freed where the device
 /// holds its address by a request it did not answer, and as that zone not
 /// reserved where the device gave the reset no answer.
+///
+/// The stand-in `deaf` takes the probe the pinned code's own way into the
+/// label of `ena_device_init`, ahead of any queue. It answers no register
+/// read from the start, so that function's first reset fails with `ETIME`
+/// ahead of its write, the label's reset fails the same way, and the
+/// function returns with nothing freed: the device holds the read
+/// response's address, by its register and by the requests it took, and
+/// the driver wrote no reset for the device to answer. A driver that holds
+/// the rule only behind the admin queue's setup frees the read response on
+/// that way, and reads as that zone freed and held.
 #[test]
 fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
     let binary = linked("ena_probe.o", "ena-probe", None);
@@ -227,4 +237,17 @@ fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
             );
         }
     }
+    assert_eq!(
+        reading(&binary, "deaf", &["2"]),
+        Reading {
+            probe: -62,
+            resets_seen: 0,
+            resets_taken: 0,
+            freed_at_a_reset: 0,
+            held_at_the_return: 1,
+            freed_at_the_return: 0,
+            reserved_behind_the_reset: 0,
+        },
+        "the stand-in deaf"
+    );
 }

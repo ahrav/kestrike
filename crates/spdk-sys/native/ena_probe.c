@@ -13,7 +13,9 @@
  * the second is the number of resets the device takes, and a reset beyond
  * that number gets no answer. A third word, `mute`, makes the device answer
  * no register read once the admin queue's address is written: the driver's
- * reset reads the device's state first, so it writes no second reset.
+ * reset reads the device's state first, so it writes no second reset. The
+ * stand-in `deaf` answers no register read from the start, so the driver
+ * writes no reset at all.
  *
  * The device holds an address from the driver's write of it until a reset
  * the device takes, and lets go of it nowhere else. The program prints, one
@@ -117,6 +119,8 @@ struct device {
 	uint32_t answered;
 	/* The device answers no register read once the admin queue's address is written. */
 	bool mute;
+	/* The device answers no register read at all. */
+	bool deaf;
 	/*
 	 * The response address of a read request the device took and did not
 	 * answer, zero where it holds none.
@@ -304,7 +308,8 @@ static void reset(struct device *d)
  * driver polls.
  *
  * A mute device takes a request that comes behind the driver's write of the
- * admin queue's address and writes no response. It holds the address the
+ * admin queue's address, and a deaf device every request, and writes no
+ * response. It holds the address the
  * response would go to until a reset it takes: the driver's timeout takes
  * no request back, and a later write of the address register does not reach
  * a request the device took before.
@@ -320,7 +325,7 @@ static void read_less(struct device *d)
 		return;
 	}
 	d->answered = request;
-	if (d->mute && address(d, REG_AQ_BASE) != 0) {
+	if (d->deaf || (d->mute && address(d, REG_AQ_BASE) != 0)) {
 		d->unanswered = (uint64_t)(uintptr_t)response;
 		return;
 	}
@@ -478,7 +483,7 @@ int main(int argc, char **argv)
 
 	if (argc != 3 && argc != 4) {
 		return refused(
-			"usage: silent|no-queues|no-rss|no-debug-area-answer|no-event-queue RESETS [mute]");
+			"usage: silent|no-queues|no-rss|no-debug-area-answer|no-event-queue|deaf RESETS [mute]");
 	}
 	if (argc == 4 && strcmp(argv[3], "mute") != 0) {
 		return refused("the third word is not mute");
@@ -490,6 +495,8 @@ int main(int argc, char **argv)
 		device.admin = ADMIN_NO_RSS;
 	} else if (strcmp(argv[1], "no-debug-area-answer") == 0) {
 		device.admin = ADMIN_NO_DEBUG_AREA_ANSWER;
+	} else if (strcmp(argv[1], "deaf") == 0) {
+		device.deaf = true;
 	} else if (strcmp(argv[1], "silent") != 0 && strcmp(argv[1], "no-event-queue") != 0) {
 		return refused("the first word names no stand-in");
 	}
