@@ -124,7 +124,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::cause::Cause;
-use super::duties::{Duties, Linked, Periods, Records, STATUS_US};
+use super::duties::{CaptureRefusal, Duties, Linked, Periods, Records, STATUS_US};
 use super::exit::{Exit, Refusal, Rerun};
 use super::fallback::{Fallback, fall_back};
 use super::fencer::{Connect, Fencer, Release};
@@ -134,7 +134,7 @@ use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, fresh_rerun_status,
-    hand_over, held_status, recover, retried, stand_by, survey,
+    hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
 };
 use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Surveyed, Teardown, Unbrought, bring_up,
@@ -142,6 +142,7 @@ use super::serve::{
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId};
+use crate::failover::bounds::Bounds;
 use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::fresh::Refusals;
 use crate::failover::identity::Key as ReservationKey;
@@ -336,6 +337,7 @@ pub struct Unbegun<'a, D: Disk> {
     /// held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent, or the
     /// status of a fresh acquisition's refusal that reruns (`recover::fresh_rerun_status`).
     pub unpublished: Option<Box<Status>>,
+    pub unheld: Option<Status>,
 }
 
 /// Publishes the incarnation's `Starting` status, reads its role and runs the sequence of a restart, fresh or
@@ -456,6 +458,7 @@ where
                 parking: role.and_then(|role| Parking::behind(role, false)),
                 foreign: false,
                 unpublished: None,
+                unheld: None,
             }))
         };
     // The clock and the lookup of `instance` are the caller's: an unwind of the reading that dates the start, of a
@@ -526,6 +529,7 @@ where
                     parking: Parking::behind(role, false),
                     foreign: false,
                     unpublished: None,
+                    unheld: None,
                 }))
             }
         };
@@ -613,6 +617,7 @@ where
             // reaches the caller's stop behind no store request. A restart can meet another shard's name that
             // landed behind the role read, at one of its own reads of the volume's record; `foreign` is the role
             // read's alone, and the park behind this end judges one role read of its own for that name.
+            let unheld = unheld_status(key, &exit, recovery);
             Begun::Ended(Box::new(Unbegun {
                 cause: cause.unwrap_or_else(|| Cause::Exit(exit.clone())),
                 exit,
@@ -622,6 +627,7 @@ where
                 parking: Parking::behind(role, bumped),
                 foreign,
                 unpublished: last.and_then(|status| hand_over(cell, status, tries).err()),
+                unheld,
             }))
         }
         Recovery::Waits => Begun::Waits(role),
@@ -1016,6 +1022,29 @@ type Building<'b, 'l, S, L, P> = (
     &'b mut Option<Duties<'l, S, L, P>>,
 );
 
+fn unserved(
+    serving: &Serving,
+    bounds: &Bounds,
+    mut engine: EngineBudget,
+    arena: bool,
+) -> Option<Exit> {
+    if serving.periods.within(bounds).is_err() {
+        return Some(Exit::Fault(UNWINDOWED.to_owned()));
+    }
+    if let Err(refused) = serving.bounds.admitted() {
+        return Some(Exit::Fault(format!("suffix {refused:?}")));
+    }
+    let (config, headroom) = serving.capture?;
+    match CapturePolicy::new(config, 0, &mut engine) {
+        Ok(policy) => CaptureRefusal::of(&policy, headroom, arena).map(uncaptured),
+        Err(refused) => Some(uncaptured(refused)),
+    }
+}
+
+fn uncaptured(refused: impl fmt::Debug) -> Exit {
+    Exit::Fault(format!("capture {refused:?}"))
+}
+
 /// Builds the duties of one serving tenure over the lane `started` holds into `built`, through [`Duties::over`]
 /// and each builder `serving` holds inputs for (FOUR-BUILDERS). The link builder takes the incarnation's link, run
 /// and recovery status. `budget` is the engine budget the capture policy's side list is charged to, and `now_us`
@@ -1025,10 +1054,6 @@ type Building<'b, 'l, S, L, P> = (
 /// unwinds, like one that refuses, leaves the lane started in one of the two places: in `started` until the
 /// duties took it, and from then on inside the duties in `built`, as far as they stand. The caller ends that lane
 /// behind its stop, so the lane's client returns.
-///
-/// # Errors
-///
-/// [`Exit::Fault`] for a capture configuration the policy refuses and for a policy the duties refuse.
 fn dutied<'l, S, L, P>(
     gates: (&HostGate, StandbyGate),
     (started, built): Building<'_, 'l, S, L, P>,
@@ -1055,11 +1080,9 @@ where
         gates, started, records, plane, bounds, periods,
     ));
     if let Some((config, headroom)) = capture {
-        let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), budget)
-            .map_err(|error| Exit::Fault(format!("capture {error:?}")))?;
-        duties
-            .set_capturing(policy, headroom)
-            .map_err(|cause| Exit::Fault(format!("capture {cause:?}")))?;
+        let policy =
+            CapturePolicy::new(config, now_us.saturating_mul(1_000), budget).map_err(uncaptured)?;
+        duties.set_capturing(policy, headroom).map_err(uncaptured)?;
     }
     if let Some(deadline) = roll {
         duties.set_rolling(deadline);
@@ -1556,8 +1579,8 @@ where
         // bounds of its inputs, so periods that pass that window start no incarnation: no status is published,
         // no store request is issued and nothing connects; the refused open's line is offered and its caller
         // told at the common end, and the client and the transport return.
-        if serving.periods.within(&inputs.bounds()).is_err() {
-            let fault = Exit::Fault(UNWINDOWED.to_owned());
+        let arena = attachment.storage.has_sequence_arena();
+        if let Some(fault) = unserved(&serving, &inputs.bounds(), *budget, arena) {
             // No phase takes the serving clock of periods that were refused, and none builds a fencer over the
             // device's connect: the clock and then the connect, never called, drop here through `discarded`,
             // each inside an unwind boundary of its own, beside the uncalled step, and an unwind of any of the
@@ -1677,6 +1700,7 @@ where
                     parking,
                     foreign,
                     unpublished,
+                    unheld,
                 } = *ended;
                 // An end `begin` reached with its vetting step uncalled: where the step's drop unwound, that
                 // unwind's exit replaces the end's, and the refused open keeps its cause.
@@ -1689,6 +1713,8 @@ where
                     Release::Unconnected => Err(transport),
                 };
                 let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
+                let parks_named = (!retiring && unheld.is_none()).then_some(starting);
+                let parks_on = unheld.or((retiring || foreign).then_some(starting));
                 break 'ended Unstopped {
                     exit,
                     open: Opening::Refused(cause),
@@ -1696,8 +1722,8 @@ where
                     unpublished,
                     held,
                     store: Kept::Client(client),
-                    parks_on: (retiring || foreign).then_some(starting),
-                    parks_named: (!retiring).then_some(starting),
+                    parks_on,
+                    parks_named,
                     parking,
                 };
             }
@@ -2022,17 +2048,10 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     /// The custody for the caller's stop, or the transport where the phases took none.
     held: Result<Held<'s, 'a, 'm, P, D, T>, T>,
     store: Kept<'l, S, L, P>,
-    /// The status a park behind this end publishes as its parked status: the status of the turn that ended a
-    /// served tenure, or the `Starting` status for a request to retire of a fresh acquisition or of a bring-up
-    /// short of `Live`, for a retired role read behind another shard's name ([`Unbegun::foreign`]), and for a
-    /// served tenure whose duties hold no status link. A linked tenure that ended
-    /// ahead of its first recorded view has an ending status with no entry. `None` for every other end with no
-    /// served tenure, whose park publishes nothing as it begins.
     parks_on: Option<Status>,
     /// The status a park behind this end that began with none takes as its parked status at the one role read
     /// it judges, its first, where that read returns another shard's name on the
     /// volume this host still owns as active ([`parked`]).
-    /// `parks_named` holds `Some(starting)` in the [`Begun::Ended`] arm unless `retiring`, and `None` for every other end.
     /// When both `parks_on` and `parks_named` hold `Some(starting)`, the park began with `starting` for another shard's name.
     parks_named: Option<Status>,
     /// The role a park behind this end waits in. `None` for an end ahead of [`begin`] and for an end of [`begin`]
