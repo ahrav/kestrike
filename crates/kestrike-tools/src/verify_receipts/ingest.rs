@@ -9,6 +9,7 @@
 //! no execution, and a barrier artifact this read refuses carries a mark that names it as the
 //! barrier lane's, so the aggregate reports it under that lane.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -256,10 +257,14 @@ pub(super) fn codes_of(refusals: &Value) -> Option<Vec<Text>> {
     let Value::Array(rows) = refusals else {
         return None;
     };
+    let mut seen: HashSet<&Text> = HashSet::new();
     let mut codes: Vec<Text> = Vec::new();
     for row in rows {
-        match dict_of(row).get("code") {
-            Some(Value::String(code)) if !codes.contains(code) => codes.push(code.clone()),
+        let Value::Object(row) = row else {
+            return None;
+        };
+        match row.get("code") {
+            Some(Value::String(code)) if seen.insert(code) => codes.push(code.clone()),
             _ => return None,
         }
     }
