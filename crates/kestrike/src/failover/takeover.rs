@@ -35,7 +35,7 @@
 //!    own pair as the one holder, with one own record and every other registrant a pair of
 //!    `VolumeRecord::admitted`, so the tenure starts with the recorded pairs and those ended-key registrants.
 //!    `Fenced::restarted` reads it as the admission capability; a final shard read must still name this tenure, and
-//!    step 1's two last checks judge its record again (LAST-READ-JUDGED).
+//!    the two checks of `completable` judge its record again (LAST-READ-JUDGED).
 //! 9. Fence every coverage page under the new session (`Fencing::fenced`),
 //!    so the acknowledged invalidations precede the tenure's service; the final shard read names the checkpoint, cut
 //!    and ancestry the tenure's warm bootstrap reads ([`WarmSource`](crate::storage::WarmSource)).
@@ -130,11 +130,13 @@
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is the acknowledged CAS on the
 //!   record naming this host as standby, so a predecessor's activation record changes nothing it decides.
 //! - LAST-READ-JUDGED: step 9 fences the pages and reads the warm source of the record the final shard read
-//!   returned, so step 1's two last checks (`completable`) judge that record ahead of step 9. A record replaced at
-//!   this tenure behind the CAS that names a checkpoint the volume record's layout cannot hold refuses `Named`, and
-//!   one whose page cap lies below the encoded empty page refuses `Coverage`, each with the own tenure as the
-//!   recovery hint, no page fenced and no warm source. The shard read ahead of the preempt keeps no value of the
-//!   record and judges the tenure and the active volume alone.
+//!   returned, so the two checks step 1 makes of the named checkpoint and of the page cap (`completable`) judge that
+//!   record again ahead of step 9. A record replaced at this tenure behind the CAS that names a checkpoint the
+//!   volume record's layout cannot hold refuses `Named`, and one whose page cap lies below the encoded empty page
+//!   refuses `Coverage`, each with the own tenure as the recovery hint, no page fenced and no warm source. The
+//!   same-host restart that follows refuses such a record at its step 2, ahead of its device and its bump, so this
+//!   host's pair keeps the reservation until an operator rewrites the record or its volume is replaced. The shard
+//!   read ahead of the preempt keeps no value of the record and judges the tenure and the active volume alone.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
@@ -588,9 +590,10 @@ impl<'a> Takeover<'a> {
     }
 }
 
-/// The two checks of a record the takeover could not complete on, which step 1 makes last and the final shard read
-/// repeats (LAST-READ-JUDGED): `layout` must hold the checkpoint `record` names (`restart::layout_holds`), and the
-/// record's page cap must hold an empty coverage page (`Fencing::page_bytes`, the judgment step 9's fencing makes).
+/// The two checks of a record the takeover could not complete on, which `step_one` makes ahead of the
+/// compare-and-swap and the final shard read repeats (LAST-READ-JUDGED): `layout` must hold the checkpoint `record`
+/// names (`restart::layout_holds`), and the record's page cap must hold an empty coverage page
+/// (`Fencing::page_bytes`, the judgment step 9's fencing makes).
 fn completable(record: &ShardRecord, layout: &Layout) -> Result<(), Check> {
     if !layout_holds(record, layout) {
         return Err(Check::Named);

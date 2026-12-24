@@ -192,8 +192,9 @@ pub(crate) fn at_the_empty_page() -> std::num::NonZeroU32 {
 /// `record` with its checkpoint named again under the next capture at `slot`: a later identity than the one `record`
 /// names, which a store client that last saw `record`'s checkpoint admits on its next read.
 pub(crate) fn named_later_at(record: ShardRecord, slot: u32) -> ShardRecord {
+    let named = record.checkpoint.expect("the record names a checkpoint");
     ShardRecord {
-        checkpoint: record.checkpoint.map(|named| NamedCheckpoint {
+        checkpoint: Some(NamedCheckpoint {
             slot,
             capture: named.capture + 1,
             ..named

@@ -593,7 +593,8 @@ fn control_the_same_lineage_restart_over_the_record_unreplaced_completes() {
     assert_eq!(card.log, UNLISTED);
     let fenced = vec![restarted.session().get(); usize::from(named().pages.get())];
     assert_eq!(fences(&store), fenced);
-    assert!(restarted.warm().is_some());
+    let warm = restarted.warm().map(|source| source.named());
+    assert_eq!(warm, named().checkpoint);
 }
 
 /// A Register, a lineage preempt, a Report #2 command or a Report #2 whose bytes fail the parse in the arm holds

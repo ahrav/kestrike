@@ -4087,7 +4087,8 @@ fn control_the_same_takeover_over_the_record_unreplaced_completes() {
     assert_eq!(card.log, FULL);
     let fenced = vec![taken.session().get(); usize::from(shard_record().pages.get())];
     assert_eq!(restart_tests::fences(&store), fenced);
-    assert!(taken.warm().is_some());
+    let warm = taken.warm().map(|source| source.named());
+    assert_eq!(warm, shard_record().checkpoint);
 }
 
 /// C's live entry in `volume` set to `kind`.

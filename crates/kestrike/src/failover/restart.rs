@@ -96,9 +96,11 @@
 //!   cannot hold refuses as the arm's confirmation ([`Lineage::Confirm`] of [`Check::Named`]), since `Named` alone
 //!   carries no recovery hint, and one whose page cap lies below the encoded empty page refuses [`Check::Coverage`]
 //!   as step 9's fencing would. Both hold with the bumped target (DEVICE-FAILURE-HOLD), no page fenced and no warm
-//!   source. The arm's shard read ahead of its preempt keeps no value of the record and judges the tenure and the
-//!   active volume alone. The self preempt makes no later read: it completes on the record its own bump committed,
-//!   which differs in `E` alone from the step-1 record that step 2 judged.
+//!   source. A rerun over the record as that read returned it refuses at step 2, ahead of its device and its bump,
+//!   `Named` with no hint or `Coverage` with the record's tenure, so the own pair keeps the reservation until an
+//!   operator rewrites the record or its volume is replaced. The arm's shard read ahead of its preempt keeps no
+//!   value of the record and judges the tenure and the active volume alone. The self preempt completes on the
+//!   record its own bump committed, which differs in `E` alone from the step-1 record that step 2 judged.
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
 //!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), and a Report refusal that rests on an observed
@@ -109,8 +111,8 @@
 //!   it as stale after a racing bump. A step-1 refusal whose records show another owner or another active volume, `E = 0`, or whose reads
 //!   returned no value, requests nothing, so a stale restart never retires a successor or a fresh volume. A record
 //!   read that failed outside the lineage arm ([`Check::Records`]), a deposition ([`Check::Deposed`]), a suffix-only
-//!   record ([`Check::SuffixOnly`]), a named checkpoint the volume's layout cannot hold ([`Check::Named`]) and every
-//!   [`Check::Local`] refusal but a retained one request no flip and carry no recovery hint.
+//!   record ([`Check::SuffixOnly`]), a named checkpoint the volume's layout cannot hold at step 2 ([`Check::Named`])
+//!   and every [`Check::Local`] refusal but a retained one request no flip and carry no recovery hint.
 //! - DEVICE-FAILURE-HOLD: a driver refusal ([`Check::Driver`]), a device step that ends without success, whatever
 //!   its status, a Report that is no observation ([`NotSole::Unreadable`], [`Check::Unobserved`]) and a bump without
 //!   an acknowledged success ([`Check::Bump`]) request no flip and carry a target in [`Refused::recovery`], as a
@@ -806,11 +808,12 @@ impl Restart<'_> {
         let reread = reread && !tests::planted(tests::Plant::NoFinalReread);
         let read = if reread {
             let read = self.current(client, &session).map_err(refuse)?;
-            // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source. `Named` alone
-            // carries no hint, so the arm confirms it; the page cap refuses as the completion's fencing would.
+            // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source. The page cap
+            // refuses as the completion's fencing would; any other refusal holds as the arm's confirmation, since
+            // `Named` alone carries no hint.
             completable(read.value(), &volume.layout).map_err(|check| match check {
-                Check::Named => refuse(confirm(check)),
-                fencing => refuse(fencing),
+                Check::Coverage(_) => refuse(check),
+                check => refuse(confirm(check)),
             })?;
             read
         } else {
@@ -1131,8 +1134,9 @@ pub(crate) fn exhausted(shard: &ShardRecord) -> Result<(), SessionRefusal> {
 /// Whether `layout` can hold the checkpoint `shard` names: the slot lies below the layout's slots, the unit count
 /// lies between one and the units of one slot, and the layout addresses the checkpoint's bytes ([`addressable`]). A
 /// record that names no checkpoint passes. The takeover refuses a record that fails it in its step 1 and the
-/// shared-reach restart behind its step 2's read of the local record, and the single-reach restart's rule on a named
-/// checkpoint adds its grounds on the capture and the session to these three.
+/// shared-reach restart behind its step 2's read of the local record, and both judge by it again the record of
+/// their last shard read behind their first write, the restart in its lineage arm (LAST-READ-JUDGED). The
+/// single-reach restart's rule on a named checkpoint adds its grounds on the capture and the session to these three.
 pub(crate) fn layout_holds(shard: &ShardRecord, layout: &Layout) -> bool {
     shard.checkpoint.is_none_or(|named| {
         named.slot < layout.slots
@@ -1164,7 +1168,7 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
 /// command and the bump. Both judge the step-1 shard record, and a volume record keeps its layout, so no later
 /// volume read repeats them. The lineage arm repeats them on the record its shard read behind Report #2 returns,
 /// which its completion fences and reads the warm source from (LAST-READ-JUDGED); its shard read ahead of the
-/// preempt, which keeps no value of the record, is not judged by them.
+/// preempt keeps no value of the record and judges the tenure and the active volume alone.
 fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
     #[cfg(test)]
     if tests::planted(tests::Plant::NoPreflight) {
