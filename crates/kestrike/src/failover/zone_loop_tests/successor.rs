@@ -735,3 +735,26 @@ fn an_enrolled_successor_beside_an_unhealthy_owner_keeps_its_slot_and_is_designa
     assert_eq!(named, Some(successor));
     assert_eq!(take_over(&cell, 1), successor);
 }
+
+/// The instance listing fails on every eighth survey, which stands inside the bound of an enrolled successor that
+/// seals no wait entry beside a standby whose entry returned. Such a survey keeps the successor's bound, so the
+/// slot returns to the standby on the survey it returns on with every listing whole. A bound that starts again
+/// behind each failed listing keeps the slot with the successor.
+#[test]
+fn a_failed_instance_listing_keeps_the_bound_of_an_enrolled_successor_that_never_waits() {
+    let (mut cell, silent, successor) = succeeding(6);
+    cell.fixture.stopped.clear();
+    cell.fixture.stopped.insert((successor.get(), 1));
+    let mut returned = None;
+    for at in 0..20 {
+        cell.fixture.world.faults.instances = at % 8 == 7;
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!(named, Some(silent), "tick {at}");
+        if slot == Some(silent) {
+            assert_eq!(kinds(&survey), [("reserve", silent)], "tick {at}");
+            returned = Some(at);
+            break;
+        }
+    }
+    assert_eq!(returned, Some(12));
+}

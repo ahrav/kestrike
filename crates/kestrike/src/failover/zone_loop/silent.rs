@@ -188,6 +188,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Ok(view) = &observation.zone else {
             return unwaited;
         };
+        if !observation.complete.instances {
+            return unwaited;
+        }
         let slots = &mut self.survey.slots;
         let listed = |shard: &Shard| {
             (view.shards)

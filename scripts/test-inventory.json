@@ -2572,6 +2572,7 @@
             "failover::zone_loop::tests::spend::create_replacement_refuses_a_settled_volume_of_a_layout_the_provider_refuses",
             "failover::zone_loop::tests::successor::a_deposed_owner_s_host_named_behind_a_takeover_is_succeeded_behind_the_bound",
             "failover::zone_loop::tests::successor::a_device_failure_hold_beside_the_silent_standby_starts_no_successor_and_the_row_names_the_standby",
+            "failover::zone_loop::tests::successor::a_failed_instance_listing_keeps_the_bound_of_an_enrolled_successor_that_never_waits",
             "failover::zone_loop::tests::successor::a_second_successor_replaces_a_first_that_never_waits_beside_a_silent_standby",
             "failover::zone_loop::tests::successor::a_silent_standby_s_successor_is_enrolled_behind_the_bound_and_the_standby_stays_named_until_then",
             "failover::zone_loop::tests::successor::a_slot_whose_named_standby_reads_unknown_holds_no_in_flight_unit",
