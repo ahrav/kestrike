@@ -1,11 +1,11 @@
 //! The warm recovery limits cover `min(READ_DEPTH, table_depth)` read windows, and the cell's arena holds a maintenance
-//! buffer for each of those reads. Each committed workload's warm attach charge stays within `ENGINE_BUDGET` for
-//! its measurement shape.
+//! buffer for each of those reads. Each committed workload's warm attach charge stays within its shape's attach
+//! budget: `ENGINE_BUDGET`, or `attach_budget_bytes` where the workload file holds a composition.
 
 use std::path::Path;
 
 use super::inputs::Workload;
-use super::owner::{ENGINE_BUDGET, Shape};
+use super::owner::Shape;
 use super::owner_tests::shape;
 use super::shape::{Arena, Record, charged, dry_checked};
 use crate::storage::PoolKind;
@@ -111,9 +111,10 @@ fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
                 charge > reserved,
                 "{workload} over {arena:?}: {charge} holds the warm limits' {reserved}"
             );
+            let budget = shape.attach_budget();
             assert!(
-                charge <= ENGINE_BUDGET,
-                "{workload} over {arena:?}: {charge} bytes of {ENGINE_BUDGET}"
+                charge <= budget,
+                "{workload} over {arena:?}: {charge} bytes of {budget}"
             );
             assert_eq!(
                 dry_checked(&shape, arena),
