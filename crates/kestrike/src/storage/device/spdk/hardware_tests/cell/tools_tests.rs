@@ -11,7 +11,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel, sync_channel};
 use std::time::{Duration, Instant};
 
-use super::binding::OwnerLock;
+use super::binding::{OwnerLock, child_env};
 use super::inputs::Workload;
 use super::measure::published;
 use super::measure_tests::{
@@ -332,7 +332,7 @@ pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
 /// Panics unless the child reports its entry into `id` and its one case passes.
 pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &OsStr)]) -> Vec<String> {
     this_process_reaps();
-    let child = crate::exact_child::ExactChild::spawn(id, env).unwrap();
+    let child = crate::exact_child::ExactChild::spawn(id, &child_env(env)).unwrap();
     let outcome = child.finish(Instant::now() + CHILD_WAIT);
     let credited = crate::exact_child::credited(id, &outcome);
     assert!(credited, "{id} in a fresh child: {outcome:?}");
@@ -1060,7 +1060,7 @@ fn the_case_launcher_scrubs_an_inherited_case_marker() {
         super::owner_tests::private(&made);
         let made = made.as_os_str();
         let inherited = [(DIGEST_LAUNCH, made), ("TMPDIR", made)];
-        let child = crate::exact_child::ExactChild::spawn(CASE, &inherited).unwrap();
+        let child = crate::exact_child::ExactChild::spawn(CASE, &child_env(&inherited)).unwrap();
         let outcome = child.finish(Instant::now() + Duration::from_secs(LIMIT_S));
         assert!(crate::exact_child::credited(CASE, &outcome), "{outcome:?}");
         return;
@@ -2751,7 +2751,7 @@ pub(crate) fn ended_by(
     env: &[(&str, &OsStr)],
     limit: Duration,
 ) -> Result<Option<i32>, String> {
-    let child = crate::exact_child::ExactChild::spawn(id, env)
+    let child = crate::exact_child::ExactChild::spawn(id, &child_env(env))
         .map_err(|error| format!("the child's start: {error}"))?;
     match child.finish(Instant::now() + limit) {
         crate::exact_child::Outcome::Completed { .. } => Ok(None),

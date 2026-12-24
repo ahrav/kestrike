@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use super::binding::{
     BOOT, Binder, Check, DISCARD, HANDING, Handing, Host, INSTANCE, Kernel, Manifest, OwnerLock,
     Record, RecordStep, Recorded, Restoring, SCRIPT, Scripted, Started, SysfsKernel,
-    admitted_volume, attached, boot_id, controller_of, eio_on, handoff_cleared_with,
+    admitted_volume, attached, boot_id, child_env, controller_of, eio_on, handoff_cleared_with,
     handoff_opened, held, mappings_path, moved, output_quiet, private_to, requests_a_volume_alone,
     reusable, spawn_quiet, without_eni,
 };
@@ -1441,7 +1441,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`.
-const REPLACEMENTS: [(&str, &str, &str); 65] = [
+const REPLACEMENTS: [(&str, &str, &str); 66] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2244,6 +2244,26 @@ const REPLACEMENTS: [(&str, &str, &str); 65] = [
         concat!(
             "pub(crate) fn eio_on(_dir: &Path) -> Scripted {\n",
             "    Scripted::Errno(libc::EIO)\n",
+        ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "#[cfg(test)]\n",
+            "pub(crate) fn child_env<'e>(\n",
+            "    env: &[(&'e str, &'e std::ffi::OsStr)],\n",
+            ") -> Vec<(&'e str, &'e std::ffi::OsStr)> {\n",
+            "    env.to_vec()\n",
+        ),
+        concat!(
+            "///\n",
+            "/// # Panics\n",
+            "///\n",
+            "/// `child_env` panics on a value that is not UTF-8.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn child_env<'e>(env: &[(&'e str, &'e std::ffi::OsStr)]) -> Vec<(&'e str, &'e str)> {\n",
+            "    let text = |value: &'e std::ffi::OsStr| value.to_str().expect(\"a child's entry in UTF-8\");\n",
+            "    (env.iter().map(|(name, value)| (*name, text(value)))).collect()\n",
         ),
     ),
     (
@@ -11938,8 +11958,8 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let lent = (what == LENT_TO).then(Scratch::new);
     let env = lent.as_ref().map(|lent| (LENT, lent.path().as_os_str()));
-    let child =
-        crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, env.as_slice());
+    let env = child_env(env.as_slice());
+    let child = crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, &env);
     let child = child.unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"));
     let outcome = child.finish(deadline);
     match &outcome {

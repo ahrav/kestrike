@@ -1600,6 +1600,14 @@ pub(crate) fn mappings_path(state: &Path) -> PathBuf {
     bind::mappings_path(state)
 }
 
+/// `child_env` prepares environment entries for `ExactChild::spawn` and `ExactChild::spawn_under`.
+#[cfg(test)]
+pub(crate) fn child_env<'e>(
+    env: &[(&'e str, &'e std::ffi::OsStr)],
+) -> Vec<(&'e str, &'e std::ffi::OsStr)> {
+    env.to_vec()
+}
+
 impl Host {
     #[cfg(test)]
     pub(crate) fn rooted(root: &Path, instance: &str, boot: &str) -> Self {

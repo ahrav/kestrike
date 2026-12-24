@@ -1555,6 +1555,17 @@ pub(crate) fn mappings_path(state: &Path) -> PathBuf {
     bind::mappings_path(state)
 }
 
+/// `child_env` prepares environment entries for `ExactChild::spawn` and `ExactChild::spawn_under`.
+///
+/// # Panics
+///
+/// `child_env` panics on a value that is not UTF-8.
+#[cfg(test)]
+pub(crate) fn child_env<'e>(env: &[(&'e str, &'e std::ffi::OsStr)]) -> Vec<(&'e str, &'e str)> {
+    let text = |value: &'e std::ffi::OsStr| value.to_str().expect("a child's entry in UTF-8");
+    (env.iter().map(|(name, value)| (*name, text(value)))).collect()
+}
+
 impl Host {
     #[cfg(test)]
     pub(crate) fn rooted(root: &Path, instance: &str, boot: &str) -> Self {
