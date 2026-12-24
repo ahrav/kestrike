@@ -136,6 +136,14 @@ fn four_threads_each_read_their_own_terminals_from_one_polling_thread() {
         caller.join().unwrap();
     }
     lock.close();
+    // A polling thread that reads no close turns for good: the join stands behind a bound on the thread's end, so a close that left the turn no word fails the case in place of hanging it.
+    while !polling.is_finished() {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the close ends the polling thread"
+        );
+        thread::yield_now();
+    }
     polling.join().unwrap();
     assert!(
         began.elapsed() < PROMPT,
@@ -695,6 +703,14 @@ fn a_cancel_wakes_the_polling_thread_which_takes_it_in_its_next_turn() {
     thread::sleep(Duration::from_millis(20));
     let began = Instant::now();
     assert!(lock.cancel(ticket));
+    // A polling thread whose turns read no cancel turns for good: the join stands behind a bound on the thread's end, so a cancel that left the turn no word fails the case in place of hanging it.
+    while !polling.is_finished() {
+        assert!(
+            began.elapsed() < PROMPT,
+            "a turn behind the cancel takes it"
+        );
+        thread::yield_now();
+    }
     let (work, submit) = polling.join().unwrap();
     assert!(
         began.elapsed() < PROMPT,
@@ -854,7 +870,7 @@ impl Timer for Signalled {
     }
 }
 
-/// The polling thread's idle makes no timed wait where its time is not ahead of the clock. At the clock's own reading, which an idle sleep of zero asks for, and at a time behind it, the call returns without parking, over a timer whose wait fails the case. A time ahead of the clock still parks: over a clock that reads zero and a wait that returns at a signal alone, an idle to the clock's reading parks nothing and an idle one microsecond ahead parks until the close signals it.
+/// The polling thread's idle makes no timed wait where its time is not ahead of the clock. At the clock's own reading, which an idle sleep of zero asks for, and at a time behind it, the call returns without parking, over a timer whose wait fails the case. A time ahead of the clock still parks: over a clock that reads zero and a wait that returns at a signal alone, an idle to the clock's reading parks nothing and an idle one microsecond ahead parks until the close signals it. A time that comes between the idle's two reads of the clock, the one at its entry and the one under the lock, asks for no wait either: over a clock that moves one microsecond at each read, an idle one microsecond ahead returns from under the lock and parks nothing.
 #[test]
 fn an_idle_whose_time_is_not_ahead_of_the_clock_returns_without_a_wait() {
     let lock = Shared::new(Table::new(1, LIMITS), NoPark(Monotonic::start()));
@@ -884,6 +900,24 @@ fn an_idle_whose_time_is_not_ahead_of_the_clock_returns_without_a_wait() {
     }
     polling.join().expect("the woken idle returned");
     assert_eq!(parked(), 1);
+    let hand = Arc::new(Hand::default());
+    let timer = Ticking(Signalled(Arc::clone(&hand)));
+    let lock = Arc::new(Shared::new(Table::new(1, LIMITS), timer));
+    let polling = {
+        let lock = Arc::clone(&lock);
+        thread::spawn(move || lock.idle(1))
+    };
+    // An idle that parked here stays parked for good, so the join stands behind a bound on the thread's end.
+    let began = Instant::now();
+    while !polling.is_finished() {
+        assert!(
+            began.elapsed() < PROMPT,
+            "a time that came under the lock asks for no wait"
+        );
+        thread::yield_now();
+    }
+    polling.join().expect("the idle returned");
+    assert_eq!(hand.parked.load(Ordering::SeqCst), 0);
 }
 
 /// The waiters of one case's ticket, three of them, and what each read once it returned: its request's outcome, or what its case reads of the terminal, or `None` for `Gone`.
@@ -1368,7 +1402,7 @@ fn the_lock_counts_its_parked_waiters_and_marks_its_parked_polling_thread_until_
 /// How long a probe waits for the table's lock where its case expects the lock held: behind this bound the probe reads the lock as held.
 const HELD: Duration = Duration::from_millis(100);
 
-/// What a probing clock shares with its case: how long the next read's probe waits, the lock it probes, what the probe's thread does while the read stands, what each probe found, and the probes' threads.
+/// What a probing clock shares with its case: how long the next read's probe waits, the lock it probes, what the probe's thread does while the read stands, the reading it holds the clock at, what each probe found, and the probes' threads.
 #[derive(Default)]
 struct Probe {
     /// The bound of the next read's probe, in microseconds; zero while no read is to be probed.
@@ -1376,11 +1410,13 @@ struct Probe {
     lock: OnceLock<Weak<Shared<Probing>>>,
     /// The calls the next probe's thread makes on the lock in place of asking for it: the probe then finds whether those calls returned while the read stood.
     beside: Mutex<Option<Beside>>,
+    /// The one reading every read of the clock answers while it is not zero: a call then reads the clock at exactly the time its case gave it.
+    fixed_us: AtomicU64,
     free: Mutex<Vec<bool>>,
     probers: Mutex<Vec<JoinHandle<()>>>,
 }
 
-type Beside = Box<dyn FnOnce(&Shared<Probing>) + Send>;
+type Beside = fn(&Shared<Probing>, &Probe);
 
 /// The production clock, whose armed read asks for the table's lock from another thread and notes whether that thread got it within the armed bound while the read stood. A read under the lock keeps the prober out for the whole of the bound; a read ahead of the lock lets it through. Where the case names calls for the prober to make in place of that ask, the read notes whether they returned within the bound: under a read that stands inside a section, a call that takes no lock returns and one that asks for it stands for the whole of the bound. The case arms [`HELD`] where it expects the prober kept out and [`PROMPT`] where it expects it to return, so a prober that a stalled host holds back can let a wrong read pass and fails no right one.
 struct Probing(Monotonic, Arc<Probe>);
@@ -1394,9 +1430,10 @@ impl Timer for Probing {
             let lock = lock.expect("the case names the lock it probes");
             let (came, comes) = mpsc::channel();
             let beside = probe.beside.lock().unwrap().take();
+            let shared = Arc::clone(probe);
             let prober = thread::spawn(move || {
                 match beside {
-                    Some(beside) => beside(&lock),
+                    Some(beside) => beside(&lock, &shared),
                     None => drop(lock.counters()),
                 }
                 // The read may have gone on: its end of the channel is closed then.
@@ -1407,7 +1444,10 @@ impl Timer for Probing {
             probe.free.lock().unwrap().push(free);
             probe.probers.lock().unwrap().push(prober);
         }
-        self.0.now_us()
+        match probe.fixed_us.load(Ordering::SeqCst) {
+            0 => self.0.now_us(),
+            fixed_us => fixed_us,
+        }
     }
 
     fn wait<'a>(
@@ -1420,7 +1460,7 @@ impl Timer for Probing {
     }
 }
 
-/// INSTANTS, by the side of the table's lock each clock read stands on. A submit, a lend and a put read their time at their entry, ahead of the lock, so another thread takes the lock while the read stands. A turn that takes work, a publication, a take, the stop and a wait read theirs inside the section that writes with it, so another thread gets the lock only behind that section: a time read ahead of the lock can stand before an instant another call published meanwhile. AN EMPTY TURN TAKES NO LOCK: a turn that reads the word false, the first turn of a new table and the turn behind one that took the work, and an idle whose time has come read theirs with no lock, a publication of no report reads none, each of the three returns while another call's section holds the lock, and a turn behind the close reads inside its section again.
+/// INSTANTS, by the side of the table's lock each clock read stands on. A submit, a lend and a put read their time at their entry, ahead of the lock, so another thread takes the lock while the read stands. A turn that takes work, a publication, a take, the stop and a wait read theirs inside the section that writes with it, so another thread gets the lock only behind that section: a time read ahead of the lock can stand before an instant another call published meanwhile. AN EMPTY TURN TAKES NO LOCK: a turn that reads the word false, the first turn of a new table and the turn behind one that took the work, and an idle whose time has come read theirs with no lock, a publication of no report reads none, each of the three returns while another call's section holds the lock, and a turn behind the close reads inside its section again, as does the turn behind that one.
 #[test]
 fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     let probe = Arc::new(Probe::default());
@@ -1439,7 +1479,6 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     };
     let ahead = |call: &mut dyn FnMut()| free_at(PROMPT, call);
     let inside = |call: &mut dyn FnMut()| !free_at(HELD, call);
-    let far_us = lock.now_us() + FAR_US;
 
     let mut none = Vec::new();
     let mut turned = None;
@@ -1463,6 +1502,8 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
         "a publication of no report reads no clock"
     );
 
+    // The requests' deadline stands behind the probes above, each of which may wait for its prober.
+    let far_us = lock.now_us() + FAR_US;
     let mut first = None;
     let submit = &mut || first = Some(lock.submit(KEY, Request::Get, 1, far_us));
     assert!(
@@ -1490,6 +1531,15 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     let turn = &mut || turned = Some(lock.drain(&mut work));
     assert!(inside(turn), "a turn reads its time inside its section");
     assert!(matches!(turned, Some((_, false))), "admission is open");
+    // The turn that took the work wrote the word from a table it left with none, so the turn directly behind it, ahead of any publication, takes no lock again.
+    let mut after = None;
+    let next = &mut || after = Some(lock.drain(&mut none));
+    assert!(
+        ahead(next),
+        "a turn behind the one that took the work reads its time with no lock"
+    );
+    assert!(matches!(after, Some((_, false))), "admission is open");
+    assert!(none.is_empty(), "a drained table hands out no work");
     let mut starts = work.into_iter().map(|work| match work {
         Work::Start { started, submit } => (started, submit),
         other => panic!("the turn starts both requests: {other:?}"),
@@ -1509,36 +1559,45 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
         "a publication reads its end inside its section"
     );
     assert_eq!(refused, Some(0), "the table took both reports");
-    // The turn that took the work wrote the word from a table it left with none, so the turn behind it takes no lock again.
-    let mut after = None;
-    let next = &mut || after = Some(lock.drain(&mut none));
-    assert!(
-        ahead(next),
-        "a turn behind the one that took the work reads its time with no lock"
-    );
-    assert!(matches!(after, Some((_, false))), "admission is open");
-    assert!(none.is_empty(), "a drained table hands out no work");
     let mut read = None;
     let take = &mut || read = Some(lock.take(first));
     assert!(inside(take), "a take reads its time under the lock");
     let read = done(read.unwrap());
     assert_eq!(read.terminal().outcome, Outcome::Complete);
     lock.release(read);
-    // The same calls with the lock held. A take reads its time under the lock, as the probe above found, and while that read stands the probe's thread turns the table, which has no work, publishes no report and idles to the clock's own reading, in place of asking for the lock. Each returns while the read stands; one that asked for the lock would stand behind the take's section for the probe's whole bound. The idle's own read equals the reading it was given unless the microsecond turned between the two, and an idle that took the lock at the equal time passes only where it turned in each of the eight calls.
-    let unlocked = |lock: &Shared<Probing>| {
+    // The same calls with the lock held. A take reads its time under the lock, as the probe above found, and while that read stands the probe's thread turns the table, which has no work, publishes no report and idles to the clock's own reading, in place of asking for the lock. Each returns while the read stands; one that asked for the lock would stand behind the take's section for the probe's whole bound. The clock stands at one reading for the idle, so the idle's time is exactly the clock's, and an idle that took the lock at the equal time stands behind that section.
+    let unlocked: Beside = |lock, probe| {
         let mut none = Vec::new();
         assert!(matches!(lock.drain(&mut none), (_, false)) && none.is_empty());
         assert_eq!(lock.publish(&mut Vec::new()), 0);
-        for _ in 0..8 {
-            lock.idle(lock.now_us());
-        }
+        let fixed_us = lock.now_us() + 1;
+        probe.fixed_us.store(fixed_us, Ordering::SeqCst);
+        lock.idle(fixed_us);
+        probe.fixed_us.store(0, Ordering::SeqCst);
     };
-    *probe.beside.lock().unwrap() = Some(Box::new(unlocked));
+    *probe.beside.lock().unwrap() = Some(unlocked);
     let gone = &mut || assert!(matches!(lock.take(first), Taken::Gone));
     assert!(
         ahead(gone),
         "a turn with no work, a publication of no report and a due idle return while a section holds the lock"
     );
+    // The close's own store of the word: no stop stands between the close and the turns that read it. The turn's section writes the word from the closed table, so the turn behind it reads the close as well.
+    lock.close();
+    let mut work = Vec::new();
+    let (mut turned, mut again) = (None, None);
+    let closed = &mut || turned = Some(lock.drain(&mut work));
+    assert!(
+        inside(closed),
+        "a turn behind the close reads its time inside its section"
+    );
+    assert!(matches!(turned, Some((_, true))), "admission is closed");
+    let closed = &mut || again = Some(lock.drain(&mut work));
+    assert!(
+        inside(closed),
+        "a second turn behind the close reads its time inside its section"
+    );
+    assert!(matches!(again, Some((_, true))), "admission stays closed");
+    assert!(work.is_empty(), "a closed table starts no request");
     assert!(
         inside(&mut || lock.stop()),
         "the stop reads its time under the lock"
@@ -1547,19 +1606,11 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     let wait = &mut || stopped = Some(lock.wait(second));
     assert!(inside(wait), "a wait reads its time under the lock");
     assert_eq!(done(stopped.unwrap()).terminal().outcome, Outcome::Stopped);
-    let mut work = Vec::new();
-    let mut turned = None;
-    let closed = &mut || turned = Some(lock.drain(&mut work));
-    assert!(
-        inside(closed),
-        "a turn behind the close reads its time inside its section"
-    );
-    assert!(matches!(turned, Some((_, true))), "admission is closed");
     let probers: Vec<_> = probe.probers.lock().unwrap().drain(..).collect();
     assert_eq!(
         probers.len(),
-        13,
-        "each of the thirteen calls was probed once"
+        14,
+        "each of the fourteen calls was probed once"
     );
     for prober in probers {
         prober.join().unwrap();
@@ -1573,7 +1624,8 @@ fn a_turn_that_read_its_time_behind_a_close_answers_closed() {
     let clock = Probing(Monotonic::start(), Arc::clone(&probe));
     let lock = Arc::new(Shared::new(Table::new(1, LIMITS), clock));
     assert!(probe.lock.set(Arc::downgrade(&lock)).is_ok());
-    *probe.beside.lock().unwrap() = Some(Box::new(|lock: &Shared<Probing>| lock.close()));
+    let closes: Beside = |lock, _| lock.close();
+    *probe.beside.lock().unwrap() = Some(closes);
     let bound_us = u64::try_from(PROMPT.as_micros()).expect("a bound of microseconds");
     probe.armed_us.store(bound_us, Ordering::SeqCst);
     let mut none = Vec::new();
@@ -1593,4 +1645,18 @@ fn a_turn_that_read_its_time_behind_a_close_answers_closed() {
     for prober in probers {
         prober.join().unwrap();
     }
+}
+
+/// AN EMPTY TURN TAKES NO LOCK, at the lock's construction: the word's first value is the table's own answer. A lock built over a table whose admission is closed answers closed at its first turn, where a first value of false, whatever the table holds, answers open.
+#[test]
+fn a_lock_built_over_a_closed_table_answers_closed_at_its_first_turn() {
+    let mut table = Table::new(1, LIMITS);
+    table.close();
+    let lock = Shared::new(table, Monotonic::start());
+    let mut work = Vec::new();
+    assert!(
+        matches!(lock.drain(&mut work), (_, true)),
+        "the first turn reads the close the table came with"
+    );
+    assert!(work.is_empty(), "a closed table hands out no work");
 }

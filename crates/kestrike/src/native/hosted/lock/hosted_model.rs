@@ -685,8 +685,9 @@ fn turning(witnesses: &Witnesses) {
         reads: AtomicU64::new(0),
     };
     let shared = Arc::new(Shared::new(Table::new(1, LIMITS), clock));
-    // Loom keeps a word's first value as a store of another ordering, and lets a sequentially consistent read take it past a later such store. The language lets none: the construction stands ahead of every store. So the kernel writes the first value again, as a section writes the word.
-    shared.waiting.store(false, SeqCst);
+    // Loom keeps a word's first value as a store of another ordering, and lets a sequentially consistent read take it past a later such store. The language lets none: the construction stands ahead of every store. So the kernel writes the first value again, as a section writes the word. It names the word by Loom's type: over another atomic no schedule holds an older value of the word, and the kernel does not build.
+    let word: &loom::sync::atomic::AtomicBool = &shared.waiting;
+    word.store(false, SeqCst);
     let turn = {
         let shared = Arc::clone(&shared);
         thread::spawn(move || shared.drain(&mut Vec::new()))
