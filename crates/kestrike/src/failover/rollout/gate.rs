@@ -2468,6 +2468,15 @@ impl Gate {
     fn grade_all(&mut self, observation: &Observation<'_>) {
         let mut verified = Vec::new();
         for admitted in &mut self.actions {
+            let ended = self.began.ended.contains(&admitted.action.id.bytes());
+            if ended && target(&admitted.action).is_some() {
+                let mut standing = admitted.clone();
+                standing.progress = Progress::Unverified;
+                let read = standing.read(observation, &self.bounds);
+                if matches!(read.progress, Progress::Verified { .. }) {
+                    verified.push(read.action);
+                }
+            }
             let read = admitted.read(observation, &self.bounds);
             let released = admitted.progress == Progress::Unverified
                 && matches!(read.progress, Progress::Verified { .. });

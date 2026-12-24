@@ -2933,3 +2933,58 @@ fn a_verifying_handoff_leaves_a_recorded_owner_that_names_its_source_host_at_ano
         "one resume ends the halt"
     );
 }
+
+#[test]
+fn a_handoff_that_a_rebuild_ended_and_that_completes_on_the_next_tick_settles_its_kept_baseline() {
+    let standing_halt = (State::Halted, Some(Reason::StoreRegression));
+    let mut world = World::new();
+    let mut replaced = gate();
+    let command = handoff(&world, 1, 7);
+    let moved = tick(&mut replaced, &mut world, vec![command]).admitted;
+    assert_eq!(
+        pairs(&moved),
+        [(1, 1)],
+        "tick 1: the handoff of shard 1 from host 1 to host 3 is admitted and sent"
+    );
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let alarmed = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(
+        read(&alarmed),
+        standing_halt,
+        "tick 2: the store alarm latches"
+    );
+    world.inputs.store_alarm = false;
+    world.later(1);
+    world.omitted.push(shard(1));
+    tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(
+        kept_shards(&replaced),
+        [1],
+        "tick 3: the view omits shard 1, and host 1 is its kept baseline"
+    );
+    world.omitted.clear();
+    let mut standing = replaced.clone();
+    let mut gate = Gate::succeeding(bounds(), &replaced);
+    assert_eq!(gate.rebuild([], [], [], None, world.now_us), Ok(()));
+    world.later(20);
+    world.complete(&moved[0]);
+    let abandon = Command::Abandon { id: moved[0].id };
+    tick(&mut standing, &mut world.clone(), vec![abandon]);
+    tick(&mut gate, &mut world.clone(), Vec::new());
+    assert_eq!(
+        (kept_shards(&standing), kept_shards(&gate)),
+        (vec![], vec![]),
+        "tick 4: the handoff completes, with its exit, its target's lineage recovery and the window passed, \
+         on the tick of the replaced gate's abandon and of the reopened gate's first tick behind its rebuild"
+    );
+    world.later(1);
+    let on_replaced = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
+    let on_reopened = tick(&mut gate, &mut world, vec![Command::Resume]);
+    let idle = (State::Idle, Some(Reason::NoWave));
+    assert_eq!(
+        (read(&on_replaced), read(&on_reopened)),
+        (idle, idle),
+        "tick 5: a resume, with host 3 still the owner"
+    );
+}
