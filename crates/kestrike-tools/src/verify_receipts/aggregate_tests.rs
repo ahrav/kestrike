@@ -490,10 +490,11 @@ fn an_empty_list_of_the_read_child_is_the_barrier_lanes_finished_judgment() {
     assert!(children.judged.is_empty());
 }
 
-/// An empty list is a lane's judgment only from a read that judged. A barrier artifact with no
-/// `scan` file is read once, by the read that judges nothing, so the empty list of its
-/// document is refused as any other lane's is: the selected barrier lane is incomplete under
-/// the code of a judgment that returned no list, and no second judgment starts.
+/// An empty list in a read's document is a lane's judgment only from a read that judged. A
+/// barrier artifact with no `scan` file is read once, by the read that judges nothing, so the
+/// empty list of its document is refused as any other lane's is: the selected barrier lane is
+/// incomplete under the code of a judgment that returned no list, and no second judgment
+/// starts.
 #[test]
 fn an_empty_list_of_a_read_that_judged_nothing_leaves_the_barrier_lane_incomplete() {
     let scratch = Scratch::new("aggregate");

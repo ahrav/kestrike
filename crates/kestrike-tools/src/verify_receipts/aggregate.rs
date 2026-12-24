@@ -234,7 +234,7 @@ fn ci_member<'a>(receipt: &'a Object, name: &str) -> &'a Value {
 
 /// One artifact's receipt for a lane: its directory, the receipt, the codes of its refusals,
 /// or `None` for a receipt that credit has yet to judge, and whether the read that gave the
-/// receipt judged. An empty list of codes is a judgment only from a read that judged.
+/// receipt judged. An empty list of those codes is a judgment only from a read that judged.
 type Found = (PathBuf, Object, Option<Vec<Text>>, bool);
 
 /// `uncovered` returns why `receipt` leaves its lane's `domain` uncovered: no execution, other
@@ -486,8 +486,8 @@ pub fn aggregate(
                     Some(text!("completion ", said(completion)))
                 } else {
                     // A lane is complete only behind a judgment, and a read judges the barrier
-                    // lane's scan alone: an empty list is a judgment only from a read that
-                    // judged that scan.
+                    // lane's scan alone: the empty list of a read's document is a judgment only
+                    // from a read that judged that scan.
                     let scanned = *judged && *key == barriers;
                     let codes = match codes {
                         Some(codes) if codes.is_empty() && !scanned => unbound(),
