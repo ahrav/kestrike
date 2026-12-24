@@ -72,23 +72,18 @@
   `--timestamp=unix`, as that of systemd 252 does.
 - **Target proof:** the unit on `{reconciler_host}` whose configuration names `{zone_name}`.
 - **Action:** `systemctl status kestrike-reconciler` and
-  `journalctl -u kestrike-reconciler --since '{since}'`, both ahead of any read of `status.json`. Where the
-  journal's last `Main process exited` line reads `status=2/INVALIDARGUMENT` or `status=4/NOPERMISSION` and
-  no status line of a later run stands behind it (`journalctl -u kestrike-reconciler -n 50`), make no read
+  `journalctl -u kestrike-reconciler --since '{since}'`, both ahead of any read of `status.json`. A document
+  counts, and is read, only where the run that is read has published:
+  [reading the reconciler status](README.md#reading-the-reconciler-status) states that condition, its proof
+  from the journal of the invocation and the read that follows no link. Where that proof prints no status
+  line, make no read
   of `status.json` or of any other name in `{state_dir}`, in this step, in a later one or for the
-  Verification row, whatever the program's line ahead of that exit reads. Read that line and go to step 3's
+  Verification row, whatever the program's line in the journal reads. For a run that ended, read the line
+  ahead of its exit and go to step 3's
   branch for the exit and the line; where no line was read, start and repair nothing and escalate to
   `{escalation_owner}` with the unit's state. The reads of `{state_dir}` that a branch of step 3 names for the exit stand:
   each prints an owner, a mode, a link count, a name, a mount or the holder of a lock, and none the content of a
-  file. `init` and `run` print `configuration field "directory": its file stands in the state directory ...`,
-  the same line for `"status_key"`, or `configuration file: it stands in the state directory ...` only where
-  the load passed every earlier check, the state directory opened under its lock and the comparison ran. A
-  start that exits 2 on an earlier check of the load, as on `zone configuration refused: TickFloor`, or 4
-  on the state directory, compared nothing: it prints no such line, also where an input file stands in
-  `{state_dir}`. The shared read of `status.json` follows a symbolic link, and
-  where the directory file stands under that name, or a link to it does, the read prints the report key and
-  the planned-request key of every listed host. The rule ends at a status line of a later run: that run
-  passed the comparison at its start and replaced the name `status.json` by the rename of its publish. In
+  file. In
   every other case read the last status line and the last `status.json`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)).
 - **Expected invariant:** one of: the unit runs, prints a line every tick and admits its directory file (a
@@ -1322,8 +1317,7 @@ directory and the host disagree on, after a key change on one side, or a report 
   `part.events.refused.tag`, and the service prints one status line per tick and
   no line for a refused report (`serve` in `crates/kestrike-reconciler/src/run.rs`).
 - **Action:** first read the unit's state and journal as step 1's Action does, ahead of any read of
-  `status.json` in this step and in step F2: where that Action allows no read of `status.json`, as behind an
-  exit 2 or 4 of the unit's last run with no status line of a later run, make none,
+  `status.json` in this step and in step F2: where that Action allows no read of `status.json`, make none,
   of it or of any other name in `{state_dir}`, and go where that Action sends. Then compare
   the host's entry in `report_keys` of `{directory_file}` with the key the host derives
   (`TBD - BLOCKS EXECUTION`: no command prints a host's report key); read the directory's `version` history for a
