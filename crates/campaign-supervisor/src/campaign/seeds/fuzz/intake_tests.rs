@@ -6029,36 +6029,82 @@ fn a_start_returns_what_a_killed_discard_left_ahead_of_its_corpus_count() {
 }
 
 #[test]
-fn a_copy_replaced_during_its_digest_s_read_is_returned_at_a_restore_and_at_a_settle() {
-    use crate::step::Step;
-    session!(case, plan, worker, session);
-    let (corpus, held) = (plan.root.join("corpus"), plan.root.join(ASIDE));
-    let replacing = |file: PathBuf| {
-        let mut standing = true;
-        move |step| {
-            if step == Step::Read && std::mem::take(&mut standing) {
-                std::fs::remove_file(&file).unwrap();
-                std::fs::write(&file, "a longer entry").unwrap();
-            }
-        }
-    };
-    let slot = held.join(format!("intake-0-0.filed-{}", Digest::of(b"the input")));
-    left_at(&slot, &[("left", "the input")]);
-    let observe = replacing(slot.join("left"));
-    crate::store::fixture::observed(observe, || restored(session.root)).unwrap();
-    std::fs::write(corpus.join("copy"), "the input").unwrap();
-    let files = [
-        ("first-failure.claim", "a claim\n"),
-        ("first-failure.input", "the input"),
-    ];
-    filed(&session, &left(&session, "w0", &files)).unwrap();
-    let observe = replacing(held.join(names(&held).remove(0)).join("copy"));
-    crate::store::fixture::observed(observe, || session.settled()).unwrap();
-    for name in ["left", "copy"] {
-        let bytes = std::fs::read(corpus.join(name)).unwrap();
-        assert_eq!(bytes, b"a longer entry", "{name}");
+fn a_restore_holds_at_a_link_inside_a_slot_of_each_mark_with_the_link_in_place() {
+    let filed = format!("intake-0-0.filed-{}", Digest::of(b"the input"));
+    for slot in ["intake-0-0", "intake-0-0.new", &filed] {
+        let case = Case::new();
+        let (corpus, held) = (case.root.join("corpus"), case.root.join(ASIDE));
+        left_at(&corpus, &[("kept", "a corpus entry")]);
+        let link = left_at(&held.join(slot), &[]).join("link");
+        std::os::unix::fs::symlink(corpus.join("kept"), &link).unwrap();
+        let special = restored(&held_at(&case.root));
+        assert!(special.is_err(), "{slot}: {special:?}");
+        assert!(link.is_symlink(), "{slot}");
+        assert_eq!(names(&corpus), ["kept"], "{slot}");
     }
+}
+
+#[test]
+fn a_restore_removes_a_filed_copy_at_the_artifact_bound_and_returns_one_byte_more() {
+    // `at` and `past` give the SHA-256 digests of 64 MiB and 64 MiB + 1
+    // byte of zeros, respectively.
+    let at = "3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351";
+    let past = "91990977345985aaf03af1358f4f989d7eaf985b58529efb72f613c588f6599a";
+    let case = Case::new();
+    let (corpus, held) = (case.root.join("corpus"), case.root.join(ASIDE));
+    std::fs::create_dir(&corpus).unwrap();
+    for (slot, name, digest, length) in [(0, "at", at, 64 << 20), (1, "past", past, (64 << 20) + 1)]
+    {
+        let slot = left_at(&held.join(format!("intake-0-{slot}.filed-{digest}")), &[]);
+        let sparse = std::fs::File::create(slot.join(name)).unwrap();
+        sparse.set_len(length).unwrap();
+    }
+    restored(&held_at(&case.root)).unwrap();
+    assert_eq!(names(&corpus), ["past"]);
     assert!(names(&held).is_empty(), "{:?}", names(&held));
+}
+
+#[test]
+fn a_copy_replaced_or_removed_during_its_digest_s_read_is_returned_or_counts_as_removed() {
+    use crate::step::Step;
+    for replacement in [Some("THE INPUT"), None] {
+        session!(case, plan, worker, session);
+        let (corpus, held) = (plan.root.join("corpus"), plan.root.join(ASIDE));
+        let replacing = |file: PathBuf| {
+            let mut standing = true;
+            move |step| {
+                if step == Step::Read && std::mem::take(&mut standing) {
+                    std::fs::remove_file(&file).unwrap();
+                    if let Some(bytes) = replacement {
+                        std::fs::write(&file, bytes).unwrap();
+                    }
+                }
+            }
+        };
+        let slot = held.join(format!("intake-0-0.filed-{}", Digest::of(b"the input")));
+        left_at(&slot, &[("left", "the input")]);
+        let observe = replacing(slot.join("left"));
+        crate::store::fixture::observed(observe, || restored(session.root)).unwrap();
+        std::fs::write(corpus.join("copy"), "the input").unwrap();
+        let files = [
+            ("first-failure.claim", "a claim\n"),
+            ("first-failure.input", "the input"),
+        ];
+        filed(&session, &left(&session, "w0", &files)).unwrap();
+        let observe = replacing(held.join(names(&held).remove(0)).join("copy"));
+        crate::store::fixture::observed(observe, || session.settled()).unwrap();
+        let returned: &[&str] = replacement.map_or(&[], |_| &["copy", "left"]);
+        assert_eq!(names(&corpus), returned, "{replacement:?}");
+        for name in returned {
+            let bytes = std::fs::read(corpus.join(name)).unwrap();
+            assert_eq!(
+                Some(bytes.as_slice()),
+                replacement.map(str::as_bytes),
+                "{name}"
+            );
+        }
+        assert!(names(&held).is_empty(), "{:?}", names(&held));
+    }
 }
 
 #[test]

@@ -863,36 +863,41 @@ struct Aside {
 
 impl Aside {
     fn settled(&self, fresh: impl FnMut() -> OsString) -> Result<(), Error> {
-        if self.slot.opened(&self.name)?.is_some() {
-            let left = if copied(&self.slot, &self.name, Some(self.length), self.digest)? {
-                self.slot.unlink(&self.name)
-            } else {
+        let left = match copied(&self.slot, &self.name, Some(self.length), self.digest)? {
+            None => Ok(()),
+            Some(true) => self.slot.unlink(&self.name),
+            Some(false) => {
                 let own = self.entry.to_string_lossy();
                 let own = OsStr::new(own.split('.').next().unwrap_or_default());
                 given(&self.slot, &self.name, &self.corpus, own, fresh)
-            };
-            left.map_err(held)?;
-        }
+            }
+        };
+        left.map_err(held)?;
         vacated(&self.kept, &self.entry, &self.slot)
     }
 }
 
+/// Whether the file at `name` in `slot` is a copy of the filed input:
+/// its length is `length` where one is given and within
+/// [`ARTIFACT_BOUND`], its bytes have `digest`, and a second open of
+/// `name` gives the file that was hashed. `None` where `name` is vacant
+/// at either open.
 fn copied(
     slot: &HeldDir,
     name: &OsStr,
     length: Option<u64>,
     digest: Digest,
-) -> Result<bool, Error> {
+) -> Result<Option<bool>, Error> {
     let Some(mut opened) = slot.opened(name)? else {
-        return Ok(false);
+        return Ok(None);
     };
     if opened.len() != length.unwrap_or(opened.len()) || opened.len() > ARTIFACT_BOUND {
-        return Ok(false);
+        return Ok(Some(false));
     }
     let bound = opened.len().saturating_add(1);
     let same = Digest::read(io::Read::take(&mut opened, bound)).map_err(held)? == digest;
     let standing = slot.opened(name)?.map(|standing| standing.identity());
-    Ok(same && standing == Some(opened.identity()))
+    Ok(standing.map(|standing| same && standing == opened.identity()))
 }
 
 enum Mark {
@@ -1023,15 +1028,17 @@ impl<'a> Hold<'a> {
                     let names = slot.names_within(budget).map_err(held)?;
                     budget = budget.saturating_sub(names.len());
                     for name in names {
-                        let removed = match mark {
-                            Mark::Plain => false,
-                            Mark::Merged => true,
-                            Mark::Filed(digest) => copied(&slot, &name, None, digest)?,
+                        let removed = match &mark {
+                            Mark::Filed(digest) => copied(&slot, &name, None, *digest)?,
+                            unfiled => {
+                                let entry = slot.opened(&name)?;
+                                entry.map(|_| matches!(unfiled, Mark::Merged))
+                            }
                         };
-                        if removed {
-                            slot.unlink(&name).map_err(held)?;
-                        } else {
-                            returned(&slot, &name, corpus)?;
+                        match removed {
+                            None => {}
+                            Some(true) => slot.unlink(&name).map_err(held)?,
+                            Some(false) => returned(&slot, &name, corpus)?,
                         }
                     }
                     vacated(&dir, entry, &slot)?;
