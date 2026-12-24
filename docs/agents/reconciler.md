@@ -47,17 +47,29 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   mount than the state directory, fails to load, or
   fails its write-back or its sync. Both commands ignore `SIGXFSZ` before the
   open, so a write-back past the process's file size limit returns `EFBIG`
-  and the open refuses with that line. With the service stopped, the operator
+  and the open refuses with that line. Behind a kept entry the open loads the
+  `watermark` once, and that one load picks the line's step. Where the load
+  returns a watermark, finds no file, or refuses the file for what it is or
+  holds as this build reads it, the step is the move: with the service
+  stopped, the operator
   moves that entry aside by hand and puts no staging entry in the place of
   `watermark`; a missing or damaged `watermark` is restored as
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
   line whose cause is the `watermark`'s mount gives no such step
-  ([State directory](#state-directory)). A line that names a format version
+  ([State directory](#state-directory)), and a line whose kept entry stands
+  beside a `watermark` that the load finds on another mount ends with that
+  placement text and gives none either. A line that names a format version
   of the `watermark` names a file whose header another build wrote: run that
   build and restore nothing ([State directory](#state-directory)). A kept
   staging entry beside such a `watermark` stays in place for that build, which
   opens the directory with it, and only an entry that build keeps as well is
-  moved aside.
+  moved aside; the step says so also where the entry is kept for its own
+  bytes and its line names no version. Where the load fails in any other
+  way, as a failed read, a file that the service's user cannot open or a
+  symbolic link at the name does, the `watermark` is shown neither damaged
+  nor another build's: the step says to keep the `watermark` and each kept
+  staging entry in place and to restore nothing, and the line ends with the
+  read's own error. Move, remove and restore nothing on that line.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it and starts a
@@ -929,9 +941,12 @@ read is refused and left as it stands. `run` exits 4 with
 ahead of the store table's open, and the same line ends a start whose
 reload meets such a file. The line names a version only where the first 64
 bytes of the file pass their digest and hold the format's magic, the
-header layout that formats 2 and 3 share; a file that fails either check
+header layout that formats 2 and 3 share; a file of at most 134,217,728
+bytes, the longest a watermark file can be, that fails either check
 reads as a damaged one does, as the file `watermark` with the condition
-`does not decode as a watermark`. The line
+`does not decode as a watermark`, and a longer file that fails either check
+reads with the condition
+`is longer than a watermark file can be, or its read ended short of its length`. The line
 rests on that header alone, so it shows no damage in the rest
 of the file and rules none out. Keep the file, restore no copy over it and
 run the build that wrote it, which reads the file or names its damage. A
@@ -939,7 +954,9 @@ marked `watermark.tmp` beside such a file is kept; where it is kept for the
 log beside it, its line names the same version and its step says to keep
 both files in place and to run the build that wrote the `watermark`, which
 opens the directory with the stage in place: only a stage that build keeps
-as well is moved aside.
+as well is moved aside. A `watermark.tmp` that the open keeps for its own
+bytes beside such a file gets the same step from the open's one load of the
+`watermark`, and its line names the entry's bytes and no version.
 
 The `watermark` stands on the state directory's own mount. Each open of
 the file, by the sweep of a `watermark.tmp` that holds marks, by `run`'s
@@ -954,10 +971,11 @@ ahead of the store table's open. Where a `watermark.tmp` that holds marks
 in a layout the sweep proves stands beside the covered file, the open of the
 directory exits 4 with the line that names that kept entry; the line's cause
 holds the same text, and the line gives no step. A `watermark.tmp` that the
-sweep keeps for its layout alone is refused with no look at `watermark`:
-its line names the entry's bytes and the move-aside step and shows nothing
-of where `watermark` stands, so the unit stays stopped until the placement
-of `watermark` is known.
+sweep keeps for its layout alone is kept with no look at `watermark`; the
+open then loads `watermark` once to pick the line's step, and where the
+cover stands at that load the line names the entry's bytes, ends with the
+same placement text and gives no step, so the unit stays stopped with both
+files in place.
 A cover placed behind the load fails the store client's reload or the next
 raise, whichever comes first. At the reload, once the table is open, the run
 exits 4 with the same line. At a raise the name holds another file than the

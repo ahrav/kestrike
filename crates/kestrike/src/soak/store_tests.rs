@@ -328,11 +328,34 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
         };
         let class = class_of(&lock);
         let stands = fs::read(&watermark).unwrap() == planted;
+        let typed = |lock: &Held| {
+            let (dir, owner) = store_dir(lock).unwrap();
+            let volume = VolumeId::new("vol-0a").unwrap();
+            match open_typed(dir, owner, &volume, Reach::Shared) {
+                Err(Unopened::Records(text)) => ("records", text),
+                Err(Unopened::Other(text)) => ("other", text),
+                Ok(_) => ("opened", String::new()),
+            }
+        };
+        crate::bind::UNREAD.set(Some(libc::EMFILE));
+        let misplaced_record = typed(&lock);
+        let compared = crate::bind::UNREAD.take().is_none();
         let shard = state.join("soak-store/shard-1");
         let flipped: Vec<u8> = fs::read(&shard).unwrap().iter().map(|byte| !byte).collect();
         fs::write(&shard, flipped).unwrap();
         let unread_record = volume_session(&mut lock, "vol-0a").unwrap_err();
         let unread_class = class_of(&lock);
+        crate::storage::store::READ_ERRNO.set(Some(libc::EIO));
+        let failed_read = typed(&lock);
+        let read = crate::storage::store::READ_ERRNO.take().is_none();
+        SLOT_STEPS.set(Some(Box::new(|_, _| {
+            crate::bind::UNREAD.set(Some(libc::EMFILE));
+            Ok(())
+        })));
+        let misplaced_log = typed(&lock);
+        drop(SLOT_STEPS.take());
+        let compared_log = crate::bind::UNREAD.take().is_none();
+        let unchanged = fs::read(&watermark).unwrap() == planted;
         fs::remove_file(&shard).unwrap();
         let first_run = volume_session(&mut lock, "vol-0a").unwrap_err();
         let first_class = class_of(&lock);
@@ -360,6 +383,49 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
             "{case}: beside a shard record that does not load (the refusal, its class)"
         );
         assert_eq!(
+            (failed_read, read, unchanged),
+            (
+                (
+                    "other",
+                    "soak watermark: Input/output error (os error 5)".to_owned()
+                ),
+                true,
+                true
+            ),
+            "{case}: beside a shard record that does not load, a log whose read fails with EIO ((the class, the \
+             refusal), the load took the fault, the log holds its bytes)"
+        );
+        assert_eq!(
+            (misplaced_log, compared_log),
+            (
+                (
+                    "other",
+                    format!(
+                        "soak watermark: the mount of the file watermark or of its directory could not be read: \
+                         Too many open files (os error 24); {UNPLACED}"
+                    )
+                ),
+                true
+            ),
+            "{case}: beside a shard record that does not load, a log whose mount comparison fails with EMFILE \
+             ((the class, the refusal), the log's load took the fault)"
+        );
+        assert_eq!(
+            (misplaced_record, compared),
+            (
+                (
+                    "other",
+                    format!(
+                        "soak store: the mount of the file shard-1 or of its directory could not be read: Too many \
+                         open files (os error 24); {UNPLACED}"
+                    )
+                ),
+                true
+            ),
+            "{case}: a shard record whose mount comparison fails with EMFILE ((the class, the refusal), the \
+             record's open took the fault)"
+        );
+        assert_eq!(
             (refused, class, stands),
             (expected.clone(), removal_answers, true),
             "{case}: (the refusal, the class a draw's reset reads, the log holds its bytes)"
@@ -369,6 +435,86 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
             (expected, removal_answers, (true, true)),
             "{case}: with no shard record (the first run's refusal, its class, (the log holds its bytes, no shard \
              record stands))"
+        );
+    }
+}
+
+#[test]
+fn a_stage_kept_for_its_own_bytes_takes_its_step_at_the_open_from_one_load_of_the_watermark_beside_it()
+ {
+    type Fault = &'static std::thread::LocalKey<std::cell::Cell<Option<i32>>>;
+    let read: Fault = &crate::storage::store::READ_ERRNO;
+    let mount: Fault = &crate::bind::UNREAD;
+    let placement = format!(
+        "the mount of the file watermark or of its directory could not be read: Too many open files (os error \
+         24); {UNPLACED}"
+    );
+    type Row<'a> = (&'a str, Option<u16>, Option<(Fault, i32)>, &'a str);
+    let rows: [Row<'_>; 4] = [
+        ("own-stage-read", None, None, "see RB-bind-volume step 3"),
+        (
+            "own-stage-unread",
+            Some(4),
+            None,
+            "the watermark beside it states format version 4, this build reads versions 2 and 3: keep both \
+             files in place and run the binary that wrote the watermark; where that binary keeps the entry as \
+             well, see RB-bind-volume step 3",
+        ),
+        (
+            "own-stage-failed",
+            Some(4),
+            Some((read, libc::EIO)),
+            "keep both files in place: the read of the watermark beside it failed and told no format version: \
+             Input/output error (os error 5)",
+        ),
+        (
+            "own-stage-misplaced",
+            Some(4),
+            Some((mount, libc::EMFILE)),
+            &placement,
+        ),
+    ];
+    for (case, version, fault, step) in rows {
+        let state = state(case);
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let store = state.join(STORE_DIR);
+        let (watermark, stage) = (store.join("watermark"), store.join("watermark.tmp"));
+        let own = fs::read(&watermark).unwrap();
+        let unread = under_version(&own, 4);
+        if let Some(version) = version {
+            fs::write(&watermark, under_version(&own, version)).unwrap();
+        }
+        let held = fs::read(&watermark).unwrap();
+        staged(&stage, &unread);
+        let shown = store.canonicalize().unwrap();
+        if let Some((fault, errno)) = fault {
+            fault.set(Some(errno));
+        }
+        let (dir, owner) = store_dir(&lock).unwrap();
+        let volume = VolumeId::new("vol-0a").unwrap();
+        let refused = match open_typed(dir, owner, &volume, Reach::Shared) {
+            Err(Unopened::Records(text)) => ("records", text),
+            Err(Unopened::Other(text)) => ("other", text),
+            Ok(_) => ("opened", String::new()),
+        };
+        let took = fault.is_none_or(|(fault, _)| fault.take().is_none());
+        let stand = (
+            fs::read(&watermark).unwrap() == held,
+            fs::read(&stage).unwrap() == unread,
+        );
+        drop(lock);
+        remove(&state);
+        let line = format!(
+            "soak watermark: kept the staging entry \"watermark.tmp\" in {}: bytes its record's proof refuses; \
+             {step}",
+            shown.display()
+        );
+        assert_eq!(
+            (refused, took, stand),
+            (("other", line), true, (true, true)),
+            "{case}: ((the class, the refusal), the open's load of the log took the fault, (the log holds its \
+             bytes, the stage holds its bytes))"
         );
     }
 }
@@ -948,16 +1094,18 @@ fn a_fifo_link_or_oversized_watermark_refuses() {
     let fifo = std::ffi::CString::new(watermark.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    assert!(
-        volume_session(&mut lock, "vol-0a").is_err(),
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err(format!("soak watermark: invalid data; {RESTORE}")),
         "a FIFO watermark"
     );
     fs::remove_file(&watermark).unwrap();
     let elsewhere = state.join("elsewhere");
     fs::write(&elsewhere, &held.0).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &watermark).unwrap();
-    assert!(
-        volume_session(&mut lock, "vol-0a").is_err(),
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err("soak watermark: Too many levels of symbolic links (os error 40)".to_owned()),
         "a linked watermark"
     );
     fs::remove_file(&watermark).unwrap();
@@ -2912,7 +3060,7 @@ fn a_refused_record_of_a_converting_reload_is_no_refusal_of_the_store_s_records(
     LINKED.set(Some(Box::new(move || fs::remove_file(&staged).unwrap())));
     let refused = reload();
     assert!(LINKED.take().is_none(), "the record linked its file");
-    let refused = unopened(refused.unwrap_err());
+    let refused = unopened(refused.unwrap_err(), &directory);
     assert!(
         matches!(refused, Unopened::Other(_)),
         "a record refused over its staging entry: {}",
@@ -2924,7 +3072,7 @@ fn a_refused_record_of_a_converting_reload_is_no_refusal_of_the_store_s_records(
     torn[200] ^= 1;
     fs::remove_file(&path).unwrap();
     put(&torn);
-    let undecoded = unopened(reload().unwrap_err());
+    let undecoded = unopened(reload().unwrap_err(), &directory);
     assert!(
         matches!(undecoded, Unopened::Records(_)),
         "a log that does not decode: {}",
@@ -4773,57 +4921,64 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_stage
 }
 
 #[test]
-fn a_reset_whose_look_at_the_watermark_fails_goes_on_and_refuses_the_plan_for_the_kept_staging_entry()
+fn a_reset_whose_look_at_the_watermark_fails_refuses_a_plan_over_a_stage_that_holds_bytes_with_the_read_s_error()
  {
-    use crate::bind::record_step::{SCRIPT, Script};
-    let (state, mut lock) = shardless("reset-plan-unread");
-    let store = state.join(STORE_DIR);
-    fs::write(state.join("authority"), b"a local record").unwrap();
-    staged(&store.join("watermark.tmp"), b"a cut watermark");
-    let stood = [names(&store), names(&state)];
-    let mut seen = Vec::new();
-    for fault in [Some(libc::EIO), None] {
-        crate::storage::store::OWNER_ERRNO.set(fault);
-        SCRIPT.set(Some(Script {
-            outcomes: Vec::new(),
-            reached: Vec::new(),
-            observe: Box::new(|_| {}),
-        }));
-        let ended = emptied(&mut lock, &[]).unwrap_err();
-        let script = SCRIPT.take().expect("the script this case set");
-        let unlinked = (script.reached.iter()).any(|(step, _)| *step == RecordStep::Unlink);
-        let looked = crate::storage::store::OWNER_ERRNO.take().is_none();
-        seen.push((
-            looked,
-            unlinked,
-            [names(&store), names(&state)] == stood,
-            ended,
-        ));
+    const CUT: &[u8] = b"a cut watermark";
+    let unmarked = Watermark::default().encode().unwrap();
+    let failed = "soak store: the watermark's read failed and told no format version: Input/output error (os \
+                  error 5); with no shard record the staging entry \"watermark.tmp\" of the watermark may be the \
+                  writing build's to judge, so nothing is removed: keep both files in place, and run the reset \
+                  again once the watermark reads";
+    let removes = "remove that entry, with no owner started over the store meanwhile, and run the reset again";
+    type Fault = &'static std::thread::LocalKey<std::cell::Cell<Option<i32>>>;
+    let lookup: Fault = &crate::storage::store::OWNER_ERRNO;
+    let read: Fault = &crate::storage::store::READ_ERRNO;
+    type Row<'a> = (&'a str, Option<Fault>, &'a [u8], Option<&'a str>);
+    let rows: [Row<'_>; 9] = [
+        ("look-lookup-cut", Some(lookup), CUT, Some(failed)),
+        ("look-read-cut", Some(read), CUT, Some(failed)),
+        (
+            "look-lookup-unmarked",
+            Some(lookup),
+            &unmarked,
+            Some(failed),
+        ),
+        ("look-read-unmarked", Some(read), &unmarked, Some(failed)),
+        ("look-lookup-empty", Some(lookup), b"", None),
+        ("look-read-empty", Some(read), b"", None),
+        ("look-cut", None, CUT, Some(removes)),
+        ("look-unmarked", None, &unmarked, None),
+        ("look-empty", None, b"", None),
+    ];
+    for (case, fault, stage, refusal) in rows {
+        let (state, mut lock) = shardless(case);
+        let store = state.join(STORE_DIR);
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        staged(&store.join("watermark.tmp"), stage);
+        let stood = [contents(&store), contents(&state)];
+        if let Some(fault) = fault {
+            fault.set(Some(libc::EIO));
+        }
+        let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+        let took = fault.is_none_or(|fault| fault.take().is_none());
+        let stands = [contents(&store), contents(&state)] == stood;
+        drop(lock);
+        remove(&state);
+        let told = match (&ended, refusal) {
+            (Err(line), Some(refusal)) if fault.is_some() => line == refusal,
+            (Err(line), Some(refusal)) => {
+                line.contains("the staging entry \"watermark.tmp\"") && line.ends_with(refusal)
+            }
+            (_, None) => removal,
+            (Ok(_), Some(_)) => false,
+        };
+        assert_eq!(
+            (took, told, removal, stands),
+            (true, true, refusal.is_none(), refusal.is_some()),
+            "{case}: (the look's load took the fault, the reset ended as the row states, the reset reached a \
+             removal, every entry holds its bytes): {ended:?}"
+        );
     }
-    drop(lock);
-    remove(&state);
-    let [
-        (looked, unlinked, stands, failed),
-        (_, removal, stood, staged),
-    ] = &seen[..]
-    else {
-        panic!("{seen:?}");
-    };
-    assert!(
-        *looked
-            && failed.contains("the staging entry \"watermark.tmp\"")
-            && failed.contains("so nothing is removed"),
-        "the look's load took the fault and the look went on to the staging entry: {failed}"
-    );
-    assert_eq!(
-        (*unlinked, *stands),
-        (false, true),
-        "(a removal ran, every entry stands)"
-    );
-    assert!(
-        staged.contains("the staging entry \"watermark.tmp\"") && !*removal && *stood,
-        "control: the same store with no fault: {staged}"
-    );
 }
 
 #[test]
@@ -5258,11 +5413,24 @@ fn a_reset_s_look_behind_a_watermark_of_an_unread_version_refuses_a_plan_over_a_
     drop(session);
     remove(&first);
     assert_ne!(marked, unmarked, "the session's watermark holds a mark");
-    for (case, version, stage, refuses) in [
-        ("reset-unread-stage", 4, &unmarked[..], true),
-        ("reset-unread-marked-stage", 4, &marked[..], true),
-        ("reset-unread-empty-stage", 4, &b""[..], false),
-        ("reset-read-stage", 2, &unmarked[..], false),
+    let own = under_version(&unmarked, 4);
+    let writer = "soak store: watermark: format version 4, this build reads versions 2 and 3; with no shard record \
+                  the staging entry \"watermark.tmp\" of the watermark is the writing build's to judge; a reset \
+                  that stopped behind its removal would leave a store the next open takes for a first run beside \
+                  the volume's local records, so nothing is removed: keep both files in place, run the binary \
+                  that wrote the watermark, and run the reset again";
+    let removes = "soak store: with no shard record the next open refuses this store for the staging entry \
+                   \"watermark.tmp\" of its watermark, which the sweep of that open keeps; a reset that stopped \
+                   behind its removal would leave a store the next open takes for a first run beside the volume's \
+                   local records, so nothing is removed: remove that entry, with no owner started over the store \
+                   meanwhile, and run the reset again";
+    for (case, version, stage, refusal) in [
+        ("reset-unread-stage", 4, &unmarked[..], Some(writer)),
+        ("reset-unread-marked-stage", 4, &marked[..], Some(writer)),
+        ("reset-unread-own-stage", 4, &own[..], Some(writer)),
+        ("reset-unread-empty-stage", 4, &b""[..], None),
+        ("reset-read-stage", 2, &unmarked[..], None),
+        ("reset-read-own-stage", 2, &own[..], Some(removes)),
     ] {
         let (state, mut lock) = shardless(case);
         let store = state.join(STORE_DIR);
@@ -5273,21 +5441,14 @@ fn a_reset_s_look_behind_a_watermark_of_an_unread_version_refuses_a_plan_over_a_
         staged(&store.join("watermark.tmp"), stage);
         let stood = [contents(&store), contents(&state)];
         let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
-        let told = ended.is_err_and(|line| {
-            line.contains("the staging entry \"watermark.tmp\"")
-                && line.contains("so nothing is removed")
-                && line.contains("format version 4, this build reads versions 2 and 3")
-                && line.contains("run the binary that wrote the watermark")
-                && !line.contains("remove that entry")
-        });
         let stands = [contents(&store), contents(&state)] == stood;
         drop(lock);
         remove(&state);
         assert_eq!(
-            (told, removal, stands),
-            (refuses, !refuses, refuses),
-            "{case}: (the look refuses the plan for the stage with the writer's step, the reset reached a \
-             removal, every entry holds its bytes)"
+            (ended.err().filter(|_| !removal).as_deref(), removal, stands),
+            (refusal, refusal.is_none(), refusal.is_some()),
+            "{case}: (the line of a plan refused ahead of every removal, the reset reached a removal, every \
+             entry holds its bytes)"
         );
     }
 }
@@ -5380,7 +5541,13 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
         drop(store);
         let read_only = steps.iter().all(|(step, _)| *step == RecordStep::Probe);
         assert!(read_only, "{what}: the look's steps: {steps:?}");
-        let for_entry = "the staging entry \"watermark.tmp\" of its watermark";
+        let for_entry = match fault {
+            "lookup" => {
+                "the watermark's read failed and told no format version: No such file or directory (os error \
+                 2); with no shard record the staging entry \"watermark.tmp\" of the watermark"
+            }
+            _ => "the staging entry \"watermark.tmp\" of its watermark",
+        };
         let looked = looked.map_err(|refusal| refusal.contains(for_entry));
         let expected = if kept && fault != "sync" {
             Err(true)

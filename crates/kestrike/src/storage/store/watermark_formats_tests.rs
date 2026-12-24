@@ -2325,7 +2325,8 @@ fn a_load_and_a_reload_name_an_unread_version_behind_the_header_s_digest_and_mag
         let mut log = FileLog::new(path.clone()).unwrap();
         let told = |error: std::io::Error| {
             let cause = UnreadFormat::of(&error).map(|cause| cause.to_string());
-            (error.kind(), cause, error.to_string())
+            let condition = super::Unloaded::of(&error);
+            (error.kind(), cause, condition, error.to_string())
         };
         let loaded = log.load().map_err(told);
         let reloaded = log.reload().map_err(told);
@@ -2345,6 +2346,7 @@ fn a_load_and_a_reload_name_an_unread_version_behind_the_header_s_digest_and_mag
         let refused = Err((
             std::io::ErrorKind::InvalidData,
             unread.map(str::to_owned),
+            unread.is_none().then_some(super::Unloaded::Decode),
             text.clone(),
         ));
         let report = format!(
@@ -2376,7 +2378,7 @@ fn a_log_past_the_longest_read_file_names_an_unread_version_from_its_header() {
         let mut log = FileLog::new(path.clone()).unwrap();
         let told = |error: std::io::Error| {
             let cause = UnreadFormat::of(&error).map(|cause| cause.to_string());
-            (error.kind(), cause)
+            (error.kind(), cause, super::Unloaded::of(&error))
         };
         let before = crate::instrument::allocated_bytes();
         let loaded = log.load().map(|_| ()).map_err(told);
@@ -2388,7 +2390,11 @@ fn a_log_past_the_longest_read_file_names_an_unread_version_from_its_header() {
         std::os::unix::fs::FileExt::read_exact_at(&read, &mut head, 0).unwrap();
         let headed = head[..] == header(version, 64)[..SLOT];
         std::fs::remove_dir_all(&directory).unwrap();
-        let refused = Err((std::io::ErrorKind::InvalidData, unread.map(str::to_owned)));
+        let refused = Err((
+            std::io::ErrorKind::InvalidData,
+            unread.map(str::to_owned),
+            unread.is_none().then_some(super::Unloaded::Length),
+        ));
         assert_eq!(
             (loaded, reloaded, length, headed),
             (refused.clone(), refused, LOAD_LIMIT + 1, true),
@@ -2415,14 +2421,15 @@ fn a_failed_header_read_of_a_log_past_the_longest_read_file_is_a_read_failure_an
         (directory, path, file)
     };
     let told = |error: std::io::Error| {
-        let states = matches!(
-            error.kind(),
-            std::io::ErrorKind::InvalidData | std::io::ErrorKind::NotFound
-        );
         let cause = (Unloaded::of(&error), UnreadFormat::of(&error).is_some());
-        (states, error.raw_os_error(), cause)
+        (error.kind(), error.raw_os_error(), cause)
     };
-    for (errno, carried) in [(libc::EIO, Some(libc::EIO)), (libc::ENOENT, None)] {
+    let unread = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    let other = std::io::ErrorKind::Other;
+    for (errno, kind, carried) in [
+        (libc::EIO, unread, Some(libc::EIO)),
+        (libc::ENOENT, other, None),
+    ] {
         let (directory, path, _file) = long("watermark-long-header");
         let mut log = FileLog::new(path.clone()).unwrap();
         HEADER_ERRNO.set(Some(errno));
@@ -2432,7 +2439,7 @@ fn a_failed_header_read_of_a_log_past_the_longest_read_file_is_a_read_failure_an
         let reloaded = log.reload().map(|_| ()).map_err(told);
         let length = std::fs::metadata(&path).unwrap().len();
         std::fs::remove_dir_all(&directory).unwrap();
-        let failure = Err((false, carried, (None, false)));
+        let failure = Err((kind, carried, (None, false)));
         assert_eq!(
             (read, loaded, reloaded, length),
             (true, failure, failure, LOAD_LIMIT + 1),
@@ -2452,9 +2459,117 @@ fn a_failed_header_read_of_a_log_past_the_longest_read_file_is_a_read_failure_an
         (looked, reloaded, length),
         (
             true,
-            Err((true, None, (Some(Unloaded::Length), false))),
+            Err((
+                std::io::ErrorKind::InvalidData,
+                None,
+                (Some(Unloaded::Length), false)
+            )),
             SLOT as u64 / 2
         ),
         "(the reload looked at the length, the reload, the cut file's length)"
     );
+}
+
+#[test]
+fn a_load_s_error_reads_as_a_known_state_an_unread_version_a_misplaced_file_or_a_failed_read() {
+    use super::{LogReading, OWNER_ERRNO, READ_ERRNO, UnreadFormat};
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Fault {
+        None,
+        Read,
+        Lookup,
+        MountId,
+        Link,
+    }
+    let mut torn = V2.to_vec();
+    torn[70] ^= 1;
+    let unread = header(4, 64)[..SLOT].to_vec();
+    let version = LogReading::Unread(UnreadFormat { found: 4 });
+    type Row<'a> = (&'a str, Option<&'a [u8]>, u32, Fault, LogReading);
+    let rows: [Row<'_>; 8] = [
+        ("no file", None, 0o600, Fault::None, LogReading::Known),
+        (
+            "a changed byte in a slot",
+            Some(&torn),
+            0o600,
+            Fault::None,
+            LogReading::Known,
+        ),
+        ("mode 0644", Some(V2), 0o644, Fault::None, LogReading::Known),
+        (
+            "a header of version 4",
+            Some(&unread),
+            0o600,
+            Fault::None,
+            version,
+        ),
+        (
+            "a read that fails with EIO",
+            Some(V2),
+            0o600,
+            Fault::Read,
+            LogReading::Failed,
+        ),
+        (
+            "a lookup of the log's user that fails with ENOENT",
+            Some(V2),
+            0o600,
+            Fault::Lookup,
+            LogReading::Failed,
+        ),
+        (
+            "a symbolic link at the log's name",
+            Some(V2),
+            0o600,
+            Fault::Link,
+            LogReading::Failed,
+        ),
+        (
+            "a mount ID the kernel omits",
+            Some(V2),
+            0o600,
+            Fault::MountId,
+            LogReading::Misplaced,
+        ),
+    ];
+    for (case, file, mode, fault, reading) in rows {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-reading", 0o700);
+        let (path, target) = (directory.join("mark"), directory.join("target"));
+        if let Some(file) = file {
+            let placed = if fault == Fault::Link { &target } else { &path };
+            put(placed, file);
+            std::fs::set_permissions(placed, PermissionsExt::from_mode(mode)).unwrap();
+        }
+        if fault == Fault::Link {
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+        }
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let set = || match fault {
+            Fault::Read => READ_ERRNO.set(Some(libc::EIO)),
+            Fault::Lookup => OWNER_ERRNO.set(Some(libc::ENOENT)),
+            Fault::MountId => crate::bind::UNREPORTED.set(libc::STATX_MNT_ID),
+            Fault::None | Fault::Link => (),
+        };
+        let read = |loaded: std::io::Result<Watermark>| {
+            let taken = (READ_ERRNO.take(), OWNER_ERRNO.take()) == (None, None);
+            crate::bind::UNREPORTED.set(0);
+            (
+                loaded.map(|_| ()).map_err(|error| LogReading::of(&error)),
+                taken,
+            )
+        };
+        set();
+        let loaded = read(log.load());
+        set();
+        let reloaded = read(log.reload());
+        let stands = file.is_none_or(|file| std::fs::read(&path).unwrap() == file);
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(
+            (loaded, reloaded, stands),
+            ((Err(reading), true), (Err(reading), true), true),
+            "((the load's reading, the load took the fault), the same of the reload, the file holds its \
+             bytes): {case}"
+        );
+    }
 }

@@ -1576,6 +1576,30 @@ impl std::fmt::Display for Unloaded {
 
 impl std::error::Error for Unloaded {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogReading {
+    /// `Unread` and `Misplaced` take precedence over `Known` for `NotFound` and `InvalidData`.
+    Known,
+    Unread(UnreadFormat),
+    Misplaced,
+    Failed,
+}
+
+impl LogReading {
+    pub fn of(error: &io::Error) -> Self {
+        if let Some(cause) = UnreadFormat::of(error) {
+            return Self::Unread(cause);
+        }
+        if crate::bind::Misplaced::of(error).is_some() {
+            return Self::Misplaced;
+        }
+        match error.kind() {
+            io::ErrorKind::InvalidData | io::ErrorKind::NotFound => Self::Known,
+            _ => Self::Failed,
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]
 mod decode_tests;

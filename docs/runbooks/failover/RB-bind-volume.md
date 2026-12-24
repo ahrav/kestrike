@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -1950,7 +1950,23 @@ What the read does not see:
     `kestrike-soak: owner lock:` for an entry of `{bind_state_dir}`, and behind `kestrike-soak: soak store:` and
     `kestrike-soak: soak watermark:` for an entry of `{bind_state_dir}/soak-store`, the directory of its store;
     it ends at exit 2 behind the watermark's line, and behind `kestrike-soak: soak store: Unknown` where the
-    entry holds the staging name of a record the run creates. `kestrike-client` prints the line behind
+    entry holds the staging name of a record the run creates. Behind a kept `watermark.tmp` of `soak-store`
+    the run loads the `watermark` beside it once, and that one load picks the end of the kept line behind
+    `kestrike-soak: soak watermark:`. Where the line ends `see RB-bind-volume step 3` with no word of the
+    `watermark` ahead of that, the build read the `watermark`'s state (it loads, it is missing, or the build
+    refuses it for what it is or holds), and the entry goes through this sequence. Where the line reads
+    `the watermark beside it states format version <found>, this build reads versions 2 and 3: keep both files in place and run the binary that wrote the watermark; where that binary keeps the entry as well, see RB-bind-volume step 3`,
+    another build wrote the `watermark`: make no move, keep both files in place and run the binary that
+    wrote the `watermark` first, which opens the directory with both files in place. Only an entry that
+    that binary's own run keeps as well, by its own kept line, goes through this sequence, and the binary
+    of the refused run is started again only behind that. Where the line ends
+    `keep both files in place: the read of the watermark beside it failed and told no format version: <error>`,
+    the run could not read the `watermark`, which shows neither damage nor another build's file: make no
+    move, change no mode, restore nothing, start the binary no further and escalate to
+    `{escalation_owner}` with the line. Where the line names the `watermark`'s mount behind the entry's
+    cause, as `the file watermark stands on another mount than its directory` does, and ends with the
+    words on `findmnt`, the run did not hold the `watermark` to its directory's mount: make no move and
+    escalate to `{escalation_owner}` with what the line asks for. `kestrike-client` prints the line behind
     `kestrike-client: the state directory:` for `ready.tmp` and `end.tmp` of its `--state` directory and ends at
     exit 1. The same sequence applies with the binary ended and with `dir` set from that command's own arguments
     and never from the line: `{bind_state_dir}/soak-store` behind `kestrike-soak: soak store:` and

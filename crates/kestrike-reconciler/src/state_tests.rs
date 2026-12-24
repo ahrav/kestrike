@@ -737,6 +737,28 @@ fn a_watermark_under_a_mount_is_refused_at_the_load_and_at_the_reload_and_keeps_
         Ok(Watermark::default()),
         "control: the watermark reloads ahead of the mount"
     );
+    let staged = state.join("watermark.tmp");
+    let mut stage = fs::OpenOptions::new();
+    std::os::unix::fs::OpenOptionsExt::mode(stage.write(true).create_new(true), 0o600);
+    let mut stage = stage.open(&staged).unwrap();
+    stage.write_all(b"a cut watermark").unwrap();
+    drop(stage);
+    let kept = State::open(&state)
+        .map(drop)
+        .map_err(|kept| kept.to_string());
+    assert_eq!(
+        (kept, fs::read(&staged).unwrap(), fs::read(&source).unwrap()),
+        (
+            Err(format!(
+                "kept the staging entry \"watermark.tmp\" in {}: bytes its record's proof refuses; {refusal}",
+                state.display()
+            )),
+            b"a cut watermark".to_vec(),
+            before
+        ),
+        "(the open over a stage kept for its own bytes beside the covered watermark, the stage's bytes, the \
+         mounted watermark's bytes)"
+    );
     println!("body ran {ID}");
 }
 

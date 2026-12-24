@@ -28,11 +28,11 @@ fn a_placement_refusal_is_classed_apart_from_a_refusal_of_the_store_s_records() 
     let unopened_parent: fn(std::ffi::OsString) -> Misplaced =
         |name| Misplaced::Unread(name, io::ErrorKind::NotFound.into());
     let seen = [
-        class(unopened(placed(Misplaced::OtherMount))),
-        class(unopened(placed(Misplaced::NoMountId))),
+        class(unopened(placed(Misplaced::OtherMount), Path::new("store"))),
+        class(unopened(placed(Misplaced::NoMountId), Path::new("store"))),
         class(Unopened::unread(&placed(Misplaced::OtherMount))),
         class(Unopened::unread(&placed(Misplaced::NoMountId))),
-        class(unopened(placed(unopened_parent))),
+        class(unopened(placed(unopened_parent), Path::new("store"))),
         class(Unopened::unread(&placed(unopened_parent))),
     ];
     assert_eq!(
@@ -50,7 +50,7 @@ fn a_placement_refusal_is_classed_apart_from_a_refusal_of_the_store_s_records() 
     let bytes = || io::Error::from(io::ErrorKind::InvalidData);
     assert_eq!(
         [
-            class(unopened(bytes())).0,
+            class(unopened(bytes(), Path::new("store"))).0,
             class(Unopened::unread(&bytes())).0
         ],
         ["records", "records"],
