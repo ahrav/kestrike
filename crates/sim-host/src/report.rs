@@ -768,13 +768,13 @@ impl<'a> Report<'a> {
     }
 
     pub(crate) fn publisher(&mut self, reading: &services::Reading) {
-        let (row, raised) = services::publisher(reading, self.now);
+        let (row, raised) = services::publisher(reading);
         self.raise(publish::RECORD, Flag::Publisher, raised);
         self.publisher = Some(row);
     }
 
     pub(crate) fn watch(&mut self, reading: &services::Reading) {
-        let (row, raised) = services::watch(reading, self.now);
+        let (row, raised) = services::watch(reading);
         self.raise(crate::watch::LATEST, Flag::Watch, raised);
         self.watch = Some(row);
     }
