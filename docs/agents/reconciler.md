@@ -192,6 +192,74 @@ loop's thread. A reader that stops draining either stream stalls the loop
 until the stream drains or systemd ends the process at `TimeoutStopSec`;
 under the unit the streams go to the journal.
 
+### Store reads
+
+A tick reads the census record once. Then, for each shard the directory
+lists, it reads the shard record, the record of the shard's active volume
+and the shard's replacement receipt: one read and three for each shard,
+3,001 for 1,000 shards. A shard that names a spare adds the spare's volume
+record, and a receipt of a later generation that names another volume adds
+that volume's record. The restart read and the lookups of
+[Tick timing](#tick-timing) come on top. Every read is one strongly
+consistent `GetItem` with a deadline of 1 s
+(`crates/kestrike-aws/src/config.rs`), sent once.
+
+A tick reads its shards once round the directory's list and, while the
+directory lists the same shards, starts one shard on from the start of the
+tick before it: the first tick of a run
+starts at the list's first shard, the second at its second, and a tick
+whose start passes the list's end starts at the first shard again
+(READ-ROTATION in `crates/kestrike/src/failover/zone_loop/observe.rs`).
+The document's rows stay in the directory's order.
+
+A read that fails leaves its shard `Unobserved` with source `Store` on that
+tick and clears `complete.store`. The tick skips the shard's remaining reads
+and the next tick reads the shard again. A failed census read leaves every
+shard of the zone `Unobserved` on that tick. An `Unobserved` row's `ticks`
+counts the consecutive ticks of the run, this one included, on which the
+shard has read `Unobserved`, under any source.
+
+Two readings wait on a tick that leaves a shard unread:
+
+- The loop decides a lone volume loss only once `loss_ticks` consecutive
+  ticks have each read every shard and a complete volume listing
+  (`Zone::assess` in `crates/kestrike/src/failover/zone_loop/plan.rs`).
+  Until then the lost volume's shard reads `LossUnconfirmed`.
+- The sealed status counts a lost volume under `zones.volumes.lost` for a
+  shard the tick read. A lost volume of an unread shard is counted on the
+  first tick that reads the shard, and `volume-lost` fires on that status.
+  A lost volume of a shard the tick read is counted while other shards are
+  unread, and `volume-lost` fires on that status too: the row's guard on
+  `zones.flags.store` holds only a status that counts no lost volume. A
+  volume whose last judgement read lost stays counted through a tick whose
+  volume listing failed, and through the first complete listing behind it
+  where the volume still shows state `error` and reads impaired or has no
+  health, so `volume-lost` keeps one firing across a run of failed
+  listings and the one complete listing behind it for a volume that stays
+  in state `error`. A failed listing right behind that complete listing
+  finds no kept volume and counts none lost, so the row can fire again
+  for the same volume. A volume that left state `error`
+  counts by that listing's judgement at once, and a loss that begins while
+  another volume counts as lost raises no page of its own, since the row
+  reads the zone's count (LOST-CARRIED in
+  `crates/kestrike/src/failover/report/status/build.rs`).
+
+The share of ticks that leave a shard unread grows with the zone. As an
+example, where each read fails independently with one chance in 1,000 and a
+tick makes its 1 + 3 x shards reads, a zone of 100 shards reads every shard
+on three ticks in four, and a zone of 1,000 shards on one tick in twenty.
+Failures with one cause cluster, so the same rate can give another share.
+
+The store table has to give a tick's reads inside each tick period: for
+1,000 shards at the default `tick_us`, 3,001 reads every 10 s, 300 a second.
+A table in provisioned mode with a lower read capacity throttles the last
+reads of each tick once its unused capacity is spent. Each tick starts its
+reads one shard on, so the shards those last reads reach move through the
+list: a shard stays `Unobserved` for about as many ticks in a row as the
+table leaves shards unread on a tick, and its row's `ticks` counts them.
+`store-unread` fires on the sixth consecutive status that counts an unread
+shard.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -212,7 +280,7 @@ so is a `null` in place of any field's value.
 | --- | --- |
 | `state` | The state directory, an absolute path. |
 | `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. |
-| `table` | The store's DynamoDB table name. |
+| `table` | The store's DynamoDB table name. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). |
 | `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. |
 | `writer` | The nonzero host number the reconciler status names as its writer. |
 | `status_key` | The absolute path of the status key file. |
@@ -425,7 +493,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 4`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 5`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -444,8 +512,8 @@ The files:
   `null` while the loop's deploy phase is not open, which this service never
   opens), and `client` with `store_alarm`. Per shard:
   `shard`, `state` with its fields (`need`, `phase`, `host` for
-  `Enrolling`; `phase` and `volume` for `Replacing`; `source` and `error`
-  for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`
+  `Enrolling`; `phase` and `volume` for `Replacing`; `source`, `error` and
+  `ticks` for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`
   on its active volume's attach bound, the bound: `LiveCap`, `EntryCap`,
   `PairCap`, `OwnEntry` or `KeyTaken`; `null` otherwise), `target`
   (`generation`, `owner`, `attempts`), `exposure_us`, `overdue` and `class`
@@ -458,7 +526,11 @@ The files:
   `error` is the store error for source `Store`, the succession refusal
   for source `Succession` (`Zone`, `Version`, or `Departed`, `Unretired`,
   `Reassigned` or `Rezoned` with the host, as `Departed(Host(13))`), and
-  `null` for source `Directory`. A tick that overran is published and
+  `null` for source `Directory`. Its `ticks` is the count of consecutive
+  ticks, this one included, on which the row has read `Unobserved`, under
+  any source; a tick that reads the shard in another state ends the count,
+  and each run of the service counts from 1. A document carries `ticks`
+  from format 5 on. A tick that overran is published and
   sealed like any other; a reader that must discard one reads `overran`. The
   states and blockers are the names of `ShardState` and `Blocker` in
   `crates/kestrike/src/failover/zone_loop/status.rs`, whose module
@@ -468,6 +540,32 @@ The files:
   `crates/kestrike/src/failover/report/status/part.rs`, and the module
   documentation of `crates/kestrike/src/failover/report/status/build.rs`
   states the rule that gives a shard its class (ONE-CLASSIFICATION).
+  The member `part` holds the zone part the same tick seals, under the
+  field names and labels of
+  `crates/kestrike/src/failover/report/status_contract.json`: a field the
+  contract names `zones.<path>` stands at `part.<path>`, each count table
+  holds one member per label, and a label reads in kebab case. The alarm
+  catalog names a status signal by its contract path, so the signal
+  `zones.blockers.census-full` of a row reads
+  `jq '.part.blockers["census-full"]'` and `zones.stale_serving` reads
+  `jq .part.stale_serving`. A gauge reads `used` and `limit`, or `null`
+  while it is unavailable. `part.rows` names at most 32 shards outside
+  the served class or served with no standby past their target, oldest
+  first, each with its `class`, `standby` and `age_us`, and
+  `part.omitted` counts the shards the rows leave out. `part` carries no
+  tag: it is a copy for a person who reads `status.json`, and a verifier
+  accepts `status.sealed` alone. A document carries `part` from format 5
+  on. Three states meet a reader of `part`:
+  - Between a start of a build that writes format 5 and that run's first
+    publish, the document in the state directory is the last one the
+    earlier build wrote, of a lower format and with no `part`. A reader
+    that requires `part` refuses it by its `format` and reads the next
+    tick's document.
+  - A tick whose seal failed removes `status.sealed` and still writes
+    `status.json`, whose `part` is the part that tick built.
+  - A tick that admitted no directory, or that read no zone listing,
+    writes the part that tick built: the flags of the sources it left
+    unread read false, and the gauges it could not form read `null`.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`
@@ -543,13 +641,32 @@ The stock `status-absent` alarm of
 absent after 60 s without a new accepted status, counted on the
 evaluator's receive clock. Keep `tick_us`, plus the tick's own duration and
 the collection delay, below that window, or deploy the evaluator with that
-row's window raised to match.
+row's window raised to match. Keep the unit's `RestartSec` above that window:
+the unit restarts a run that ended 75 s later, so the next run's first
+status arrives more than 60 s after the last status of the run before it,
+and the row fires once for each run that published a status, ended and
+was restarted by the unit, a single restart among them, where the
+evaluator received the two statuses more than 60 s apart. A last status
+whose collection delay exceeds the next run's first by more than the 15 s
+between the delay and the window can keep the row quiet. A run that ends
+before its first publish adds
+its time to the gap of the run before it. A case of
+`crates/kestrike-reconciler/src/cli_tests.rs` holds the unit's delay above
+the row's window. The two times count on two clocks. The delay counts on
+the service manager's `CLOCK_MONOTONIC`, which leaves out the time the host
+is suspended, from the unit's entry into its dead or failed state behind
+the run's exit: systemd 252 arms the restart timer at that clock's reading
+plus `RestartSec` (`src/core/service.c` at the tag `v252`). The window
+counts on the evaluator's receive clock from the last accepted status.
+Between two accepted statuses of two runs lie the time from the last
+publish to the exit, the 75 s, the start, the first tick and the collection
+delay.
 
 ### The sealed status's schema
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 3` for schema 3. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 4` for schema 4. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
@@ -736,7 +853,9 @@ path.
 
 The unit restarts the service after every exit except 2, 3 and 4, which
 need an operator: a configuration or state directory to repair, or a
-withdrawn store client to diagnose. A stop waits for the tick in progress,
+withdrawn store client to diagnose. A restart follows the run's end by 75 s
+(`RestartSec=75`), above the 60 s window of `status-absent`
+([Status output](#status-output)). A stop waits for the tick in progress,
 up to `TimeoutStopSec` ([Tick timing](#tick-timing)).
 
 The run opens the store table once, by `DescribeTable`, and reads the

@@ -607,6 +607,20 @@ impl ServingAuthority {
 }
 
 impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
+    pub(crate) fn foreign_registrants(&self) -> impl Iterator<Item = Pair> + '_ {
+        let a = &self.authority;
+        let own = a.machine.token();
+        let entries = match (a.polled, own) {
+            (Ok((.., count)), Some(_)) => &a.entries[..count],
+            _ => &[],
+        };
+        let mut before = None;
+        entries.iter().map(|entry| entry.pair).filter(move |pair| {
+            let own = own.is_some_and(|own| (own.exhid, own.key) == (pair.exhid, pair.key));
+            before.replace(*pair) != Some(*pair) && !own
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn serve_later_tenure(&mut self) {
         self.serve_tenure(super::super::recovery::next_session());
