@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -542,19 +542,6 @@ fn counted(total: &mut u64, bytes: usize, path: &Path) -> Result<(), PathError> 
     Err(too_large(path, words))
 }
 
-/// Each successful read of `target` counts separately toward `total`, including repeated reads
-/// of the same path.
-fn module_text(
-    file: File,
-    target: &Path,
-    walk: Walk,
-    total: &mut u64,
-) -> Result<String, PathError> {
-    let text = spliced_text(file, target, walk)?;
-    counted(total, text.len(), target)?;
-    Ok(text)
-}
-
 /// The scope texts the module path `names` reaches from `first` over a package's roots, with
 /// no step observed: the walk's own cases.
 #[cfg(test)]
@@ -703,7 +690,7 @@ fn walked(
                     }
                     continue;
                 };
-                let text = module_text(file, &target, walk, &mut beyond)?;
+                let text = spliced_text(file, &target, walk)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
             }
@@ -731,7 +718,7 @@ fn walked(
                     }
                     (None, None) => continue,
                 };
-                let text = module_text(file, &target, walk, &mut beyond)?;
+                let text = spliced_text(file, &target, walk)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)
             }
@@ -753,6 +740,9 @@ fn walked(
         if listing && names.is_empty() && body.contains("/*") {
             let unclosed = |item: &(Lexeme, usize, usize)| item.0 == Lexeme::Unclosed;
             if lexemes(&body).iter().any(unclosed) {
+                if declaring.is_some() {
+                    counted(&mut beyond, body.len(), &source)?;
+                }
                 found.push((body, opens_file));
                 continue;
             }
@@ -783,8 +773,8 @@ fn walked(
                 return Err(unread(&source, words));
             }
         }
-        // The walk weighs a module's gates before it counts a selected inline module's text.
-        if !opens_file {
+        // Gate selection precedes byte accounting for both file and inline modules on this path.
+        if declaring.is_some() {
             counted(&mut beyond, body.len(), &source)?;
         }
         // The module is selected: its gates are weighed, so its sibling includes are read.

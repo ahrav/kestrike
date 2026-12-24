@@ -1276,6 +1276,35 @@ fn a_run_is_weighed_up_to_its_first_cfg_that_fails() {
 }
 
 #[test]
+fn a_module_file_its_inner_cfg_leaves_out_is_counted_by_the_build_that_compiles_it_alone() {
+    let scratch = Scratch::new("lane-file-left-out-sum");
+    let padding = "/".repeat(5 << 20);
+    let file = |arch: Arch| {
+        let name = arch.name();
+        format!("#![cfg(target_arch = \"{name}\")]\n#[test]\nfn t() {{}}\n{padding}\n")
+    };
+    let (wide, narrow) = (file(Arch::X86_64), file(Arch::Aarch64));
+    written(
+        &scratch,
+        &[
+            ("wide.rs", wide.as_bytes()),
+            ("narrow.rs", narrow.as_bytes()),
+        ],
+    );
+    let source = scratch.0.join("lib.rs");
+    let text = "#[path = \"wide.rs\"]\nmod cpu;\n#[path = \"narrow.rs\"]\nmod cpu;\n";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    let compiled = Arch::LANE.map(|arch| {
+        let answer = root.lane_compiles("cpu::t", arch, false);
+        answer.map_err(|fault| told(&fault).1.to_owned())
+    });
+    assert_eq!(compiled, [Ok(true), Ok(true)]);
+    let witness = Some("cpu::t".to_owned());
+    let found = both(|arch| root.lane_witness("cpu", arch));
+    assert_eq!(found, (witness.clone(), witness));
+}
+
+#[test]
 fn a_module_tree_that_includes_itself_ends_at_a_bound() {
     let scratch = Scratch::new("lane-bounds");
     written(
