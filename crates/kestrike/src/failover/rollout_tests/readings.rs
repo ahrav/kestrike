@@ -245,7 +245,9 @@ fn one_published_pair_answers_one_command_two_ways() {
     let id = MoveId::new([1; 16]);
     let ended = Command::HostMoved { host: host(5), id };
     type Field = fn(&Reading) -> usize;
-    let rows: [((Gate, World), (Gate, World), Command, Reason, Reason, Field); 3] = [
+    type Standing = (Gate, World);
+    type Row = (Standing, Standing, Command, Reason, Reason, Field);
+    let rows: [Row; 3] = [
         (
             (Gate::new(bounds()), solo_zone()),
             spoiled(gate(), |world| world.inputs.warming = true),
