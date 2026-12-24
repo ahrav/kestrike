@@ -31,6 +31,14 @@ pub const CASES: &[(&str, fn())] = &[
         a_second_runner_on_one_state_exits_at_once,
     ),
     (
+        "a_second_runner_of_one_instance_exits_and_names_the_instance",
+        a_second_runner_of_one_instance_exits_and_names_the_instance,
+    ),
+    (
+        "run_refuses_a_relative_state_as_a_usage_error",
+        run_refuses_a_relative_state_as_a_usage_error,
+    ),
+    (
         "a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal",
         a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal,
     ),
@@ -69,6 +77,18 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "an_unreadable_assignment_leaves_the_stored_copy_in_force",
         an_unreadable_assignment_leaves_the_stored_copy_in_force,
+    ),
+    (
+        "a_refused_profile_keeps_the_old_copy_and_the_stored_record_names_it",
+        a_refused_profile_keeps_the_old_copy_and_the_stored_record_names_it,
+    ),
+    (
+        "a_launcher_without_the_profile_flag_admits_the_copy_unprobed",
+        a_launcher_without_the_profile_flag_admits_the_copy_unprobed,
+    ),
+    (
+        "a_probe_without_a_verdict_keeps_the_old_copy_and_runs_again_after_its_stint",
+        a_probe_without_a_verdict_keeps_the_old_copy_and_runs_again_after_its_stint,
     ),
     (
         "a_lost_or_altered_copy_is_rewritten_from_the_source",
@@ -145,6 +165,10 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "a_restart_takes_its_confirm_wait_from_the_source",
         a_restart_takes_its_confirm_wait_from_the_source,
+    ),
+    (
+        "a_restart_keeps_the_stint_of_the_copy_in_force_while_the_source_is_refused",
+        a_restart_keeps_the_stint_of_the_copy_in_force_while_the_source_is_refused,
     ),
     (
         "no_confirm_starts_without_a_new_suspect_line",
@@ -249,6 +273,10 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on",
         a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on,
+    ),
+    (
+        "a_stop_inside_a_build_ends_the_publisher_beside_failing_record_puts",
+        a_stop_inside_a_build_ends_the_publisher_beside_failing_record_puts,
     ),
     (
         "a_published_build_is_fetched_and_swept",
@@ -473,6 +501,10 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "a_service_record_the_store_cannot_give_ends_the_report_and_an_empty_or_long_one_is_missing",
         a_service_record_the_store_cannot_give_ends_the_report_and_an_empty_or_long_one_is_missing,
+    ),
+    (
+        "a_service_record_is_judged_at_the_reading_behind_its_own_download",
+        a_service_record_is_judged_at_the_reading_behind_its_own_download,
     ),
     (
         "an_unreadable_bucket_exits_3_and_an_unreadable_object_flags_its_root",
@@ -1299,6 +1331,11 @@ fn stints_a_kill_and_a_restart_keep_one_root() {
         "{campaigns:?}"
     );
     assert_eq!(case.roots(), [campaigns[0].clone()]);
+    assert_eq!(
+        probed(&case),
+        ["a"],
+        "the restart takes the stored copy's pair as probed"
+    );
     let state = case.runner_state();
     assert_eq!(state["roots"].as_object().expect("roots").len(), 1);
     assert!(
@@ -1361,6 +1398,71 @@ fn a_second_runner_on_one_state_exits_at_once() {
             .iter()
             .filter(|entry| entry["event"] == "start")
             .all(|entry| entry["parent"] == first_pid)
+    );
+}
+
+fn a_second_runner_of_one_instance_exits_and_names_the_instance() {
+    const REFUSAL: &str = "another runner serves instance i-0000000a";
+    let case = Case::new("second-instance");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 30);
+    let first = case.start();
+    case.wait_for("the first stint in state.json", |case| {
+        case.current()["stints"] == 1
+            && stored_record(case, RECORD).is_some_and(|record| record["phase"] == "sweeping")
+    });
+    let first_pid = u64::from(first.id());
+    let other = case.dir.join("state-b");
+    let cgroup = case.dir.join("cgroup-b");
+    make_cgroup(&cgroup);
+    let second = case.start_at(&other, &cgroup, &case.metadata);
+    let (output, _) = exited(second);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("sim-host run: {REFUSAL}\n")
+    );
+    let local = read_json(&other.join("health.json"));
+    assert_eq!(local["phase"], "blocked", "{local:#}");
+    assert_eq!(local["reason"], REFUSAL, "{local:#}");
+    assert!(
+        !other.join("state.json").exists(),
+        "the refused runner records no state"
+    );
+    let stored = stored_record(&case, RECORD).expect("the first runner's record");
+    assert_eq!(
+        stored["phase"], "sweeping",
+        "the stored record stays the first runner's: {stored:#}"
+    );
+    assert!(
+        case.log()
+            .iter()
+            .filter(|entry| entry["event"] == "start")
+            .all(|entry| entry["parent"] == first_pid),
+        "the refused runner starts no child"
+    );
+    first.kill();
+    let mut second = case.start_at(&other, &cgroup, &case.metadata);
+    case.wait_on(&mut second, "a runner of the freed instance", |_| {
+        read_lenient(&other.join("health.json"))["instance"] == "i-0000000a"
+    });
+}
+
+fn run_refuses_a_relative_state_as_a_usage_error() {
+    let case = Case::new("relative-state");
+    let mut command = case.command(&["run", "--state", "state", "--bucket", "sims"]);
+    command.current_dir(&case.dir);
+    let runner = Running(Some(command.spawn().expect("sim-host starts")));
+    let (output, _) = exited(runner);
+    assert_eq!(output.status.code(), Some(64), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.starts_with("sim-host: --state state must be an absolute path\nusage: sim-host run"),
+        "{error}"
+    );
+    assert!(
+        !case.dir.join("state").exists(),
+        "the refusal precedes the state directory"
     );
 }
 
@@ -1646,16 +1748,25 @@ fn a_replaced_assignment_changes_the_next_stint_only() {
         !case.events("sweep", "start").is_empty()
     });
     case.assign(&build, &["c"], 2);
-    case.wait_for("the second stint and a confirm", |case| {
-        case.events("sweep", "start").len() >= 2 && !case.events("confirm", "start").is_empty()
+    case.wait_for("a stint of the replaced assignment and a confirm", |case| {
+        swept_profiles(case).iter().any(|profiles| profiles == "c")
+            && !case.events("confirm", "start").is_empty()
     });
     stop(runner);
     let starts = case.events("sweep", "start");
     let exits = case.events("sweep", "exit");
-    assert_eq!(arg(&starts[0], "--profiles"), "a,a,b");
-    assert_eq!(arg(&starts[1], "--profiles"), "c");
+    let swept = swept_profiles(&case);
+    let replaced = swept
+        .iter()
+        .position(|profiles| profiles == "c")
+        .expect("a stint of the replaced assignment");
+    assert!(
+        replaced >= 1 && swept[..replaced].iter().all(|profiles| profiles == "a,a,b"),
+        "{swept:?}"
+    );
+    assert_eq!(probed(&case), ["a,b", "c"], "each set is probed once");
     let campaign = arg(&starts[0], "--campaign");
-    assert_eq!(arg(&starts[1], "--campaign"), campaign);
+    assert_eq!(arg(&starts[replaced], "--campaign"), campaign);
     assert_eq!(exits[0]["terminated"], false);
     assert!(
         time(&exits[0]) - time(&starts[0]) >= 2_000,
@@ -1788,6 +1899,143 @@ fn stored_copy(case: &Case) -> PathBuf {
     case.state()
         .join("assignments")
         .join(format!("{digest}.json"))
+}
+
+fn probed(case: &Case) -> Vec<String> {
+    probes(case)
+        .iter()
+        .map(|entry| entry["profile"].as_str().expect("a value").to_owned())
+        .collect()
+}
+
+fn probes(case: &Case) -> Vec<Value> {
+    case.log()
+        .into_iter()
+        .filter(|entry| entry["event"] == "capabilities" && entry["profile"].is_string())
+        .collect()
+}
+
+fn stored_assignment_error(case: &Case) -> Option<String> {
+    stored_record(case, RECORD)?["assignment_error"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn swept_profiles(case: &Case) -> Vec<String> {
+    case.events("sweep", "start")
+        .iter()
+        .map(|entry| arg(entry, "--profiles"))
+        .collect()
+}
+
+fn a_refused_profile_keeps_the_old_copy_and_the_stored_record_names_it() {
+    let case = Case::new("probe-refused");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 1);
+    let runner = case.start();
+    case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
+    let digest = case.runner_state()["assignment"].clone();
+    case.script("capabilities.refused", "x");
+    case.assign(&build, &["x", "a", "x"], 1);
+    let refusal = format!(
+        "the profile probe of builds/{build} refused the copy: profile x has no listed held bounds"
+    );
+    case.wait_for("the refusal in the stored record", |case| {
+        stored_assignment_error(case).as_deref() == Some(refusal.as_str())
+    });
+    let refused = case.events("sweep", "start").len();
+    case.wait_for("two stints behind the refusal", |case| {
+        case.events("sweep", "start").len() >= refused + 2
+    });
+    assert_eq!(
+        case.runner_state()["assignment"],
+        digest,
+        "the old copy stays recorded"
+    );
+    assert_eq!(probed(&case), ["a", "a,x"], "each pair is probed once");
+    case.assign(&build, &["b"], 1);
+    case.wait_for("a stint of the repaired assignment", |case| {
+        swept_profiles(case).iter().any(|profiles| profiles == "b")
+    });
+    case.wait_for("the stored record to clear", |case| {
+        stored_record(case, RECORD).is_some_and(|record| record["assignment_error"].is_null())
+    });
+    stop(runner);
+    let swept = swept_profiles(&case);
+    let repaired = swept
+        .iter()
+        .position(|profiles| profiles == "b")
+        .expect("a stint of the repaired assignment");
+    assert!(
+        swept[..repaired].iter().all(|profiles| profiles == "a"),
+        "{swept:?}"
+    );
+}
+
+fn a_launcher_without_the_profile_flag_admits_the_copy_unprobed() {
+    const NOTE: &str = "the build's launcher takes no --profile; its profiles went unprobed";
+    let case = Case::new("probe-usage");
+    let build = case.build("one");
+    case.script("capabilities.usage", "");
+    case.assign(&build, &["a"], 1);
+    let runner = case.start();
+    case.wait_for("three stints and the note in the stored record", |case| {
+        case.events("sweep", "exit").len() >= 3
+            && stored_assignment_error(case).as_deref() == Some(NOTE)
+    });
+    stop(runner);
+    let stopped = stored_record(&case, RECORD).expect("the stopped record");
+    assert_eq!(stopped["phase"], "stopped", "{stopped:#}");
+    assert_eq!(stopped["assignment_error"], NOTE, "{stopped:#}");
+    let swept = swept_profiles(&case);
+    assert!(swept.iter().all(|profiles| profiles == "a"), "{swept:?}");
+    assert_eq!(probed(&case), ["a"]);
+}
+
+fn a_probe_without_a_verdict_keeps_the_old_copy_and_runs_again_after_its_stint() {
+    let case = Case::new("probe-no-verdict");
+    let build = case.build("one");
+    case.script("capabilities.codes", "0 3 0");
+    case.assign(&build, &["a"], 3);
+    let runner = case.start();
+    case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
+    let digest = case.runner_state()["assignment"].clone();
+    case.assign(&build, &["c"], 1);
+    let failure = format!(
+        "the profile probe of builds/{build} gave no verdict: campaign sim capabilities \
+         exited 3: a scripted failure with code 3"
+    );
+    case.wait_for("the failure in the stored record", |case| {
+        stored_assignment_error(case).as_deref() == Some(failure.as_str())
+    });
+    assert_eq!(
+        case.runner_state()["assignment"],
+        digest,
+        "the old copy stays recorded"
+    );
+    case.wait_for("a stint of the new assignment", |case| {
+        swept_profiles(case).iter().any(|profiles| profiles == "c")
+    });
+    case.wait_for("the stored record to clear", |case| {
+        stored_record(case, RECORD).is_some_and(|record| record["assignment_error"].is_null())
+    });
+    stop(runner);
+    assert_eq!(probed(&case), ["a", "c", "c"]);
+    let probes = probes(&case);
+    let waited = time(&probes[2]) - time(&probes[1]);
+    assert!(
+        waited >= 3_000,
+        "the second probe came {waited} ms after the first, inside the 3 s stint in force"
+    );
+    let swept = swept_profiles(&case);
+    let admitted = swept
+        .iter()
+        .position(|profiles| profiles == "c")
+        .expect("a stint of the new assignment");
+    assert!(
+        swept[..admitted].iter().all(|profiles| profiles == "a"),
+        "{swept:?}"
+    );
 }
 
 fn a_lost_or_altered_copy_is_rewritten_from_the_source() {
@@ -2004,8 +2252,11 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
     let build = case.install("one");
     case.assign(&build, &["a"], 2);
     let program = sim_host::build::campaign(&case.state(), &build);
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("no execute bit");
     let runner = case.start();
+    case.wait_for("the first stint", |case| {
+        !case.events("sweep", "start").is_empty()
+    });
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("no execute bit");
     case.wait_for("the failed start", |case| {
         let health = case.health_now();
         health["phase"] == "waiting"
@@ -2013,13 +2264,14 @@ fn a_sweep_that_cannot_start_waits_before_its_retry() {
                 .as_str()
                 .is_some_and(|reason| reason.contains("did not start"))
     });
+    let started = case.events("sweep", "start").len();
     let restored = fake::now_ms();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the execute bit");
     case.wait_for("the retry", |case| {
-        !case.events("sweep", "start").is_empty()
+        case.events("sweep", "start").len() > started
     });
     stop(runner);
-    let start = time(&case.events("sweep", "start")[0]);
+    let start = time(&case.events("sweep", "start")[started]);
     assert!(
         start - restored >= 1_500,
         "the retry came {} ms after the fake returned",
@@ -2418,6 +2670,35 @@ fn a_restart_takes_its_confirm_wait_from_the_source() {
         (2_000..15_000).contains(&waited),
         "the retry came {waited} ms after the restart"
     );
+}
+
+fn a_restart_keeps_the_stint_of_the_copy_in_force_while_the_source_is_refused() {
+    let case = Case::new("refused-restart");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 2);
+    case.script("sweep.suspects", "1 1 1 1");
+    case.script("confirm.codes", "3 0");
+    let runner = case.start();
+    case.wait_for("a recorded outcome", |case| {
+        case.current()["confirmation"]["state"] == "failed"
+    });
+    runner.kill();
+    wait_unlocked(&case.state().join("runner.lock"));
+    case.wait_for("the orphaned children to end", all_children_ended);
+    case.script("capabilities.refused", "x");
+    case.assign(&build, &["x"], 40);
+    let restarted = fake::now_ms();
+    let mut runner = case.start();
+    case.wait_on(&mut runner, "the confirm retry", |case| {
+        case.events("confirm", "start").len() >= 2
+    });
+    stop(runner);
+    let waited = time(&case.events("confirm", "start")[1]) - restarted;
+    assert!(
+        (2_000..20_000).contains(&waited),
+        "the retry came {waited} ms after the restart, outside the 2 s stint in force"
+    );
+    assert_eq!(probed(&case), ["a", "x"]);
 }
 
 fn no_confirm_starts_without_a_new_suspect_line() {
@@ -3021,6 +3302,15 @@ fn put_times(case: &Case, key: &str) -> Vec<u64> {
         .collect()
 }
 
+fn puts_behind_the_build(case: &Case, key: &str) -> usize {
+    calls(case, "cargo").first().map_or(0, |built| {
+        put_times(case, key)
+            .iter()
+            .filter(|at| **at > time(built))
+            .count()
+    })
+}
+
 fn published(case: &Case, head: &str) -> bool {
     case.object("current.json")
         .is_some_and(|current| Some(current) == case.object(&format!("commits/{head}.json")))
@@ -3515,7 +3805,8 @@ fn a_build_of_three_intervals_keeps_a_running_record_and_ends_on_its_outcome() {
     let case = Case::new("publish-beat");
     let head = "b".repeat(40);
     fs::write(case.dir.join("git.head"), &head).expect("the head");
-    case.script("cargo.ms", "4500");
+    let held = case.dir.join("cargo.hold");
+    fs::write(&held, "").expect("a held build");
     let publisher = publish(&case);
     let of_step = |records: &[(u64, Value)], step: &str| {
         records
@@ -3540,6 +3831,10 @@ fn a_build_of_three_intervals_keeps_a_running_record_and_ends_on_its_outcome() {
         ),
         "{output:#}"
     );
+    case.wait_for("a third record of the running build", |case| {
+        of_step(&publisher_records(case), "build") >= 3
+    });
+    fs::remove_file(&held).expect("the build ends");
     case.wait_for("the outcome of the next pass", |case| {
         publisher_records(case)
             .iter()
@@ -3569,7 +3864,7 @@ fn a_build_of_three_intervals_keeps_a_running_record_and_ends_on_its_outcome() {
     );
     assert!(
         of_step(pass, "build") >= 3,
-        "a build of four and a half intervals is recorded at three of them or more: {records:#?}"
+        "a build held past its third record is recorded three times or more: {records:#?}"
     );
     let order = ["fetch", "build", "archive", "upload"];
     let steps: Vec<usize> = pass[..end]
@@ -3617,20 +3912,16 @@ fn a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on() {
     fs::write(case.dir.join("git.head"), &head).expect("the head");
     let failing = case.dir.join(format!("aws.fail.put-object.{record}"));
     fs::write(&failing, "").expect("failing puts of the record");
-    case.script("cargo.ms", "3500");
+    let held = case.dir.join("cargo.hold");
+    fs::write(&held, "").expect("a held build");
     let publisher = publish(&case);
+    case.wait_for("a second put of the record inside the build", |case| {
+        puts_behind_the_build(case, record) >= 2
+    });
+    fs::remove_file(&held).expect("the build ends");
     case.wait_for("the head's publication beside failing puts", |case| {
         published(case, &head)
     });
-    let built = time(&calls(&case, "cargo")[0]);
-    let attempts = put_times(&case, record)
-        .into_iter()
-        .filter(|at| (built..built + 3_500).contains(at))
-        .count();
-    assert!(
-        attempts >= 2,
-        "the helper puts again behind a put that failed: {attempts} attempts in one build"
-    );
     let fetches = |case: &Case| {
         calls(case, "git")
             .iter()
@@ -3645,15 +3936,64 @@ fn a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on() {
         "no put of the record succeeded"
     );
     fs::remove_file(&failing).expect("the puts succeed");
-    case.wait_for("a stored record", |case| case.object(record).is_some());
+    case.wait_for("a stored record", |case| {
+        !publisher_records(case).is_empty()
+    });
     let output = stop(publisher);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let log = case.log();
+    let stored = log
+        .iter()
+        .position(|entry| entry["command"] == "aws" && entry["event"] == "stored")
+        .expect("a stored record");
+    let failed = log[..stored]
+        .iter()
+        .filter(|entry| {
+            entry["command"] == "aws"
+                && entry["event"] == "call"
+                && entry["op"] == "put-object"
+                && entry["key"] == record
+        })
+        .count()
+        - 1;
     let printed = stderr
-        .matches(&format!("sim-host publish: {record}: "))
+        .matches(&format!(
+            "sim-host publish: {record}: aws s3api put-object exited 255: "
+        ))
         .count();
+    assert_eq!(
+        printed, failed,
+        "each failed put is printed once, the helper's and the outcome's: {stderr}"
+    );
+}
+
+fn a_stop_inside_a_build_ends_the_publisher_beside_failing_record_puts() {
+    let case = Case::new("publish-record-fails-stop");
+    let record = sim_host::publish::RECORD;
+    fs::write(case.dir.join("git.head"), "d".repeat(40)).expect("the head");
+    fs::write(case.dir.join(format!("aws.fail.put-object.{record}")), "")
+        .expect("failing puts of the record");
+    fs::write(case.dir.join("cargo.hold"), "").expect("a held build");
+    let publisher = publish(&case);
+    case.wait_for("a second put of the record inside the build", |case| {
+        puts_behind_the_build(case, record) >= 2
+    });
+    let asked = Instant::now();
+    stop(publisher);
     assert!(
-        printed >= 3,
-        "each failed put is printed, the helper's and the outcome's: {stderr}"
+        asked.elapsed() < Duration::from_secs(20),
+        "the stop ends the held build and the helper: {:?}",
+        asked.elapsed()
+    );
+    let local = read_json(&case.dir.join("publisher").join(record));
+    assert_eq!(
+        (&local["outcome"], &local["reason"]),
+        (&json!("running"), &json!("build")),
+        "the stopped pass writes no outcome: {local:#}"
+    );
+    assert!(
+        case.object("current.json").is_none(),
+        "the stopped build publishes nothing"
     );
 }
 
@@ -3675,8 +4015,12 @@ fn a_published_build_is_fetched_and_swept() {
             .any(|entry| arg(entry, "--archive").contains(&build))
     });
     stop(runner);
-    let probes = case.events("campaign", "capabilities");
-    assert_eq!(probes.len(), 1, "the fetch checked the archive once");
+    let checks = case
+        .events("campaign", "capabilities")
+        .into_iter()
+        .filter(|entry| entry["profile"].is_null())
+        .count();
+    assert_eq!(checks, 1, "the fetch checked the archive once");
     let record = read_json(&sim_host::build::record(&case.state(), &build));
     assert_eq!(record["commit"], head);
 }
@@ -6044,6 +6388,68 @@ fn a_service_record_the_store_cannot_give_ends_the_report_and_an_empty_or_long_o
     }
 }
 
+fn a_service_record_is_judged_at_the_reading_behind_its_own_download() {
+    let record = sim_host::publish::RECORD;
+    let latest = "reports/latest.json";
+    for (delayed, flagged) in [(record, "publisher"), (latest, "watch")] {
+        let case = Case::new(&format!("report-own-read-{flagged}"));
+        fs::write(
+            case.dir
+                .join(format!("aws.delay.{}", delayed.replace('/', "_"))),
+            "8000",
+        )
+        .expect("a slow download");
+        let mut judged = None;
+        for _ in 0..3 {
+            let now = sim_host::host::now_s();
+            let (published, reported) = (now - 117, now - 116);
+            let publishing = json!({"format": 1, "written": published, "interval": 1,
+                                    "head": null, "outcome": "current", "reason": null});
+            case.put(record, publishing.to_string().as_bytes());
+            if delayed == latest {
+                let watching = json!({"document": {}, "interval": 60, "previous_seconds": null,
+                                      "seconds": 1.5, "written": reported});
+                case.put(latest, watching.to_string().as_bytes());
+            }
+            let from = calls(&case, "aws").len();
+            let (code, _, output, stderr) = report(&case, &[]);
+            let began = |key: &str| {
+                calls(&case, "aws")[from..]
+                    .iter()
+                    .find(|call| call["op"] == "get-object" && call["key"] == key)
+                    .and_then(|call| call["unix_ms"].as_u64())
+                    .map(|at| at / 1_000)
+            };
+            let fresh = began(record).is_some_and(|at| at < published + 122)
+                && (delayed == record || began(latest).is_some_and(|at| at < reported + 121));
+            if fresh {
+                judged = Some((code, output, stderr));
+                break;
+            }
+        }
+        let (code, output, stderr) =
+            judged.expect("a report that began each download inside the record's bound");
+        let flags: Vec<&Value> = output["flags"]
+            .as_array()
+            .expect("flags")
+            .iter()
+            .map(|flag| &flag["flag"])
+            .collect();
+        assert_eq!(
+            (code, &output["exit"], flags),
+            (Some(2), &json!(2), vec![&json!(flagged)]),
+            "the record whose download passed its bound is flagged alone: {stderr}{output:#}"
+        );
+        assert_eq!(output[flagged]["stale"], true, "{output:#}");
+        if delayed == latest {
+            assert_eq!(
+                output["publisher"]["stale"], false,
+                "the publisher's record is judged at its own earlier read: {output:#}"
+            );
+        }
+    }
+}
+
 fn an_unreadable_bucket_exits_3_and_an_unreadable_object_flags_its_root() {
     let case = Case::new("report-unreadable");
     let now = sim_host::host::now_s();
@@ -6840,6 +7246,18 @@ fn a_paused_runner_keeps_its_stored_record_fresh() {
             "a put starts at least every half stint length: {starts:?}"
         );
     }
+    let stopped = stored_record(&case, RECORD).expect("the stopped record");
+    assert_eq!(
+        (&stopped["phase"], &stopped["reason"]),
+        (&json!("stopped"), &Value::Null),
+        "a planned stop behind a pause names no reason: {stopped:#}"
+    );
+    let (code, printed) = case.status();
+    let reasons = printed["reasons"].as_array().expect("the reasons");
+    assert!(
+        code == Some(2) && reasons.contains(&json!("phase stopped")),
+        "status names the phase with no cause: {printed:#}"
+    );
 }
 
 /// After a stop signal during a sweep, one put of the record follows the
@@ -7451,13 +7869,34 @@ fn folded_report(case: &Case) -> Value {
     let flags = full["flags"].as_array_mut().expect("the report's flags");
     let raised = flags.len();
     flags.retain(|flag| flag["flag"] != "watch");
-    if flags.len() < raised {
+    let stale = flags.len() < raised;
+    let critical = [
+        "silent",
+        "unhealthy",
+        "alarm",
+        "no_pass",
+        "unreached",
+        "no_window",
+        "blocker",
+        "publisher",
+    ];
+    let kept = if flags.is_empty() {
+        0
+    } else if flags
+        .iter()
+        .any(|flag| critical.iter().any(|name| flag["flag"] == *name))
+    {
+        2
+    } else {
+        1
+    };
+    if stale {
         assert_eq!(
             (code, &full["exit"]),
             (Some(2), &json!(2)),
             "a stored report older than its bound raises the report's own critical flag"
         );
-        full["exit"] = latest(case)["document"]["exit"].clone();
+        full["exit"] = json!(kept);
     }
     full
 }
@@ -8115,6 +8554,21 @@ fn a_root_is_judged_at_the_reading_after_its_status_download() {
         "the next report stores the whole first cycle: {next:#}"
     );
     stop(watching.running);
+    fs::remove_file(
+        case.dir
+            .join(format!("aws.delay.roots_{campaign}_status.json")),
+    )
+    .expect("the status answers at once");
+    let stored = latest(&case);
+    let (_, _, reported, stderr) = report(&case, &[]);
+    assert_eq!(
+        (
+            &reported["watch"]["interval"],
+            &reported["watch"]["written"]
+        ),
+        (&json!(4), &stored["written"]),
+        "the report's row holds the interval of the record this watch stored: {stderr}{reported:#}"
+    );
 }
 
 fn failure_record(case: &Case, profile: &str, key: &str) -> Option<Vec<u8>> {
