@@ -32,11 +32,16 @@ fn the_window_is_two_default_tick_periods_and_ends_ahead_of_the_absence_window()
 }
 
 #[test]
-fn a_zone_at_a_tick_period_of_30_s_reads_late_on_each_status_until_the_window_is_twice_its_period() {
+fn a_zone_at_a_tick_period_of_30_s_reads_late_on_each_status_until_the_window_is_twice_its_period()
+{
     let shipped = row(&catalog(), LATE);
     let healthy = spaced(5, 3, true);
     let (on, at) = firing_times(&shipped, &healthy);
-    assert_eq!(on, [at[3], at[6], at[9], at[12]], "each status but the first");
+    assert_eq!(
+        on,
+        [at[3], at[6], at[9], at[12]],
+        "each status but the first"
+    );
     let mut raised = shipped;
     raised["window"]["us"] = json!(2 * 30_000_000_u64);
     assert_eq!(fired(&raised, &healthy), []);

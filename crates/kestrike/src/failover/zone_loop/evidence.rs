@@ -651,7 +651,10 @@ impl InstanceMemory {
                 let credit_us = now_us.saturating_sub(last.at_us).min(gap_us);
                 self.dwelt_us = self.dwelt_us.saturating_add(credit_us);
             }
-            None => kept.clear(),
+            None => {
+                kept.clear();
+                self.dwelt_us = 0;
+            }
         }
         let dwelt_us = self.dwelt_us;
         let mut next = |entry: &HostEntry| {

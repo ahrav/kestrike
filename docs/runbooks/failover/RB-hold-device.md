@@ -610,15 +610,19 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Retry or reconcile:** read again on later ticks; `loss_ticks` complete `error` observations in a row make the
   volume lost. A row that stays `VolumeImpaired` over a volume that lists in state `error` on more ticks than
   that: read `complete.volumes` on each document, since a failed or incomplete volume listing starts the run
-  again, and read the journal of the unit `kestrike-reconciler` for its two lines on a tick's timing
-  ([RB-control-plane](RB-control-plane.md#a-late-status)). `tick <n> took <d> us, longer than tick_us (<t> us)`
+  again, and read the journal of the unit `kestrike-reconciler` on `{reconciler_host}` over the ticks on which
+  the row stayed so (`journalctl -u kestrike-reconciler --since '{since}'`, a read of the journal alone) for its
+  two lines on a tick's timing ([RB-control-plane](RB-control-plane.md#a-late-status)). `tick <n> took <d> us, longer than tick_us (<t> us)`
   is an overrun: the tick ran long, its observation counts and the run goes on across it.
   `tick started <n> us after the previous one, more than 2 tick periods (<g> us)` is a gap: the loop stood still
   and the run started again at that tick, so a gap line on every tick keeps the volume impaired; escalate to
   `{escalation_owner}` with the lines. Neither is the `status_schema=<n>` line, which a run prints once ahead of
-  its first status line.
+  its first status line. A row that still reads `VolumeImpaired` over the volume in state `error` at
+  `{recovery_wait}`, whatever share of the ticks printed a gap line: escalate to `{escalation_owner}` with the
+  lines and each document's `complete.volumes`; steps V2 and V3 run meanwhile.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the EC2 replies, the row.
+- **Evidence:** the EC2 replies, the row; for a run that did not grow, the journal's timing lines over those
+  ticks and each document's `complete.volumes`.
 
 ### Step V2: Confirm the owner's state
 

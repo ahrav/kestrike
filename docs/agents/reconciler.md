@@ -205,17 +205,23 @@ its store reads times one read's time, and the seal and publish of its
 status: at 7 ms a read, 1,000 shards take 21.007 s of store reads, more
 than two tick periods at the default `tick_us`. The figure assumes one
 read at a time and a read that takes 7 ms. This tree holds no measurement
-of a deployed store: take a zone's read time from its own journal, as the
-overrun line's duration divided by the count of reads.
+of a deployed store. A zone's own journal gives an upper reading of its
+mean read time, for a tick whose `complete.store` reads true: the overrun
+line's duration, which also holds the directory read, both listings and the
+seal, divided by that tick's count of store reads.
 
-The run prints two lines on standard error about a tick's timing. Both
-stand apart from the `status_schema=<n>` line, which a run prints once, on
+The run prints three lines on standard error about a tick's timing. Each
+stands apart from the `status_schema=<n>` line, which a run prints once, on
 standard output, ahead of its first status line.
 
 - `tick <n> took <d> us, longer than tick_us (<t> us)`: the tick ran over.
   Its `status.json` reads `overran` true and `ended_us - observed_us` reads
   `<d>`. The tick's listings and store reads count as they stand: an
   overrun voids no evidence.
+- `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`:
+  the publish of the tick's status files and the print of its lines, which
+  follow the reading `ended_us`, took `<p>`. That time counts as the tick's
+  own as well.
 - `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`,
   then the words on a previous tick that ran over and on the restart: the
   tick started outside the listing gap of the one before. The zone's
@@ -228,14 +234,29 @@ continues the dwells and runs of the previous complete listing when it is
 read at most `LISTING_GAP_TICKS` (2) tick periods behind that listing or,
 behind a tick that ran over, at most one tick period behind that tick's
 end, and at or after that end. The run reports each tick's end to the loop
-(`ZoneLoop::ended`), so a tick's own length leaves its listing inside the
-gap. A zone whose every tick runs over prints the first line on every tick
+(`ZoneLoop::ended`): the reading it takes behind the tick's publish and the
+print of its lines, ahead of its wait. A tick's own length therefore leaves
+its listing inside the gap. A zone whose every tick runs over prints the first line on every tick
 and the second on none, and its loss evidence grows from tick to tick. A
 loop that stood still between two ticks prints the second line: for more
 than one tick period behind a tick that ran over, or so that two tick
 starts stand more than two tick periods apart behind one that did not. A
 failed listing and one that names a row in two forms restart the dwells
 and runs at once, whatever the times.
+
+The loop cannot tell a tick's reads from a standstill inside the tick. A
+host that suspends, or a process that is stopped, between a tick's start
+and the end of its publish reads as an overrun: the run prints the first
+line, and the listing behind that tick continues the dwells and runs. A
+dwell gains at most two tick periods across such a tick and a count one
+listing. Only the deadlines of the tick's reads bound it, by their sum,
+which is 3,001 s of store deadlines for 1,000 shards.
+
+The answered window of the hosts' report reads keeps the bound it had: a
+tick that starts more than two tick periods after the start of the one
+before restarts it for every host. Under ticks longer than two tick periods
+it restarts on every tick with no gap line, and a host then reads lost by
+its directory retirement alone.
 
 A dwell (`stopped_dwell_us`, `impaired_dwell_us`) grows by the time
 between two such listings, at most two tick periods a pair. Under ticks
@@ -255,9 +276,14 @@ on the evaluator's receive clock and read a zone's status itself:
 - `status-late` fires on the first status, or the first evaluation
   instant, more than 20 s behind the zone's last accepted status. 20 s is
   `LISTING_GAP_TICKS` times the default `tick_us` of 10 s, and the row
-  assumes that default. Under it the row fires on a tick that ran over by
-  more than one tick period, on a loop that stood still and on a stopped
-  service. The sealed status carries no tick period, so the catalog has no
+  assumes that default. The row reads the spacing of accepted statuses on
+  the evaluator's clock and no tick length. A tick longer than two tick
+  periods always opens such a spacing. A shorter overrun opens one behind a
+  short tick: ticks of 1 s and then 12 s that start 10 s apart publish
+  21 s apart. A stopped service and a late delivery open one with no
+  overrun. While a zone's ticks stay longer than the window the row fires
+  on each status: read the repeats as one condition under the escalation
+  that is open. The sealed status carries no tick period, so the catalog has no
   form that takes the zone's own. For a zone whose `tick_us` is above
   10 s, deploy the evaluator with this row's window raised to twice that
   `tick_us`: under the shipped window a zone whose `tick_us` is above 20 s
@@ -266,9 +292,9 @@ on the evaluator's receive clock and read a zone's status itself:
   first and `status-absent` 40 s behind it. Both route to
   [RB-control-plane](../runbooks/failover/RB-control-plane.md#a-late-status),
   whose section on a late status is read first. A tick that takes longer
-  than 60 s fires both on a unit that runs: `status-absent` beside the
-  overrun lines of an active unit shows such a tick and no stopped
-  service.
+  than 60 s fires both on a unit that runs. `status-absent` shows a receive
+  gap above 60 s and no cause: compare the overrun line's `<d>` with the gap
+  before naming the tick.
 
 Neither row reads `zones.flags.store`. A slow store that answers every
 read raises no store alarm, and the late status is then the one signal of

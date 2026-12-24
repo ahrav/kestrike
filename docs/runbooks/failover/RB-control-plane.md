@@ -795,11 +795,16 @@ that ran over, a loop that stood still, a stopped or restarting unit and a statu
 evaluator all read so. Two lines of the unit's journal tell an overrun from a gap. Both stand apart from the
 `status_schema=<n>` line, which a run prints once ahead of its first status line.
 
-- `tick <n> took <d> us, longer than tick_us (<t> us)`: an overrun. The tick made its reads and published its
-  status late by its own length. Its evidence stands, and the loop's dwells and error runs go on across it.
+- `tick <n> took <d> us, longer than tick_us (<t> us)`: an overrun. The tick published its status late by its
+  own length. Its evidence stands, and the loop's dwells and error runs go on across it. The line shows the
+  tick's length and no cause: slow reads, many reads, a suspended host and a stopped process inside the tick all
+  print it.
 - `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`, then the words on a previous
-  tick that ran over and on the restart: a gap. The loop stood still between two ticks, and the zone's dwells,
-  absence counts and error runs started again at that tick.
+  tick that ran over and on the restart: a gap. The tick started past the bound behind the one before, whatever
+  held the loop between the two, and the zone's dwells, absence counts and error runs started again at that tick.
+
+Both lines can stand in one span of the journal. Record a gap line and its escalation first, then read the
+overrun lines.
 
 An overrun of an active unit is by itself no ground for a stop, a start or a repair. This section reads only. It
 gives no start and no repair: each of those is step 3's, behind that step's read of step R1's evidence
@@ -812,13 +817,18 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
 - The unit is not active: step 1 routes it. `status-absent` fires 40 s behind this row for the same silence.
 - The unit is active and its last lines of the two are overrun lines: the zone's ticks run long. Record each
   line's `<d>`, and the document's `ended_us - observed_us`, `overran`, `complete` and count of shard rows.
-  `<d>` divided by one plus three times that count is an upper reading of one store read's time, since `<d>`
-  holds the two listings as well ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)).
-  `complete.store` false, or a `store-unread` ticket beside this one: the store fails reads,
-  [RB-store-degraded](RB-store-degraded.md) step 1. `complete.instances` or `complete.volumes` false: step 2.
-  Every flag true: the reads answer and are slow or many; escalate to `{escalation_owner}` with the readings.
-  `status-absent` beside these lines of an active unit: a tick took longer than that row's 60 s, and the unit
-  runs. Leave the unit running.
+  On a document whose `complete.store` reads true and whose rows hold no `Unobserved` state, `<d>` divided by
+  one plus three times that count is an upper reading of the mean store read's time, since `<d>` holds the two
+  listings as well ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)).
+  A document that admitted no directory goes by step 1's Deviation. `complete.store` false, or a `store-unread`
+  ticket beside this one: the store fails reads, [RB-store-degraded](RB-store-degraded.md) step 1.
+  `complete.instances` or `complete.volumes` false: step 2. `complete.store`, `complete.instances` and
+  `complete.volumes` true, whatever `complete.reports` reads, which is false while the directory lists a host in
+  the zone: the reads answer; escalate the measured overrun to `{escalation_owner}` with the readings. The row
+  fires again on each status while the ticks stay longer than its window: add the repeats to that escalation.
+  `status-absent` beside these lines of an active unit: compare each `<d>` with that row's 60 s. A `<d>` above
+  it explains the row; a shorter one leaves step 1's reads of the seal and the delivery to do.
+  Leave the unit running.
 - The unit is active and the journal holds a gap line: the host or the process stood still. Record the line and
   escalate to `{escalation_owner}`. A volume in state `error` and an instance's dwell count again from the tick
   that printed the line.
