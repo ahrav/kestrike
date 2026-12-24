@@ -345,6 +345,9 @@ A fork copies the page tables of the process's resident memory, so a start behin
 costs time in proportion to what the process holds resident. The case
 `a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks` checks both settings in a
 process of its own, since its readings count the whole process's allocator and resident memory.
+On Linux the stand-in writer of `crates/kestrike-tools/tests/stand_in/` starts without a hook: its
+working directory is the staging directory's descriptor under `/proc/self/fd`, so the standard
+library starts it through `posix_spawn`.
 
 A unit test file runs in the library's test executable, a second executable beside `tools`. On Linux
 outside Miri, each process of that executable, a role that a case starts again included, arranges

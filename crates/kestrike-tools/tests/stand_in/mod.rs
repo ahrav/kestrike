@@ -1,6 +1,9 @@
 //! Only the writer process holds a writable descriptor for the staged executable.
 
 use std::io::{self, Read, Write};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
+#[cfg(not(target_os = "linux"))]
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -117,10 +120,15 @@ pub(crate) fn install_with(
         .stdin(input)
         .stdout(Stdio::null())
         .stderr(log.try_clone()?);
-    let dir = stage.directory().try_clone()?;
-    // SAFETY: the child inherits the directory fd and fchdir is async-signal-safe.
-    unsafe {
-        command.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into));
+    #[cfg(target_os = "linux")]
+    command.current_dir(format!("/proc/self/fd/{}", stage.directory().as_raw_fd()));
+    #[cfg(not(target_os = "linux"))]
+    {
+        let dir = stage.directory().try_clone()?;
+        // SAFETY: the child inherits the directory fd and fchdir is async-signal-safe.
+        unsafe {
+            command.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into));
+        }
     }
     let mut child = Writer(Some(command.spawn()?));
     drop(command);
