@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -60,8 +60,9 @@ outcomes read `Alarm(Binding)` on an `End` of that host (`ZoneLoop::actuate` in
 other steps run as they do without it. While the plan refuses the end of the host that holds the shard's
 census slot, that slot holds no in-flight unit and takes no attach step. The listing refuses the rows in
 two cases (BIND-LISTED, `end_refused` in `failover/reconcile.rs`): it shows an instance that no attach or
-ended entry binds and that no row gives a host whose newest entry binds none; or the rows give the
-instance of the entry that ends to another live entry that binds none. In the first case the listed
+ended entry binds and that no row gives a host whose newest entry is an attach or ended entry that binds
+none; or the rows give the instance of the entry that ends to another such host. A host whose newest entry
+is gone is no such host. In the first case the listed
 instance may be the host's own attachment under a wrong row, or another host's. An instance that the
 listing omits refuses nothing, whichever entry binds it. The listing shows
 a contradiction with the rows and does not prove which host an instance belongs to: rows that exchange the

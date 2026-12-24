@@ -3258,7 +3258,7 @@ fn standby_successor(
 /// `bind_listed` returns a copy of `held` whose unbound live attaches each bind the instance [`row_of`] gives.
 ///
 /// `bind_listed` returns [`ReconcileError::RowUnlisted`] when:
-/// - [`bindings_hold`] passes for the copy, an unbound live attach lacks a listed instance, and `listing`
+/// - [`bindings_hold`] passes for the copy, `held` has an unbound live attach, and `listing`
 ///   contains either an invalid ID or a valid ID that neither the copy binds nor [`looked_up`] accepts;
 /// - `bindings_hold` fails for the copy and `listing` holds a row that no attach or ended entry of `held` binds.
 ///
@@ -3303,9 +3303,6 @@ pub(crate) fn bind_listed(
 /// - `listing` holds an invalid ID, or a valid ID that no attach or ended entry of `held` binds and that
 ///   [`looked_up`] rejects;
 /// - [`row_of`] gives `host` the instance it gives the host of another unbound live attach.
-///
-/// With an empty `listing`, `end_refused` returns `true` exactly when [`row_of`] gives `host` and another
-/// unbound live attach's host the same instance.
 pub(crate) fn end_refused(
     held: &VolumeRecord,
     rows: &[Peer],
