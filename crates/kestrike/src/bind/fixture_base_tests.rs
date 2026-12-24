@@ -12,8 +12,8 @@ use super::{euid, not_run};
 use crate::bind::local_fs::{Magic, type_of};
 use crate::bind::{Place, prepare_state_dir};
 use crate::scratch::{
-    HOME_BASE, OVERFLOW_UID, checked, checked_on, distinct_owner, mount_of, own_dir, select,
-    select_on,
+    HOME_BASE, OVERFLOW_UID, checked, checked_on, distinct_owner, mount_id, mount_of, own_dir,
+    select, select_on,
 };
 
 /// `Own` attempts recursive cleanup on drop and ignores cleanup errors.
@@ -685,9 +685,15 @@ fn another_mount(dir: &Path) -> u64 {
     mount_of(held.as_fd()).unwrap().wrapping_add(1)
 }
 
-/// The rule of a mount crossing refuses neither a private level on the mount of the sticky directory
-/// directly above it nor that sticky directory on a mount of its own below a private directory, as a
-/// temporary directory with its own file system stands below `/`.
+/// The mount reader of a kernel that reports no mount ID: it fails for every descriptor.
+fn unreported(_: BorrowedFd<'_>) -> std::io::Result<u64> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// The rule of a mount crossing admits a private level on the mount of the sticky directory directly above
+/// it, admits that sticky directory on a mount of its own below a private directory, as a temporary
+/// directory with its own file system stands below `/`, and admits a level on a mount of its own below a
+/// private level that itself stands below the sticky directory.
 #[test]
 fn a_sticky_directory_on_a_mount_of_its_own_and_a_level_on_that_mount_are_admitted() {
     let Some(sticky) = shared_sticky() else {
@@ -710,6 +716,17 @@ fn a_sticky_directory_on_a_mount_of_its_own_and_a_level_on_that_mount_are_admitt
         Ok(sticky.to_owned()),
         "a sticky directory on another mount than the private directory above it passes"
     );
+    let below = dir_at(&own.0, "below", 0o700);
+    assert_eq!(
+        checked_on(
+            &below,
+            euid(),
+            &type_of,
+            &mount_at(&below, Some(another_mount(&own.0)))
+        ),
+        Ok(below.clone()),
+        "below the sticky directory too, a level on another mount than the private level above it passes"
+    );
 }
 
 /// Where a mount covers an entry directly below a sticky directory that others can write, the walk's
@@ -727,16 +744,15 @@ fn a_level_on_another_mount_than_the_sticky_directory_directly_above_it_is_refus
         Ok(level.clone()),
         "the control: the kernel's readings admit the level"
     );
-    assert_eq!(
-        checked_on(
-            level,
-            euid(),
-            &type_of,
-            &mount_at(level, Some(another_mount(sticky)))
-        ),
-        Err(level.clone()),
-        "another mount ID than the sticky directory's refuses the level"
-    );
+    let other = another_mount(sticky);
+    for at in [level.as_path(), sticky] {
+        assert_eq!(
+            checked_on(level, euid(), &type_of, &mount_at(at, Some(other))),
+            Err(level.clone()),
+            "another mount ID at {} than at the other end of the edge refuses the level",
+            at.display()
+        );
+    }
 }
 
 /// Two mount IDs that the walk read are its one ground for ruling a crossing out, so an ID that fails to
@@ -761,6 +777,11 @@ fn a_level_directly_below_a_sticky_directory_is_refused_where_either_mount_id_is
             unread.display()
         );
     }
+    assert_eq!(
+        checked_on(level, euid(), &type_of, &unreported),
+        Err(level.clone()),
+        "two unread mount IDs are no equal pair: a kernel that reports none refuses the level"
+    );
 }
 
 /// A temporary directory that the walk refuses for its mount gives the home fallback, and the selection
@@ -828,8 +849,6 @@ fn a_level_below_a_private_directory_is_admitted_whatever_its_mount_id_reads() {
             "mount reading {id:?} at a level below a private directory"
         );
     }
-    let unreported =
-        |_: BorrowedFd<'_>| -> std::io::Result<u64> { Err(std::io::ErrorKind::Unsupported.into()) };
     assert_eq!(
         checked_on(&base, euid(), &type_of, &unreported),
         Ok(base.clone()),
@@ -854,6 +873,31 @@ fn the_mount_reader_reads_the_mount_id_that_a_held_directory_s_place_holds() {
     assert_ne!(
         read[0], read[1],
         "premise: `/` and `/proc` stand on two mounts"
+    );
+}
+
+/// A kernel that answers `statx` and knows no mount ID leaves the field zero, and two such answers would
+/// read as one mount. [`mount_id`] takes the field only from an answer whose mask reports it.
+#[test]
+fn a_statx_answer_whose_mask_reports_no_mount_id_is_unread() {
+    let answer = |mask: u32| {
+        // SAFETY: `statx` is a record of plain integers, for which zero is a valid value.
+        let mut found: libc::statx = unsafe { std::mem::zeroed() };
+        (found.stx_mask, found.stx_mnt_id) = (mask, 7);
+        mount_id(&found).map_err(|error| error.kind())
+    };
+    let refused = Err(std::io::ErrorKind::Unsupported);
+    assert_eq!(
+        [
+            0,
+            libc::STATX_INO,
+            libc::STATX_BASIC_STATS,
+            libc::STATX_MNT_ID
+        ]
+        .map(answer),
+        [refused, refused, refused, Ok(7)],
+        "the mount ID read from an answer whose mask holds (nothing, the inode alone, the basic fields, \
+         which hold no mount ID, the mount ID)"
     );
 }
 
