@@ -113,12 +113,11 @@
 //!   that `ip` runs the route commands it has left outside the lock, and
 //!   the next holder can make its route read ahead of them. So can an
 //!   `ip` that the tool runner gave up unreaped, whether it killed that
-//!   `ip` at its deadline or no signal of its stop reached it: its replay
-//!   fails and returns, which frees the lock. The acquisition holds the
-//!   directory to the device locks' checks and opens its entry through
-//!   the checked descriptor, as [`DeviceLock::acquire`] does, so two
-//!   holders share one lock only where they share the device lock
-//!   directory.
+//!   `ip` or no signal of its stop reached it: its replay fails and
+//!   returns, which frees the lock. The acquisition holds the directory
+//!   to the device locks' checks and opens its entry through the checked
+//!   descriptor, as [`DeviceLock::acquire`] does, so two holders share
+//!   one lock only where they share the device lock directory.
 
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
