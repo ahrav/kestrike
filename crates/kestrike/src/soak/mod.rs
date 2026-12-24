@@ -121,6 +121,7 @@ thread_local! {
     pub(crate) static AT_ADVANCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AT_FLUSH: std::cell::RefCell<Option<Box<dyn FnMut() -> bool>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AT_READ_BACK: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static AT_QUIESCE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static ABORTED: std::cell::Cell<Option<Aborted>> = const { std::cell::Cell::new(None) };
     pub(crate) static AT_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static AGE_FILL: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -1605,6 +1606,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// The drain polls while a read is live or the open fill has write
     /// commands outstanding, up to the drain's `patience`.
     /// If a fill remains after the drain, `close` records [`SoakFailure::Fill`] with its key when a write terminal reports failure or any command remains outstanding, and aborts the fill.
+    ///
+    /// The final poll lets a `Report` collected during quiescence inform the withdrawal check.
+    /// For a `drained` run, `close` processes all collected terminals before the verdict.
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
         if self.witnesses.served && self.failure.is_none() && self.paused() {
             self.fail(SoakFailure::Unrenewed {
@@ -1648,6 +1652,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         let begun = Instant::now();
         let quiesced = loop {
+            #[cfg(test)]
+            AT_QUIESCE.with_borrow_mut(|hook| {
+                if let Some(hook) = hook {
+                    hook();
+                }
+            });
             let progress = self.volume.close();
             let quiesced = matches!(progress, QuiesceProgress::Quiesced(_));
             // `AllReturned` can leave a final Report pending in the volume, which a poll applies.
@@ -1658,6 +1668,14 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
             self.poll();
         };
+        if self.volume.holds_terminals() {
+            self.poll();
+        }
+        if self.witnesses.served
+            && let Some(cause) = self.volume.authority_withdrawal()
+        {
+            self.fail(SoakFailure::Withdrawn { cause });
+        }
         if !self.witnesses.served
             && self
                 .failure
@@ -1666,7 +1684,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         {
             self.failure = Some(SoakFailure::NeverServing);
         }
-        let drained = quiesced && self.unsettled() == 0;
+        let drained = quiesced && self.unsettled() == 0 && !self.volume.holds_terminals();
         let lifecycle = if drained { "drained" } else { "retained" };
         let table = self.volume.table_report();
         let clock = self.volume.report().clock;

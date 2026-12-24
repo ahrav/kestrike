@@ -11,8 +11,8 @@ use crate::storage::owner_fixture::{
     set_clock, write_tokens,
 };
 use crate::storage::{
-    BeginError, BufferArena, InvalidateError, LookupError, ReadRefusal, RefusalReason, Storage,
-    SubmitRefusal, WorkBudget,
+    BeginError, BufferArena, Disk, InvalidateError, LookupError, ReadRefusal, RefusalReason,
+    Storage, SubmitRefusal, WorkBudget,
 };
 
 const CONFIG: SoakConfig = SoakConfig {
@@ -74,7 +74,10 @@ fn run(soak: &mut SimSoak<'_, '_>, steps: usize) -> usize {
     most
 }
 
-fn hold_a_read(soak: &mut SimSoak<'_, '_>, control: &SimControl) -> crate::storage::CommandToken {
+fn hold_a_read<D: Disk>(
+    soak: &mut Soak<'_, '_, TestPlatform, D, Vec<u8>>,
+    control: &SimControl,
+) -> crate::storage::CommandToken {
     for _ in 0..10_000 {
         let before = last_read(control);
         let _ = soak.step();
@@ -87,7 +90,7 @@ fn hold_a_read(soak: &mut SimSoak<'_, '_>, control: &SimControl) -> crate::stora
     panic!("the soak issued no read to hold");
 }
 
-fn lifecycle(ended: &Ended<'_, '_, TestPlatform, SimDisk, Vec<u8>>) -> String {
+fn lifecycle<D: Disk>(ended: &Ended<'_, '_, TestPlatform, D, Vec<u8>>) -> String {
     lines(&ended.receipt).last().unwrap().clone()
 }
 
@@ -353,6 +356,168 @@ fn a_report_that_withdraws_the_authority_behind_the_read_back_fails_the_close_wi
         "{}",
         lines(&ended.receipt).last().unwrap()
     );
+}
+
+type ReservingSoak<'s, 'a, W> =
+    Soak<'s, 'a, TestPlatform, crate::storage::gate_fixture::Reserving, W>;
+
+fn serving<'s, 'a, W: std::io::Write>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    config: SoakConfig,
+    receipt: W,
+) -> (
+    ReservingSoak<'s, 'a, W>,
+    SimControl,
+    crate::storage::gate_fixture::Control,
+) {
+    use crate::storage::gate_fixture::{Ticking, attach_reserving};
+    let (mut volume, control, registry) =
+        attach_reserving(storage, arena, crate::storage::ServingAuthority::fixture());
+    volume.set_serving_clock(Box::new(Ticking::default()));
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(storage, volume, reader, config, receipt);
+    soak.device = Some(control.clone());
+    for _ in 0..512 {
+        let _ = soak.step();
+        if soak.witnesses().served {
+            break;
+        }
+    }
+    assert!(soak.witnesses().served, "premise: the soak serves");
+    for _ in 0..64 {
+        let _ = soak.step();
+    }
+    assert_eq!(soak.failure(), None, "premise: no failure while it serves");
+    (soak, control, registry)
+}
+
+fn leave_a_report_out<W: std::io::Write>(
+    soak: &mut ReservingSoak<'_, '_, W>,
+    registry: &crate::storage::gate_fixture::Control,
+) {
+    registry.borrow_mut().budget = Some(1);
+    for _ in 0..4096 {
+        if registry.borrow().budget == Some(0) {
+            break;
+        }
+        let _ = soak.step();
+    }
+    assert_eq!(
+        registry.borrow().budget,
+        Some(0),
+        "premise: the driver delivered its last reservation answer"
+    );
+    let asked = registry.borrow().reports();
+    for _ in 0..4096 {
+        if registry.borrow().reports() > asked {
+            break;
+        }
+        let _ = soak.step();
+    }
+    assert!(
+        registry.borrow().reports() > asked,
+        "premise: a Report is pending at the driver"
+    );
+    assert_eq!(
+        soak.failure(),
+        None,
+        "premise: no failure with the Report pending"
+    );
+}
+
+fn another_host_holds(registry: &crate::storage::gate_fixture::Control) {
+    use crate::failover::evidence::Registrant;
+    let mut registry = registry.borrow_mut();
+    for entry in &mut registry.entries {
+        entry.holder = false;
+    }
+    registry.entries.push(Registrant {
+        cntlid: 11,
+        holder: true,
+        pair: crate::storage::gate_fixture::foreign(),
+    });
+}
+
+fn answer_from_the_quiesce(
+    registry: &crate::storage::gate_fixture::Control,
+) -> std::rc::Rc<std::cell::Cell<u32>> {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let turns = Rc::new(Cell::new(0_u32));
+    let (seen, answers) = (Rc::clone(&turns), Rc::clone(registry));
+    crate::soak::AT_QUIESCE.set(Some(Box::new(move || {
+        answers.borrow_mut().budget = None;
+        seen.set(seen.get() + 1);
+    })));
+    turns
+}
+
+fn another_holder() -> crate::failover::serving::Cause {
+    use crate::failover::evidence::NotSole;
+    use crate::failover::serving::{Cause, ReportTrigger};
+    Cause::Report(ReportTrigger::new(NotSole::ForeignHolder).unwrap())
+}
+
+fn withdrawn_by_another_holder() -> Option<SoakFailure> {
+    Some(SoakFailure::Withdrawn {
+        cause: another_holder(),
+    })
+}
+
+#[test]
+fn a_report_the_quiesce_is_the_first_to_pick_that_shows_another_holder_fails_the_close_withdrawn() {
+    let (storage, _) = fixture();
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, _control, registry) = serving(&storage, &arena, CONFIG, Vec::new());
+    leave_a_report_out(&mut soak, &registry);
+    another_host_holds(&registry);
+    let turns = answer_from_the_quiesce(&registry);
+    let ended = soak.close();
+    crate::soak::AT_QUIESCE.take();
+    assert!(turns.get() > 0, "premise: the quiesce took a turn");
+    let line = lifecycle(&ended);
+    assert_eq!(ended.failure, withdrawn_by_another_holder(), "{line}");
+    assert!(
+        line.contains("Withdrawn { cause: Report(ReportTrigger(ForeignHolder)) }"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_report_the_device_s_stop_ends_with_no_answer_leaves_the_close_with_no_failure() {
+    let (storage, _) = fixture();
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, control, registry) = serving(&storage, &arena, CONFIG, Vec::new());
+    leave_a_report_out(&mut soak, &registry);
+    another_host_holds(&registry);
+    control.set_quiesce(QuiesceMode::Reset);
+    let ended = soak.close();
+    let line = lifecycle(&ended);
+    assert_eq!(ended.failure, None, "{line}");
+    assert!(matches!(ended.closed, Closed::Drained(_)), "{line}");
+}
+
+#[test]
+fn a_report_answered_in_the_turn_of_the_device_s_stop_that_shows_another_holder_fails_the_close_withdrawn()
+ {
+    let (storage, _) = fixture();
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, control, registry) = serving(&storage, &arena, CONFIG, Vec::new());
+    hold_a_read(&mut soak, &control);
+    leave_a_report_out(&mut soak, &registry);
+    another_host_holds(&registry);
+    control.set_quiesce(QuiesceMode::Reset);
+    let turns = answer_from_the_quiesce(&registry);
+    let ended = soak.close();
+    crate::soak::AT_QUIESCE.take();
+    assert_eq!(
+        turns.get(),
+        1,
+        "premise: the quiesce ended in its first turn, at the device's stop"
+    );
+    let line = lifecycle(&ended);
+    assert_eq!(ended.failure, withdrawn_by_another_holder(), "{line}");
 }
 
 fn held(storage: &Storage<TestPlatform>) -> Vec<u8> {
