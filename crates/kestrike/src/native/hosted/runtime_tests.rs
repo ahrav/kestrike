@@ -22,6 +22,7 @@ use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
+use super::lock::Tell;
 use super::runtime::{
     Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
     StartError, StopReport, Wire, native, placed, reserved, returned, serve, source_slots, spawn,
@@ -29,7 +30,8 @@ use super::runtime::{
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
 use crate::bind::{Mappings, OwnerLock};
-use crate::net::driver::{DriverError, INVALIDATED_INBOX, Outcome, Request};
+use crate::net::driver::table::Table;
+use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
 use crate::net::rules::Message;
 use crate::net::{
@@ -652,7 +654,7 @@ fn link_start(
             }
             let free = || arena.pools().pool(PoolKind::ReadResponse).free_count();
             assert_eq!(free(), sources, "a refused build returned its source slots");
-            let lent = || drop(tell.send(Ok(Vec::new())));
+            let lent = || tell.send(Ok(Vec::new()));
             let mut cutting = Cutting {
                 end: &mut end,
                 gate: &gate,
@@ -692,7 +694,7 @@ fn link_start(
             if let Err((stage, cause)) = served {
                 let release = Ok(ReleaseReport::default());
                 let refused = StartError::stage(stage, cause, release, Vec::new());
-                drop(tell.send(Err(refused)));
+                tell.send(Err(refused));
             }
             // THE TRANSPORT IS ON LOAN: the end is this frame's still, behind every build and the body's whole run.
             drop(end);
@@ -3714,6 +3716,114 @@ fn a_polling_thread_that_unwinds_closes_admission() {
     let refused = handle.get(KEY, 0, handle.now_us() + FAR_US);
     assert_eq!(refused.unwrap_err().cause, Refusal::Stopped);
     resumed(runtime);
+}
+
+/// The limits of the one-entry table under the two cases of a start's wait that spawn a polling thread, which submit no request.
+const WORD_ONLY: Limits = Limits {
+    metadata_cap: 1,
+    body_cap: 0,
+};
+
+/// How long the telling thread of a case of a start's wait holds its word, so that the waiting thread blocks: a wait that finds its word waiting does not park, and so makes nothing for its thread. A waiting thread that comes to both of a case's waits later than the hold finds its word waiting at each, and the case then passes on a channel's receive too.
+const HELD: Duration = Duration::from_millis(20);
+
+/// A first start on a thread leaves on it what a second leaves: on a fresh thread, a first start and its stop move the thread's live bytes by what a second start and its stop move them.
+///
+/// A thread's live bytes rise where a block is allocated and fall where it is freed, and a start hands blocks to its polling thread, which frees them, its spawn's closure among them, so the calling thread's count is never back at its first reading behind one start and its stop: each pair moves it by the same bytes, and what a wait makes once for its thread and keeps moves the first pair's count alone. The polling thread holds its word until its starter has had time to block, and turns until the stop closes admission, so the starter has returned from its wait when the thread's frames free what the two share.
+///
+/// The case rejects a starter that waits in a channel's receive: the first receive that blocks on a thread makes the channel's context of that thread, 48 bytes that the thread keeps until it ends. It passes a wait that makes the same bytes at every call, which [`a_wait_for_a_start_s_word_allocates_nothing_on_its_thread`] rejects. Both cases count the global allocator on a thread that the Rust runtime started: the runtime's handle of a thread it did not start comes from the system allocator, and no case holds it.
+#[test]
+fn a_start_s_wait_leaves_nothing_on_its_calling_thread() {
+    const ID: &str =
+        "native::hosted::runtime_tests::a_start_s_wait_leaves_nothing_on_its_calling_thread";
+    crate::exact_child::run(ID, PROMPT, || {
+        let pair = || {
+            let before = crate::instrument::live_bytes();
+            let started = spawn(Shell::new(Table::new(1, WORD_ONLY)), |shell, tell| {
+                thread::sleep(HELD);
+                tell.send(Ok(Vec::new()));
+                let mut work = Vec::new();
+                loop {
+                    let (now_us, closed) = shell.lock.drain(&mut work);
+                    if closed {
+                        return Ok(ReleaseReport::default());
+                    }
+                    shell.lock.idle(now_us + 1_000);
+                }
+            });
+            let runtime = started.expect("a polling thread that tells times starts");
+            drop(runtime.stop());
+            (crate::instrument::live_bytes().wrapping_sub(before)).cast_signed()
+        };
+        let (first, second) = (thread::spawn(move || (pair(), pair())).join())
+            .expect("two starts and their stops returned");
+        assert_eq!(
+            first, second,
+            "a first start and its stop moved their thread's live bytes by other bytes than a second pair"
+        );
+    });
+}
+
+/// A start's wait makes nothing and keeps nothing on its thread: across a first and a second wait of a fresh thread, each for a word that another thread tells [`HELD`] later, the waiting thread's allocation count and its live bytes stand where they stood.
+///
+/// The word and its ending are made, and the telling thread spawned, ahead of each wait's first reading, the word that is told owns no block, and the telling thread is joined behind the second reading, so the two readings hold the wait alone.
+///
+/// The case rejects a wait in a channel's receive, at its first wait, and a wait that makes a block at every call, at each.
+#[test]
+fn a_wait_for_a_start_s_word_allocates_nothing_on_its_thread() {
+    const ID: &str =
+        "native::hosted::runtime_tests::a_wait_for_a_start_s_word_allocates_nothing_on_its_thread";
+    crate::exact_child::run(ID, PROMPT, || {
+        let counts = || {
+            (
+                crate::instrument::allocations(),
+                crate::instrument::live_bytes(),
+            )
+        };
+        let wait = move || {
+            let tell = Arc::new(Tell::new());
+            let ending = tell.ending();
+            let telling = thread::spawn(move || {
+                thread::sleep(HELD);
+                ending.send(7_u64);
+            });
+            let before = counts();
+            let told = tell.told();
+            let after = counts();
+            telling.join().expect("the telling thread ended");
+            assert_eq!(told, Some(7));
+            (before, after)
+        };
+        let waits = (thread::spawn(move || [wait(), wait()]).join()).expect("two waits returned");
+        for (nth, (before, after)) in waits.into_iter().enumerate() {
+            assert_eq!(
+                before, after,
+                "wait {nth} moved its thread's allocation count or its live bytes"
+            );
+        }
+    });
+}
+
+/// A polling thread that unwinds ahead of its word ends its starter's wait, and the starter resumes the thread's panic behind the thread's join.
+///
+/// The case rejects a starter's wait that a word alone ends, under which the start does not return and the case's bound passes, and one that reads the thread's end as a word.
+#[test]
+fn a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_starter() {
+    const ID: &str = "native::hosted::runtime_tests::a_polling_thread_that_unwinds_ahead_of_its_word_resumes_its_panic_on_its_starter";
+    crate::exact_child::run(ID, PROMPT, || {
+        let shell = Shell::new(Table::new(1, WORD_ONLY));
+        let start = || {
+            spawn(shell, |_, _| {
+                panic!("the case's thread unwinds ahead of its word")
+            })
+        };
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+        let panic = (started.map(drop)).expect_err("the start resumes the thread's panic");
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"the case's thread unwinds ahead of its word")
+        );
+    });
 }
 
 /// A polling thread that unwinds keeps the lock of its mappings' directory with the process: the bring-up runs no release stage behind an unwind and leaves the port, the pools and the arena as a held release leaves them, so no other process is to bind that directory or start on it. The lock is a real one, and behind the thread's join a second acquisition of it is refused as held.
