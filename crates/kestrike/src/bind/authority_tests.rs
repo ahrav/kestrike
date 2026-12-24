@@ -35,8 +35,8 @@ impl Setup {
         let host = Fixture::new(512);
         let root = fs::canonicalize(&host.root).unwrap();
         let owner = fs::metadata("/proc/self").unwrap().uid();
-        let parent = crate::scratch::own_dir(&states(owner), "state", 0o700);
-        let state = parent.join("state");
+        let parent = crate::scratch::own_dir(&states(owner), "s", 0o700);
+        let state = parent.join("s");
         super::prepare_state_dir(&state, owner).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         let stand_in = stand_in_roots(&state);

@@ -1502,66 +1502,141 @@ fn holding(
 
 #[test]
 fn a_held_ready_writer_does_not_hold_the_owners_failed_end_record() {
-    use super::super::cell::commands::end_published;
-    use super::super::cell::exercise::{Ended, end_status};
-    let dir = unlocked();
-    let base = based(&dir);
-    let digest = "ab".repeat(32);
-    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
-    let (publish, entered, release) = holding(pending);
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = super::commands::Readying::start(
-        std::fs::File::open(&dir),
-        (&base, 2, &digest),
-        publish,
-        Arc::clone(&stop),
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_held_ready_writer_does_not_hold_the_owners_failed_end_record",
     );
-    entered.recv_timeout(Duration::from_secs(10)).unwrap();
-    writer.withdraw();
-    let (sent, result) = std::sync::mpsc::channel();
-    let owner = std::thread::spawn(move || {
-        let (reported, unanswered) = writer.reported();
-        assert!(reported.is_err(), "the ready writer is held");
-        let exit = end_published(&base, 2, Ended::Failed);
-        let status = end_status(&base.state, 2, &base);
-        sent.send((exit, status)).unwrap();
-        unanswered
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        let dir = unlocked();
+        let base = based(&dir);
+        let digest = "ab".repeat(32);
+        let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+        let (publish, entered, release) = holding(pending);
+        let stop = Arc::new(AtomicBool::new(false));
+        let held = std::fs::File::open(&dir);
+        let writer = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+        let entered = entered.recv_timeout(Duration::from_secs(10));
+        writer.withdraw();
+        let (observed, kept, left) = ended_beside(writer, &base, release);
+        entered.expect("the premise: the writer enters its publication");
+        let (reported, exit, status) = observed.expect("the owner's end record");
+        assert!(
+            reported.is_err(),
+            "the held writer has no answer: {reported:?}"
+        );
+        assert_eq!((exit, status), (1, Ok(Some(1))));
+        assert_eq!(
+            (kept, left),
+            (1, 0),
+            "the list holds the running writer, and the released writer ends and is joined"
+        );
     });
-    let observed = result.recv_timeout(Duration::from_secs(10));
-    drop(release);
-    let unanswered = owner.join().unwrap();
-    assert_eq!(observed.unwrap(), (1, Ok(Some(1))));
-    let held =
-        unanswered.expect("a writer inside its publication comes back as its thread's handle");
-    held.join().expect("the released writer ends");
 }
 
-struct Slow(Arc<AtomicBool>);
+type Sampled = Result<Vec<String>, Vec<String>>;
 
-impl Drop for Slow {
+type OwnersEnd = (Sampled, i32, Result<Option<i64>, String>);
+
+fn ended_beside<R>(
+    writer: super::commands::Readying,
+    base: &super::super::cell::inputs::Base,
+    release: R,
+) -> (Option<OwnersEnd>, usize, usize) {
+    use super::super::cell::commands::end_published;
+    use super::super::cell::exercise::{Ended, end_status};
+    use super::commands::WRITERS;
+    let owned = base.clone();
+    let (sent, result) = std::sync::mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        let reported = writer.reported();
+        let exit = end_published(&owned, 2, Ended::Failed);
+        let status = end_status(&owned.state, 2, &owned);
+        let _ = sent.send((reported, exit, status));
+    });
+    let observed = result.recv_timeout(Duration::from_secs(10)).ok();
+    let kept = WRITERS.unfinished();
+    drop(release);
+    let joined = owner.join();
+    let begun = std::time::Instant::now();
+    while WRITERS.unfinished() != 0 && begun.elapsed() < SPAN {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let left = WRITERS.unfinished();
+    WRITERS.join_finished(kept_threads::forget_payload);
+    joined.expect("the owner's thread");
+    (observed, kept, left)
+}
+
+struct Latch(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+impl Drop for Latch {
     fn drop(&mut self) {
-        std::thread::sleep(Duration::from_millis(300));
-        self.0.store(true, Ordering::Release);
+        let _ = self.0.send(());
+        let _ = self.1.recv_timeout(Duration::from_secs(60));
     }
 }
 
-fn slow_put(ended: &Arc<AtomicBool>) -> super::commands::Publishing {
-    let slow = Slow(Arc::clone(ended));
-    Box::new(
-        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
-            let _ = &slow;
-            put(dir, name, bytes, form)
-        },
-    )
+#[test]
+fn an_answered_ready_writer_in_teardown_does_not_hold_the_owners_end_record() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "an_answered_ready_writer_in_teardown_does_not_hold_the_owners_end_record",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        let dir = unlocked();
+        let base = based(&dir);
+        let digest = "ab".repeat(32);
+        let (dropping, dropped) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let latch = Latch(dropping, released);
+        let publish = Box::new(
+            move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+                let _ = &latch;
+                put(dir, name, bytes, form)
+            },
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let held = std::fs::File::open(&dir);
+        let writer = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+        let dropped = dropped.recv_timeout(Duration::from_secs(10));
+        let confirmed = writer.confirmed();
+        let (observed, kept, left) = ended_beside(writer, &base, release);
+        dropped.expect("the premise: the writer drops its publisher");
+        assert!(
+            confirmed,
+            "the premise: the writer answered ahead of its teardown"
+        );
+        let (reported, exit, status) = observed.expect("the owner's end record");
+        assert_eq!(reported, Ok(Vec::new()), "the sampled answer");
+        assert_eq!((exit, status), (1, Ok(Some(1))));
+        assert_eq!(
+            (kept, left),
+            (1, 0),
+            "the list holds the writer in teardown, and the released writer ends and is joined"
+        );
+    });
 }
 
 #[test]
 fn finished_returns_once_the_writer_s_thread_has_ended() {
+    struct Slow(Arc<AtomicBool>);
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(300));
+            self.0.store(true, Ordering::Release);
+        }
+    }
     let setup = owner_setup();
     let base = based(&setup.state);
     let digest = "ab".repeat(32);
     let ended = Arc::new(AtomicBool::new(false));
-    let publish = slow_put(&ended);
+    let slow = Slow(Arc::clone(&ended));
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            let _ = &slow;
+            put(dir, name, bytes, form)
+        },
+    );
     let held = std::fs::File::open(&setup.state);
     let stop = Arc::new(AtomicBool::new(false));
     let started = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
@@ -1572,29 +1647,35 @@ fn finished_returns_once_the_writer_s_thread_has_ended() {
     );
 }
 
-/// `Slow::drop` delays writer teardown to expose a race between answer delivery and teardown.
 #[test]
-fn reported_returns_an_answered_writer_s_answer_once_its_thread_has_ended() {
+fn finished_forgets_the_payload_of_a_writer_that_panics_behind_its_answer() {
+    struct Bomb;
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            panic!("the payload's destructor ran on the joining thread");
+        }
+    }
+    struct Thrower;
+    impl Drop for Thrower {
+        fn drop(&mut self) {
+            std::panic::resume_unwind(Box::new(Bomb));
+        }
+    }
     let setup = owner_setup();
     let base = based(&setup.state);
     let digest = "ab".repeat(32);
-    let ended = Arc::new(AtomicBool::new(false));
-    let publish = slow_put(&ended);
+    let thrower = Thrower;
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            let _ = &thrower;
+            put(dir, name, bytes, form)
+        },
+    );
     let held = std::fs::File::open(&setup.state);
     let stop = Arc::new(AtomicBool::new(false));
     let started = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
-    let begun = std::time::Instant::now();
-    while !started.confirmed() {
-        assert!(begun.elapsed() < SPAN, "the writer confirms its record");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let (answer, unanswered) = started.reported();
-    assert_eq!(answer, Ok(Vec::new()));
-    assert!(unanswered.is_none(), "an answered writer is joined");
-    assert!(
-        ended.load(Ordering::Acquire),
-        "the writer's captures dropped ahead of reported's return"
-    );
+    let note = "the ready record's writer panicked behind its answer".to_owned();
+    assert_eq!(started.finished(), Ok(vec![note]));
 }
 
 fn unlocked() -> std::path::PathBuf {
@@ -2155,6 +2236,7 @@ fn the_gated_tenure_parts_with_the_device_ahead_of_its_wait_for_the_ready_writer
     let waited = at("Readying::reported");
     assert!(at("hand.until(") < waited, "{body}");
     assert!(at("hand.parted(") < waited, "{body}");
+    assert_eq!(body.matches("join(").count(), 0, "{body}");
 }
 
 /// The gated command hands its owner the exercise's own seed and key count. The owner's start record states
@@ -2594,7 +2676,7 @@ struct HeldServing {
 
 type Served<T = custody::Cycle> = std::thread::JoinHandle<(String, T)>;
 
-type Read<T = custody::Cycle> = Result<(HeldServing, Vec<u8>, T), (Cut, Served<T>)>;
+type Captured<T = custody::Cycle> = Result<(HeldServing, Vec<u8>, T), (Cut, Served<T>)>;
 
 const HELD_PARSES: usize = 120;
 
@@ -2618,7 +2700,7 @@ fn read_serving(
     reader: &std::fs::File,
     reached: impl Fn() -> bool,
     limits: (Duration, Duration),
-) -> Read {
+) -> Captured {
     read_serving_by(owner, || packet(reader), reached, limits)
 }
 
@@ -2627,7 +2709,7 @@ fn read_serving_by<T>(
     mut take: impl FnMut() -> std::io::Result<Option<Vec<u8>>>,
     reached: impl Fn() -> bool,
     (stall, limit): (Duration, Duration),
-) -> Read<T> {
+) -> Captured<T> {
     use std::time::Instant;
 
     use crate::net::serving::Serving;
@@ -2780,7 +2862,7 @@ fn held_owner(row: Row) -> (HeldServing, String, HeldEnd) {
     std::panic::set_hook(Box::new(|_| {}));
     let seen = crate::exact_child::on_standard_error(writer.as_fd(), || {
         let reached = || {
-            let stands = || ended().is_ok_and(|end| end.is_some());
+            let stands = || !matches!(ended(), Ok(None));
             logged.load(Ordering::Acquire) && (unwinds || stands())
         };
         read_serving(std::thread::spawn(owner), &reader, reached, (STALL, limit))
@@ -2887,6 +2969,14 @@ fn the_stream_s_reader_returns_a_serving_thread_that_is_live_at_its_limit() {
 /// signal, and the limit of zero has passed when that poll returns.
 #[test]
 fn the_stream_s_reader_joins_a_serving_thread_that_ends_inside_the_poll_that_passes_its_limit() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "the_stream_s_reader_joins_a_serving_thread_that_ends_inside_the_poll_that_passes_its_limit",
+    );
+    crate::exact_child::run(case, Duration::from_secs(180), joined_inside_the_poll);
+}
+
+fn joined_inside_the_poll() {
     use std::sync::mpsc::{Sender, channel};
     struct Ended(Sender<()>);
     impl Drop for Ended {

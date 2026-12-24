@@ -2346,3 +2346,24 @@ fn a_second_watch_on_a_thread_is_refused_and_the_standing_watch_stays() {
         "the standing watch holds its park hook and the refused watch is dropped"
     );
 }
+
+#[test]
+fn a_refused_watch_that_owns_the_standing_watch_s_guard_drops_with_the_slot_free() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::instants_tests::",
+        "a_refused_watch_that_owns_the_standing_watch_s_guard_drops_with_the_slot_free",
+    );
+    crate::exact_child::run(case, Duration::from_secs(60), || {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let plain = || Watch::of(&dir, &base, (1, 2), None, Box::new(|| {})).unwrap();
+        let standing = watching(plain());
+        let park = Box::new(move || {
+            let _ = &standing;
+        });
+        let owning = Watch::of(&dir, &base, (1, 2), None, park).unwrap();
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watching(owning)));
+        assert!(refused.is_err(), "a second watch on the thread is refused");
+        let _third = watching(plain());
+    });
+}

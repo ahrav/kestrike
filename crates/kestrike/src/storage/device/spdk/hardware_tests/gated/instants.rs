@@ -770,12 +770,11 @@ impl Drop for Watching {
 ///
 /// # Panics
 ///
-/// `watching` panics when the thread already holds a watch, and that watch stays installed.
+/// If the calling thread already holds a watch, `watching` panics before replacing it.
 pub(crate) fn watching(watch: Watch) -> Watching {
-    WATCH.with_borrow_mut(|standing| {
-        assert!(standing.is_none(), "the thread already holds a watch");
-        *standing = Some(watch);
-    });
+    let held = WATCH.with_borrow(Option::is_some);
+    assert!(!held, "the thread already holds a watch");
+    WATCH.set(Some(watch));
     Watching(std::marker::PhantomData)
 }
 

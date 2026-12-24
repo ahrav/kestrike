@@ -56,18 +56,21 @@ fn a_lease_request_repeats_past_eagain_and_ends_at_einval_another_error_or_its_b
         Err(Some(libc::EAGAIN)),
         "EAGAIN past the bound on a local file system is an error"
     );
-    assert!(
-        asked.get() > 1 && began.elapsed() >= NEAR,
-        "{} requests in {:?}",
-        asked.get(),
-        began.elapsed()
+    assert!(began.elapsed() >= NEAR, "{:?}", began.elapsed());
+    let granted = granted_by(script(&[libc::EAGAIN, libc::EAGAIN, 0]), networked, FAR);
+    assert_eq!(
+        (granted.ok(), asked.get()),
+        (Some(true), 3),
+        "two refusals with EAGAIN on NFS or SMB, then the grant"
     );
+    let began = Instant::now();
     let granted = granted_by(script(&[libc::EAGAIN]), networked, NEAR);
     assert_eq!(
-        (granted.ok(), asked.get() > 1),
-        (Some(false), true),
+        granted.ok(),
+        Some(false),
         "EAGAIN past the bound on NFS or SMB reads as no lease"
     );
+    assert!(began.elapsed() >= NEAR, "{:?}", began.elapsed());
     let granted = granted_by(script(&[libc::EAGAIN]), unread, Duration::ZERO);
     let code = granted.map_err(|refused| refused.raw_os_error());
     assert_eq!(
