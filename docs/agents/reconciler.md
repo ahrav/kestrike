@@ -889,13 +889,13 @@ What a failure of the name service or of the path reads as:
 
 Two reads on the reconciler's host tell these apart from a store that
 fails. Make each a few times, since one answer in many can be the slow
-one:
+one, with the shell variable `region` set to the configured `region`:
 
 ```sh
-time getent ahosts dynamodb.<region>.amazonaws.com
-openssl s_client -connect dynamodb.<region>.amazonaws.com:443 \
-  -servername dynamodb.<region>.amazonaws.com </dev/null 2>/dev/null |
-  openssl x509 -noout -issuer -subject
+endpoint="dynamodb.${region:?}.amazonaws.com"
+time getent ahosts "$endpoint"
+openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
+  </dev/null 2>/dev/null | openssl x509 -noout -issuer -subject
 ```
 
 The first is the lookup the run makes: a time of a second or more, or no
