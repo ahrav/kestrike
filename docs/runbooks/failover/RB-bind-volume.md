@@ -214,7 +214,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   (raise it to the extent and run again); where both held, run again only once a list is free as well.
 - An `attach shape:` line words a largest transfer of the driver's whose buffer is below the record chunk, and an
   effective queue that takes fewer commands than the selected shape's table, which holds 16 at a largest
-  transfer of 262,144 bytes or more and 24 below it; where both hold, the transfer's line stands. No input changes the
+  transfer of 262,144 bytes or more and 24 at a smaller one whose buffer holds the record chunk; where both hold, the
+  transfer's line stands. No input changes the
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
   `{escalation_owner}`.
 - The `attach:` line keeps its code, and a second line names the state file at fault: `host.key` (the key

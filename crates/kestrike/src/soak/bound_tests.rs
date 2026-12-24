@@ -1303,9 +1303,7 @@ fn refused_before_the_attach(
         .expect("the controller stopped, so the run hands its outcome back");
     assert_eq!(
         outcome,
-        Err(format!(
-            "attach shape: {words} of {EBS:?}; no input of the soak changes the shape, so stop soaking this volume, since each run spends an attempt of its soak store, keep this line and escalate"
-        )),
+        Err(format!("attach shape: {words} of {EBS:?}; {ACT}")),
         "closed: {closed}"
     );
     assert!(
@@ -1317,13 +1315,14 @@ fn refused_before_the_attach(
 
 #[test]
 fn a_grant_whose_buffer_is_below_the_record_chunk_ends_the_run_with_the_shape_s_refusal() {
-    for (address, closed) in [
-        ("scripted:soak-shape-header-fit", false),
-        ("scripted:soak-shape-header-fit-closed", true),
+    for (address, closed, entries) in [
+        ("scripted:soak-shape-header-fit", false, QUEUE_ENTRIES),
+        ("scripted:soak-shape-header-fit-closed", true, QUEUE_ENTRIES),
+        ("scripted:soak-shape-header-fit-and-table", false, 16),
     ] {
         refused_before_the_attach(
             address,
-            (QUEUE_ENTRIES, 4096),
+            (entries, 4096),
             closed,
             "the driver's largest usable transfer of 4096 bytes selects a buffer below the record chunk of 8192 bytes; \
              HeaderFit { granted: 4096, chunk: 8192 }",
@@ -3528,4 +3527,41 @@ fn a_device_whose_atomic_unit_exceeds_its_command_ends_the_run_at_the_volume_att
     assert_eq!(steps.requests, [16, 24]);
     assert_unmapped_in_reverse(&steps.builds[0].1);
     assert!(!scripted_attached(ADDRESS));
+}
+
+#[test]
+fn the_shipped_attach_names_the_metadata_read_that_failed_and_leaves_no_controller_attached() {
+    use super::bound::Shipped;
+    use crate::failover::admission::AdmissionError;
+    use crate::storage::SpdkAttachError;
+    use crate::storage::device::recorded_serving_attach;
+    struct Silent;
+    impl crate::bind::Metadata for Silent {
+        fn get(&self, _: &str) -> std::io::Result<String> {
+            Err(std::io::ErrorKind::TimedOut.into())
+        }
+    }
+    let bdf = "0000:5c:1e.0";
+    let setup = recorded_serving_attach(bdf);
+    let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut steps = Shipped {
+        metadata: Box::new(|| Ok(Box::new(Silent))),
+        ..shipped(&setup, &nvme)
+    };
+    let mut registration = registration_tests::ready(&env, &arena);
+    let refused = steps.attach(&mut registration, SPDK).map(drop);
+    let attach = SpdkAttachError::Authority(AdmissionError::Instance);
+    assert_eq!(
+        refused,
+        Err(format!(
+            "attach: {attach}\nkestrike-soak: attach: no answer from the instance metadata service for instance-id (timed out); the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) and a response hop limit that reaches this process (HttpPutResponseHopLimit)"
+        ))
+    );
+    assert!(!scripted_attached(bdf), "no controller stays attached");
+    assert_eq!(
+        registration.devices(),
+        0,
+        "the registration counts no device"
+    );
 }

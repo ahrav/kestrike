@@ -192,7 +192,14 @@ fn the_soak_admits_no_mapping_of_a_single_reach_row_while_the_recovery_block_wri
     let mut refused = Vec::new();
     let mut opened = Vec::new();
     for (kind, _, pci) in crate::bind::identities() {
-        let nvme = mapped(&setup, kind, pci);
+        let mut nvme = mapped(&setup, kind, pci);
+        if pci == (0x1d0f, 0x8061) {
+            nvme.serial = crate::bind::serial_of(&nvme.volume).unwrap();
+        }
+        assert!(
+            crate::storage::device::recorded_identity(&nvme).is_ok(),
+            "premise: {kind} at {pci:04x?} is a binding its identity row accepts"
+        );
         match admitted(&nvme, crate::soak::store::reach(&nvme)) {
             Ok(()) => opened.push((kind, pci)),
             Err(Refused {
@@ -209,8 +216,13 @@ fn the_soak_admits_no_mapping_of_a_single_reach_row_while_the_recovery_block_wri
     );
     assert_eq!(
         refused, single,
-        "a soak run over a single-reach row attaches a device whose root can take the sealed version, which the recovery block's write range does not declare"
+        "the soak refuses each single-reach row by its own reach"
     );
     let versions = FormatSet::current().versions(Family::RecoveryBlock);
-    assert_eq!(versions.writes, (0x8004, 0x8004));
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    assert_eq!(
+        versions.writes,
+        (atomic, atomic),
+        "the recovery block's declared write range leaves the sealed version out, beside a soak that opens no store for a single-reach row"
+    );
 }
