@@ -208,8 +208,10 @@ store reads unanswered. On each such tick the read costs one store read
 for each due volume: a listed volume that carries a layout tag, or one
 that an earlier tick left unread, that the tick read in no shard's
 records. It costs one more read, of the shard's receipt, where such a
-volume's record names a listed shard that the tick read beside one attach
-event, and at most five for each shard the directory omits that such a
+volume's record holds the one attach event of a volume that has held no
+tenure (`reconcile::unused`) and names a listed shard whose shard record
+the tick read, and at most five, once a tick, for each shard the directory
+omits that such a
 record names. The loop remembers no volume as read: each such tick of that
 time reads every due volume again. In a zone of two hosts and three shards
 with one shard omitted, a tick's own nine store reads grow by six for two
@@ -277,31 +279,44 @@ A tick makes its reads in series: the directory file, the instance
 listing, the volume listing, then one store read of the census and three
 for each shard the directory lists (the shard record, the record of its
 active volume and its replacement receipt), so 3,001 store reads for 1,000
-shards. Each added read has its condition (`shard_records`, `look_up`,
+shards. A tick whose directory the loop does not admit makes no store
+read, and a tick whose census read fails, or returns bytes that do not
+decode, reads no shard. A shard's reads run in that order, each added
+read at its place, and end at the first that fails: a volume record that
+the store does not hold fails its read, where an absent receipt reads as
+no receipt and the reads go on. Each added read has its condition (`shard_records`, `look_up`,
 `count_unnamed` and `omitted` in
 `crates/kestrike/src/failover/zone_loop/observe.rs`):
 
 - A shard whose record names a spare adds the read of the spare's volume
-  record.
-- A shard whose receipt is of a later generation and names a volume that
+  record, behind the read of its active volume's record and ahead of the
+  receipt's.
+- A shard of `Shared` reach whose receipt is of a later generation than
+  its record and names a created volume that
   is neither its active volume nor its spare adds the read of that
   volume's record. A shard therefore costs five store reads at most, and
   one where the store holds no shard record.
-- On a tick where a read shard's active volume has an error run, or a read
+- On a tick where a read shard's active volume has an error run on the
+  tick's complete volume listing, or a read
   shard of `Shared` reach holds a receipt of a later generation, the
   lookups add one receipt read for each shard that the loop last read with
-  an open or issued receipt and that the directory no longer lists, and
-  one record read for each listed volume that reads impaired, lost or
-  without a value and that no shard's records named.
+  `Shared` reach and an open or issued receipt and that the directory no
+  longer lists, and, on a complete volume listing, one record read for
+  each listed volume that reads impaired, lost or without a value and that
+  no read shard's records name as its active volume, its spare or its
+  receipt's created volume. A lookup that fails stops no later one.
 - On any other tick whose volume listing, census and shard reads all
   succeeded, the count of unnamed volumes adds one record read for each
-  listed volume that reads impaired or lost, that no shard's records named
-  and that no earlier lookup read retired.
+  listed volume that reads impaired or lost, that no read shard's records
+  name, and that no lookup has read retired since a complete listing
+  last held it available or left it out.
 - For `debt_max_us` from a run's first tick, on each tick whose volume
   listing and store reads all answered, the restart read adds one record
-  read for each due volume, one receipt read where that record names a
-  listed shard that the tick read beside one attach event, and at most
-  five reads for each shard the directory omits that such a record names
+  read for each due volume, one receipt read where that record holds the
+  one attach event of a volume that has held no tenure
+  (`reconcile::unused`) and names a listed shard whose shard record the
+  tick read, and at most five reads, once a tick, for each shard the
+  directory omits that such a record names
   ([Tick timing](#tick-timing)).
 
 Each listing has
@@ -337,7 +352,13 @@ standard output, ahead of its first status line.
   tick started outside the listing gap of the one before. `<n>` counts from
   the previous tick's start or, behind a tick that ran over, from one tick
   period before the end the run reported for it; a tick that printed the
-  line on no progress counts from its start. The zone's
+  line on no progress counts from its start. Every print of the line
+  carries the same clause,
+  `where a previous tick that ran over counts from one tick period before its end`.
+  Behind a tick that printed the line on no progress the clause gives no
+  count of that print: the run reported no end for that tick, and `<n>` is
+  the time from that tick's start to this tick's start, the standstill
+  included. The zone's
   dwells, absence counts and error runs start again from this tick's
   listings, and every host's answered window restarts.
 
@@ -383,6 +404,22 @@ before the standstill. A listing that answers 9.9 s behind its request
 continues them. A standstill at or under the bound reads as the tick's own time: a
 dwell gains at most two tick periods across such a tick and a count one
 listing.
+
+The run judges a listing late at the listing's own answer and at no later
+mark. A standstill above the bound that falls behind both listings,
+between two store reads or between the last read and the end of the
+publish, therefore changes no judgment of its tick: the tick publishes
+its rows and its sealed status, made from the listings read ahead of the
+standstill, under the `observed_us` and the `observed_at_us` of the tick's
+start. Where the standstill ends ahead of the reading `ended_us`, which
+the run takes behind the survey and the seal, `ended_us - observed_us`
+holds it and the document reads `overran` true. Where it falls in the
+publish, `ended_us` stands ahead of it and the line on a slow publish
+names it. In both cases the run prints the line on no progress behind the
+publish, with the tick's number, and reports no end for the tick. A
+reader of such a status finds that line in the journal: the status's rows
+stand on listings older than the standstill, and the next listing is held
+to the bound from the tick's start, as the paragraph above states.
 
 The answered window of the hosts' report reads keeps the bound it had: a
 tick that starts more than two tick periods after the start of the one
@@ -430,8 +467,16 @@ on the evaluator's receive clock and read a zone's status itself:
   10 s, deploy the evaluator with this row's window raised to twice that
   `tick_us`: under the shipped window a zone whose `tick_us` is above 20 s
   reads late on every status of a healthy loop.
-- `status-absent` fires after 60 s. One long silence fires `status-late`
-  first and `status-absent` 40 s behind it. Both route to
+- `status-absent` fires after 60 s. At the shipped windows one long
+  silence fires `status-late` first and `status-absent` 40 s behind it.
+  On an evaluator deployed with the window of `status-late` raised to
+  twice a zone's `tick_us`, as the entry above states, `status-late`
+  fires at twice that `tick_us` and `status-absent` at its own 60 s, both
+  counted from the zone's last accepted status. `status-late` then fires
+  first only for a `tick_us` under 30 s, ahead by 60 s less twice the
+  `tick_us`; for a `tick_us` of 30 s or more `status-absent` fires with it
+  or ahead of it, unless that row's window is raised as
+  [Status output](#status-output) states. Both route to
   [RB-control-plane](../runbooks/failover/RB-control-plane.md#a-late-status),
   whose section on a late status is read first. A tick that takes longer
   than 60 s fires both on a unit that runs. `status-absent` shows a receive
@@ -510,7 +555,12 @@ reads one shard on, so the shards those last reads reach move through the
 list: a shard stays `Unobserved` for about as many ticks in a row as the
 table leaves shards unread on a tick, and its row's `ticks` counts them.
 `store-unread` fires on the sixth consecutive status that counts an unread
-shard.
+shard. The row reads the zone's count (`zones.blockers.store-unavailable`),
+so the six statuses need not count the same shard. A status that counts
+none ends the firing, and the row fires again only once 30 consecutive
+statuses have counted none (`again` of the row in
+`crates/kestrike/src/failover/report/alarms.json`): a count that returns
+sooner raises no second ticket.
 
 ## Exit codes
 
@@ -520,7 +570,7 @@ shard.
 | 1 | `--version` of a build that recorded no revision, or a version text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or an input file stands in the state directory (`init`, `run`). For `check`: the candidate failed a check of the directory file, the file it is compared with failed one, or the loop's succession rule refuses the candidate behind that file. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
-| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, or `does not decode as a watermark`; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
+| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, or `does not decode as a watermark`; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
 
 Under the unit the service manager names an ended run's exit in the
@@ -533,8 +583,23 @@ table above gives each number's meaning. `systemctl status` and
 `systemctl show` hold an ended run's exit status and `InvocationID` only on
 an enabled unit or on one that ended `failed`, as exit 2, 3 or 4 leaves
 it; a unit that is installed, not enabled and stopped reads
-`inactive (dead)` with neither, and that journal line is the one read of
-its last run's end.
+`inactive (dead)` with neither. A run that a stop ended leaves no
+`Main process exited` line either: it exits 0 behind its tick in progress
+and prints no line for its end, and the service manager writes the exit
+line of a clean exit at its debug level alone (`unit_log_process_exit` in
+`src/core/unit.c` at the tag `v252`). The journal holds the service
+manager's `Stopping` line for the unit, the run's own lines up to its
+last tick behind it, and the manager's `Stopped` line for the unit behind
+those. Each of the two names the unit by its file name, its description
+or both, as the manager's `StatusUnitFormat=` sets, as
+`Stopped kestrike-reconciler.service - Kestrike zone reconciler (survey only).`
+for both. The system manager writes
+`kestrike-reconciler.service: Deactivated successfully.` between the two
+(`unit_log_success` in the same file). Those lines are the one read of
+such a run's end. A stop that outlasts `TimeoutStopSec` leaves
+`State 'stop-sigterm' timed out. Killing.`, then
+`Main process exited, code=killed, status=9/KILL` and
+`Failed with result 'timeout'.`
 
 ## Configuration file
 
@@ -901,7 +966,7 @@ on open descriptors. A `watermark` that a mount covers, as a bind mount of
 another file at that name does, is refused ahead of every read, write and
 sync of the mounted file. Where the cover stands at `run`'s load, `run`
 exits 4 with
-`state directory: the file watermark stands on another mount than its directory`
+`state directory <path>: the file watermark stands on another mount than its directory`
 ahead of the store table's open. Where a `watermark.tmp` that holds marks
 in a layout the sweep proves stands beside the covered file, the open of the
 directory exits 4 with the line that names that kept entry; the line's cause
@@ -929,11 +994,12 @@ place. A state directory that is itself a
 mount point passes, since its files stand on its mount. The comparison needs
 a kernel that reports a mount ID, Linux 5.8 or later: on an earlier kernel
 `run` exits 4 with
-`state directory: the kernel reports no mount ID for the file watermark or for its directory`.
+`state directory <path>: the kernel reports no mount ID for the file watermark or for its directory`.
 Where a read of a mount ID or the comparison of the opened file with the
 entry it pinned fails, `run` exits 4 with
-`state directory: the mount of the file watermark or of its directory could not be read`
-and that failure behind it. The open of the directory gives the same text
+`state directory <path>: the mount of the file watermark or of its directory could not be read`
+and that failure behind it. Each of the three lines holds the configured
+path, as every exit-4 line of `run` does. The open of the directory gives the same text
 for the file `watermark.tmp` where it reads a staged file. The same step of
 RB-control-plane holds both lines.
 
@@ -1303,6 +1369,28 @@ carries the store's fault in the `error` of each row that reads
 `Unavailable`, where the tick's failed store reads returned one fault
 ([Status output](#status-output)); the sealed status carries no fault.
 
+One rule places each line of a run on standard error against the tick's
+publish. A line that names what a tick's survey read, or how long the
+tick took, stands behind that tick's
+publish: the lines of this section, the `admitted` line of a directory,
+the line of a refusal by succession, and the tick's timing lines other
+than the gap line. A tick that a failed read of the clock ends publishes
+nothing and names its failed sources ahead of the run's exit. A line
+whose fact the run holds ahead of the tick's
+survey, or that names no read of the survey, is written where the run finds
+the fact, ahead of that publish. There are four: the line of the times in
+force, once, behind the table's open and ahead of the first tick; the
+line of a directory file that fails a check or names another zone, at the
+reread that opens the tick (`read_directory` in
+`crates/kestrike-reconciler/src/run.rs`);
+the gap line, at the tick's start; and
+`the tick's status did not seal: <error>`, behind the tick's reads and
+ahead of its publish. The run writes each line in the loop's thread
+([Tick timing](#tick-timing)), so a standard error that nothing drains
+holds the loop at the line it writes: at one of those four the tick's
+status is not yet published, and at a line behind the publish the tick's
+files are in place. Under the unit the journal drains the stream.
+
 ## Verdict output
 
 `verdict` prints its lines on standard output, each value under its variant
@@ -1481,6 +1569,16 @@ answer above 64 KiB; and `WouldBlock` (`operation would block`) where both
 of the client's refresh threads are still inside a request of an earlier
 read. A state of the instance in this list stands until someone changes
 the instance, and each restart ends the same way until then.
+
+A kind of the table names the service's answer only where a request got
+one. A request that fails at its connect or its write keeps the operating
+system's kind (`kind` in `crates/kestrike-aws/src/credentials.rs`), and
+the line carries the kind and no status. `PermissionDenied` is therefore
+also the kind of a connect that the host's kernel refuses with `EACCES` or
+`EPERM`, which connect(2) gives for a local firewall rule, and `TimedOut`
+the kind of a connect that gets no answer. For those two kinds read the
+host's own packet filter and routes beside the instance's metadata
+options.
 
 ## Deployment
 
