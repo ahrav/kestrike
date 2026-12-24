@@ -22,7 +22,7 @@ use kestrike_reconciler::config::{self, Service};
 use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
-use kestrike_reconciler::state::{LockedState, StateError};
+use kestrike_reconciler::state::LockedState;
 
 fn main() -> ExitCode {
     let args: Result<Vec<String>, _> = std::env::args_os()
@@ -85,22 +85,18 @@ fn init(service: &Service) -> u8 {
         cli::report(format_args!("signal handlers: {error}"));
         return cli::EXIT_OPEN;
     }
-    let refused = |error: StateError| {
-        cli::report(format_args!(
-            "state directory {}: {error}",
-            service.state().display()
-        ));
-        cli::EXIT_STATE
-    };
-    let locked = match LockedState::create(service.state()) {
-        Ok(locked) => locked,
-        Err(error) => return refused(error),
-    };
-    if let Err(error) = service.outside(&locked) {
+    let locked = LockedState::create(service.state());
+    if let Err(error) = locked
+        .as_ref()
+        .map_or(Ok(()), |locked| service.outside(locked))
+    {
         cli::report(format_args!("{error}"));
         return cli::EXIT_CONFIG;
     }
-    match locked.swept().and_then(|state| state.init()) {
+    match locked
+        .and_then(LockedState::swept)
+        .and_then(|state| state.init())
+    {
         Ok(()) => {
             let _ = writeln!(
                 std::io::stdout(),
@@ -110,7 +106,13 @@ fn init(service: &Service) -> u8 {
             );
             cli::EXIT_OK
         }
-        Err(error) => refused(error),
+        Err(error) => {
+            cli::report(format_args!(
+                "state directory {}: {error}",
+                service.state().display()
+            ));
+            cli::EXIT_STATE
+        }
     }
 }
 

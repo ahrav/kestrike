@@ -16,85 +16,72 @@ const NEW_KEY: &str = "3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3
 /// `read` formats listing refusals as `refused: <Debug>: <condition>`.
 #[test]
 fn a_listing_refusal_keeps_its_debug_form_and_states_the_condition() {
-    type Edit = fn(&mut Value);
     let layout = "the layout of shard 1 has fewer than 3 slots, a `slot_units` other than its `entries` require, \
                   or `units` below the floor of its slots";
-    let cases: [(Edit, String); 11] = [
+    let roles = "refused: RolesMax: `host_roles_max` is 0 or above 128";
+    let set: [(&str, Value, String); 8] = [
+        ("/host_roles_max", json!(0), roles.to_owned()),
+        ("/host_roles_max", json!(129), roles.to_owned()),
         (
-            |d| d["host_roles_max"] = json!(0),
-            "refused: RolesMax: `host_roles_max` is 0 or above 128".to_owned(),
-        ),
-        (
-            |d| d["host_roles_max"] = json!(129),
-            "refused: RolesMax: `host_roles_max` is 0 or above 128".to_owned(),
-        ),
-        (
-            |d| d["hosts"][1]["host"] = json!(11),
+            "/hosts/1/host",
+            json!(11),
             "refused: DuplicateHost(Host(11)): host 11 is listed more than once".to_owned(),
         ),
         (
-            |d| d["hosts"][1]["instance"] = json!("i-0000000000000000b"),
+            "/hosts/1/instance",
+            json!("i-0000000000000000b"),
             "refused: DuplicateInstance(Host(12)): host 12 names the instance of a lower-numbered host"
                 .to_owned(),
         ),
         (
-            |d| d["shards"][1]["shard"] = json!(1),
+            "/shards/1/shard",
+            json!(1),
             "refused: DuplicateShard(Shard(1)): shard 1 is listed more than once".to_owned(),
         ),
         (
-            |d| d["shards"][0]["layout"]["slots"] = json!(2),
+            "/shards/0/layout/slots",
+            json!(2),
             format!("refused: Layout(Shard(1), TooFewSlots {{ slots: 2 }}): {layout}"),
         ),
         (
-            |d| d["shards"][0]["layout"]["units"] = json!(17),
+            "/shards/0/layout/units",
+            json!(17),
             format!("refused: Layout(Shard(1), BelowFloor {{ units: 17, floor: 18 }}): {layout}"),
         ),
         (
-            |d| {
-                d["request_keys"].as_array_mut().unwrap().pop();
-            },
-            "refused: MissingKey(Host(12)): host 12 lacks a report key or a request key".to_owned(),
-        ),
-        (
-            |d| {
-                let second = json!({ "host": 11, "key": NEW_KEY });
-                d["report_keys"].as_array_mut().unwrap().push(second);
-            },
-            "refused: DuplicateKey(Host(11)): host 11 has two report keys or two request keys"
-                .to_owned(),
-        ),
-        (
-            |d| {
-                let reported = d["report_keys"][1]["key"].clone();
-                d["request_keys"][0]["key"] = reported;
-            },
+            "/request_keys/0/key",
+            json!("1212121212121212121212121212121212121212121212121212121212121212"),
             "refused: SharedKey(Host(11)): a key of host 11 holds the value of an earlier entry of \
              `report_keys` or `request_keys`"
                 .to_owned(),
         ),
-        (
-            |d| {
-                for (list, digit) in [("report_keys", "3"), ("request_keys", "4")] {
-                    let key = json!({ "host": 13, "key": digit.repeat(64) });
-                    d[list].as_array_mut().unwrap().push(key);
-                }
-            },
-            "refused: UnlistedKey(Host(13)): a key names host 13, which `hosts` does not list"
-                .to_owned(),
-        ),
     ];
     let scratch = Scratch::new("listing-refusals");
-    for (edit, expected) in cases {
+    for (field, value, expected) in set {
+        let edit = |d: &mut Value| *d.pointer_mut(field).unwrap() = value;
         assert_eq!(refused(&scratch, edit), expected);
     }
+    let entry = |host: u64, digit: &str| json!({ "host": host, "key": digit.repeat(64) });
+    let push = |d: &mut Value, list: &str, key: Value| d[list].as_array_mut().unwrap().push(key);
+    let missing = |d: &mut Value| drop(d["request_keys"].as_array_mut().unwrap().pop());
+    assert_eq!(
+        refused(&scratch, missing),
+        "refused: MissingKey(Host(12)): host 12 lacks a report key or a request key"
+    );
+    assert_eq!(
+        refused(&scratch, |d| push(d, "report_keys", entry(11, "3"))),
+        "refused: DuplicateKey(Host(11)): host 11 has two report keys or two request keys"
+    );
+    let unlisted = |d: &mut Value| {
+        push(d, "report_keys", entry(13, "3"));
+        push(d, "request_keys", entry(13, "4"));
+    };
+    assert_eq!(
+        refused(&scratch, unlisted),
+        "refused: UnlistedKey(Host(13)): a key names host 13, which `hosts` does not list"
+    );
     let at_the_bound = scratch.directory(|d| d["host_roles_max"] = json!(128));
     read(&at_the_bound).expect("`host_roles_max` of 128 is admitted");
-}
-
-/// `read` assigns each shard the file's zone and creates keys from `report_keys` and `request_keys`, so the test
-/// constructs the foreign-shard and foreign-key refusals directly.
-#[test]
-fn a_refusal_of_a_foreign_shard_or_key_states_its_condition() {
     let foreign = |refusal: DirectoryRefusal| DirectoryError::Refused(refusal).to_string();
     assert_eq!(
         foreign(DirectoryRefusal::ForeignShard(Shard::new(7).unwrap())),
@@ -155,36 +142,23 @@ fn a_malformed_key_names_its_entry_and_the_digits_a_key_holds() {
 }
 
 #[test]
-fn a_shape_error_reads_as_its_kind_at_line_3_and_its_column() {
+fn a_shape_error_reads_as_its_kind_at_its_line_and_column() {
     let scratch = Scratch::new("shape-kinds");
     let cases = [
-        (r#""role": "owner", "state": "active""#, "an unknown field"),
-        (r#""state": "idle""#, "an unknown variant"),
+        ("/hosts/0/role", json!("owner"), "an unknown field"),
+        ("/hosts/0/state", json!("idle"), "an unknown variant"),
+        ("/hosts/0/color", json!("red"), "a value of the wrong type"),
         (
-            r#""state": "active", "color": "red""#,
-            "a value of the wrong type",
-        ),
-        (
-            r#""state": "active", "color": 70000"#,
+            "/hosts/0/color",
+            json!(70000),
             "a value its field does not take",
         ),
     ];
-    for (edit, kind) in cases {
-        let color = if edit.contains("color") {
-            ""
-        } else {
-            r#""color": 0, "#
-        };
-        let file = format!(
-            "{{\"format\": 2, \"version\": 1, \"zone\": 1, \"zone_hold\": false, \"host_roles_max\": 10,\n\
-             \"hosts\": [{{\"host\": 11, \"instance\": \"i-0000000000000000b\", \"zone\": 1, \"partition\": 1, {color}\n\
-             {edit}}}], \"shards\": [], \"report_keys\": [], \"request_keys\": []}}\n"
-        );
-        let text = read(&scratch.write("directory.json", &file))
-            .unwrap_err()
-            .to_string();
+    for (field, value, kind) in cases {
+        let (host, name) = field.rsplit_once('/').unwrap();
+        let text = refused(&scratch, |d| d.pointer_mut(host).unwrap()[name] = value);
         let column = text
-            .strip_prefix(&format!("{kind} at line 3 column "))
+            .strip_prefix(&format!("{kind} at line 1 column "))
             .unwrap_or_else(|| panic!("{kind}: {text}"));
         assert!(column.parse::<usize>().is_ok(), "{kind}: {text}");
         let quoted = ["role", "idle", "red", "70000"];

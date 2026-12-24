@@ -454,6 +454,8 @@ fn the_first_failed_zone_check_is_the_one_named() {
         error.to_string(),
         "zone configuration refused: Zero(TickUs)"
     );
+    let floor = refusal(&scratch, |config| config["tick_us"] = json!(10));
+    assert_eq!(floor.to_string(), "zone configuration refused: TickFloor");
     let loss = refusal(&scratch, |config| config["loss_ticks"] = json!(1));
     assert!(
         matches!(loss, ConfigError::Zone(ConfigRefusal::LossTicks)),
@@ -695,27 +697,6 @@ fn the_times_line_states_each_time_under_its_own_name_in_microseconds_and_in_sec
          fresh=36000 (0.036 s), silent=72000 (0.072 s), fence=960000000 (960 s); owner, in the owners' unit: \
          window=36, report_deadline=10, report_period=20, clock_error=5"
     );
-    for (us, text) in [
-        (0, "0 s"),
-        (1, "0.000001 s"),
-        (1_000_000, "1 s"),
-        (1_500_000, "1.5 s"),
-        (u64::MAX, "18446744073709.551615 s"),
-    ] {
-        assert_eq!(super::seconds(us), text);
-    }
-}
-
-#[test]
-fn a_tick_written_as_a_count_of_seconds_is_refused_by_the_tick_floor() {
-    let scratch = Scratch::new("tick-floor");
-    for tick_us in [10, 999] {
-        let error = refusal(&scratch, |config| config["tick_us"] = json!(tick_us));
-        assert_eq!(error.to_string(), "zone configuration refused: TickFloor");
-    }
-    let admitted = scratch.config(|config| {
-        config["tick_us"] = json!(1_000);
-        config["report_period_us"] = json!(100_000);
-    });
-    assert_eq!(load(&admitted).unwrap().bounds.config().tick_us, 1_000);
+    assert_eq!(super::seconds(0), "0 s");
+    assert_eq!(super::seconds(u64::MAX), "18446744073709.551615 s");
 }

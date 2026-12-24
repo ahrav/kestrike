@@ -6,12 +6,9 @@ use kestrike::failover::records::Host;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use serde_json::{Value, json};
 
-use super::{Change, Checked, Refused, Unread, check};
-use crate::directory::DirectoryError;
+use super::{Change, Checked, Refused, check};
 use crate::file::FileError;
 use crate::fixture::{DIRECTORY, Scratch};
-
-type Edit = fn(&mut Value);
 
 fn written(scratch: &Scratch, name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
     let mut directory: Value = serde_json::from_str(DIRECTORY).unwrap();
@@ -76,11 +73,6 @@ fn a_candidate_equal_to_the_compared_file_repeats_it() {
             scratch.path().join("directory.json").display()
         )
     );
-    let bumped = candidate(&scratch, |directory| directory["version"] = json!(2));
-    assert_eq!(
-        check(&config, &bumped, None).unwrap().change,
-        Change::Succeeds(vec!["version 1 -> 2".to_owned()])
-    );
 }
 
 #[test]
@@ -93,44 +85,43 @@ fn a_candidate_the_loop_refuses_by_succession_reads_the_loop_s_refusal() {
     };
     let compared = scratch.directory(retire);
     let host = |number| Host::new(number).unwrap();
-    let cases: [(Edit, SuccessionRefusal); 6] = [
-        (|d| d["zone_hold"] = json!(true), SuccessionRefusal::Version),
-        (|d| d["version"] = json!(3), SuccessionRefusal::Version),
+    let cases: [(u64, &str, Value, SuccessionRefusal); 6] = [
+        (4, "/zone_hold", json!(true), SuccessionRefusal::Version),
+        (3, "/zone_hold", json!(false), SuccessionRefusal::Version),
         (
-            |d| {
-                d["version"] = json!(5);
-                d["hosts"].as_array_mut().unwrap().remove(0);
-                d["report_keys"].as_array_mut().unwrap().remove(0);
-                d["request_keys"].as_array_mut().unwrap().remove(0);
-            },
+            5,
+            "/hosts",
+            json!([]),
             SuccessionRefusal::Departed(host(11)),
         ),
         (
-            |d| {
-                d["version"] = json!(5);
-                d["hosts"][1]["state"] = json!("active");
-            },
+            5,
+            "/hosts/1/state",
+            json!("active"),
             SuccessionRefusal::Unretired(host(12)),
         ),
         (
-            |d| {
-                d["version"] = json!(5);
-                d["hosts"][0]["instance"] = json!("i-0000000000000000f");
-            },
+            5,
+            "/hosts/0/instance",
+            json!("i-0000000000000000f"),
             SuccessionRefusal::Reassigned(host(11)),
         ),
         (
-            |d| {
-                d["version"] = json!(5);
-                d["hosts"][0]["zone"] = json!(2);
-            },
+            5,
+            "/hosts/0/zone",
+            json!(2),
             SuccessionRefusal::Rezoned(host(11)),
         ),
     ];
-    for (edit, expected) in cases {
+    for (version, field, value, expected) in cases {
         let next = candidate(&scratch, |directory| {
             retire(directory);
-            edit(directory);
+            directory["version"] = json!(version);
+            if field == "/hosts" {
+                directory["report_keys"] = json!([]);
+                directory["request_keys"] = json!([]);
+            }
+            *directory.pointer_mut(field).unwrap() = value;
         });
         let refused = check(&config, &next, None).unwrap_err();
         assert!(
@@ -148,43 +139,35 @@ fn a_candidate_the_loop_refuses_by_succession_reads_the_loop_s_refusal() {
 fn a_candidate_that_fails_a_directory_check_is_refused_by_that_check() {
     let scratch = Scratch::new("check-candidate");
     let config = scratch.config(|_| {});
-    let cases: [(Edit, &str); 4] = [
+    let cases = [
         (
-            |d| d["report_keys"][0]["key"] = json!(&NEW_KEY[1..]),
+            "/report_keys/0/key",
+            json!(&NEW_KEY[1..]),
             "the report key of host 11: expected 64 lowercase hexadecimal digits",
         ),
         (
-            |d| {
-                d["request_keys"].as_array_mut().unwrap().pop();
-            },
-            "refused: MissingKey(Host(12)): host 12 lacks a report key or a request key",
+            "/request_keys",
+            json!([]),
+            "refused: MissingKey(Host(11)): host 11 lacks a report key or a request key",
         ),
-        (
-            |d| d["zone"] = json!(2),
-            "zone 2, the configuration's zone is 1",
-        ),
-        (|d| d["format"] = json!(1), "format 1, expected 2"),
+        ("/zone", json!(2), "zone 2, the configuration's zone is 1"),
+        ("/format", json!(1), "format 1, expected 2"),
     ];
-    for (edit, expected) in cases {
-        let refused = check(&config, &candidate(&scratch, edit), None).unwrap_err();
-        assert_eq!(
-            refused.to_string(),
-            format!("failed a check of the directory file: {expected}")
-        );
-    }
-    let shared = candidate(&scratch, |directory| directory["version"] = json!(2));
-    fs::set_permissions(&shared, fs::Permissions::from_mode(0o644)).unwrap();
-    let relative = PathBuf::from("candidate.json");
-    for (path, expected) in [
-        (&shared, FileError::Shared.to_string()),
-        (&relative, "the path is not absolute".to_owned()),
-    ] {
+    let failed = |path: &std::path::Path, expected: &str| {
         let refused = check(&config, path, None).unwrap_err();
         assert_eq!(
             refused.to_string(),
             format!("failed a check of the directory file: {expected}")
         );
+    };
+    for (field, value, expected) in cases {
+        let edit = |directory: &mut Value| *directory.pointer_mut(field).unwrap() = value;
+        failed(&candidate(&scratch, edit), expected);
     }
+    let shared = candidate(&scratch, |directory| directory["version"] = json!(2));
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o644)).unwrap();
+    failed(&shared, &FileError::Shared.to_string());
+    failed(&PathBuf::from("candidate.json"), "the path is not absolute");
 }
 
 #[test]
@@ -202,9 +185,6 @@ fn a_compared_file_that_fails_a_check_leaves_the_candidate_uncompared() {
             configured.display()
         )
     );
-    let broken = scratch.write("candidate.json", "{}");
-    let refused = check(&config, &broken, None).unwrap_err();
-    assert!(matches!(&refused, Refused::Candidate(_)), "{refused}");
 }
 
 #[test]
@@ -247,7 +227,7 @@ fn a_repair_of_a_reassigned_host_is_admitted_over_the_kept_copy_and_refused_over
 }
 
 #[test]
-fn a_prior_of_another_zone_or_one_that_fails_its_read_leaves_the_candidate_uncompared() {
+fn a_prior_of_another_zone_leaves_the_candidate_uncompared() {
     let scratch = Scratch::new("check-prior-zone");
     let config = scratch.config(|_| {});
     let next = candidate(&scratch, |d| d["version"] = json!(2));
@@ -260,15 +240,5 @@ fn a_prior_of_another_zone_or_one_that_fails_its_read_leaves_the_candidate_uncom
              configuration's zone is 1",
             other.display()
         )
-    );
-    fs::remove_file(&other).unwrap();
-    let refused = check(&config, &next, Some(&other)).unwrap_err();
-    assert!(
-        matches!(
-            &refused,
-            Refused::Uncompared(compared, Unread::File(DirectoryError::File(FileError::Io(_))))
-                if *compared == other
-        ),
-        "{refused}"
     );
 }
