@@ -100,8 +100,9 @@ raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max,
 windows in which a byte completed. Under raw_flush every write job runs at depth 1. Each job of
 write, the rated section, holds sync=dsync: fio opens DEVICE with O_DSYNC, and raw-write-p99 holds
 the write from before its submission until fio reaps its O_DSYNC completion. That completion means
-the data is durable only where the file system and the kernel's view of the device's write cache
-honor O_DSYNC; measure-judge checks neither. What O_DSYNC asks of a block device follows what the
+the data is durable only where three parties honor O_DSYNC: the file system, where DEVICE is a
+regular file, the kernel's view of the device's write cache, and the storage behind the device;
+measure-judge checks none of them. What O_DSYNC asks of a block device follows what the
 kernel reads of the device's queue, its write cache and whether it takes forced unit access: a
 write marked forced unit access on a device with a volatile cache that takes the mark, a cache
 flush behind the write on one that takes no such mark, or the write alone on a device with no

@@ -950,6 +950,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             text.contains("usage: measure-judge samples"),
             "{args:?}: {text}"
         );
+        let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
         for sentence in [
             "intended issue of an operation that starts late",
             "holds no wait for a free slot of the queue depth",
@@ -1010,9 +1011,9 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "Each job of write, the rated section, holds sync=dsync: fio opens DEVICE with \
              O_DSYNC, and raw-write-p99 holds the write from before its submission until fio \
              reaps its O_DSYNC completion.",
-            "That completion means the data is durable only where the file system and the \
-             kernel's view of the device's write cache honor O_DSYNC; measure-judge checks \
-             neither.",
+            "durable only where three parties honor O_DSYNC: the file system, where DEVICE is a \
+             regular file, the kernel's view of the device's write cache, and the storage \
+             behind the device; measure-judge checks none of them",
             "What O_DSYNC asks of a block device follows what the kernel reads of the device's \
              queue, its write cache and whether it takes forced unit access: a write marked \
              forced unit access on a device with a volatile cache that takes the mark, a cache \
@@ -1107,7 +1108,6 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "a count of sync latency samples other than its syncs",
             "The job file writes the whole span of DEVICE, the prefill first; its data is lost.",
         ] {
-            let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
             assert!(flat.contains(sentence), "{sentence}: {text}");
         }
         let command = "fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' \
@@ -1178,6 +1178,16 @@ fn the_usage_text_states_one_job_a_size_for_every_rated_section_of_several_sizes
          over its seconds",
         "That slack is two requests for each size of a section of one job a size and one \
          request for one size",
+        "one whose job_runtime is above K times the sum of that runtime and 1 percent of its \
+         seconds",
+        "whose requests (total_ios) are above its request cap plus 1 percent and its slack \
+         over its window, or below its request cap less 1 percent and its slack over its seconds",
+        "The rule holds a section's total: no single second's requests and no single size's",
+        "a job_runtime that is the sum of their run times, a side's runtime that is the longest \
+         of theirs",
+        "the options of the section's other jobs are not in the output",
+        "read-rate and write-rate run with no cap, one job each, which draws its sizes by the \
+         split",
     ] {
         assert_eq!(flat.matches(rule).count(), 1, "{rule}: {text}");
     }

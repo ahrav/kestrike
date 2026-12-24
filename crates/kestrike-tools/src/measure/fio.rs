@@ -1007,7 +1007,6 @@ fn number(job: &Job, key: &str) -> Option<u128> {
     job.option(key).and_then(|value| value.parse().ok())
 }
 
-#[derive(Clone, Copy)]
 enum Layout {
     Fixed(u128),
     Drawn,
@@ -1218,12 +1217,11 @@ fn judged(
     for entry in &checked {
         let (jobs, job) = (entry.jobs, entry.job());
         let job_count = jobs.len() as u128;
-        let shape = entry.layout;
         let name = || job.name.clone();
         let (members, path) = entry.side(driven(job))?;
         let requests = integer(members, "total_ios", &path)?;
         let bytes = integer(members, "io_bytes", &path)?;
-        let fits = match shape {
+        let fits = match entry.layout {
             Layout::Fixed(block) => bytes == requests * block,
             Layout::Drawn | Layout::Grouped => spread.gives(requests, bytes, &counts),
         };
@@ -1300,7 +1298,7 @@ fn judged(
                 return Err(Refusal::Sync(job.name.clone()));
             }
         }
-        let each = match shape {
+        let each = match entry.layout {
             Layout::Grouped => 2,
             Layout::Fixed(_) | Layout::Drawn => 1,
         };

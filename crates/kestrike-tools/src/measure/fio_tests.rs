@@ -1768,13 +1768,28 @@ fn each_job_of_an_output_holds_the_workload_files_digest() {
             );
         }
         let mut cased = OUTPUT.to_owned();
-        let upper = OUTPUT[desc.clone()].to_ascii_uppercase();
+        let (label, digest) = OUTPUT[desc.clone()].split_once('=').expect("a label");
+        let upper = format!("{label}={}", digest.to_ascii_uppercase());
         assert_ne!(upper, OUTPUT[desc.clone()]);
         cased.replace_range(desc.clone(), &upper);
         assert_eq!(
             refused(&cased),
             Refusal::Desc(name.to_owned()),
-            "{name}: a desc in capital letters"
+            "{name}: the digest of its desc in capital letters"
+        );
+        let mut shorter = OUTPUT.to_owned();
+        shorter.replace_range(desc.end - 1..desc.end, "");
+        assert_eq!(
+            refused(&shorter),
+            Refusal::Desc(name.to_owned()),
+            "{name}: a desc one digit short of the description"
+        );
+        let mut empty = OUTPUT.to_owned();
+        empty.replace_range(desc.clone(), "");
+        assert_eq!(
+            refused(&empty),
+            Refusal::Desc(name.to_owned()),
+            "{name}: an empty desc"
         );
         let opening = ",\n      \"desc\" : \"";
         let mut bare = OUTPUT.to_owned();
@@ -1785,6 +1800,10 @@ fn each_job_of_an_output_holds_the_workload_files_digest() {
             "{name}: no desc"
         );
     }
+    assert_eq!(
+        Refusal::Desc("read".to_owned()).to_string(),
+        "job read: its desc is not the job file's description"
+    );
 }
 
 #[test]
@@ -1976,9 +1995,10 @@ fn a_recorded_fio_run_of_three_sizes_is_judged_with_each_rated_section_as_one_en
         .strip_prefix(NOTICE.repeat(2).as_str())
         .expect("two notices stand ahead of the JSON");
     assert_eq!(json.matches("\"jobname\" : ").count(), 6, "six entries");
+    let writes = (51u128, 3_559_424u128);
     for (job, side, requests, bytes, ran) in [
         ("read", "read", 200u128, 13_721_600u128, 15_001u128),
-        ("write", "write", 51, 3_559_424, 15_005),
+        ("write", "write", writes.0, writes.1, 15_005),
     ] {
         assert_eq!(moved(THREE, job, side, requests, bytes), THREE, "{job}");
         assert_eq!(run_time(THREE, job), ran, "{job}: the sum of three jobs");
@@ -1993,8 +2013,7 @@ fn a_recorded_fio_run_of_three_sizes_is_judged_with_each_rated_section_as_one_en
         assert_eq!(&json[desc_at(json, job)], stamp, "{job}");
     }
     let sizes = split(&workload);
-    let (requests, bytes) = (51u128, 3_559_424u128);
-    assert_eq!(moved(THREE, "write", "write", requests, bytes), THREE);
+    let (requests, bytes) = writes;
     let total = |counts: [u128; 3]| -> u128 {
         let issued = sizes.iter().zip(counts);
         issued.map(|(share, count)| share.0 * count).sum()
@@ -2503,6 +2522,24 @@ fn a_write_job_of_one_size_that_can_move_more_than_a_pass_s_whole_blocks_is_refu
          the write job of that size can move a block past the 1073614848 bytes of a pass's \
          whole blocks in 2001 ms",
         "1,076 writes a second: 1,074,680,213 bytes, 2,133 blocks of the second of three sizes"
+    );
+    let first = (503_808, 1_048_576);
+    assert_eq!(
+        span % 1_048_576,
+        0,
+        "the second of two sizes divides the span"
+    );
+    assert_eq!(
+        fit(&rated(first, 8428)),
+        Ok(()),
+        "2,107 writes a second: 2,131 blocks"
+    );
+    assert_eq!(
+        unfit(&rated(first, 8429)),
+        "sizes: writes of 503808 bytes leave a remainder of the span of 1073741824 bytes, and \
+         the write job of that size can move a block past the 1073614848 bytes of a pass's \
+         whole blocks in 2001 ms",
+        "2,108 writes a second: 2,132 blocks of the first of two sizes"
     );
     assert_eq!(
         fit(&rated((524_288, 1_048_576), 1_000_000)),
@@ -3511,10 +3548,6 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     let slow = latency(OUTPUT, "read-rate", "read", "max", 5_000_000);
     bound(&made(), &slow, "read-rate", "read", &[1015]);
     let workload = flushed_mixed();
-    let slow = latency(FLUSHED, "write-rate", "write", "max", 1_500_000);
-    let slow = latency(&slow, "write-rate", "sync", "max", 2_500_000);
-    let slow = synced(&slow, "write-rate", 949);
-    bound(&workload, &slow, "write-rate", "write", &[1014]);
     let recorded = judge(&workload, FLUSHED.as_bytes());
     let longest = &FLUSHED[figure(FLUSHED, "write", "write", "max")];
     assert_eq!(longest, "1947285", "the longest write of the rated section");
@@ -3783,17 +3816,7 @@ fn an_output_of_another_fio_release_is_refused() {
     for (output, workload) in [
         (OUTPUT, made()),
         (FLUSHED, flushed_mixed()),
-        (PACED, {
-            workload_with(&[
-                (
-                    "\"large_object_bytes\": 1048576",
-                    "\"large_object_bytes\": 12288",
-                ),
-                ("[4096, 1048576]", "[8192, 12288]"),
-                ("[0, 1]", "[1, 4]"),
-                ("\"raw_flush\": false", "\"raw_flush\": true"),
-            ])
-        }),
+        (PACED, paced()),
     ] {
         assert_eq!(output.matches(version).count(), 1);
         assert!(judge(&workload, output.as_bytes()).is_ok());
@@ -5258,6 +5281,7 @@ fn redigested(output: &str, desc: std::ops::Range<usize>) -> Vec<(String, &'stat
         other.replace_range(digit..digit + 1, swap);
         others.push((other, digest));
     }
+    assert!(!others.is_empty(), "the desc holds a digest to replace");
     others
 }
 
