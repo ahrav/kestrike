@@ -301,8 +301,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     it. So a repaired file can leave the hold cleared, and while a file is refused the document reports the
     hold of the directory the loop last admitted (`survey` in `failover/zone_loop/plan.rs`).
     After the repair, read `holds.operator` on a fresh admitted tick and follow step 1 on that sample. Once an
-    admitted sample reads true without calling for another read under the lock, run step 2 again on a tick that
-    read the shard.
+    admitted sample reads true without calling for another read under the lock, run step 2 again, and where a
+    row read `Unobserved`, on a tick that read that row's shard.
   - `Initial`: the record reads `E = 0`, or the store holds no record of the shard and the census no slot for
     it; escalate to `{escalation_owner}` with the row.
   - One of the six states with the blocker `RestartHeld`: a restart of the shard holds on an ownership write of
