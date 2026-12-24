@@ -988,17 +988,21 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     if !lock.directory().shares_mount(&dir.0).map_err(failed)? {
         return Err(other_mount());
     }
-    let meta = dir.0.metadata().map_err(failed)?;
-    // A directory removed behind its open reads as empty and keeps its owner and mode; its link count is 0.
-    if meta.nlink() == 0 {
-        return Err(format!(
-            "soak store: the directory this run holds at {} was removed",
-            lock.state_dir().join(STORE_DIR).display()
-        ));
-    }
-    if meta.uid() != owner || meta.mode() & 0o077 != 0 {
-        return Err(shared());
-    }
+    let private = || {
+        let meta = dir.0.metadata().map_err(failed)?;
+        // A directory removed behind its open reads as empty and keeps its owner and mode; its link count is 0.
+        if meta.nlink() == 0 {
+            return Err(format!(
+                "soak store: the directory this run holds at {} was removed",
+                lock.state_dir().join(STORE_DIR).display()
+            ));
+        }
+        if meta.uid() != owner || meta.mode() & 0o077 != 0 {
+            return Err(shared());
+        }
+        Ok(())
+    };
+    private()?;
     if !lock.directory().shares_mount(&state.0).map_err(failed)? {
         let seen = HeldDir::open(&state.at(STORE_DIR)).map_err(failed)?;
         let [above, seen, held] = [&state, &seen, &dir].map(|at| Place::of(&at.0));
@@ -1021,6 +1025,9 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
                 lock.state_dir().join(STORE_DIR).display()
             ));
         }
+        #[cfg(test)]
+        behind(Admission::Listed);
+        private()?;
     }
     Mappings::sync_directory_of(&named).map_err(failed)?;
     Ok((dir, owner))
@@ -1047,6 +1054,8 @@ pub(super) enum Admission {
     /// `Opened` marks the point after `held_dir` opens the store name and before it reads the opened directory.
     Opened,
     Store,
+    /// `Listed` marks the point after `held_dir` lists the store directory it created.
+    Listed,
 }
 
 /// A step and what a test runs once behind it.

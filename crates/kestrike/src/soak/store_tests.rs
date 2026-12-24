@@ -3891,6 +3891,51 @@ fn a_created_store_directory_is_listed_behind_its_mount_link_count_owner_and_mod
 }
 
 #[test]
+fn a_created_store_directory_removed_or_opened_to_its_group_behind_its_listing_is_refused_ahead_of_the_sync()
+ {
+    use crate::bind::record_step::{SCRIPT, Script};
+    const REMOVED: &str = "removed";
+    const SHARED: &str = "opened to its group";
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for row in [REMOVED, SHARED] {
+        let state = state("hold-made-listed");
+        let lock = lock(&state);
+        let named = state.join(STORE_DIR);
+        let change: Box<dyn FnOnce()> = Box::new(move || match row {
+            REMOVED => fs::remove_dir(&named).unwrap(),
+            _ => fs::set_permissions(&named, fs::Permissions::from_mode(0o750)).unwrap(),
+        });
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        BEHIND.set(Some((Admission::Listed, change)));
+        let judged = store_dir(&lock).map(drop);
+        let unrun = BEHIND.take().is_some();
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        let path = lock.state_dir().join(STORE_DIR);
+        drop(lock);
+        remove(&state);
+        seen.push((row, unrun, judged, reached));
+        let path = path.display();
+        let refusal = match row {
+            REMOVED => format!("soak store: the directory this run holds at {path} was removed"),
+            _ => format!(
+                "soak store: {path} is not a private directory of this user; {PRIVATE_STORE}"
+            ),
+        };
+        expected.push((row, false, Err(refusal), Vec::new()));
+    }
+    assert_eq!(
+        seen, expected,
+        "(what happens to the directory the call made behind its listing; premise: the hook was left unrun; \
+         the refusal; the directory steps the call reached, none ahead of a refusal)"
+    );
+}
+
+#[test]
 fn a_store_directory_removed_behind_its_open_is_refused_by_its_link_count() {
     const MADE: &str = "`held_dir` made the directory";
     const TAKEN: &str =
