@@ -1679,6 +1679,22 @@ fn a_hit_behind_an_acknowledged_replace_of_its_key_in_the_restart_is_no_recovere
         line.expect("the line stands").render("made")
     };
     let mut made = made();
+    let lines = |made: &Made| -> Vec<String> {
+        let verdict = made.verdict().expect("judged");
+        (verdict.lines().iter().map(|line| line.render("made"))).collect()
+    };
+    let plain = lines(&made);
+    for word in ["invalidate", "replace"] {
+        for outcome in ["acked", "refused", "error"] {
+            made.rows(1)
+                .push(row(3_000_100, 3_200_000, word, 900, LARGE, outcome));
+        }
+    }
+    assert_eq!(
+        lines(&made),
+        plain,
+        "the steady's rows of the two words move no line"
+    );
     let before = origin_load(&made);
     assert_eq!(first_recovered(&made), expect("0.299950"));
     for unwritten in ["refused", "error"] {

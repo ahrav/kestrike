@@ -94,11 +94,6 @@ impl PhaseName {
             PhaseName::Load | PhaseName::Saturation | PhaseName::Refill
         )
     }
-
-    /// A replay phase permits `invalidate` and `replace` rows.
-    fn replays(self) -> bool {
-        matches!(self, PhaseName::Steady | PhaseName::Restart)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,7 +326,7 @@ impl Samples {
                     if row.op == Op::Get && !phase.name.answers_misses() {
                         return Err(refuse(Problem::FillPhaseGet));
                     }
-                    if matches!(row.op, Op::Invalidate | Op::Replace) && !phase.name.replays() {
+                    if matches!(row.op, Op::Invalidate | Op::Replace) && phase.name.closed_loop() {
                         return Err(refuse(Problem::MutationPhase));
                     }
                     current.phase.rows.push(row);
