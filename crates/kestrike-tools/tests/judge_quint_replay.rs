@@ -51,7 +51,7 @@ use std::io::{Read, Write};
 use std::ops::Range;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -65,6 +65,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judge_quint::{
     model_digests, model_files, run_declared, shard_manifest, with_judge,
 };
+use kestrike_tools::paths::single;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::DISPATCH;
 use kestrike_tools::quint_check::{Case, CaseFields, Command as Form, Expected, LoadedCases};
@@ -346,15 +347,6 @@ fn held_of(value: &Value, shared: &[String], of: &str) -> Result<Held, String> {
     }
 }
 
-/// `Path::components` skips trailing slashes, so `file_name` checks the original string for `/`.
-fn file_name(name: &str) -> bool {
-    let mut parts = Path::new(name).components();
-    matches!(
-        (parts.next(), parts.next()),
-        (Some(Component::Normal(_)), None)
-    ) && !name.contains(['/', '\0'])
-}
-
 /// `model_of` returns the validated `(path, sha256)` pair from `row["model"]`.
 fn model_of(
     row: &Object,
@@ -395,7 +387,7 @@ fn model_of(
     let [_, name] = arguments else {
         return Err(format!("{of} holds other arguments than one model"));
     };
-    if !file_name(name) {
+    if !single(OsStr::new(name)) {
         return Err(format!(
             "{of} names the model {name:?}, which is no file name"
         ));
@@ -509,7 +501,7 @@ fn fixture_of(value: &Value) -> Result<Fixture, String> {
     let logs = texts_of(member(fixture, "logs", of)?, of)?;
     for case in &cases {
         let name = &case.name;
-        if !file_name(name) {
+        if !single(OsStr::new(name)) {
             return Err(format!(
                 "{of} holds the case {name:?}, which is no file name"
             ));
@@ -1238,7 +1230,7 @@ impl<'h> Rooted<'h> {
     ) -> T {
         let mut names: Vec<&OsStr> = relative.split('/').map(OsStr::new).collect();
         assert!(
-            relative.split('/').all(file_name),
+            names.iter().all(|name| single(name)),
             "{relative:?} is no path of file names below the row's directory"
         );
         let leaf = names.pop().expect("a split yields one part at least");
@@ -1460,7 +1452,7 @@ fn cases(rooted: &Rooted<'_>, path: &str, entry: &Object, fixture: &Fixture) {
         let links = pairs(own("links", &case.name));
         let without = own("without", &case.name)
             .map_or_else(Vec::new, |files| texts_of(files, of).expect(of));
-        if let Some((file, _)) = texts.iter().find(|(file, _)| !file_name(file)) {
+        if let Some((file, _)) = texts.iter().find(|(file, _)| !single(OsStr::new(file))) {
             panic!(
                 "the case {} names the file {file:?}, which is no file name",
                 case.name
