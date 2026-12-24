@@ -85,7 +85,9 @@ fn write_leased_within(
     let began = Instant::now();
     let mut classified = None;
     loop {
-        // After `networked(file)` returns, `F_GETSIG` can report 0 (the default `SIGIO`).
+        // `F_SETLEASE` with `F_UNLCK` resets the description's lease-break signal to 0, the
+        // default `SIGIO`, whose default action ends the process. `networked` can remove a
+        // lease through `file`, so each request selects `SIGURG` again.
         // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
         let set = unsafe { libc::fcntl(descriptor, F_SETSIG, libc::SIGURG as libc::c_ulong) };
         assert_eq!(
@@ -919,6 +921,8 @@ fn a_lease_granted_with_no_refusal_ahead_of_it_is_a_panic_that_names_the_file() 
                 ))
             );
             assert!(!ran.get(), "the grant comes ahead of the closure");
+/// After the classifier's `F_UNLCK`, the kernel sends `SIGURG` on a break request for the
+/// retry's lease.
         }
     }
 }
