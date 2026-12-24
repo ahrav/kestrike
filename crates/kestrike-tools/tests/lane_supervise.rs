@@ -729,21 +729,15 @@ fn a_signal_recorded_while_the_leader_ends_still_reaches_the_group() {
     assert!(!running(&member), "the member runs on");
 }
 
-const MEMBER: &str = "trap ': > \"$SCRATCH/termed\"' TERM\necho $$ > \"$SCRATCH/member\"\n\
+const MEMBER: &str = "#!/bin/bash\ntrap ': > \"$SCRATCH/termed\"' TERM\necho $$ > \"$SCRATCH/member\"\n\
                       while :; do sleep 0.1; done\n";
 
 #[test]
 fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped() {
     let case = Case::new();
-    // The script's write descriptor stays open across the run, as it does in a child that a
-    // sibling case forked and that has not reached its `execve`: an `execve` of the script, once
-    // it holds an execute bit, then fails with `ETXTBSY` in every run, and `bash` over the
-    // script, which reads it, starts.
-    let mut script = File::create(case.path("member.sh")).expect("the member's script is made");
-    script
-        .write_all(MEMBER.as_bytes())
-        .expect("the member's script is written");
-    let leaving = "bash \"$SCRATCH/member.sh\" > /dev/null 2>&1 &\n\
+    let member = case.path("member.sh");
+    crate::stand_in::executable_private(&member, MEMBER);
+    let leaving = "\"$SCRATCH/member.sh\" > /dev/null 2>&1 &\n\
                    until [ -s \"$SCRATCH/member\" ]; do sleep 0.01; done\n\
                    echo $$ > \"$SCRATCH/leader\"\nexit 6\n";
     let mut command = case.tool(&["--drain", "600", "bash", "-c", leaving]);
@@ -768,7 +762,6 @@ fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped()
     assert_eq!(status.code(), Some(6));
     assert!(began.elapsed() < GRACE / 2, "{:?}", began.elapsed());
     ended(&member);
-    drop(script);
 }
 
 #[test]
