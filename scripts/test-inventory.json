@@ -6975,10 +6975,14 @@
       "required": {
         "tools": {
           "modules": [
+            "hardware_run",
             "probe_fence",
             "runbook_commands"
           ],
           "tests": [
+            "hardware_run::the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row",
+            "hardware_run::run_files::a_receipt_whose_standard_error_transcript_was_removed_behind_the_run_is_refused",
+            "hardware_run::run_files::a_receipt_whose_exit_event_s_status_was_changed_in_the_observer_s_log_is_refused",
             "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
             "probe_fence::a_probe_that_is_not_refused_leaves_no_earlier_receipt",
             "probe_fence::an_unknown_fence_and_a_probe_that_exits_0_each_end_with_one_line_and_no_receipt",
