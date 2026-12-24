@@ -4104,12 +4104,15 @@ struct Fleet<'c> {
     /// is queued as a first refusal and keeps the host loop open to its rerun's turn as [`Fleet::refused_first`]
     /// and [`Fleet::fresh_first`] state. A held entry that its turn put back for want of a free tenure slot
     /// stays what it was: one marked as a refusal that recurred keeps the mark and keeps no host loop open, and
-    /// a first refusal stays one. A stated zero reads as one: an entry is due no earlier than the round behind
-    /// the one its incarnation ended in. A count past the last round saturates there, and its entry never comes
-    /// due. The queueing reads no state of the volume, so the arm reruns every process whose hold those places
-    /// record, whatever held it. The rounds are the harness's own scale and state no seconds: one backoff of the
-    /// production policy (`host::supervise`), 1 s to 8 s, is 10,000 to 80,000 rounds against a horizon of
-    /// [`hosts::HORIZON_ROUNDS`].
+    /// a first refusal stays one. An activation's retry is no entry of that queue: from its due round it keeps
+    /// the host loop open while its owner holds no free tenure slot, whether or not its refusal is marked, and
+    /// each pass of the loop that comes to the due activations and finds no owner of one with a free slot
+    /// counts it unslotted ([`Fleet::run_hosts`]). A stated zero reads as one: an entry is due no earlier than
+    /// the round behind the one its incarnation ended in. A count past the last round saturates there, and its
+    /// entry never comes due. The queueing reads no state of the volume, so the arm reruns every process whose
+    /// hold those places record, whatever held it. The rounds are the harness's own scale and state no seconds:
+    /// one backoff of the production policy (`host::supervise`), 1 s to 8 s, is 10,000 to 80,000 rounds against
+    /// a horizon of [`hosts::HORIZON_ROUNDS`].
     held_rerun_rounds: Option<u64>,
     cycles: cycles::CycleLog,
     /// Each zone double's create, attach and detach requests the zone loop sent, in double order.
