@@ -749,12 +749,15 @@ judge() {
 # `runner_variable` as a plain command: in a command substitution its `fail` would end the subshell alone, and the
 # caller's ERR trap would write its own line over the reason.
 runner_variable() {
-  local host
+  local host upper
   host=$(rustc "+$STABLE" -vV | sed -n 's/^host: //p')
   [ -n "$host" ] || fail "rustc +$STABLE -vV names no host target"
   BUILT=target/tools/$host/debug/kestrike-tools
-  host=${host^^}
-  RUNNER=CARGO_TARGET_${host//-/_}_RUNNER
+  # Cargo reads the runner from a variable named in ASCII capitals, and `${host^^}` follows the caller's locale,
+  # so the case change runs in the C locale.
+  upper=$(LC_ALL=C; printf '%s' "${host^^}")
+  [ -n "$upper" ] || fail "the host target $host has no upper-case form in the C locale, so Cargo's runner variable has no name"
+  RUNNER=CARGO_TARGET_${upper//-/_}_RUNNER
 }
 
 # Sets HELD to the variable that has the peak runner start each test binary in a Landlock domain where no file under

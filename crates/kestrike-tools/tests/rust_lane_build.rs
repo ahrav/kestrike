@@ -13,6 +13,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::fis_support::absent;
+use crate::locale_support::turkish;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::Lane;
@@ -1268,6 +1269,48 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
         "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\ntarget/tools/aarch64-unknown-linux-gnu/debug/kestrike-tools\n",
     );
     assert_eq!((ran.code, ran.stdout.as_str()), expected, "{}", ran.stderr);
+}
+
+/// The `printf` override makes the uppercase host target empty, exercising `runner_variable`'s
+/// error path.
+#[test]
+fn the_runner_variable_holds_ascii_capitals_under_a_turkish_locale_and_an_empty_name_is_refused() {
+    let lane = Lane::new();
+    let Some(locale) = turkish(lane.dir()) else {
+        return;
+    };
+    executable(&lane.bin().join("rustc"), RUSTC);
+    let script = lane_script();
+    let function = format!(
+        "fail() {{ echo \"$1\" >&2; exit 1; }}\nSTABLE=1.99.0\nrunner_variable() {{{}\n}}\n",
+        body(&script, "runner_variable")
+    );
+    let mut named = bash(
+        &lane,
+        &format!("{function}runner_variable\necho \"$RUNNER\"\n"),
+    );
+    named.envs(locale.iter().map(|(name, value)| (name, value)));
+    let ran = lane.run(named);
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(0),
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n",
+            ""
+        )
+    );
+    let emptied =
+        format!("{function}printf() {{ :; }}\nrunner_variable\necho \"reached $RUNNER\"\n");
+    let ran = lane.run(bash(&lane, &emptied));
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (
+            Some(1),
+            "",
+            "the host target aarch64-unknown-linux-gnu has no upper-case form in the C locale, so \
+             Cargo's runner variable has no name\n"
+        )
+    );
 }
 
 #[test]
