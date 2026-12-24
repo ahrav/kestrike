@@ -1613,7 +1613,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         return Err(ReconcileError::Stale);
                     }
                     // A fenced write requires room in `held` for the fence's mark.
-                    if unrecorded(held, fenced.peers, fenced.listing.iter())
+                    if owner_shares_instance(held, host, fenced.peers)
+                        || unrecorded(held, fenced.peers, fenced.listing.iter())
                         || !mark_room(held, host, own, fenced.peers, fenced.listing)
                     {
                         return Err(ReconcileError::Conflict);
@@ -4038,13 +4039,13 @@ fn shares_instance(held: &VolumeRecord, seq: u32, instance: InstanceId) -> bool 
     })
 }
 
-/// `owner_shares_instance` checks whether detaching `owner`'s recorded instance would also detach another host's
+/// `owner_shares_instance` checks whether detaching `owner`'s instance would also detach another host's
 /// attachment ([`held_elsewhere`]).
 pub(crate) fn owner_shares_instance(held: &VolumeRecord, owner: Host, peers: &[Peer]) -> bool {
     let Some((seq, entry)) = held.latest_entry(owner) else {
         return false;
     };
-    let Some(instance) = entry.instance else {
+    let Some(instance) = entry.instance.or_else(|| row_of(peers, owner)) else {
         return false;
     };
     held_elsewhere(held, peers, (owner, seq), instance)
