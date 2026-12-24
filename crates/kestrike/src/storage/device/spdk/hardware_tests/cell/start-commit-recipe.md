@@ -561,7 +561,7 @@ set -e -o pipefail
 hash -r
 shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
-  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \
+  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside filed tallied \
   digest binder second sums locksum listsum treesum compared counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
@@ -763,7 +763,7 @@ undo() {
     earlier=
   fi
   case "$copy_read:$kept_read" in *2*) earlier= ;; esac
-  owned "$earlier" "$aside" || owned "$earlier" "$blank" || earlier=
+  owned "$earlier" "$aside" || earlier=
   owned "$staged" "$made" || staged=
   owned "$paired" "$mated" || paired=
   owned "$summed" "$filed" || summed=
@@ -867,7 +867,7 @@ compiler
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo test -v --locked -p kestrike --lib --release --no-run \
   2>&1 | units)"
 copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" pair="$kind/pair-$start-$head.sha256"
-staged= paired= earlier= summed= counted= made= mated= aside= blank= filed= tallied=
+staged= paired= earlier= summed= counted= made= mated= aside= filed= tallied=
 trap undo EXIT
 staged="$(mktemp -u "$kind/measure.XXXXXX")"
 set -C; mask="$(umask)"; umask 077; exec 7> "$staged"; umask "$mask"; set +C
@@ -918,8 +918,9 @@ fresh "$counted" 5
 printf '%s  codegen-units=1\n' "${digest%% *}" >&5
 chmod 0644 /dev/fd/5
 exec 5< /dev/fd/5
+test ! -e "$copy" || { exec 4< "$copy"; test -f /dev/fd/4; aside="$(stat -L -c %d:%i /dev/fd/4)"; }
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { exec 4< "$copy"; test -f /dev/fd/4; aside="$(stat -L -c %d:%i /dev/fd/4)"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; blank=; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
+test -z "$aside" || { earlier="$(mktemp -u "$kind/measure.XXXXXX")"; ln -T "$copy" "$earlier"; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
 mv -f -T "$staged" "$copy"; staged=
 mv -f -T "$paired" "$kept"; paired=
 if owned "$earlier" "$aside"; then rm -f -- "$earlier"; fi; earlier=
@@ -961,7 +962,7 @@ set -e -o pipefail
 hash -r
 shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
-  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \
+  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside filed tallied \
   digest binder second sums locksum listsum treesum compared counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL symbols vetted sealed placed renamed left
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
@@ -1333,7 +1334,8 @@ Behind both checks it has `cp` write
 the lock's copy to `/dev/fd/7` and `tee` write the listing to `/dev/fd/8`, each of which on Linux opens
 the file of that descriptor again, for writing, whatever entry the staging name then holds; and it sets
 both files' mode to 0644 through `/dev/fd/7` and `/dev/fd/8`. It holds both descriptors open across both
-renames of the seeding and closes them behind the trap's disarm, so each start of the tool finds both closed.
+renames of the seeding and closes them behind the trap's disarm, so the seeding's two starts of the tool,
+`seed` and `check`, find both closed.
 The copy, the listing and both modes therefore go to the files the checks passed, and the target of a
 link put at either staging name behind its check keeps its bytes and its mode. Behind both renames of
 the seeding it has the tool `kind-receipt` write the receipt from those two digests, as
@@ -1857,7 +1859,7 @@ as no pair.
   and prints the commit whose tracked file seeded it. A kind directory that holds `start-form.lock` therefore
   holds the whole listing. A block that ends between its staging and the lock file's rename removes each
   staging name that holds the file it staged there, by the device and inode it recorded from the file's
-  descriptor behind `fresh`, and leaves every other entry at a staging name as it stands, an entry at whose
+  descriptor ahead of `fresh`, and leaves every other entry at a staging name as it stands, an entry at whose
   name the exclusive create was refused and a name whose read fails included. Where the lock file's rename returns a failure, the block
   removes `$kind/closure.txt` where that name holds the listing it staged and `$kind/start-form.lock`
   holds another entry or none, and leaves both final names where `$kind/start-form.lock` holds the lock
@@ -2088,17 +2090,20 @@ as no pair.
   of its reads of the kind's two files it ends where `$kind/start-form.lock` or `$kind/closure.txt` is a link or no regular file,
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
   a link or as anything but a regular file. In the first block, where an earlier measure copy stands, the block opens it
-  on descriptor 4, ends where that descriptor holds no regular file, records its device and inode from that
-  descriptor, the record `aside`, and keeps it under a fresh name in `$kind` while it renames, by a
+  on descriptor 4, ends where that descriptor holds no regular file, and records its device and inode from that
+  descriptor, the record `aside`. The open needs read access to the earlier copy: where the block's user lacks it,
+  the block ends there, ahead of both renames, with the final names as they stood. The open and the record stand
+  ahead of the line that ignores the twelve signals named below, so an open that waits, as on a FIFO put at the
+  final name behind the block's `plain` check, ends at one of them. Behind that line the block keeps the earlier
+  copy under a fresh name in `$kind` while it renames, by a
   hard link, and ends, with a message and ahead of the renames, where that fresh name does not hold the
   file whose device and inode it recorded, with the entry there left as it stands; behind both renames it removes the fresh name where that name
-  holds that file. Ahead of the link it records, by the fresh name, the device and inode of the empty file
-  `mktemp` creates there, so where the link is refused the trap removes that file; behind a link that
-  takes effect the fresh name holds the earlier copy, and the block clears that record, since the link
-  frees the empty file's inode, which a file created behind it can carry. The block compares a name with
+  holds that file. It takes the fresh name with `mktemp -u`, which creates no file, and its link replaces no
+  entry: where an entry stands at the fresh name, the link is refused, the block ends there and that entry
+  stays as it is. The block compares a name with
   `aside` at the keep's read of the fresh name behind the link, at the removal of the fresh name behind both
   renames, and in the trap at the put-back and ahead of the trap's removal of the fresh name. Descriptor 4
-  holds the earlier copy from the keep's open to the block's end, which follows each of those comparisons,
+  holds the earlier copy from its open to the block's end, which follows each of those comparisons,
   so an entry that reads as `aside` is a name of the earlier copy. From the line ahead of that keep to the
   pair file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
   `XCPU`, `XFSZ` and `PIPE`, and the commands it starts there inherit that, so an interrupt sent to the
