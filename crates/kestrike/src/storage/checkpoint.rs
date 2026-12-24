@@ -72,7 +72,7 @@ pub use super::recovery::checkpoint::{
 };
 use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
-use super::recovery::delta_replay::{bytes as replay_bytes, lsns};
+use super::recovery::delta_replay::{bytes as replay_bytes, lsns, region_end};
 pub use super::recovery::suffix::SuffixLimits;
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
@@ -723,8 +723,10 @@ pub enum WriteRefused {
     /// The read record bases no suffix of the tenure: its checkpoint's slot or unit count does not fit the set's
     /// layout, so no warm load reads it, its last suffix is the tenure's own and longer than the layout's delta
     /// region, which a warm load refuses, or a log that never opened would open at an own suffix that starts below
-    /// the lowest LSN a replay of the record reads. A retry of the opening reads the same record, so its caller
-    /// stops in place of retrying.
+    /// the lowest LSN a replay of the record reads. The first two are refused before any store request. The third
+    /// is refused behind the certifications the opening committed, which keep the record's checkpoint, its cut and
+    /// each suffix's start and end. A retry of the opening therefore reads a record the same rule refuses, so its
+    /// caller stops in place of retrying.
     Manifest,
     /// [`open_suffix`] returns `Spent` when [`suffix_start`] equals `LSN_LIMIT + 1`, the tenure's session has an
     /// empty suffix and each certification write of the call committed. A certification write that failed returns
@@ -735,6 +737,7 @@ pub enum WriteRefused {
     /// rewrite or a retry that found its stage named, on a read below the version the set last settled at, cannot
     /// commit and entered no slot.
     Store(StoreError),
+    /// When `LossWord::is_lost` returns `true` on the lane thread, `Job::Publish` returns `Lost` with `possible` and `staged` unchanged. `Lost` describes only this attempt; an earlier attempt's uncertain outcome remains uncertain.
     Lost,
 }
 
@@ -875,7 +878,7 @@ fn named_slot(layout: &Layout, named: &NamedCheckpoint) -> Option<u64> {
 fn overlong(layout: &Layout, record: &ShardRecord, session: u64) -> bool {
     let last = record.ancestry.as_slice().last();
     let own = last.filter(|last| last.session == session);
-    own.is_some_and(|own| own.end > own.start.saturating_add(delta_blocks(layout)))
+    own.is_some_and(|own| own.end > region_end(own, layout))
 }
 
 /// The floor of `record`'s required history: the lowest LSN its replay reads, the cut or the first suffix's start
