@@ -293,7 +293,7 @@ fn succeed(store: &Shared, registry: &Control, media: &Media) {
     let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
     let mut client = store_client(store);
     let done = takeover_of(store, c_host()).run(&mut client, &stored_c(), &mut fencer);
-    let (_, _, _, mut fencing, _, _) = done.expect("C's takeover").into_parts();
+    let mut fencing = done.expect("C's takeover").into_parts().fencing;
     let entry = (
         object_key(1),
         Interval::new(CacheVersion(0), CacheVersion(u64::MAX)).unwrap(),
