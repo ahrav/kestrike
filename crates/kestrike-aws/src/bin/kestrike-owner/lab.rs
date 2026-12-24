@@ -40,6 +40,9 @@
 //! other end, a held owner
 //! lock among them. A refused configuration ends ahead of the owner lock: the loader's refusal and the
 //! provision's refusal of the two files' places both stand before it, for `init` and for `reset` alike.
+//!
+//! Beside the two subcommands the module holds [`pair`], the text of a patch set's two digests, which ends
+//! the binary's lab line.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -105,6 +108,25 @@ pub(crate) fn invoked() -> Option<ExitCode> {
         err: &mut err,
     };
     lab.invoked(std::env::args_os().skip(1)).map(ExitCode::from)
+}
+
+/// Two digests of a patch set as one text, the JSON object `{"install":H,"commit":H}` with no space and
+/// `install` first. Each `H` is the digest as a JSON string, and `null` stands in the install's place where
+/// the build handed no digest of the install on, so the text is one JSON value. The binary's lab line ends
+/// with this text of `kestrike::native::PATCHES`: the digest the linked native install's build record
+/// states and the digest of the patch set the build read in its checkout. A digest is written as it is
+/// given: the binding crate's build is what holds each to 64 lowercase hexadecimal digits. The tool
+/// `lane-probe` states the form a second time, in the pattern of its reader: a case of the built tool holds
+/// this function, by its text, to that pattern, and the workspace lane's case of the lab line holds a
+/// started program's pair to it. The header of a driven run's samples file states a program's pair in this
+/// form as well: `Pair` of the samples module of the tool `measure-drive` writes it there. The tool
+/// `measure-pair` reads a header's pair as a JSON object: it takes the two members in either order and with
+/// white space between tokens, and refuses another member, a missing one and a digest outside its form. A
+/// change of the spacing or of the members' order here alone is therefore not refused there, and no case
+/// holds this function to those two.
+pub(crate) fn pair((install, commit): (Option<&str>, &str)) -> String {
+    let install = install.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""));
+    format!("{{\"install\":{install},\"commit\":\"{commit}\"}}")
 }
 
 impl Lab<'_> {

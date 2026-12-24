@@ -520,7 +520,7 @@ fn a_step_a_field_and_a_section_run_through_a_lead_inside_a_literal_to_the_next_
         ),
         (
             "step.rs",
-            "### Step 1: A\nconst HIDDEN: &str = \"\n# inside\n\";\nfn after() {}\n#[later]\nfn beyond() {}\n",
+            "### Step 1: A\nconst HIDDEN: &str = \"\n# inside\n\";\nfn after() {}\n### Later\nfn beyond() {}\n",
             r#"[{"step": "1"}]"#,
         ),
         (

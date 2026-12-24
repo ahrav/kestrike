@@ -157,7 +157,8 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
             entry.captures,
             crate::failover::report::Captures {
                 refused: None,
-                abandoned: None
+                abandoned: None,
+                side_list: false,
             },
             "duties with no capture policy read the counts unavailable"
         );

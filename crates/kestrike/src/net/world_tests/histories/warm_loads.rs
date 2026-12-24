@@ -932,7 +932,8 @@ pub(super) fn open_tenure_suffix(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         (read, warm.own),
         (storage, ends),
         BOUNDS,
-    );
+    )
+    .0;
     let Ok((read, opened)) = opened else {
         return premised(world, false, SUFFIX_OPENED);
     };
