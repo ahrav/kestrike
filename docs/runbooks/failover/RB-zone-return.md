@@ -559,9 +559,12 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   of the batch already started, with the whole serving check of a later entry. Repeat step 2 once more right
   before starting the remaining hosts in step 3's order, and verify the whole batch by this step.
   On an admitted sample that sends the run back to step 1, start no further batch and follow that step.
-  On a document with `directory_version` null, take step 2's directory refusal route; after either
-  interruption, once a fresh admitted sample reads true without calling for another read under the lock, repeat
-  step 2 and this step's reads.
+  On a document with `directory_version` null, take step 2's directory refusal route; where a fresh document
+  cannot be read, start no further batch and stay paused as step 1 states. After any of these three
+  interruptions, once a fresh admitted sample reads true without calling for another read under the lock, repeat
+  step 2 and this step's reads, taking each deciding report with evidence that it was issued after the read of
+  that sample as well as after the host's start; if the viewer lacks a way to establish that order, take step
+  5's stop at the blocked read.
   Keep any running `{restart_wait}` deadline.
   An owner entry that serves and does not show the warm load: the batch is not verified; start no further batch,
   keep the hold and escalate to `{escalation_owner}` with the entry. `entries.retention` reads null: the tenure ran
@@ -646,9 +649,12 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   including later reads of a pending entry and the further read for no advance, sample and record the hold by
   step 1.
   On an admitted sample that sends the run back to step 1, clear nothing and follow that step.
-  On a document with `directory_version` null, take step 2's directory refusal route; after either
-  interruption, once a fresh admitted sample reads true without calling for another read under the lock, repeat
-  step 2 and the rest of this precondition.
+  On a document with `directory_version` null, take step 2's directory refusal route; where a fresh document
+  cannot be read, clear nothing and stay paused as step 1 states. After any of these three interruptions,
+  whether it came with a report read here or behind the repetition that met this precondition and ahead of the
+  Action's read under the lock, once a fresh admitted sample reads true without calling for another read under
+  the lock, repeat step 2 and the rest of this precondition, and establish by the same evidence, with the same
+  stop, that the seal of each deciding report followed the read of that sample as well as verification.
   Keep any running `{restart_wait}` deadline.
   Each of these clears nothing, and step 2 is repeated in full once it ends:
   - A row in another state than the six, as a replacement state for a volume that reads lost since its shard's
