@@ -10261,48 +10261,58 @@ fn a_fill_with_no_instant_fails_at_its_limit_where_no_record_answers_its_ask() {
 
 #[test]
 fn a_fill_given_a_pass_instant_sends_nothing_and_exits_2() {
-    let cycle = Cycle::new();
-    let given = Given {
-        instant: Some(Instant::WalkDone),
-        ..Given::default()
-    };
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let mut doubled = Doubled::new();
-    // The fill runs beside the accepted open of a start that the same pass word armed, whose owner serves: a
-    // fill that did not refuse the word would connect to that owner and send its pattern.
-    let (first, (exit, out, made), _) =
-        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
-            let (made, mut out) = (Cell::new(false), Vec::new());
-            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                made.set(true);
-                commands::remote(exercise, acts, opening)
-            };
-            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-            let exit = filling(
-                &cycle.exercise,
-                own_euid(),
-                &given,
-                connect,
-                timing,
-                &mut out,
-            );
-            kill.store(true, Ordering::Release);
-            (exit, String::from_utf8(out).unwrap(), made.get())
-        });
-    assert_eq!(first.open, Opened::Cold, "{first:?}");
-    assert_eq!(
-        (exit, out.as_str(), made),
-        (2, "", false),
-        "no command of the crash cycle holds a pass, so a fill under a pass word is refused ahead of its \
-         connection"
-    );
-    let asked = cycle.dir().join(record_name("ask", 1)).exists();
-    let filled = Book::open(cycle.dir(), &cycle.exercise.header()).unwrap();
-    assert!(
-        !asked && filled.is_none(),
-        "the refusal stands ahead of the ledger and of any ask"
-    );
+    let passes = [
+        Instant::WalkDone,
+        Instant::UnitWritten,
+        Instant::UnitsVerified,
+        Instant::PublishSubmitted,
+        Instant::PublishCommitted,
+    ];
+    for instant in passes {
+        let word = instant.word();
+        let cycle = Cycle::new();
+        let given = Given {
+            instant: Some(instant),
+            ..Given::default()
+        };
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        // The fill runs beside the accepted open of a start that the same pass word armed, whose owner serves: a
+        // fill that did not refuse the word would connect to that owner and send its pattern.
+        let (first, (exit, out, made), _) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+                let (made, mut out) = (Cell::new(false), Vec::new());
+                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    made.set(true);
+                    commands::remote(exercise, acts, opening)
+                };
+                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(
+                    &cycle.exercise,
+                    own_euid(),
+                    &given,
+                    connect,
+                    timing,
+                    &mut out,
+                );
+                kill.store(true, Ordering::Release);
+                (exit, String::from_utf8(out).unwrap(), made.get())
+            });
+        assert_eq!(first.open, Opened::Cold, "{word}: {first:?}");
+        assert_eq!(
+            (exit, out.as_str(), made),
+            (2, "", false),
+            "{word}: no command of the crash cycle holds a pass, so a fill under a pass word is refused ahead of \
+             its connection"
+        );
+        let asked = cycle.dir().join(record_name("ask", 1)).exists();
+        let filled = Book::open(cycle.dir(), &cycle.exercise.header()).unwrap();
+        assert!(
+            !asked && filled.is_none(),
+            "{word}: the refusal stands ahead of the ledger and of any ask"
+        );
+    }
 }
 
 fn connected(exercise: &Exercise) -> u64 {

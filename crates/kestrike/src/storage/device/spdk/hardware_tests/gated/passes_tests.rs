@@ -1821,6 +1821,12 @@ fn the_pass_s_hook_frees_the_first_publish_holds_the_idle_pass_behind_it_and_one
         (false, true),
         "a release ends the hold at once and leaves its mark"
     );
+    assert!(!pass.turn(), "a turn behind the release owes no record");
+    assert_eq!(
+        pass.passing(Some(first)).turns,
+        held.turns,
+        "a turn that ends under no hold is not counted"
+    );
     assert!(
         !pass.wanted(Want::Pass, || unreachable!("a released pass runs out")),
         "an ask beside a released pass stands until the idle pass"
@@ -2268,6 +2274,65 @@ fn a_pass_instant_s_hold_is_recorded_on_no_turn_that_is_ending_or_whose_stop_its
         }
         drop(watching);
     }
+}
+
+#[test]
+fn an_ask_for_a_pass_stands_while_the_owner_s_view_names_a_checkpoint_of_another_session() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let watch = Watch::of(
+        &dir,
+        &base,
+        (1, KEYS),
+        Some(Instant::WalkDone),
+        Box::new(|| ()),
+    );
+    let _watching = watching(watch.unwrap());
+    // The shard record names a checkpoint that an earlier session left until the owner's view reads the tenure's
+    // own first Publish.
+    let own = checkpoint(2);
+    let earlier = NamedCheckpoint {
+        session: own.session - 1,
+        ..checkpoint(1)
+    };
+    let (viewed, now) = (Cell::new(earlier), Cell::new(0));
+    let publish = |name: &str, bytes: &[u8]| super::super::cell::state::publish(&dir, name, bytes);
+    let (stopped, named) = (|| false, || Some(viewed.get()));
+    // One turn of the watch, one ask period behind the last, and the record that stands behind it.
+    let turn = || {
+        now.set(now.get() + ASK_PERIOD_US);
+        turned(|| Turn {
+            now_us: now.get(),
+            acts: Counts::default(),
+            report: VolumeReport::default(),
+            table_commands: 0,
+            named: &named,
+            storage: &storage,
+            session: own.session,
+            ending: false,
+            stopped: &stopped,
+            dir: &dir,
+            publish: &publish,
+        });
+        Record::read(&dir, &base, 1).unwrap()
+    };
+    assert!(shown(Stage::Idle, 1), "a Publish of the tenure committed");
+    let asked = ask_for(&dir, &base, 1, Want::Pass).unwrap();
+    assert_eq!(
+        turn(),
+        None,
+        "the view names a checkpoint of another session, so the ask stands unanswered"
+    );
+    assert!(shown(Stage::Idle, 1), "and the idle pass stays held");
+    viewed.set(own);
+    let answer = turn().expect("the answer to the ask");
+    assert_eq!(
+        (answer.instant.as_str(), answer.ask, pass(&answer).before),
+        (ASKED, Some(asked), Some(own.into())),
+        "the pass is let go from the checkpoint of the tenure's own session: {answer:?}"
+    );
+    assert!(!shown(Stage::Idle, 1), "the pass is let go");
 }
 
 #[test]
