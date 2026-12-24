@@ -14,15 +14,16 @@
 //!   ask, and for an ask it answers it takes one try of the capture mutex, copies the slot facts where its tenure
 //!   stands behind an earlier start, and writes and syncs the record on the owner's thread, inside the turn.
 //!   [`watching`] installs the hooks of `passes` only for a watch that a pass instant arms. Such a watch also
-//!   takes one try of the capture mutex on each turn of an invalidation's flight whose removal's record it has
-//!   not seen enter the journal, and one for the record of its hold, which it writes and syncs once a hold,
-//!   inside the turn.
+//!   takes one try of the capture mutex on each turn of an invalidation's flight until it sees the removal's
+//!   record enter the journal or can no longer tell that turn, and one for the record of its hold, which it
+//!   writes and syncs once a hold, inside the turn.
 //! - RECORD-BEFORE-PARK: a hold parks the owner's thread behind its attempt to publish the record of its turn,
 //!   whether or not the publication succeeded, so no serving turn follows a record of a hold that a reader can
 //!   see. The park's hook does not return while the tenure serves: the unit's returns only with the process's
 //!   end, and a case's raises the tenure's stop before it returns. Behind a publication that failed, the watch
-//!   tries no further publication in the tenure: a hold parks with none tried again, and an ask gets no answer,
-//!   so its asker ends at its limit. A hold parks no owner whose stop the hold's own read has seen: it reads the
+//!   tries no further publication in the tenure: a hold parks with none tried again, and a later ask gets no
+//!   answer, so its asker ends at its limit; the answer whose own publication failed can stand at its name behind
+//!   its rename, where its asker reads it. A hold parks no owner whose stop the hold's own read has seen: it reads the
 //!   tenure's stop and the host loop's exit predicate as its last step ahead of its record. A stop behind that
 //!   read meets a parked owner. A pass instant parks no thread of the owner's turn (SERVES-THROUGH of `passes`):
 //!   the watch writes the record of its hold once and the owner serves on, and behind a publication that failed
@@ -276,7 +277,7 @@ impl Given {
     }
 
     /// `streams` holds the stream of a `streaming` start to its domain, as [`stream_admitted`] does; a held
-    /// instant and none hold no stream.
+    /// instant, a pass instant and none hold no stream.
     ///
     /// # Errors
     ///
@@ -408,9 +409,10 @@ pub(crate) fn earlier(
 
 /// `same_stream` holds the start that comes next in `dir` to the stream of the start it stands behind. It accepts
 /// `given` where [`earlier`] finds no such start, and where `given` streams the rounds that start's armed record
-/// states: none where that start holds no armed record or the record of a held instant. An accepted start that
-/// was given an instant holds its armed record, since its owner's command lodges the record ahead of its tenure.
-/// It compares the rounds alone: they size a tenure, and a held word and a pace size none.
+/// states: none where that start holds no armed record or the record of a held instant or of a pass instant. An
+/// accepted start that was given an instant holds its armed record, since its owner's command lodges the record
+/// ahead of its tenure. It compares the rounds alone: they size a tenure, and a held word, a pass word and a pace
+/// size none.
 ///
 /// # Errors
 ///
@@ -596,7 +598,10 @@ pub(crate) fn ask(dir: &Path, base: &Base, ordinal: u64) -> Result<u64, String> 
 /// number that a record already answers is not given again where the ask's entry is gone.
 ///
 /// The number confirms that the ask was written, and no more. Behind a publication of its record that failed,
-/// the owner tries none again in its tenure: an ask then gets no answer, and its asker ends at its limit.
+/// the owner tries none again in its tenure: a later ask then gets no answer, and its asker ends at its limit.
+/// Where the publication that failed is the answer to this ask, the answer can stand at its name behind its
+/// rename, and the asker reads it; such an answer is not confirmed as durable. A missing answer does not show
+/// that the ask's want was not done: the owner does the want ahead of the publication.
 ///
 /// One command asks a start at a time. `ask_for` takes no lock between its read and its publication: two
 /// commands that ask one start together can publish one number, and the later ask replaces the earlier. The owner
@@ -782,8 +787,8 @@ pub(crate) struct Reuse {
 /// in flight under an armed held instant, the device byte ranges of the held extents whose slot is not resident
 /// and whose holder was not held when the fill was taken; `unlisted_rise` is the rise of the held-extent lens's
 /// count of unlisted slots over that fill, 0 where the count fell. `pass` and `removal` are null in a tenure that
-/// no pass instant armed; under one, `pass` states the capture pass and `removal` the invalidation that stands
-/// taken and not acknowledged.
+/// no pass instant armed; under one, `pass` states the capture pass and `removal` the last invalidation taken that
+/// stands not acknowledged, which accounts for no earlier one that it replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
@@ -1222,8 +1227,10 @@ impl Watch {
 
     /// `asked` looks for an ask at most once in `ASK_PERIOD_US`. For one whose number is above the last it
     /// answered it does what the ask wants, once, and then answers it with the record. Behind a publication that
-    /// failed, of this answer or of an earlier record, it writes no answer: such an ask's want is done once, the
-    /// ask gets no answer, and its asker ends at its limit. An ask for a pass that
+    /// failed the watch tries no other: a later ask's want is done once, the ask gets no answer, and its asker ends
+    /// at its limit. Where the publication of this answer is the one that failed, the answer can stand behind its
+    /// rename and its asker can read it; where none stands, the asker ends at its limit. A missing answer does
+    /// not show that the want was not done, and a visible answer is not confirmed as durable. An ask for a pass that
     /// cannot be let go yet stands unanswered until a later look, and so does an ask where the try of the capture
     /// mutex fails. An answer is written and synced on the owner's thread, inside the turn, so a tenure that is
     /// asked pays one publication of its record a look.
@@ -1257,8 +1264,9 @@ impl Watch {
 
     /// `published` writes the record of this turn and returns whether the publication succeeded; it tells a
     /// failure, and writes the refusal of a hold's record to the error stream at once, ahead of the park. Behind
-    /// a failure of any kind the watch tries no publication from then on, so an ask that stands
-    /// gets no answer, and a hold writes at once that its record is not written. A failed publication can leave
+    /// a failure of any kind the watch tries no publication from then on, so a later ask
+    /// gets no answer, and a hold writes at once that its record is not written; the record whose own publication
+    /// failed can stand at its name where the failure fell behind the rename. A failed publication can leave
     /// another writer's entry at the record's name or at its
     /// staging name: the writer's failed write or sync returns its own error where another entry took the
     /// staging name meanwhile, and a further publication would begin by unlinking that entry.

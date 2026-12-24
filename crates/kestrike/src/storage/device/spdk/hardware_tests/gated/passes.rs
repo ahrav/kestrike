@@ -70,7 +70,9 @@ pub(crate) struct Passing {
 /// turn, where the log's sequence number rose by more than one between two reads of the flight, and where the
 /// flight ended with no record seen. The watch takes a rise of the sequence number by one during the flight as
 /// the removal's record: the harness sends one act at a time and the pass stands at its hold, so no other
-/// writer appends in that interval.
+/// writer appends in that interval. A later invalidation replaces an earlier one that stands unacknowledged, and
+/// its acknowledgment clears the member: a null `removal` does not show that an earlier invalidation was
+/// acknowledged, and a cycle that lands mutations under a hold samples one mutation of each kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Removal {
@@ -363,9 +365,11 @@ impl Pass {
     /// Follows the invalidation in flight among `acts` at one turn's end. `journal` reads the journal's next
     /// sequence number and its end under one try of the capture mutex, and runs at most once a turn, only while
     /// the removal's record of a standing invalidation is unseen. The watch first reads the journal on the turn
-    /// the wire takes the invalidation, ahead of its first frame, and on every turn of the flight until the
-    /// record enters the log, the turn on which the wire gives the act up included. The place of the record is
-    /// unknown where a try fails on one of those turns, where the sequence number rose by more than one between
+    /// the wire takes the invalidation, ahead of its first frame, and on every later turn of the flight until the
+    /// record enters the log or its place becomes unknown, the turn on which the wire gives the act up
+    /// unacknowledged included where neither happened before it; a recorded end and an unknown place each stop
+    /// the reads, also where the act is sent again. The place of the record is unknown where a try fails on a
+    /// turn ahead of the one that saw the record, where the sequence number rose by more than one between
     /// two reads, and where the flight ended with no record seen, since no later turn is read.
     pub(super) fn follow(&mut self, acts: Counts, journal: impl FnOnce() -> Option<(u64, u64)>) {
         let flight = (acts.flight).filter(|request| request.op == Op::Invalidate);

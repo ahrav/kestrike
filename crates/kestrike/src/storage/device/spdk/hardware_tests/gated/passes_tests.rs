@@ -451,7 +451,7 @@ fn a_lane_held_for_longer_than_one_serving_window_leaves_the_owner_serving_exact
 
 /// `again` runs start 2 over the medium `killed` left, under a watch that is given `instant` as every start of
 /// a cycle is, and returns its tenure with the checkpoint its record `cell-loaded.2` names. A start behind an
-/// earlier one arms nothing, so the watch installs no hook.
+/// earlier start whose open was accepted arms nothing, so the watch installs no hook.
 fn again(
     setup: &Setup,
     killed: &Sim<'_>,
@@ -466,7 +466,10 @@ fn again(
     let watching = watching(watch);
     let unhooked =
         hold::PASS.with_borrow(Option::is_none) && hold::LANE.with_borrow(Option::is_none);
-    assert!(unhooked, "a start behind an earlier one installs no hook");
+    assert!(
+        unhooked,
+        "a start behind an earlier accepted open installs no hook"
+    );
     let run = Run {
         pattern: super::commands::counted(&acts()),
         ..Run::of(2)
