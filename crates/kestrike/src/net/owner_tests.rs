@@ -4135,6 +4135,30 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
     drop(started);
     let other = storage_and_bundle_charge(charge);
     assert!(matches!(other, OwnerError::Budget(_)), "{other:?}");
+    // The reply ring against the GETs one peer may park, each row a start over a stack of its own: the ring's width, the follower caps, and the line the host prints for the refusal, or none where the owner starts.
+    let rows = [(
+        1,
+        OWNER.follow,
+        Some("ParkedAnswers { replies: 1, peer_followers: 2 }"),
+    )];
+    for (replies, follow, refusal) in rows {
+        let config = OwnerConfig {
+            serve: ServeConfig {
+                replies,
+                ..OWNER.serve
+            },
+            follow,
+            ..OWNER
+        };
+        let printed = charged(config, 8, 1 << 26)
+            .err()
+            .map(|(error, _)| format!("{error:?}"));
+        assert_eq!(
+            printed.as_deref(),
+            refusal,
+            "a ring of {replies} under {follow:?}"
+        );
+    }
 }
 
 /// A volume handed over with a read of its own still in flight is refused `Borrowed` though every response buffer is free. The object spans three chunks, so its read delivers the first and waits for a grant of its second command: with that chunk dropped the read holds a read operation record and no buffer. A start that checked the buffers alone would start over three free records of the fixture's four and hand its serve core a read-backed count of four.
