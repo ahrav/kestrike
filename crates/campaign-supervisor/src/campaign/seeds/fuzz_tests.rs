@@ -2326,6 +2326,8 @@ fn a_recovery_changes_no_root_whose_corpus_name_holds_another_entry_than_a_direc
         ("corpus", false),
         ("corpus.old", false),
         ("corpus.old", true),
+        ("corpus.new", false),
+        ("corpus.new", true),
     ];
     for record in [Some("1\n"), None] {
         for (name, link) in placed {
@@ -2351,6 +2353,9 @@ fn a_recovery_changes_no_root_whose_corpus_name_holds_another_entry_than_a_direc
                 ),
                 "{label}: {held}"
             );
+            if name == "corpus.new" {
+                assert_eq!(held.to_string(), "corpus.new is no directory", "{label}");
+            }
         }
     }
 }
