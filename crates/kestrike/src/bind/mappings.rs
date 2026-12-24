@@ -1466,7 +1466,9 @@ impl Mappings {
                     "the displaced name {displaced:?} holds an entry, and this write changed nothing: the record and \
                      that entry stand as they stood. The entry is an earlier write's own file, the file an earlier \
                      write replaced, or a file another party put at the record's name: with no owner started over \
-                     the directory, compare it with the record and remove it"
+                     the directory, compare it with the record and move it aside under a name that is no record's, \
+                     no staging name and no displaced name; remove it only once the record is shown to hold what \
+                     its owner last wrote"
                 );
                 Err(Precondition::error(text, taken))
             }
