@@ -483,6 +483,24 @@ fn once(receipt: &Value, evidence: &Path, opens: &BTreeMap<String, usize>, names
 
 const JUDGED: [&str; 4] = ["list.txt", "ignored.txt", "run.txt", "exit.txt"];
 
+/// The saved report is read once: the lane's receipt takes the report's verdict and its module
+/// from the bytes whose digest it binds, so a report replaced between two reads cannot give
+/// the receipt the module of one version beside the digest of another. The lane has no
+/// selection judge, so the receipt's selection is the saved report's own. A derivation that
+/// read the report for its members and again for its digest opens it twice.
+#[test]
+fn a_saved_report_is_opened_once_for_its_verdict_its_module_and_its_digest() {
+    let report = r#"{"credited": true, "code": 0, "reason": null, "cfg": "ordinary", "module": "a_model", "targets": {}}"#;
+    let planted = Planted::new(&[("report.json", report), ("exit.txt", "0\n")]);
+    let evidence = planted.evidence();
+    let mut opens = Opens::own(&evidence);
+    let receipt = planted.receipt("campaigns").unwrap();
+    let opens = opens.counted();
+    once(&receipt, &evidence, &opens, &["report.json", "exit.txt"]);
+    assert_eq!(line(&receipt, &["selection", "module"]), r#""a_model""#);
+    assert_eq!(line(&receipt, &["selection", "credited"]), "true");
+}
+
 #[test]
 fn a_lane_without_a_selection_judge_opens_its_run_and_its_texts_once_each() {
     let planted = Planted::new(&[
