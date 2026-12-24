@@ -835,6 +835,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             Point::LaneEnds => "lane",
             // The point of a duties' exit is counted apart from the events, which the cases hold in full.
             Point::DutyEnds => return ends.borrow_mut().push(points.0.borrow().len()),
+            // The checkpoint a tenure's load is given is no event of these cases.
+            Point::Given(_) => return,
         };
         points.0.borrow_mut().push(event);
         points.1.borrow_mut().push(event);

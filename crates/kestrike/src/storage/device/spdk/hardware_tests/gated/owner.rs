@@ -138,6 +138,8 @@ thread_local! {
     pub(super) static UNBROUGHT: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// A tenure runs the hook after `prepared` returns `Ok`.
     pub(super) static PREPARED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// A tenure runs the hook behind a vetting step that passed, ahead of the reads of the incarnation's sequence.
+    pub(super) static VETTED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// A tenure runs the hook at each call of its park, ahead of the park's store of the halt flag.
     pub(super) static PARKING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
@@ -554,13 +556,13 @@ impl Scope<'_> {
         format!("cell-open.{}", self.ordinal)
     }
 
-    /// `loaded` publishes `cell-loaded.<ordinal>`: the checkpoint that the shard record named at the role read of
-    /// this start's incarnation, for an open that ended warm, and null for an open that ended cold or fresh. The
-    /// tenure and its warm source stay inside the incarnation, so the record does not state what that warm source
-    /// named: the two are one checkpoint while no other writer changes the shard record between the role read and
-    /// the start's own sequence. The caller writes none for a warm open whose role read it holds no checkpoint of:
-    /// the incarnation hands the gated owner the role read's shard record for a restart role and a fresh role, and
-    /// a standby's takeover reads its own records, so a warm open of that role writes no record. It is a first
+    /// `loaded` publishes `cell-loaded.<ordinal>`: the checkpoint that this start's incarnation gave its tenure's
+    /// load, the one the tenure's warm source names, for an open that ended warm, and null for an open that ended
+    /// cold or fresh. The incarnation hands the value to its hook ahead of the bring-up. A restart's sequence
+    /// takes it from its own read of the shard record, behind the role read of the vetting step, so the record
+    /// follows that read where the two differ; a standby's takeover hands the checkpoint of its own tenure's
+    /// warm source the same way. The record states which checkpoint the load was given, and no slot that the load
+    /// read. The caller refuses a warm open whose hook was handed no checkpoint. It is a first
     /// write: an entry that stands at the name, or at its staging name, is another writer's and stays, and the
     /// start is not accepted: its accepted line is not written, and the tenure then tries to link a refused line
     /// at `cell-open.<ordinal>`.
@@ -1352,11 +1354,11 @@ where
     // and the tenure's watermark has one writer. A record that changes behind the incarnation's read is the
     // sequence's own checks'.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
-    // The checkpoint of the shard record at the incarnation's role read, which the open record's writer states in
-    // `cell-loaded.<ordinal>` behind a warm open. It is this start's own value: no later start reads it.
-    let vetted = std::sync::OnceLock::new();
+    // The checkpoint that the incarnation gives the tenure's load, as it hands it to its hook ahead of the
+    // bring-up, which the open record's writer states in `cell-loaded.<ordinal>` behind a warm open. It is this
+    // start's own value: no later start reads it.
+    let given = std::sync::Arc::new(OnceLock::new());
     let vet = |client: &mut Client<_, _>, _: Role, volume: &VolumeRecord, record: &ShardRecord| {
-        let _ = vetted.set(record.checkpoint);
         let outdated = match sized_as_owner {
             false => {
                 let why = "the role read ahead of the sizing named no owner".to_owned();
@@ -1370,7 +1372,14 @@ where
                 *barred.borrow_mut() = Some(barring);
                 Err(code)
             }
-            None => Ok(()),
+            None => {
+                VETTED.with(|hook| {
+                    if let Some(hook) = hook.borrow_mut().as_mut() {
+                        hook();
+                    }
+                });
+                Ok(())
+            }
         }
     };
     let connect = || {
@@ -1530,6 +1539,7 @@ where
         (Rc::clone(&short), Rc::clone(&handed), Rc::clone(&link));
     let duty_ended = Rc::new(Cell::new(false));
     let duty_ends = Rc::clone(&duty_ended);
+    let handed_given = std::sync::Arc::clone(&given);
     let planted = move |point| match point {
         Point::Unbrought => {
             ended_short.set(true);
@@ -1552,6 +1562,9 @@ where
             }
         }),
         Point::DutyEnds => duty_ends.set(true),
+        Point::Given(named) => {
+            let _ = handed_given.set(named);
+        }
     };
     // The thread's hook comes back when the tenure returns or unwinds.
     let _replanted =
@@ -1664,22 +1677,23 @@ where
         let (submit, submitted) = mpsc::channel::<(u64, Accepted)>();
         let (report, reported) = mpsc::channel::<Result<(), String>>();
         let seeded_here = &seeded;
-        let noted = &vetted;
+        let noted = &*given;
         let writer = move || {
             let Ok((turn_us, (open, fresh, session))) = submitted.recv() else {
                 return;
             };
             let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
             let code = open_code(open, fresh);
-            // A cold or fresh open states null. A warm open states the checkpoint its role read's shard record
-            // named, and writes no record where the vetting step noted none.
-            let loaded = match open == Opened::Warm {
-                true => noted.get().copied().flatten().map(Some),
-                false => Some(None),
+            // A cold or fresh open states null. A warm open states the checkpoint that the incarnation gave the
+            // tenure's load, and is refused where the incarnation's hook was handed none.
+            let loaded = match (open == Opened::Warm, noted.get().copied().flatten()) {
+                (true, None) => Err("a warm open whose load was given no checkpoint".to_owned()),
+                (true, given) => Ok(given),
+                (false, _) => Ok(None),
             };
             let written = crate::storage::contain(|| {
                 (scope.start(named, seeded_here, first))
-                    .and_then(|()| loaded.map_or(Ok(()), |loaded| scope.loaded(loaded)))
+                    .and_then(|()| loaded.and_then(|loaded| scope.loaded(loaded)))
                     .and_then(|()| scope.accepted(open, &code, session))
             });
             let panicked = || "open record writer panicked".to_owned();

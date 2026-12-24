@@ -1711,6 +1711,8 @@ where
         // source's own value, read ahead of the bring-up that consumes the tenure, and no reading of the
         // tenure's read, which the fallback's drop conditions on.
         let given = tenure.warm().map(WarmSource::named);
+        #[cfg(test)]
+        at(Point::Given(given));
         let handover = Handover {
             holder,
             shard,
@@ -2165,6 +2167,8 @@ pub(crate) enum Point {
     LaneEnds,
     /// The duties' turn of a serving turn returned an exit, ahead of the caller's hook on that turn.
     DutyEnds,
+    /// [`incarnate`] read the checkpoint its tenure's load is given, the tenure's warm source's, ahead of the bring-up.
+    Given(Option<NamedCheckpoint>),
 }
 
 /// The hook a test build plants for the points inside an incarnation.

@@ -23,7 +23,7 @@ use super::instants::{
 };
 use super::instants_tests::captured;
 use super::ops::{Link, PLANT, Plant};
-use super::owner::{LANE_ENDS, SERVICING, Tenured, WINDOW};
+use super::owner::{LANE_ENDS, SERVICING, Tenured, VETTED, WINDOW};
 use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
 use super::passes::{IDLE, Pass, Passing, Removal};
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -172,12 +172,14 @@ struct Seen<'s> {
     tried: &'s AtomicU32,
 }
 
-/// The writes and the reads of checkpoint units that the simulated device was handed. While `withheld` stands,
-/// the device executes no read of a checkpoint unit that it is handed from then on.
+/// The writes and the reads of checkpoint units that the simulated device was handed, and the first block of the
+/// unit it was last handed to write. While `withheld` stands, the device executes no read of a checkpoint unit
+/// that it is handed from then on.
 #[derive(Default)]
 struct Handed {
     written: AtomicU64,
     read: AtomicU64,
+    last: AtomicU64,
     withheld: AtomicBool,
 }
 
@@ -237,6 +239,9 @@ fn counting(rig: &mut Sim<'_>, acts: &Acts, units: Arc<Handed>) {
                         false => &units.read,
                     };
                     count.fetch_add(1, Ordering::AcqRel);
+                    if written {
+                        units.last.store(start, Ordering::Release);
+                    }
                     if withholding && !written {
                         control.hold(token);
                         withheld.push(token);
@@ -602,6 +607,100 @@ fn each_pass_instant_holds_at_its_stage_while_reads_are_served_and_the_next_star
             "{word}: every unit of the stage is written"
         );
     }
+}
+
+/// `Vetted` plants the hook that the next tenure of the calling thread runs behind its vetting step, and removes
+/// it when it drops.
+struct Vetted;
+
+impl Vetted {
+    fn plant(hook: impl FnMut() + 'static) -> Self {
+        VETTED.set(Some(Box::new(hook)));
+        Self
+    }
+}
+
+impl Drop for Vetted {
+    fn drop(&mut self) {
+        VETTED.take();
+    }
+}
+
+#[test]
+fn the_loaded_record_names_the_checkpoint_the_restart_s_own_read_gave_its_load_where_the_role_read_named_another()
+ {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let instant = Instant::PublishSubmitted;
+    // Start 1 publishes twice, its first Publish and the pass that a release frees, and is killed with a further
+    // pass held ahead of its store write: that pass's units stand on the device, and the store names the
+    // released pass's checkpoint.
+    let ran = armed(
+        &setup,
+        &mut rig,
+        &mut doubled,
+        Scene::of(instant),
+        |_, seen| {
+            let held = held(seen.dir, instant)?;
+            // The released pass's units are written: every unit the device is handed from here on is the next
+            // pass's.
+            let handed = seen.units();
+            answered(seen.dir, Want::Release)?;
+            answered(seen.dir, Want::Pass)?;
+            let published = |record: &Record| pass(record).before != pass(&held).before;
+            let second = recorded(
+                seen.dir,
+                |record| held_at(record, instant) && published(record),
+                "of the second hold",
+            )?;
+            let last = seen.units.last.load(Ordering::Acquire);
+            Ok((second, seen.units() - handed, last))
+        },
+    );
+    let (held, units, last) = ran.done;
+    let stored = shard_record(&setup);
+    let named = stored.checkpoint.expect("the released pass's Publish");
+    assert_eq!(pass(&held).before, Some(named.into()), "{held:?}");
+    // The held pass's checkpoint, as its Publish would have named it: the next capture of the tenure, in the slot
+    // of the last unit the device was handed, over the units the pass wrote. The client sent nothing between the
+    // two passes, so the held pass cut the journal where the released one did.
+    let slots = FIRST_SLOT_UNIT..delta_region(&acts()).start;
+    let staged = NamedCheckpoint {
+        slot: u32::try_from((last - slots.start) * 3 / (slots.end - slots.start)).unwrap(),
+        capture: named.capture + 1,
+        units: u32::try_from(units).unwrap(),
+        ..named
+    };
+    assert_ne!(staged.slot, named.slot, "the held pass wrote another slot");
+    // Behind the vetting step of start 2, whose role read names the released pass's checkpoint, another writer
+    // lands the held pass's Publish, which the restart's own read then returns: the two reads of one start name
+    // different checkpoints, and the load is given the second.
+    let (mut other, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let vetted = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&vetted);
+    let _vetted = Vetted::plant(move || {
+        let read = other.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+        seen.set(Some(read.value().checkpoint));
+        let landed = ShardRecord {
+            checkpoint: Some(staged),
+            ..*read.value()
+        };
+        other.replace(&read, landed).unwrap();
+    });
+    let (restarted, loaded) = again(&setup, &rig, &mut doubled, instant);
+    assert_eq!(
+        vetted.get(),
+        Some(Some(named)),
+        "the role read of start 2 named the released pass's checkpoint: {restarted:?}"
+    );
+    assert_eq!(restarted.open, Opened::Warm, "{restarted:?}");
+    assert_eq!(
+        loaded,
+        Some(staged.into()),
+        "the record names the checkpoint the restart's own read gave the load"
+    );
 }
 
 #[test]

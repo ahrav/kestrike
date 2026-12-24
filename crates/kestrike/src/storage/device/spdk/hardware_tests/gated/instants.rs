@@ -658,11 +658,12 @@ impl From<NamedCheckpoint> for Checkpoint {
 }
 
 /// The record `cell-loaded.<ordinal>` that a gated start writes ahead of its open record: the checkpoint that the
-/// role read of the start's vetting step named, for an open that ended warm, and null for an open that ended
-/// cold or fresh. It is not the checkpoint that the restart's own read loaded: the two are one only while no
-/// other writer changes the shard record between the vetting step's read and the start's own sequence. A warm
-/// open whose role read named no checkpoint, or whose vetting step was not called, a standby's takeover among
-/// them, writes no record.
+/// start's incarnation gave its tenure's load, the one the tenure's warm source names, for an open that ended
+/// warm, and null for an open that ended cold or fresh. A restart's sequence takes that checkpoint from its own
+/// read of the shard record, so the record follows that read where the role read of the start's vetting step
+/// named another; a standby's takeover records the checkpoint of its own tenure's warm source the same way. It
+/// states which checkpoint the load was given, and no slot that the load read. A warm open whose load was
+/// given no checkpoint is refused and writes no record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Loaded {
@@ -674,8 +675,8 @@ pub(crate) struct Loaded {
 }
 
 impl Loaded {
-    /// The record of start `ordinal` of `run` and `cycle`, whose role read's shard record named `checkpoint`; none
-    /// for an open that ended cold or fresh.
+    /// The record of start `ordinal` of `run` and `cycle`, whose tenure's load was given `checkpoint`; none for an
+    /// open that ended cold or fresh.
     pub(crate) fn of(
         (run, cycle, ordinal): (&str, u64, u64),
         checkpoint: Option<Checkpoint>,
