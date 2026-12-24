@@ -319,6 +319,7 @@ struct Scene {
     unopenable: bool,
     resetless: bool,
     unheld: bool,
+    late: bool,
     ready_panics: bool,
     unwritable: bool,
     physical: bool,
@@ -468,6 +469,7 @@ fn run_scene(
             process.script.unopenable.set(scene.unopenable);
             process.script.resetless.set(scene.resetless);
             process.script.unheld.set(scene.unheld);
+            process.script.late.set(scene.late);
             process.script.unwritable.set(scene.unwritable);
             process.script.physical.set(scene.physical);
             scene.keep(process);
@@ -1333,6 +1335,37 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
             assert_eq!(shown.clears, 1, "{history}: one clear");
             let _ = std::fs::remove_dir_all(&state);
         }
+        // The asking at the environment's stage finds no port. The attach then reads the port at the recorded address with its driver's name and the recorded MAC, and refuses at a later step, its read of the queue placement: the start is shown to control the function by the attach's own reading.
+        let state = scratch("unstopped-late");
+        let late = Scene {
+            late: true,
+            ..Scene::default()
+        };
+        let placement = (Some(Stage::PortAttach), Some(Plant::Attach(PortError::Llq)));
+        let counts = no_share(free(10), free(6), free(10)).to_vec();
+        let shown = run_given(
+            late,
+            "start-fail",
+            &state,
+            UNROUTED,
+            placement,
+            &counts,
+            true,
+        );
+        let history = "an attach refused behind its own reading of the port";
+        assert!(!shown.ok && !shown.reported, "{history}");
+        assert_eq!(
+            failed_and_held(&state),
+            ["PortAttach", "none", "false"],
+            "{history}"
+        );
+        assert_eq!(
+            shown.function,
+            Some(QUIET),
+            "{history}: the clear is made and reads back"
+        );
+        assert_eq!(shown.clears, 1, "{history}: one clear");
+        let _ = std::fs::remove_dir_all(&state);
     });
 }
 

@@ -232,6 +232,8 @@ pub(super) struct Script {
     pub(super) driver: Cell<Option<&'static str>>,
     /// Whether the scripted environment holds no port at the recorded address, where a case sets it: the start is then shown to control no function.
     pub(super) unheld: Cell<bool>,
+    /// Whether the port at the recorded address stands only from the port's attach on, where a case sets it: the asking at the environment's stage finds none, and the attach reads the port with its driver's name and the recorded MAC ahead of the step that refuses it.
+    pub(super) late: Cell<bool>,
     /// Whether the access a hosted start claims to the scripted function's command register takes no write, where a case sets it: the register reads, and a clear through that access fails at its write. The scripted port's own access is another one, and writes.
     pub(super) unwritable: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
@@ -507,7 +509,8 @@ impl Stages<TestPlatform> for Scripted {
         if refused {
             return Err(EnvError::Init(-libc::ENOMEM));
         }
-        self.held = self.claimed.is_some() && !self.script.unheld.get();
+        let found = !self.script.unheld.get() && !self.script.late.get();
+        self.held = self.claimed.is_some() && found;
         Ok(Environment::detached())
     }
 
