@@ -224,6 +224,22 @@ fn a_composition_changed_between_the_check_and_the_stop_resumes_the_restart_at_t
 }
 
 #[test]
+fn a_composition_whose_own_code_unwinds_refuses_the_restart_and_the_tenure_serves_on() {
+    let control = unrequested();
+    let (left, kept) = with_cell(&FILL_AFTER_RESUME, true, || {
+        composed(restart_request, Vec::new(), &Rc::default(), |_| {})
+    });
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert_eq!(kept.refused.get(), Some(StartRefusal::Unwound));
+    assert_eq!(left.resumed, Some(Resume::Store));
+    assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert!(left.admission_open && left.session_kept);
+    assert_eq!(left.filled, Some(true));
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+}
+
+#[test]
 fn a_transfer_runs_no_admission_of_the_source_s_next_composition() {
     let (left, kept) = composed(transfer_request, vec![refusing()], &Rc::default(), |_| {});
     assert_eq!(bindings(), [Binding::Accept]);

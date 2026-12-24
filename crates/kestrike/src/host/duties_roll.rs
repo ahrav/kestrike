@@ -273,7 +273,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             return true;
         };
         let admitted = match record {
-            Some(record) => owner.admit_restart(&next.next_start(), record),
+            // `next_start` is the composition's code: an unwind inside it refuses the restart.
+            Some(record) => {
+                crate::storage::contain(|| owner.admit_restart(&next.next_start(), record))
+                    .unwrap_or(Err(StartRefusal::Unwound))
+            }
             None => Err(StartRefusal::Unsized),
         };
         self.start_refused = admitted.err();
