@@ -439,21 +439,42 @@ is judged by the listing alone. A fresh report of another host that states
 the row's instance refuses the row as well, since one instance runs one
 host and one of the two is then misnamed.
 
-A report is fresh while it is the loop's held report of the host, the one
-that stamped the host's last advance, and that advance lies at most the
-fresh window back (`fresh_periods` report periods). The first report a loop
-reads of a host is its baseline and states nothing to this rule. Warm-up
-lasts at least two report periods, so a host that reports each period holds
-a fresh report on the first tick that plans a step. A mismatch that an
-earlier boot stated refuses a correct row until the host's next report and
-no longer.
+A statement stands from the loop time at which its report became the
+loop's held report of the host, for one fresh window (`fresh_periods`
+report periods) of answered reads (`ReportMemory::stated` in
+`crates/kestrike/src/failover/zone_loop/evidence.rs`). So the first report
+a loop reads of a host refuses a row on the tick that reads it, and
+repeated reads of one stored report keep its first receipt time: a report
+that a dead host left behind delays a binding by one fresh window at most.
+The age counts answered reads alone. A failed read of the report source
+keeps a statement in force, and a statement that expired ahead of the
+failure stays expired. A host whose report key changes keeps its last
+statement for one fresh window, or until its first accepted report under
+the new key. A mismatch that an earlier boot stated refuses a correct row
+until the host's next report and no longer.
 
-Both writers ask the rule behind every older check, so it changes no answer
-of BIND-LISTED. The first standby record asks it of the candidate's own row
+A row that a statement contradicts also accounts for no listed instance.
+Both writers ask the listing a second time over the rows that no statement
+contradicts, and refuse `RowMismatch` where that second answer refuses.
+This costs one true state: where an older row is true for a listed
+attachment and its host has since moved to another instance, the write
+waits until that attachment detaches or the statement expires.
+
+Both writers ask the rule behind the listing's checks and ahead of the
+store write, so it changes no answer
+of BIND-LISTED. At the first record it also stands ahead of a full
+record's shed conflict, and at both writers ahead of the successor rule's
+refusal of an instance that another entry binds. The first standby record
+asks it of the candidate's own row
 and of each row that fills an unbound live entry, and refuses
 `RowMismatch` with no store write. The plan parks the slot as it does for
 `RowUnlisted`, and a record step that meets the state over a record that
-moved behind its survey waits `RowMismatch` and returns its write. The end
+moved behind its survey waits `RowMismatch` and returns its write. A host
+whose own row a statement contradicts takes no new reservation
+(`Zone::opens`): the plan passes over it for another host, a slot already
+reserved on it reads `NoEligibleHost`, and the plan ends no other host's
+attach to make room for a first record that the rule refuses
+(`Zone::crowded`). The end
 of an unbound entry asks it of the row of the entry's host: the plan holds
 no `End` step, and each tick outside warm-up reads `Alarm(RowMismatch)` on
 an `End` of that host, apart from the `Alarm(Binding)` of the older causes.
@@ -471,9 +492,14 @@ that the host itself seals, or once the other machine's last report is
 older than the fresh window.
 
 What the rule leaves: a host whose reports stop is judged by the listing
-alone, so the two wrong facts above bind again once every host that could
-refuse them is silent. A report states what its writer read, so a key on
-another machine refuses a true row while that machine reports. The deposed
+alone once its statement has expired, so the two wrong facts above bind
+again once every host that could refuse them is silent. The loop reads the
+reports of its own zone's hosts alone, so a row of a host that the
+directory places in another zone is judged by the listing alone. A report
+states what its writer read, so a key on another machine refuses a true
+row while that machine reports. An agent takes its instance once, at its
+start, so a read that fails there leaves its reports with no statement
+until the agent starts again. The deposed
 owner's end under the takeover fence (`Reconciler::end_deposed`) binds an
 owner's unbound entry by its row and reads no report.
 

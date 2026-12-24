@@ -68,7 +68,7 @@ a contradiction with the rows and does not prove which host an instance belongs 
 instances of two hosts pass while the listing shows both, and so do two wrong rows that name only listed
 or unattached instances. A fresh report of the host that states another instance than its row, or of
 another host that states the row's instance, refuses the end as well (BIND-STATED, `misstated` in
-`failover/reconcile.rs`): the plan names the host in `Plan::refused` and in `Plan::mismatched`, and the
+`failover/reconcile.rs`): the plan names the host in `Plan::mismatched`, and the
 outcomes read `Alarm(RowMismatch)` on the `End`, apart from the `Alarm(Binding)` of the other causes. A
 report refuses a row and admits none, and a host with no fresh report that states an instance is judged
 by the listing alone. An end step that meets the report's refusal over a record that moved behind its
