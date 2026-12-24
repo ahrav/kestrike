@@ -23,20 +23,27 @@
  * which is not above the first, the hugepage directory's page size is the
  * words', so that the counts read the pool the start takes from, and its
  * `end` record was published. Each of the two lines is written only where
- * standard output takes it inside two seconds.
+ * standard output takes it inside two seconds. The counts are of the words'
+ * page size alone: a start with `--page 1G` gives no evidence of the 2 MiB
+ * count. The verdict does not attribute a shortfall, the first count less the
+ * third, to the environment, and no step checks the pool's total: a host
+ * whose pool was short ahead of the start passes, and the run's record must
+ * hold the total.
  *
  * `stop` runs the words behind `--`, waits for the service's exit on the state
  * directory's lock, which a `serve` holds from ahead of its first removal to
  * its exit, and ends at 0 only where those words ended at 0, a whole `ready`
  * record named a run ahead of them and no `end` record stood, the `end`
- * record behind them is that run's, a `serve`'s with no stage held and
- * `ok=true` as its last pair, and the host's free hugepages equal that
- * record's first count. The wait has no bound of its own: a service that
- * keeps itself alive keeps the lock.
+ * record behind them is that run's as its writer writes one, each pair once
+ * and `ok=true` by the start's rule computed again over the record's facts,
+ * and the host's free hugepages equal that record's first count. It tries the
+ * lock every turn and ends at 1 once the `ready` record is no longer the one
+ * it noted; a service that keeps itself alive keeps the lock, and the wait.
  *
  * A record holds `key=value` pairs, one a line, and a line the same pairs a
- * space apart. `format`, `word` and `run` (the start's identity) open both;
- * `ready` adds `first`, `second` and `start_us`; `end` adds `ready`, `failed`
+ * space apart. `format` (`c1`, this program's own), `word` and `run` (the
+ * start's identity) open both; `ready` adds `first`, `second` and `start_us`,
+ * the microseconds the call of kestrike_start took; `end` adds `ready`, `failed`
  * (`none`, `Service` for a listener that failed, or `Pool` for a hugepage
  * directory of another page size than the counts read), `held` (`none`, or the
  * number of the release stage the stop's report holds), `first`, `second`,
@@ -52,8 +59,8 @@
  * process may end" reads "stays alive": behind such an answer of the start and
  * behind a stop that left a stage held with no outcome, whose `end` record it
  * attempts first. It keeps itself alive as well behind a stop that did not
- * return KESTRIKE_OK, which shows no runtime down. The program makes no copy
- * of its process while it holds the runtime; a `stop` holds none.
+ * return KESTRIKE_OK, which shows no runtime down. A process that called
+ * kestrike_start makes no copy of itself, for its life; a `stop` never calls it.
  */
 
 #define _GNU_SOURCE
@@ -236,8 +243,10 @@ static struct object filled(uint32_t seed, unsigned place)
  * How one request ended: its completion's outcome, or the cause that refused
  * its submit, or neither for a request with no completion to read, as one
  * whose call the library did not answer. `exact` marks a complete get that
- * returned its object's exact bytes, `us` runs from the call that submitted
- * the request to its end, and `digest` is `-` but for a complete get.
+ * returned its object's exact bytes, `us` runs between the two instants the
+ * runtime stamped on the completion, its first attempt and its end, so it
+ * leaves out the C call, the wait's return, the comparison and the release,
+ * and `digest` is `-` but for a complete get.
  */
 struct ended {
 	uint8_t outcome;
@@ -681,7 +690,8 @@ static int64_t since(const struct timespec *began)
  * its count; the step passes where every get returned its object's exact
  * bytes. A thread the system refuses makes no get, so the step then fails by
  * its count, and the threads that started are joined ahead of the reply, each
- * waited for through its own gets' completions.
+ * waited for through its own gets' completions. Its `us` runs from ahead of
+ * the first thread's making to the last join, the tally's setup outside it.
  */
 static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint64_t deadline_us,
 		       struct line *text, struct line *us, struct line *reply)

@@ -435,7 +435,8 @@ static int private_open(const char *path, mode_t kind, mode_t closed, const char
 
 /*
  * Reads the credential of the words' principal from the key file into the
- * record's key, as the hosted client's program reads that file: a regular file
+ * record's key, by the rule the hosted client's program holds that file to,
+ * but for a link, which this walk follows at no component: a regular file
  * under THE RULE OF OWNER, closed to its group and to others, of at most
  * FILE_BYTES bytes, that holds the one line `<principal>=<64 hexadecimal
  * digits>` of that principal and no other line. Returns NULL, or why the file
