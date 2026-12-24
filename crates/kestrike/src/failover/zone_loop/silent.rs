@@ -45,6 +45,7 @@ pub(crate) struct Run {
     standby: Host,
     volume: VolumeId,
     enrolled: (u32, Pair),
+    boot: Option<[u8; 16]>,
     since_us: u64,
     stood_us: u64,
 }
@@ -126,8 +127,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 continue;
             };
             let (holder, volume) = (records.record.owner, records.record.active);
-            let named = (holder, standby, volume, enrolled);
-            let run = run.filter(|run| (run.owner, run.standby, run.volume, run.enrolled) == named);
+            let boot = (self.reports.latest(standby)).map(|report| report.writer.boot);
+            let named = (holder, standby, volume, enrolled, boot);
+            let run = run.filter(|run| {
+                (run.owner, run.standby, run.volume, run.enrolled, run.boot) == named
+            });
             let owner = owner_of(holder);
             match (owner, verdict(standby)) {
                 (Some(HostEvidence::Live), Some(HostEvidence::Live)) => {}
@@ -151,6 +155,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 standby,
                 volume,
                 enrolled,
+                boot,
                 since_us,
                 stood_us: now_us,
             };

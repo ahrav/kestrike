@@ -2248,6 +2248,7 @@
             "failover::zone_loop::tests::retention::two_earlier_boots_that_alternate_keep_the_running_host_live_in_the_loop",
             "failover::zone_loop::tests::silent::a_failed_read_of_the_shard_keeps_the_run_of_two_hosts_that_read_live",
             "failover::zone_loop::tests::silent::a_host_with_two_standby_roles_reads_silent_for_the_one_whose_entry_is_absent",
+            "failover::zone_loop::tests::silent::a_new_boot_of_the_standby_s_host_starts_a_new_bound",
             "failover::zone_loop::tests::silent::a_new_loop_s_bound_starts_behind_its_first_accepted_report_of_the_host",
             "failover::zone_loop::tests::silent::a_record_that_names_another_owner_starts_a_new_bound",
             "failover::zone_loop::tests::silent::a_report_key_that_changes_between_two_surveys_ends_the_run",

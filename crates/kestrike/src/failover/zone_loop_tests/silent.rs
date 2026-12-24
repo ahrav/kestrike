@@ -675,3 +675,21 @@ fn a_report_key_that_changes_between_two_surveys_ends_the_run() {
         assert_eq!(read(&seen, 1), expected, "{at}0 s");
     }
 }
+
+#[test]
+fn a_new_boot_of_the_standby_s_host_starts_a_new_bound() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    fixture.stopped.insert((3, 1));
+    for at in 0..=20 {
+        if at == 10 {
+            fixture.reboot(3);
+        }
+        let row = read(&tick(&mut fixture, &[], NAMED + at * 10 * S), 1);
+        let expected = match at < 20 {
+            true => (PROTECTED, 0, false),
+            false => (SILENT, 1, true),
+        };
+        assert_eq!(row, expected, "{at}0 s");
+    }
+}
