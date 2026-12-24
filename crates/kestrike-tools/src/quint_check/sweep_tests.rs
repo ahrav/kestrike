@@ -137,12 +137,6 @@ pub(super) fn read_bytes(top: &Path, path: &str) -> Result<Vec<u8>, String> {
     held(&full, path, open_regular(&full), |_| None, |bytes| bytes)
 }
 
-/// `path_blob` hashes the regular file at `file` as [`read_blob`] does and returns an error if
-/// `file` is missing. Error messages identify `file` by its lossy UTF-8 representation.
-pub(super) fn path_blob(file: &Path) -> Result<String, String> {
-    blob_of(file, &file.to_string_lossy(), open_regular(file), |_| None)
-}
-
 pub(super) fn path_bytes(file: &Path) -> Result<Vec<u8>, String> {
     let path = file.to_string_lossy();
     held(file, &path, open_regular(file), |_| None, |bytes| bytes)

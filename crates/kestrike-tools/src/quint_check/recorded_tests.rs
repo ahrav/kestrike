@@ -104,7 +104,7 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
-    let found = super::sweep_tests::path_blob(file).unwrap();
+    let found = blob_id::<sha1::Sha1>(&super::sweep_tests::path_bytes(file).unwrap());
     (found != id).then_some(found)
 }
 
@@ -1673,8 +1673,7 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
             compare(&other, name, &dir.0).unwrap_err(),
             format!("{module} is blob {frozen}, recorded {id}")
         );
-        let tree = super::sweep_tests::read_bytes(&dir.0, &model_path).unwrap();
-        let tree = String::from_utf8(tree).unwrap();
+        let tree = super::sweep_tests::source_text(&dir.0, &model_path);
         fs::write(&model, changed_copy(&tree, recorded(&model_path))).unwrap();
         let drifted = compare(document, name, &dir.0).unwrap();
         assert_eq!((drifted.rows, drifted.same), (rows, false), "{name}");
@@ -1686,8 +1685,7 @@ fn a_drifted_model_passes_over_the_mutations_whose_targets_it_lacks() {
     let dir = Scratch::new("drifted-model");
     let quint = modelled(&dir.0, &[]);
     let document = include_str!("burst_recorded.json");
-    let model = super::sweep_tests::read_bytes(&tree(), "burst.qnt").unwrap();
-    let model = String::from_utf8(model).unwrap();
+    let model = super::sweep_tests::source_text(&tree(), "burst.qnt");
     let mutant = DISPATCH
         .cases(&tree())
         .unwrap()

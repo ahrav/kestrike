@@ -319,10 +319,7 @@ impl<'a> Source<'a> {
             first.is_some_and(Self::gated)
         };
         let parts = self.inside(scope);
-        parts.windows(3).find_map(|three| {
-            let &[pound, bang, group] = three else {
-                return None;
-            };
+        parts.array_windows().find_map(|&[pound, bang, group]| {
             let inner = self.word(pound) == "#"
                 && self.word(bang) == "!"
                 && self.bracketed(group, Bracket::Square);
@@ -462,11 +459,8 @@ impl<'a> Source<'a> {
             let words = closed.filter(|&at| self.braced(at)).map(|body| {
                 self.words(&siblings[item.map_or(0, |cut| cut + 1)..=entries[body].place()])
             });
-            let conditional = |part: &[&str]| {
-                let [open, word] = part else { return false };
-                *open == "[" && Self::gated(word)
-            };
-            if words.is_some_and(|words| words.windows(2).any(conditional)) {
+            let conditional = |[open, word]: &[&str; 2]| *open == "[" && Self::gated(word);
+            if words.is_some_and(|words| words.array_windows().any(conditional)) {
                 let fault = format!(
                     "a square group that starts with cfg or cfg_attr, as an attribute of either \
                      name does, stands on fn {function} or inside its body"

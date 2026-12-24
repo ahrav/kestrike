@@ -216,7 +216,7 @@ const PREAMBLE: &str = "\nrunning 1 test\n";
 
 const STACK: usize = 8 << 20;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 enum Held {
     Text(String),
     /// A stream or a file of more than the document's limit: its length in bytes and its SHA-256.
@@ -226,7 +226,7 @@ enum Held {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Row {
     word: String,
     name: String,
@@ -266,7 +266,7 @@ struct Fixture {
     cases: Vec<Made>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Document {
     fixture: Fixture,
     /// The files of a row's directory, by the row's name.
@@ -1704,7 +1704,7 @@ fn the_receipt_model_group_requires_every_remaining_model() {
 }
 
 /// What one start gave, with each normalization of the document's head applied.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Given {
     status: Option<i32>,
     stdout: String,
