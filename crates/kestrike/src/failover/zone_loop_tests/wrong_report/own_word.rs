@@ -15,25 +15,30 @@ use super::super::observe::ZONE as ZONE_KEY;
 const H: u64 = 1_000_000;
 const STEP: u64 = H / 2;
 
+thread_local! {
+    static WINDOWS: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
 pub(super) fn bounds() -> WatchBounds {
+    let h = H * WINDOWS.get();
     WatchBounds {
         detect: DetectBounds {
-            h: H,
+            h,
             d: 3,
             tau: 0,
-            jitter: H / 2,
-            peer_grace: 2 * H,
+            jitter: h / 2,
+            peer_grace: 2 * h,
             exit_windows: 2,
-            dwell: 3 * H,
+            dwell: 3 * h,
             hosts: 32,
         },
         arbiter: ArbiterBounds {
-            h: H,
-            holder_grace: H / 2,
+            h,
+            holder_grace: h / 2,
             k: 2,
             rounds: 3,
-            clock_age: 100 * H,
-            dwell: 2 * H,
+            clock_age: 100 * h,
+            dwell: 2 * h,
             hosts: 8,
         },
         shards: 128,

@@ -84,6 +84,24 @@ use crate::net::ownership::Shard;
 /// The most probe votes one suspect keeps, one per prober.
 pub const MAX_PROBERS: usize = 8;
 
+#[cfg(test)]
+pub(crate) mod cures {
+    use super::{Shard, StandbyTarget, Target};
+
+    thread_local! {
+        pub(crate) static SAME_OWNER_KEEPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn risen(kept: &[StandbyTarget], shard: Shard, next: Target) -> bool {
+        let same = |t: &StandbyTarget| {
+            t.shard == shard
+                && (t.target.generation, t.target.owner) == (next.generation, next.owner)
+                && t.target.attempts < next.attempts
+        };
+        SAME_OWNER_KEEPS.get() && kept.iter().any(same)
+    }
+}
+
 /// The detector's validated inputs.
 #[derive(Debug, Clone, Copy)]
 pub struct WatchBounds {
@@ -560,9 +578,10 @@ impl Watch {
                 target,
                 published: kept.and_then(|t| t.published),
             });
-            if kept.is_none()
-                && let Some(p) = self.peers.iter_mut().find(|p| p.host == r.owner)
-            {
+            let fresh = kept.is_none();
+            #[cfg(test)]
+            let fresh = fresh && !cures::risen(&self.targets, r.shard, target);
+            if fresh && let Some(p) = self.peers.iter_mut().find(|p| p.host == r.owner) {
                 p.changed = true;
             }
         }

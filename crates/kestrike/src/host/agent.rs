@@ -1278,6 +1278,7 @@ pub(crate) mod forms {
         pub(crate) static A: Cell<bool> = const { Cell::new(false) };
         pub(crate) static B: Cell<u32> = const { Cell::new(0) };
         pub(crate) static C: Cell<bool> = const { Cell::new(false) };
+        pub(crate) static X: Cell<bool> = const { Cell::new(false) };
     }
 
     /// `set` disables all three forms on the calling thread if `KESTRIKE_FORMS_OFF` is set at call time.
@@ -1286,6 +1287,15 @@ pub(crate) mod forms {
         A.set(a && !off);
         B.set(if off { 0 } else { b });
         C.set(c && !off);
+        X.set(false);
+    }
+
+    /// When `exact` is true and `KESTRIKE_FORMS_OFF` is unset at call time, `row` resets the start count only for a
+    /// `Serving` status with a tenure. Every other status keeps the row's clock when `B.get() > 0` and
+    /// `starts > B.get()`.
+    pub(crate) fn set_exact(exact: bool) {
+        let off = std::env::var_os("KESTRIKE_FORMS_OFF").is_some();
+        X.set(exact && !off);
     }
 
     /// `row` returns `(clock, starts)` for the incoming status. `prior` is the replaced row's clock, start count
@@ -1298,13 +1308,15 @@ pub(crate) mod forms {
     ) -> (u64, u32) {
         let before = prior.map_or(0, |(_, starts, _)| starts);
         let again = prior.is_some_and(|(.., incarnation)| incarnation == status.incarnation);
+        let served = status.phase == Phase::Serving && (!X.get() || status.tenure.is_some());
         let starts = match status.phase {
-            Phase::Serving => 0,
+            _ if served => 0,
             Phase::Starting if !again => before.saturating_add(1),
             _ => before,
         };
         let spent = B.get() > 0 && starts > B.get();
-        let keeps = status.phase == Phase::Starting && (A.get() || spent);
+        let keeps = (status.phase == Phase::Starting && (A.get() || spent))
+            || (X.get() && spent && !served);
         let kept = prior.map(|(clock, ..)| clock).or(unreported);
         (kept.filter(|_| keeps).unwrap_or(now), starts)
     }

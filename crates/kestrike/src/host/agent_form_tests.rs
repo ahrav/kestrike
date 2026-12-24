@@ -161,3 +161,46 @@ fn form_c_ends_a_parked_row_s_exemption_at_the_staleness_bound() {
     );
     forms::set(false, 0, false);
 }
+
+#[test]
+fn the_exact_form_keeps_the_clock_past_the_count_until_a_serving_status_names_a_tenure() {
+    let grace = RESTART_GRACE_US;
+    forms::set(false, 3, false);
+    let mut built = starts_every_ten_seconds(5);
+    took(&mut built, 55 * S, &[start(5, Phase::Recovering)]);
+    assert!(
+        built.healthy(55 * S + grace),
+        "form B as built: a recovering status past the count renews"
+    );
+    assert!(!built.healthy(55 * S + grace + 1));
+
+    forms::set(false, 3, false);
+    forms::set_exact(true);
+    let mut exact = starts_every_ten_seconds(5);
+    took(&mut exact, 55 * S, &[start(5, Phase::Recovering)]);
+    let bare = Status {
+        tenure: None,
+        ..start(5, Phase::Serving)
+    };
+    took(&mut exact, 56 * S, &[bare]);
+    assert!(
+        exact.healthy(30 * S + grace),
+        "exact: the third start's clock stands"
+    );
+    assert!(
+        !exact.healthy(30 * S + grace + 1),
+        "exact: neither a recovering status nor a serving one with no tenure renews past the count"
+    );
+    took(&mut exact, 95 * S, &[start(5, Phase::Serving)]);
+    assert!(
+        exact.healthy(95 * S + grace),
+        "exact: a served tenure renews"
+    );
+    assert!(!exact.healthy(95 * S + grace + 1));
+    took(&mut exact, 100 * S, &[start(6, Phase::Starting)]);
+    assert!(
+        exact.healthy(100 * S + grace),
+        "exact: the count went back to zero at the served tenure"
+    );
+    forms::set(false, 0, false);
+}

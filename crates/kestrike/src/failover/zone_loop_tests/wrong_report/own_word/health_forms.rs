@@ -12,6 +12,8 @@ enum Fate {
     Ends,
     Mute,
     Serves,
+    Loops,
+    Flaps,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +37,8 @@ pub(super) struct Script {
     recover_us: u64,
     good_from_us: Option<u64>,
     mute: bool,
+    bumps: bool,
+    serve_us: Option<u64>,
 }
 
 impl Script {
@@ -46,6 +50,8 @@ impl Script {
         recover_us: 3 * SECOND,
         good_from_us: None,
         mute: false,
+        bumps: false,
+        serve_us: None,
     };
 }
 
@@ -161,6 +167,8 @@ impl Proc {
                 let fate = match (good, self.script.mute) {
                     (true, _) => Fate::Serves,
                     (false, true) => Fate::Mute,
+                    (false, false) if self.script.serve_us.is_some() => Fate::Flaps,
+                    (false, false) if self.script.bumps => Fate::Loops,
                     (false, false) => Fate::Ends,
                 };
                 self.child = Some(Child {
@@ -218,12 +226,22 @@ impl Proc {
             announce_at + self.script.stretch_us + self.script.recover_us,
         );
         let act = match child.fate {
-            Fate::Ends | Fate::Mute if now >= announce_at + self.script.run_us => {
+            Fate::Ends | Fate::Mute | Fate::Loops if now >= announce_at + self.script.run_us => {
                 self.ended(child.incarnation, now, Some(Ended::Rerun));
                 Act::None
             }
+            Fate::Flaps if (self.script.serve_us).is_some_and(|run| now >= serves_at + run) => {
+                self.ended(child.incarnation, now, None);
+                Act::None
+            }
+            Fate::Flaps if now >= serves_at => {
+                if (now - serves_at).is_multiple_of(STATUS_US) {
+                    publish(&mut self.core, Phase::Serving);
+                }
+                Act::None
+            }
             Fate::Serves if now >= serves_at => Act::Served,
-            Fate::Serves if now >= recovers_at => {
+            Fate::Serves | Fate::Loops | Fate::Flaps if now >= recovers_at => {
                 if (now - recovers_at).is_multiple_of(STATUS_US) {
                     publish(&mut self.core, Phase::Recovering);
                 }
@@ -293,7 +311,10 @@ impl Mesh {
             let record = self.lab.cell.shard(shard_number);
             let run = (draft.run).unwrap_or_else(|| self.run_of(number, shard_number));
             let entries = self.lab.entries(number).into_iter();
-            let carries = matches!(draft.phase, Phase::Recovering | Phase::Parked);
+            let carries = matches!(
+                draft.phase,
+                Phase::Recovering | Phase::Parked | Phase::Serving
+            );
             let entry = entries
                 .filter(|entry| carries && entry.shard.get() == shard_number)
                 .map(|entry| VolumeEntry {
@@ -301,7 +322,8 @@ impl Mesh {
                     ..entry
                 })
                 .next();
-            let tenure = entry.filter(|_| draft.phase == Phase::Recovering);
+            let tenure =
+                entry.filter(|_| matches!(draft.phase, Phase::Recovering | Phase::Serving));
             let status = Status {
                 tenure: tenure.and_then(|entry| entry.tenure),
                 entry,
@@ -374,7 +396,12 @@ impl Script {
 }
 
 fn play(form: Form, case: &Case) -> Played {
+    play_with(form, false, case)
+}
+
+fn play_with(form: Form, exact: bool, case: &Case) -> Played {
     forms::set(form.a, form.b, form.c);
+    forms::set_exact(exact);
     let mut mesh = Mesh::settled(case.size);
     let from = mesh.lab.cell.now_us;
     let mut scripted: Vec<(u64, u32)> = Vec::new();
@@ -1011,3 +1038,5 @@ fn a_start_longer_than_the_grace_at_30_hosts_under_the_rule_as_it_stands() {
     assert_eq!(seen[0], (0, 0, 0), "a start inside the grace serves");
     assert!(seen[1].0 >= 8 && seen[1].2 >= 1, "70 s: {:?}", seen[1]);
 }
+
+mod bump_loop;
