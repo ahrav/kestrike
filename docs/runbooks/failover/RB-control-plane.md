@@ -321,7 +321,8 @@
   - `with the code RequestLimitExceeded`: a throttle of that role's calls. `AuthFailure` or `RequestExpired`:
     credentials EC2 could not validate, or a request time outside the window EC2 accepts. Escalate to
     `{escalation_owner}` with the line.
-  - `failed at Connect` or `failed at Exchange`: the name lookup, the connection or the listing's deadline
+  - `failed at Resolve`, `failed at Connect`, `failed at Handshake(<cause>)` or `failed at Exchange`: the name
+    lookup, the connection, the TLS handshake or the listing's deadline
     (`timed out`) on the reconciler host's road to EC2. Where the CLI listing of the same action fails as
     well, with a server fault, a timeout or a connection failure and no denial or throttle of the read
     profile, escalate to `{escalation_provider}`; in every other case, to `{escalation_owner}`, each with the

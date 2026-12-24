@@ -1440,7 +1440,9 @@ further page:
 | `<failure>` | What ended the listing |
 | --- | --- |
 | `<action> failed at Credentials after <time>: <kind>` | The read of the instance role's credentials failed ahead of that page's request, which did not go to EC2; an earlier page of the listing can have. [Credential read](#credential-read) lists the kinds. |
-| `<action> failed at Connect after <time>: <kind>` | The call ended ahead of its first request byte: a name lookup, a connect or a TLS handshake failed, or the listing's deadline had passed. |
+| `<action> failed at Resolve after <time>: <kind>` | The call ended at the name lookup through the host's resolver, ahead of any connection: the lookup failed, returned no usable address or did not answer in the call's time. |
+| `<action> failed at Connect after <time>: <kind>` | The call ended ahead of its first request byte: a connect failed, or the listing's deadline had passed. |
+| `<action> failed at Handshake(<cause>) after <time>: <kind>` | The call ended in the TLS handshake, ahead of its first request byte, with a cause that [Store call faults](#store-call-faults) lists. |
 | `<action> failed at Exchange after <time>: <kind>` | The request may have reached EC2 and no whole reply arrived. `timed out` is the listing's deadline; `connection reset` and `unexpected end of file` are a reply that broke off. |
 | `<action> answered HTTP <status> with the code <code>` | EC2 refused the request. `<code>` is the error code of its reply, such as `UnauthorizedOperation` for an action the role lacks, `RequestLimitExceeded` for a throttle, `AuthFailure` for credentials EC2 could not validate and `RequestExpired` for a request time outside the window EC2 accepts. |
 | `<action> answered HTTP <status> with no error code` | A reply of another status whose body holds no EC2 error code of at most 64 letters, digits and periods. |
