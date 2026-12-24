@@ -22,7 +22,7 @@
 //! The walk follows one form of a `path` attribute and records a finding
 //! for every other. The form: an outer attribute whose whole content is
 //! `path = "FILE"`, with FILE one string literal that is not raw, has no
-//! prefix or suffix and holds no backslash; the one attribute that names
+//! prefix or suffix and holds no backslash and no control character; the one attribute that names
 //! `path` among the attributes of a `mod NAME;` declaration with no
 //! visibility; that declaration at the top level of its file, inside no
 //! brace, parenthesis or bracket, so in no inline module, no function's
@@ -511,6 +511,11 @@ fn followed<'s>(
         .and_then(|rest| rest.strip_suffix('"'))
         .filter(|file| !file.contains(['\\', '"']))
         .ok_or("its value is no plain string literal without a backslash")?;
+    // The compiler reads a line break written as CR LF inside the literal as
+    // LF alone, so the literal's text would name another file than it reads.
+    if file.contains(char::is_control) {
+        return Err("its FILE holds a control character");
+    }
     if file.starts_with('/') {
         return Err("its FILE is absolute");
     }
@@ -1115,7 +1120,7 @@ fn a_binary_that_names_the_volume_writer_fails_the_listed_adapters() {
 /// file under a `src/bin`; a second
 /// followed attribute of one source, read as the first is; a `path`
 /// attribute in each form and place the walk does not follow, and with a
-/// FILE of each shape it does not, though the file it names stands in the
+/// FILE of each shape it does not, a line break inside it among them, though the file it names stands in the
 /// map; an `include!` call; an unterminated string literal; and a
 /// `[[bin]]` path outside the files the guard reads. A root manifest with
 /// another member list fails both rules.
@@ -1263,6 +1268,20 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
     let plain = format!("#[path = \"{ROW}\"]\nmod row;\nfn main() {{}}");
     let followed = planted(files.clone(), &[(MAIN, &plain)]);
     assert_eq!(adapter_findings(&followed, &[]), [""; 0]);
+    // A FILE with a line break written as CR LF is a finding though the map
+    // holds a file of that name: the compiler reads the literal with LF
+    // alone, so a walk that followed it would read another file than the
+    // build.
+    let broken = "crates/kestrike/src/planted\r\nrow.rs";
+    let breaks = "#[path = \"../../kestrike/src/planted\r\nrow.rs\"]\nmod row;";
+    let line_break = planted(files.clone(), &[(MAIN, breaks), (broken, "")]);
+    assert_eq!(
+        adapter_findings(&line_break, &[]),
+        [format!(
+            "{MAIN}: {}",
+            unfollowed("its FILE holds a control character")
+        )]
+    );
     let ambiguous = planted(
         files.clone(),
         &[
