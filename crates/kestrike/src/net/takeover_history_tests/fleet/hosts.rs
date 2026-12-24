@@ -412,7 +412,7 @@ pub(crate) const HANDOFF_CELL: usize = 5;
 /// The cell [`Scenario::PlannedHandoff`] hands over: shard 3, one of the three shards H0 owns, with H5 its named
 /// standby.
 pub(crate) const HANDED: usize = 2;
-pub(crate) const STALL_ROUNDS: u64 = 160;
+pub(crate) const STALL_ROUNDS: u64 = 159;
 pub(crate) const BRIEF_ROUNDS: u64 = 2;
 pub(crate) const IMPAIRED_ROUNDS: u64 = 40;
 /// The period, in host rounds, at which each running host of [`Scenario::ImpairedReread`] reads its zone's shard

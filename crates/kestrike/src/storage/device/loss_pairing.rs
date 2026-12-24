@@ -199,7 +199,6 @@ const ROWS: &[Row] = &[
     row!(NoLatch, "device/table_tests.rs", "Panics"),
     row!(NoLatch, "device/table_tests.rs", "Services"),
     row!(NoLatch, "device/table_tests.rs", "Reports"),
-    row!(NoLatch, "device/table_tests.rs", "Unwinds"),
     row!(NoLatch, "device/table_tests.rs", "Declares"),
 ];
 
