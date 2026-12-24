@@ -6138,6 +6138,22 @@ pull request that cites a mutation report, follow
   each architecture are compared with those `rustc --print cfg` prints for
   that architecture's Linux target by
   `the_lane_values_are_the_ones_rustc_prints_for_each_architecture`.
+- The format check that `REVIEW.md` states protects the read-only review
+  that a reviewer with a shell runs in a pull request's checkout on the
+  reviewer's own host: it starts rustfmt through `rustup run` and the
+  `STABLE` pin of `.github/workflows/agent-checks.yml`, so a toolchain file
+  of that checkout does not choose the program. The hosted review runs its
+  workflow's own format step and has no shell. Take the command from the
+  `REVIEW.md` of the base branch, not from the pull request's. The
+  checkout's `rustfmt.toml` still configures the formatter. A check that did
+  not run ends with status 127 and a line that opens `xargs: rustup:` where
+  `rustup` is missing, and with status 123 under rustup's `error:` lines and
+  no `Diff in` header where the pinned toolchain or its rustfmt is missing;
+  status 123 with a `Diff in` header is a mismatch. Report such a check as
+  not run: start no bare `rustfmt` in its place and install nothing during
+  the review. The entry of 2026-12-24 under "Guidance" in
+  `docs/DECISIONS.md` gives the reason and names the one host shape in which
+  the command starts a plain `rustfmt` of the host.
 
 ### Intake
 
