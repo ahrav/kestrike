@@ -64,11 +64,31 @@ fn firings(row: &Value, inputs: &[Input]) -> Vec<u64> {
     fired.iter().map(|fired| fired.at_us).collect()
 }
 
+/// The records of `sealed` at the places `order` names, delivered in that order at the receive times of `sealed`
+/// in turn, so the monitor's clock rises while a report arrives late.
+fn delivered<const N: usize>(sealed: &[Input], order: [usize; N]) -> [Input; N] {
+    let mut inputs = order.map(|place| sealed[place].clone());
+    for (input, time) in inputs.iter_mut().zip(sealed.iter().map(at)) {
+        retime(input, time);
+    }
+    inputs
+}
+
+/// One report of host 2 that holds `entries`.
+fn of_another_host(entries: &[VolumeEntry]) -> Step {
+    Step::Report {
+        host: 2,
+        state: Box::new(controls::host_state()),
+        entries: entries.to_vec(),
+    }
+}
+
 /// Reports of the writer with no entry of tenure T, then T's first reading of 3 at the next sequence, then 3
 /// again: the monitor holds the report ahead of the reading and saw no entry of T in it, so the 3 counts from zero
 /// and `read-defect` fires once, on the report that carries it. The report ahead holds no entry, as the first
 /// report of an agent's boot can; or the entry of the shard's earlier tenure at a count of 5, as a same-host
-/// restart inside one boot leaves it; or an entry of another shard at T's own `(g, a)`, which two shards of one
+/// restart inside one boot leaves it; or the shard's entry at another generation and T's own epoch, which is
+/// another tenure; or an entry of another shard at T's own `(g, a)`, which two shards of one
 /// host can hold; or a parked entry that names no tenure, which is no entry of T; or no entry behind a report that
 /// held T's entry with a null count, which is no reading and stands two sequences ahead. The reset-blind evaluator
 /// stays silent on each history: it reads no first reading as a rise, and 3 behind 5 as a fall.
@@ -94,6 +114,16 @@ fn a_first_reading_above_zero_behind_a_report_with_no_entry_of_its_tenure_fires_
         (
             "a report of the earlier tenure",
             vec![vec![entry(EARLIER, Some(5))]],
+        ),
+        (
+            "a report of another generation at T's epoch",
+            vec![vec![VolumeEntry {
+                tenure: Some((
+                    ShardGeneration::new(2).unwrap(),
+                    ActivatedEpoch::new(T).unwrap(),
+                )),
+                ..entry(T, Some(5))
+            }]],
         ),
         ("a report of another shard at T", vec![vec![other_shard]]),
         ("a parked entry that names no tenure", vec![vec![untenured]]),
@@ -122,7 +152,11 @@ fn a_first_reading_above_zero_behind_a_report_with_no_entry_of_its_tenure_fires_
 /// baseline. The first report of a writer boot has none below it, so three reports of one tenure that each read 3
 /// fire nothing. Of two reports with no entry and then two that read 3, a monitor that never received the second
 /// meets a sequence gap, one that started with the third holds nothing ahead of it, and one that received the
-/// third ahead of the second drops the second as late: each stays silent.
+/// third ahead of the second drops the second as late, each on a clock that rises: each stays silent.
+/// Condition (b) names the writer's own report. Where the monitor missed it, a report of another boot of the
+/// host, or of another host, that stands one sequence below the reading is no report ahead of it, and the row
+/// stays silent; where the monitor holds the writer's own report with no entry, a report of another host that
+/// names T and arrives between the two keeps no baseline, and the row fires on the reading.
 /// A report dropped as late takes no held report's place. Of reports sealed as empty, T at 3, empty and T at 3 and
 /// delivered in the order 1, 3, 2, 4 with rising receive times, the monitor drops the second and still holds the
 /// third as the report one sequence below the fourth; the third holds no entry of T and the monitor holds no
@@ -139,14 +173,21 @@ fn a_first_reading_stays_the_baseline_where_the_monitor_does_not_hold_the_preced
     assert_eq!(firings(&row, &gap), SILENT, "a sequence gap");
     let inside = &inputs[2..];
     assert_eq!(firings(&row, inside), SILENT, "a start inside the tenure");
-    let mut late = inputs[..3].to_vec();
-    late.swap(1, 2);
+    let late = delivered(&inputs, [0, 2, 1]);
     assert_eq!(firings(&row, &late), SILENT, "a report out of order");
+    let boot = |boot| Step::Boot { host: 1, boot };
+    let boots = accepted("two boots", &[boot(1), none(), boot(2), none(), three()]);
+    let other_boot = [boots[0].clone(), boots[2].clone()];
+    assert_eq!(firings(&row, &other_boot), SILENT, "another boot's report");
+    let hosts = accepted("two hosts", &[of_another_host(&[]), none(), three()]);
+    let other_host = [hosts[0].clone(), hosts[2].clone()];
+    assert_eq!(firings(&row, &other_host), SILENT, "another host's report");
+    let named = of_another_host(&[entry(T, None)]);
+    let between = accepted("a report between", &[none(), named, three(), three()]);
+    let fired = firings(&row, &between);
+    assert_eq!(fired, [at(&between[2])], "another host's report between");
     let sealed = accepted("a late report", &[none(), three(), none(), three()]);
-    let mut dropped: Vec<Input> = [0, 2, 1, 3].map(|at| sealed[at].clone()).to_vec();
-    for (input, time) in dropped.iter_mut().zip(sealed.iter().map(at)) {
-        retime(input, time);
-    }
+    let dropped = delivered(&sealed, [0, 2, 1, 3]);
     let fired = firings(&row, &dropped);
     assert_eq!(fired, [at(&dropped[3])], "a late report dropped");
 }
@@ -157,6 +198,8 @@ fn a_first_reading_stays_the_baseline_where_the_monitor_does_not_hold_the_preced
 /// count; the next report reads 3 and the one behind it 4.
 /// The 3 is the series' baseline, since the report ahead of it holds an entry of T, and the row fires once, on the
 /// rise to 4.
+/// The report ahead may hold more than one entry: T's entry with a null count keeps the baseline whether it stands
+/// ahead of an entry of another shard or behind it.
 /// A held restart's entry is an entry of the tenure it names alone. Behind it, an entry at the tenure of the next
 /// attempt, which a rerun that serves acknowledges, first reads 3: the report ahead holds no entry of that tenure,
 /// so the 3 counts from zero and the row fires on its report.
@@ -208,6 +251,16 @@ fn an_entry_of_the_tenure_in_the_preceding_report_keeps_the_baseline_whatever_it
         let inputs = accepted(what, &steps);
         assert_eq!(firings(&row, &inputs), [at(&inputs[3])], "{what}");
     }
+    let beside = on_second_volume(VolumeEntry {
+        shard: Shard::new(2).unwrap(),
+        ..entry(EARLIER, None)
+    });
+    for ahead in [[entry(T, None), beside], [beside, entry(T, None)]] {
+        let steps = [&[][..], &ahead, &[of_t(3)], &[of_t(4)]].map(holding);
+        let inputs = accepted("an entry of T among two", &steps);
+        let fired = firings(&row, &inputs);
+        assert_eq!(fired, [at(&inputs[3])], "an entry of T among two");
+    }
 }
 
 /// Clause (a): a reading the monitor holds from an earlier writer boot comes first. Boot 1 reports tenure T at 3;
@@ -252,6 +305,9 @@ fn a_first_reading_of_zero_or_of_no_activated_tenure_adds_nothing() {
 /// the first reading of the boot is its baseline, as the rule of the writer boot's identity states, and the row
 /// stays silent, where an evaluator that counted every report count's first reading from zero would fire on the 3.
 /// The rise to 4 fires once.
+/// The exception reaches each count the contract resets at the tenure, read from the table of resets and not by
+/// name: the same row planted on `entries.served`, a tenure count that no shipped delta row reads, fires on a first
+/// reading of 3 behind a report with no entry.
 #[test]
 fn a_count_the_contract_resets_at_the_writer_boot_counts_no_first_reading_from_zero() {
     let mut row = read_defect();
@@ -268,4 +324,19 @@ fn a_count_the_contract_resets_at_the_writer_boot_counts_no_first_reading_from_z
     let steps = [holding(&[]), attempts(3), attempts(3), attempts(4)];
     let inputs = accepted("a boot count", &steps);
     assert_eq!(firings(&row, &inputs), [at(&inputs[3])]);
+    let mut served = read_defect();
+    served["signal"] = "entries.served".into();
+    let three = VolumeEntry {
+        served: Some(3),
+        ..entry(T, None)
+    };
+    let inputs = accepted(
+        "a tenure count",
+        &[&[][..], &[three], &[three]].map(holding),
+    );
+    assert_eq!(
+        firings(&served, &inputs),
+        [at(&inputs[1])],
+        "a tenure count"
+    );
 }

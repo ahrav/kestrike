@@ -1351,14 +1351,18 @@ impl<'r> Rule<'r> {
     /// count the contract resets at the tenure, the entry's tenure is activated, and `ahead` is `Some` and holds no
     /// pair of the entry's shard and that tenure. `ahead` is `Some` where the monitor holds the report of the same
     /// writer boot whose sequence is one below this record's, and then lists the shard and activated tenure of each
-    /// of that report's entries, whatever their counts read. Without that report, on the first report of a writer
-    /// boot, behind a sequence gap, behind a report dropped as late or for a monitor that started inside the
-    /// tenure, this is false and the first reading stays the baseline.
+    /// of that report's entries, whatever their counts read. Without that report this is false and the first
+    /// reading stays the baseline: on the first report of a writer boot, where a sequence gap stands directly
+    /// ahead of the reading, where that report arrives behind the reading, and for a monitor whose first report of
+    /// the writer boot carries the reading.
+    /// A limit: the two shipped rows that read such a count carry no `where` filter and no guard, and no case pins
+    /// the exception under either. A record that a filter or a guard sets aside still stands as the report ahead,
+    /// while its reading is not held, so such a row could count from zero a count the monitor received.
     fn unseen(&self, scope: &Value, ahead: Option<&Tenures>) -> bool {
         let reset = PINNED[self.source].counters.get(self.signal);
-        let named = activated(scope).filter(|_| reset.is_some_and(|reset| reset == "tenure"));
-        let pair = named.map(|tenure| (scope["shard"].to_string(), tenure));
-        pair.is_some_and(|pair| ahead.is_some_and(|tenures| !tenures.contains(&pair)))
+        let counts = reset.is_some_and(|at| at == "tenure");
+        let named = pair(scope).filter(|_| counts);
+        named.is_some_and(|pair| ahead.is_some_and(|tenures| !tenures.contains(&pair)))
     }
 
     fn slot(&self, state: &mut Series, at_us: u64, rise: i128) -> bool {
@@ -1405,6 +1409,12 @@ impl<'r> Rule<'r> {
 /// The shard and activated tenure of an entry, as a report's contract view prints them.
 type Tenures = BTreeSet<(String, String)>;
 
+/// The pair an entry adds to [`Tenures`]: its shard and its activated tenure, or `None` for an entry that names no
+/// activated tenure.
+fn pair(entry: &Value) -> Option<(String, String)> {
+    Some((entry["shard"].to_string(), activated(entry)?))
+}
+
 /// The last record `evaluate` accepted of one writer boot: its sequence and, of a report, the shard and activated
 /// tenure of each entry that names one, whatever the entry's counts read. A status names none.
 struct Accepted {
@@ -1415,9 +1425,7 @@ struct Accepted {
 impl Accepted {
     fn of(record: &Value, sequence: u64) -> Self {
         let entries = record["entries"].as_array().into_iter().flatten();
-        let tenures = entries
-            .filter_map(|entry| Some((entry["shard"].to_string(), activated(entry)?)))
-            .collect();
+        let tenures = entries.filter_map(pair).collect();
         Self { sequence, tenures }
     }
 }
@@ -3152,12 +3160,14 @@ fn report(entry: crate::failover::report::VolumeEntry) -> controls::Step {
 /// of B's first reading holds no entry of B, so a monitor that holds that report counts the 4 from zero, as the
 /// report contract's rule of the tenure identity states, and the row fires once, on that reading. A monitor that
 /// does not hold that report, one whose first record is B's first report, takes the 4 as B's baseline and stays
-/// silent. Tenure A at 2, then tenure B at 3 and at 3 again, reads the same on both monitors and tells the count
+/// silent. Tenure A at 2, then tenure B at 3 and at 3 again, reads the same way, one firing for the monitor that
+/// holds the report ahead and none for the one that does not, and tells the count
 /// from zero from a delta formed across the two tenures: the reset-blind evaluator reads 3 - 2, a rise of 1, and
 /// stays silent there, where on 1 then 4 it reads a rise of 3 and fires as the rule does. The reading counts
-/// once: tenure A at 1, then tenure B at 2 and at 2 again, sums to 2 and stays silent, where an evaluator that
-/// counted the 2 from zero and again on the next report would reach 4 and fire. An entry with no tenure, or at
-/// epoch 0, forms no series.
+/// once and enters the window: tenure A at 1, then tenure B at 2, at 2 again and at 3, fires once, on the 3, where
+/// the 2 counted from zero and the rise of 1 reach the row's 3; an evaluator that counted the 2 again on the next
+/// report would fire one report earlier, and one that dropped the 2 would stay silent. An entry with no tenure,
+/// or at epoch 0, forms no series.
 #[test]
 fn a_delta_counts_from_each_reset_and_a_reset_blind_evaluator_misses_it() {
     let catalog = catalog();
@@ -3196,15 +3206,13 @@ fn a_delta_counts_from_each_reset_and_a_reset_blind_evaluator_misses_it() {
             "the reset-blind evaluator forms {b} - {a} across the two tenures"
         );
     }
-    let once = [
-        report(unknown_count(1, 2)),
-        report(unknown_count(2, 4)),
-        report(unknown_count(2, 4)),
-    ];
+    let once =
+        [(1, 2), (2, 4), (2, 4), (3, 4)].map(|(count, epoch)| report(unknown_count(count, epoch)));
+    let (on, times) = firing_times(&rate, &once);
     assert_eq!(
-        fired(&rate, &once),
-        [],
-        "a first reading counted from zero counts once"
+        on,
+        [times[3]],
+        "a first reading counted from zero counts once and enters the window"
     );
     let unactivated = [0, 3, 6].map(|count| {
         let mut entry = unknown_count(count, 2);

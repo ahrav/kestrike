@@ -260,13 +260,14 @@
   so it can rise while the backlog drains and then stops. It also counts each write that was not sent
   (`Refusal::Unsent`), so it rises on an owner whose credential refreshes or whose connects to the store fail.
   A new tenure starts each count from 0, and a same-host
-  restart inside one boot starts one. The first reading under a new tenure enters the comparison as a rise
-  from 0 where the report of the same writer boot one sequence below it held no entry of the tenure, and
-  `store-unknown-rate` counts it so; in every other case, the first report of a writer boot and a report one
-  sequence below that the monitor does not hold among them, it is a baseline and enters no
-  comparison. A first reading that enters as a rise can carry outcomes from earlier in the tenure, ahead of
-  its first sealed report: by itself it does not show that writes still end unknown, and only a later rise
-  within the same tenure shows that.
+  restart inside one boot starts one, so the first reading under a new tenure is a baseline and enters no
+  comparison. The alarm counts otherwise: `store-unknown-rate` takes a new tenure's first reading of
+  `entries.store.unknown` as a rise from 0 where its monitor holds no earlier reading of the count and holds
+  the report of the same writer boot one sequence below it with no entry of the tenure, so the row can fire
+  on a first reading. No entry in that report does not show that the tenure is new, and such a reading can
+  carry outcomes from earlier in the tenure: by itself it does not show that writes still end unknown. A
+  later rise within the same tenure shows that, and so does a count above zero in a tenure that other
+  evidence shows to have started past the timeout.
   Read `entries.recovery.outcome` of held restarts: a rerun reads `running`, then completes.
 - **Expected invariant:** no operator write was needed; before the timeout each of an owner's three counters,
   `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused`, stands still across
