@@ -843,23 +843,35 @@ const GATE: &str = r#"n=$(/usr/bin/wc -l < "$LISTED")
 while [ "$(/usr/bin/wc -l < "$LISTED")" -lt "$((n + 3))" ]; do /usr/bin/sleep 0.01; done"#;
 
 fn tabled(place: &str, name: &str) -> String {
-    format!("echo \"table {name}\" >> \"{place}/tables\"\n{TABLE} >> \"{place}/tables\" || exit 9")
+    let table = format!("{place}/table-{name}-$$");
+    format!("/usr/bin/find /proc/$$/fd -mindepth 1 -fprintf \"{table}\" '%f -> %l\\n' || exit 9")
 }
 
-type Table = (String, Vec<(String, String)>);
+type Table = Vec<(String, String)>;
 
-fn tables(text: &str) -> Vec<Table> {
-    let mut tables: Vec<Table> = Vec::new();
-    for line in text.lines() {
-        if let Some(name) = line.strip_prefix("table ") {
-            tables.push((name.to_owned(), Vec::new()));
-            continue;
-        }
+fn table(text: &str) -> Table {
+    let held = |line: &str| {
         let held = line.split_once(" -> ");
         let held = held.filter(|(number, _)| number.parse::<u32>().is_ok());
         let (number, target) = held.unwrap_or_else(|| panic!("{line:?} is no line of a table"));
-        let table = tables.last_mut().expect("a name stands ahead of its table");
-        table.1.push((number.to_owned(), target.to_owned()));
+        (number.to_owned(), target.to_owned())
+    };
+    text.lines().map(held).collect()
+}
+
+fn tables(place: &std::path::Path) -> Vec<(String, Table)> {
+    let mut tables = Vec::new();
+    for entry in fs::read_dir(place).expect("the tables' directory") {
+        let name = entry.expect("the tables' directory").file_name();
+        let name = name.to_str().expect("an entry's name is text");
+        let Some((command, _)) = name
+            .strip_prefix("table-")
+            .and_then(|at| at.split_once('-'))
+        else {
+            continue;
+        };
+        let text = fs::read_to_string(place.join(name)).expect("a table");
+        tables.push((command.to_owned(), table(&text)));
     }
     tables
 }
@@ -949,7 +961,7 @@ fn the_probe_and_the_stopper_keep_their_pipes_files_and_children_beside_concurre
         "the probe or the stopper left a command unreaped"
     );
     let places = [&stand.0.0, &bench.0].map(|place| fs::canonicalize(place).expect("a scratch"));
-    let probed = tables(&stand.file("tables"));
+    let probed = tables(&stand.0.0);
     assert_eq!(probed.len(), 3 * ROUNDS, "{probed:?}");
     let mut pipes = Vec::new();
     for (name, table) in &probed {
@@ -958,17 +970,15 @@ fn the_probe_and_the_stopper_keep_their_pipes_files_and_children_beside_concurre
         assert!(piped, "{name}: {table:?}");
         pipes.extend(held);
     }
-    let swept = fs::read_to_string(bench.0.join("tables")).expect("the campaign's tables");
-    let swept = tables(&swept);
-    assert_eq!(swept.len(), ROUNDS, "{swept:?}");
-    for (round, (name, table)) in swept.iter().enumerate() {
-        let files = ["out", "err"].map(|stream| places[1].join(format!("{round}.{stream}")));
-        assert_eq!(
-            streams(name, table).map(PathBuf::from),
-            files,
-            "{name}: {table:?}"
-        );
-    }
+    let swept = tables(&bench.0);
+    let mut files: Vec<_> = swept
+        .iter()
+        .map(|(name, table)| streams(name, table).map(PathBuf::from))
+        .collect();
+    files.sort();
+    let captured =
+        |round: usize| ["out", "err"].map(|stream| places[1].join(format!("{round}.{stream}")));
+    assert_eq!(files, (0..ROUNDS).map(captured).collect::<Vec<_>>());
     let held = places.iter().map(PathBuf::as_path);
     for held in held.chain(pipes.iter().map(Path::new)) {
         assert_eq!(
@@ -983,8 +993,7 @@ fn the_probe_and_the_stopper_keep_their_pipes_files_and_children_beside_concurre
         number != "1" && (pipes.contains(target) || places.iter().any(below))
     };
     for listing in listings.iter().flatten() {
-        let listed = tables(&format!("table listing\n{listing}"));
-        let table = &listed[0].1;
+        let table = table(listing);
         let null = (String::from("0"), String::from("/dev/null"));
         assert!(
             table.contains(&null),
