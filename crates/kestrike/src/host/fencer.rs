@@ -655,6 +655,10 @@ impl<P: Platform, D: Disk, C: Connect<D>> restart::Device for Fencer<'_, P, D, C
     fn preempt_lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
         self.reservation(preempt.pair(), ReservationCommand::PreemptLineage(preempt))
     }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        self.reservation(own, ReservationCommand::Acquire { current: own.key })
+    }
 }
 
 impl<P: Platform, D: Disk, C: Connect<D>> takeover::Device for Fencer<'_, P, D, C> {

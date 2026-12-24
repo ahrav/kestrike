@@ -206,7 +206,7 @@ coded!(LoadRefusal:
     OtherEncoding
 );
 coded!(restart::Check = "restart::Check":
-    Records(error), Deposed, RecordedHolder, Lineage(step), Unheld, Unfenced, Fresh, Reach(reach),
+    Records(error), Deposed, RecordedHolder, Lineage(step), UnheldExit(step), Unheld, Unfenced, Fresh, Reach(reach),
     PastLimit(past: fields), Volume(trigger),
     Exhausted(refusal), SuffixOnly, Named, Local(local), Driver(driver), Ready(failed), HostId(failed),
     FirstReport(failed), NotHolding(refusal), Unobserved, Bump(error), Preempt(failed), SecondReport(failed),

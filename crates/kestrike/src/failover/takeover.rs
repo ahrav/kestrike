@@ -144,12 +144,13 @@ use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{NotSole, Pair, Registrant};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, contradiction};
-use crate::failover::records::{PastLimit, ShardRecord, VolumeRecord};
+use crate::failover::records::{PastLimit, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::restart::{
     Driver, Failed, Local, LocalSource, Restart, Restarted, bound, enrolled, exhausted,
     layout_holds, parse,
 };
 use crate::failover::retire::{Role, Target, Trigger};
+use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Fenced, HolderRefusal, LineagePreempt, Session, SessionRefusal};
@@ -280,6 +281,36 @@ impl Refused {
     pub(crate) fn restarts(&self) -> bool {
         self.recovery.is_some() || self.check == Check::Restart
     }
+
+    fn committed(&self) -> Option<Target> {
+        match self.check {
+            Check::TakeOver(_) => None,
+            _ => self.recovery,
+        }
+    }
+}
+
+/// The tenure that a refused takeover committed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Committed {
+    shard: Shard,
+    volume: VolumeId,
+    target: Target,
+}
+
+impl Committed {
+    pub(crate) fn names(&self, shard: Shard, volume: VolumeId, target: Target) -> bool {
+        (self.shard, self.volume, self.target) == (shard, volume, target)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn planted(shard: Shard, volume: VolumeId, target: Target) -> Self {
+        Self {
+            shard,
+            volume,
+            target,
+        }
+    }
 }
 
 /// One takeover of the shard's active volume by this host, the record's standby, for the arbiter's nomination of
@@ -298,6 +329,10 @@ pub struct Takeover<'a> {
 /// The standby's one step after a refused takeover. No variant flips or retires, so host loss keeps the volume
 /// (HOST-LOSS-KEEPS-VOLUME).
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value stands for each refused takeover, in its caller's frame"
+)]
 pub enum Next<'a> {
     /// Run only this same-host restart, whose step 1 issues no device command unless the shard record names this host
     /// owner: the refusal is [`Check::Restart`], or names a recovery tenure because the CAS may have committed or did.
@@ -342,7 +377,15 @@ impl<'a> Takeover<'a> {
         if !refused.restarts() {
             return Next::Stop;
         }
-        Next::Restart(self.restart)
+        let behind = refused.committed().map(|target| Committed {
+            shard: self.restart.shard,
+            volume: self.restart.holder.volume,
+            target,
+        });
+        Next::Restart(Restart {
+            behind,
+            ..self.restart
+        })
     }
 
     /// Runs the sequence through `client`, the local record of `local` and `device`.

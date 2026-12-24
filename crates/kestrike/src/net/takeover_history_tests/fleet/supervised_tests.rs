@@ -1381,7 +1381,7 @@ fn a_retirement_keeps_the_statuses_the_link_side_took_for_the_agent_and_a_boot_d
     for boots in [false, true] {
         let mut fleet = hosted(&config);
         let placement = fleet.cells[KILLED].placement;
-        let (_, run, ended, wire) = fleet.start(0, KILLED);
+        let (_, run, ended, wire, _) = fleet.start(0, KILLED);
         let starting = Status {
             ended,
             ..Status::idle(placement.shard, placement.volume, run, Phase::Starting)
@@ -1457,7 +1457,7 @@ fn a_newer_run_s_starting_status_follows_the_withdrawn_status_of_the_run_ahead_o
     fleet.held(KILLED, 0, volumes::Held::of_restart(None));
     assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Held)]);
     fleet.cells[KILLED].held.clear();
-    let (_, next, ended, wire) = fleet.start(0, KILLED);
+    let (_, next, ended, wire, _) = fleet.start(0, KILLED);
     assert!(next.1 > first.1, "{next:?} follows {first:?}");
     let starting = Status {
         ended,

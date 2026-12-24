@@ -883,6 +883,7 @@ fn a_restart_through_its_lineage_arm_reads_lineage_and_a_failed_arm_step_reads_r
     let unavailable = Some(StoreClass::Unavailable);
     for (step, store) in [
         (Lineage::Register(Failed(None)), None),
+        (Lineage::Acquire(Failed(None)), None),
         (Lineage::Full, None),
         (Lineage::Superseded, None),
         (Lineage::Reread(StoreError::Unavailable), unavailable),
@@ -956,6 +957,21 @@ fn a_restart_through_its_lineage_arm_reads_lineage_and_a_failed_arm_step_reads_r
                 Some(kind),
                 Some(RecoveryOutcome::Refused),
                 Some(RecoveryCheck::RecordedHolder),
+                Some(RecoveryNext::Hold),
+                store
+            ),
+            "{step:?}"
+        );
+        let refused = restart::Refused {
+            check: restart::Check::UnheldExit(step.clone()),
+            ..refused
+        };
+        let exit = reported_refusal(RecoveryKind::Restart, RecoveryRefusal::from(&refused));
+        assert_eq!(
+            (exit.kind, exit.check, exit.next, exit.store),
+            (
+                Some(RecoveryKind::Restart),
+                Some(RecoveryCheck::Unheld),
                 Some(RecoveryNext::Hold),
                 store
             ),

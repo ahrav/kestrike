@@ -1877,15 +1877,19 @@ fn a_failed_step_of_the_lineage_arm_ends_held_at_the_bumped_target() {
     };
     for step in [
         Lineage::Register(Failed(None)),
+        Lineage::Acquire(Failed(None)),
         Lineage::Superseded,
         Lineage::Reread(StoreError::Unavailable),
         Lineage::Preempt(Failed(None)),
+        Lineage::Confirm(Box::new(Check::Unheld)),
         Lineage::Confirm(Box::new(Check::SecondReport(Failed(None)))),
         Lineage::Confirm(Box::new(Check::NotSole(NotSole::ForeignRegistrant))),
         Lineage::Confirm(Box::new(Check::Records(StoreError::Unavailable))),
     ] {
-        let exit = restart_exit(&held(Check::Lineage(step.clone())));
-        assert_eq!(exit, Exit::Held { recovery: bumped }, "{step:?}");
+        for check in [Check::Lineage(step.clone()), Check::UnheldExit(step)] {
+            let exit = restart_exit(&held(check.clone()));
+            assert_eq!(exit, Exit::Held { recovery: bumped }, "{check:?}");
+        }
     }
     assert_eq!(
         restart_exit(&held(Check::Records(StoreError::Unavailable))),

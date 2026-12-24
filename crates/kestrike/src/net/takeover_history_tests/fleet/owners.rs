@@ -197,7 +197,13 @@ fn device(cell: &Cell, pair: Pair) -> (Reserving, SimControl) {
 /// label of the run ahead of it as the fleet carries it ([`Fleet::behind`](super::Fleet::behind)), which its
 /// `Starting` status and each ordinary status of the run carry, and its volume's link on its host, which it
 /// announces on ([`Fleet::wire`](super::Fleet::wire)).
-pub(super) type Started = (u64, Run, Option<crate::failover::report::Ended>, Rc<Wire>);
+pub(super) type Started = (
+    u64,
+    Run,
+    Option<crate::failover::report::Ended>,
+    Rc<Wire>,
+    Option<Exit>,
+);
 
 /// The incarnation of the owner process of `of`, issuing as `pair`, for `cell` at fleet round `round`, publishing as
 /// `run`: [`host::incarnation::begin`] over the fleet's doubles, whose role read goes through `client` and whose
@@ -287,7 +293,7 @@ pub(super) fn unread<S: Store, L: WatermarkLog>(
 /// no publish try finds it held.
 pub(super) fn incarnate_read<'w, S, L, R, K>(
     (cell, of, pair): (&Cell, Member, Pair),
-    (round, run, ended, wire): Started,
+    (round, run, ended, wire, left): Started,
     grounds: &'w Grounds,
     client: &mut Client<S, L>,
     (local, plane, refusals): (&mut R, &mut K, &mut Refusals),
@@ -304,6 +310,7 @@ where
     let before = read_state(client);
     let inputs = host::Inputs::new(shard, holder, cell.world.bounds, limits(), 4)
         .expect("limits that agree with the bounds");
+    let inputs = left.map_or(inputs, |exit| inputs.behind(&exit));
     let now = Rc::new(Slot::new(round * ROUND_US));
     let clock = OwnerClock {
         strategy: cell.world.strategy,
@@ -1592,7 +1599,7 @@ impl Wait {
         );
         read || match self {
             Self::Idle => matches!(exit, Exit::Fault(_)),
-            Self::Nominated => matches!(exit, Exit::Rerun(Rerun::Takeover) | Exit::Held { .. }),
+            Self::Nominated => matches!(exit, Exit::Rerun(Rerun::Takeover(_)) | Exit::Held { .. }),
             Self::Unnamed => false,
         }
     }

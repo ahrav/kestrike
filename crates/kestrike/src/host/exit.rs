@@ -7,6 +7,7 @@
 //! the recovery attempt is the incarnation's recorded outcome; a process leaving a park records no second one.
 
 use crate::failover::retire::Target;
+use crate::failover::takeover::Committed;
 use crate::failover::{fresh, restart, single_reach};
 
 /// How one incarnation ended.
@@ -115,7 +116,7 @@ pub enum Rerun {
     /// restart. If the record still names the predecessor, the incarnation enters the standby wait. Each takeover
     /// conditions its write on the exact record version, so at most one takeover write can commit against that
     /// version.
-    Takeover,
+    Takeover(Option<Committed>),
     /// A waiting or parked process read a restart or fresh role other than the one it waited in.
     /// Once a park holds its parked status for another shard's name, a successful role read keeps it waiting while `volume_state(record, volume)` returns `Err(VolumeMismatch::ForeignShard)`, and every other `volume_state` result ends it with `RoleChanged`.
     RoleChanged,

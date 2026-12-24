@@ -70,6 +70,11 @@ impl Device for Card {
         self.steps.push(format!("preempt_lineage {preempt:?}"));
         Ok(())
     }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        self.steps.push(format!("acquire {own:?}"));
+        Ok(())
+    }
 }
 
 /// A Report's bytes that show `own` holding, beside a third registrant that holds nothing where `beside`.

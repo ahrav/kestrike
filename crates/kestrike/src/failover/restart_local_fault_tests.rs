@@ -119,6 +119,11 @@ impl Device for Card {
         self.log.push("lineage");
         Ok(())
     }
+
+    fn acquire(&mut self, _own: Pair) -> Result<(), Failed> {
+        self.log.push("acquire");
+        Ok(())
+    }
 }
 
 /// What one run of the restart left: its refusal, or `None` when it reached the fencing boundary, the device

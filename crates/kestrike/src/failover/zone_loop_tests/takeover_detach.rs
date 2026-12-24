@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use crate::failover::detect::host::Revalidated;
-use crate::failover::evidence::{Pair, Registrant};
+use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Holder, Reads, Verdict as Poll, poll};
 use crate::failover::record::{Binding, LocalRecord};
@@ -16,7 +16,7 @@ use crate::failover::takeover::{self, Check, Refused, Takeover};
 use crate::storage::page_coverage::{Interval, Progress};
 use crate::storage::store::Client;
 use crate::storage::store::sim::MemLog;
-use crate::storage::{CacheVersion, HolderRefusal, LineagePreempt, SelfPreempt};
+use crate::storage::{CacheVersion, DeviceStatus, HolderRefusal, LineagePreempt, SelfPreempt};
 
 use super::actuate::{Cell, shard};
 use super::directory::instance;
@@ -157,6 +157,21 @@ impl restart::Device for Plane<'_> {
     fn preempt_lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
         takeover::Device::preempt(self, preempt)
     }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        self.command("acquire")?;
+        let mut table = self.table.borrow_mut();
+        let registered = table.entries.iter().any(|entry| entry.pair == own);
+        let held = (table.entries.iter()).any(|entry| entry.holder && entry.pair != own);
+        if !registered || held {
+            return Err(Failed(Some(DeviceStatus::Nvme(RESERVATION_CONFLICT << 1))));
+        }
+        for entry in &mut table.entries {
+            entry.holder = entry.pair == own;
+        }
+        table.rtype = 2;
+        Ok(())
+    }
 }
 
 pub(super) fn local_of(host: Host, volume: VolumeId, pair: Pair) -> Stored {
@@ -183,6 +198,7 @@ pub(super) fn restart_of(cell: &Cell, host: Host) -> Restart<'static> {
         limits: crate::storage::gate_fixture::limits(),
         peers: &[],
         intervals: 4,
+        behind: None,
     }
 }
 

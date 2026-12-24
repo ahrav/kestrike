@@ -38,7 +38,7 @@ fn each_exit_kind_either_parks_or_ends_the_process() {
         Rerun::RecordedHolder,
         Rerun::Poisoned,
         Rerun::Unwound,
-        Rerun::Takeover,
+        Rerun::Takeover(None),
         Rerun::Records,
         Rerun::RoleChanged,
         Rerun::Records,

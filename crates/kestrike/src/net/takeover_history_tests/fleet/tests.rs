@@ -2784,6 +2784,7 @@ fn a_restart_that_unwinds_inside_recover_fails_the_incarnation() {
             fleet.run_or_start(member, 0),
             None,
             fleet.wire(member, 0),
+            None,
         ),
         &grounds,
         &mut client,

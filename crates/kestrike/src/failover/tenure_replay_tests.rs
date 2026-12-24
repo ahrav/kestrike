@@ -500,6 +500,12 @@ impl<F: restart::Device> restart::Device for Parked<'_, F> {
         let preempted = self.fencer.preempt_lineage(preempt);
         self.told(preempted)
     }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        self.wait("acquire")?;
+        let acquired = self.fencer.acquire(own);
+        self.told(acquired)
+    }
 }
 
 impl<F: takeover::Device> takeover::Device for Parked<'_, F> {

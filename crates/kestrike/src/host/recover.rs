@@ -469,6 +469,10 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 ///
 /// [`Restart::run`]: crate::failover::restart::Restart::run
 /// [`Fresh::run`]: crate::failover::fresh::Fresh::run
+#[expect(
+    clippy::result_large_err,
+    reason = "each sequence builds one end, which carries the takeover's committed tenure in its exit"
+)]
 pub fn recover<'a, P, D, C, S, L, R, K>(
     _gate: &HostGate,
     (role, reached): (Role, Reached),
@@ -1129,11 +1133,11 @@ where
                             recovery.refuse(RecoveryRefusal::from(&refused));
                             None
                         }
-                        Next::Restart(_) => {
+                        Next::Restart(restart) => {
                             let class = RecoveryRefusal::from(&refused);
                             let cause = Cause::Takeover(refused.check.clone());
                             Some(Ok(Err((
-                                Exit::Rerun(Rerun::Takeover),
+                                Exit::Rerun(Rerun::Takeover(restart.behind)),
                                 Some((class, cause)),
                             ))))
                         }

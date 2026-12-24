@@ -344,6 +344,10 @@ impl restart::Device for Plug<'_> {
         self.oust(preempt);
         Ok(())
     }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        fresh::Device::acquire(self, own)
+    }
 }
 
 impl takeover::Device for Plug<'_> {

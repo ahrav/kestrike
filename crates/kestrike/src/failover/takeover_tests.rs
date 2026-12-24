@@ -468,7 +468,7 @@ pub(crate) struct Card {
     on_report: Option<Box<dyn FnOnce()>>,
     on_second: Option<Box<dyn FnOnce()>>,
     before_preempt: Option<Box<dyn FnOnce()>>,
-    on_register: Option<Box<dyn FnOnce()>>,
+    pub(crate) on_register: Option<Box<dyn FnOnce()>>,
     /// CAS-BEFORE-DEVICE: the store and host whose committed takeover the first device call must observe.
     after_cas: Option<(Shared, crate::net::ownership::Shard, Host)>,
     /// Traces each command, at its entry, in order with the store requests the recorder holds.
@@ -666,6 +666,22 @@ impl crate::failover::restart::Device for Card {
     fn preempt_lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
         Device::preempt(self, preempt)
     }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        self.command("acquire")?;
+        assert_eq!(own, self.own);
+        let mut reservation = self.reservation.borrow_mut();
+        let entries = &mut reservation.entries;
+        let registered = entries.iter().any(|entry| entry.pair == own);
+        if !registered || (entries.iter()).any(|entry| entry.holder && entry.pair != own) {
+            return Err(Failed(Some(CONFLICT)));
+        }
+        for entry in entries {
+            entry.holder = entry.pair == own;
+        }
+        reservation.rtype = 2;
+        Ok(())
+    }
 }
 
 const TO_REPORT: [&str; 4] = ["start", "ready", "host", "report"];
@@ -704,6 +720,10 @@ pub(crate) fn card_after_cas(
 
 fn own_target() -> Target {
     Target::of(&taken(&shard_record(), c_host()))
+}
+
+pub(crate) fn committed_c() -> Committed {
+    Committed::planted(shard(), volume_id(), own_target())
 }
 
 pub(crate) fn volume_now(store: &Shared) -> VolumeRecord {

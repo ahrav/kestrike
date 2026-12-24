@@ -368,6 +368,10 @@ impl restart::Device for Card {
     fn preempt_lineage(&mut self, _: crate::storage::LineagePreempt) -> Result<(), Failed> {
         unreachable!("the fresh path's records name no recorded holder of another host")
     }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        Device::acquire(self, own)
+    }
 }
 
 pub(crate) fn records(log: &Log) -> Records {

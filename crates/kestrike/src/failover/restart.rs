@@ -24,7 +24,8 @@
 //!    standby's registration survives it while the own pair stays the one holder. When Report #1 shows instead a
 //!    pair the volume record read after it records for another host as the one holder, with every other registrant
 //!    recorded or under an ended attach's key (`LineagePreempt::resolve_counted` over the census above), the
-//!    restart takes the lineage arm of steps 6 to 9.
+//!    restart takes the lineage arm of steps 6 to 9. When Report #1 shows nobody holding, `Restart::exits` selects the
+//!    unheld exit of steps 6 to 9 or the refusal [`Check::Unheld`] (UNHELD-EXIT).
 //! 6. Bump `E: n -> n + 1` by an exact-version compare-and-swap on the shard record read in step 1, and proceed only
 //!    on its acknowledged success; the session is `g·2^32 + 2n + 2`.
 //! 7. Preempt-and-Abort naming the own key, which requires Success. The lineage arm instead registers the own pair
@@ -161,7 +162,7 @@
 
 use crate::failover::attachments::Peer;
 use crate::failover::bounds::Bounds;
-use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
+use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report, ReservationType};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::reconcile::foreign;
@@ -170,6 +171,7 @@ use crate::failover::records::{
     ATTEMPTS_MAX, Layout, NamedCheckpoint, PastLimit, Reach, ShardRecord, VolumeRecord,
 };
 use crate::failover::retire::{Role, Target, Trigger};
+use crate::failover::takeover::Committed;
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::READ_LEN;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
@@ -238,6 +240,8 @@ pub trait Device {
     ///
     /// [`Failed`] when the command did not complete with success.
     fn preempt_lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed>;
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed>;
 }
 
 /// The host-local record the sequence reads at step 2.
@@ -330,6 +334,7 @@ pub enum Check {
     /// in [`Refused::recovery`], or a step after its acknowledged bump, which holds with the bumped target there. No
     /// later device command follows (RECORDED-HOLDER-HOLD).
     Lineage(Lineage),
+    UnheldExit(Lineage),
     /// NO-HOLDER-HOLD: `unheld_among_recorded` accepts the Report over the pairs of the volume record reread after
     /// it: nobody holds on a conclusive count, at most one record carries the own host ID, under the own key, and every other
     /// registrant is recorded, under the shard record step 1 read naming this host. A predecessor's
@@ -436,6 +441,8 @@ pub enum Lineage {
     Full,
     /// The Register of the own pair, which Report #1 did not list, did not complete with success.
     Register(Failed),
+    /// `Acquire` failed on the unheld exit.
+    Acquire(Failed),
     /// A shard reread of the arm, before the preempt or after Report #2, names another tenure or another active
     /// volume than the bump's: the arm stops there, before its preempt or before its fencing boundary.
     Superseded,
@@ -607,6 +614,7 @@ pub struct Restart<'a> {
     pub peers: &'a [Peer],
     /// The intervals of one key the coverage keeps on a page.
     pub intervals: usize,
+    pub behind: Option<Committed>,
 }
 
 impl Restart<'_> {
@@ -673,38 +681,41 @@ impl Restart<'_> {
                 (shard.value(), read),
             )));
         }
-        let lineage = self
-            .admit(
-                client,
-                &report,
-                pin,
-                &mut volume,
-                (shard.value(), read),
-                Check::NotHolding,
-            )
-            .map_err(refuse)?;
-        let fence =
-            match lineage {
-                None => Fence::Own(SelfPreempt::from_report(&report, &self.bounds, own).expect(
+        let admitted = self.admit(
+            client,
+            &report,
+            pin,
+            &mut volume,
+            (shard.value(), read),
+            Check::NotHolding,
+        );
+        let listed = report.entries.iter().any(|entry| entry.pair == own);
+        let fence = match admitted {
+            Err(Check::Unheld) if self.exits((&report, own), &volume, read, listed) => {
+                Fence::Unheld { registered: listed }
+            }
+            Err(check) => return Err(refuse(check)),
+            Ok(None) => {
+                Fence::Own(SelfPreempt::from_report(&report, &self.bounds, own).expect(
                     "a Report whose admitted holder is the own pair admits the self preempt",
-                )),
-                Some(preempt) => {
-                    let registered = room == Room::Beside
-                        || report.entries.iter().any(|entry| entry.pair == own);
-                    // REGISTER-ROOM: the arm registers only into a table Report #1 shows below `N_reg`, so its own
-                    // Register leaves at most `N_reg` registrants.
-                    let full = !registered && report.regctl >= self.bounds.registrant_max();
-                    #[cfg(test)]
-                    let full = full && !tests::planted(tests::Plant::NoRoom);
-                    if full {
-                        return Err(refuse(Check::Lineage(Lineage::Full)));
-                    }
-                    Fence::Lineage {
-                        preempt,
-                        registered,
-                    }
+                ))
+            }
+            Ok(Some(preempt)) => {
+                let registered = room == Room::Beside || listed;
+                // REGISTER-ROOM: the arm registers only into a table Report #1 shows below `N_reg`, so its own
+                // Register leaves at most `N_reg` registrants.
+                let full = !registered && report.regctl >= self.bounds.registrant_max();
+                #[cfg(test)]
+                let full = full && !tests::planted(tests::Plant::NoRoom);
+                if full {
+                    return Err(refuse(Check::Lineage(Lineage::Full)));
                 }
-            };
+                Fence::Lineage {
+                    preempt,
+                    registered,
+                }
+            }
+        };
         let bumped_target = Target {
             attempts: read.attempts + 1,
             ..read
@@ -735,11 +746,15 @@ impl Restart<'_> {
         let session = Session::activate(bumped)
             .expect("step 1 refused an exhausted generation or attempt counter");
         debug_assert_eq!(session.target(), bumped_target);
-        let arm = matches!(fence, Fence::Lineage { .. });
-        let confirm = |check: Check| match check {
-            Check::Deposed => check,
-            check if arm => Check::Lineage(Lineage::Confirm(Box::new(check))),
-            check => check,
+        let step: Option<fn(Lineage) -> Check> = match fence {
+            Fence::Own(_) => None,
+            Fence::Lineage { .. } => Some(Check::Lineage),
+            Fence::Unheld { .. } => Some(Check::UnheldExit),
+        };
+        let lineage = matches!(fence, Fence::Lineage { .. });
+        let confirm = |check: Check| match (check, step) {
+            (check @ Check::Deposed, _) | (check, None) => check,
+            (check, Some(step)) => step(Lineage::Confirm(Box::new(check))),
         };
         match fence {
             Fence::Own(preempt) => device
@@ -756,13 +771,33 @@ impl Restart<'_> {
                 }
                 #[cfg(test)]
                 if tests::planted(tests::Plant::ShardRereadBeforeVolume) {
-                    self.current(client, &session).map_err(refuse)?;
+                    self.current(client, &session, Check::Lineage)
+                        .map_err(refuse)?;
                 }
-                self.attached(client, pin).map_err(refuse)?;
-                self.current(client, &session).map_err(refuse)?;
+                self.attached(client, pin, Check::Lineage).map_err(refuse)?;
+                self.current(client, &session, Check::Lineage)
+                    .map_err(refuse)?;
                 device
                     .preempt_lineage(preempt)
                     .map_err(|failed| refuse(Check::Lineage(Lineage::Preempt(failed))))?;
+            }
+            Fence::Unheld { registered } => {
+                let reread = self
+                    .attached(client, pin, Check::UnheldExit)
+                    .map_err(refuse)?;
+                if !self.parted(reread.value()) {
+                    return Err(refuse(confirm(Check::Unheld)));
+                }
+                self.current(client, &session, Check::UnheldExit)
+                    .map_err(refuse)?;
+                if !registered {
+                    device
+                        .register(own)
+                        .map_err(|failed| refuse(Check::UnheldExit(Lineage::Register(failed))))?;
+                }
+                device
+                    .acquire(own)
+                    .map_err(|failed| refuse(Check::UnheldExit(Lineage::Acquire(failed))))?;
             }
         }
         let second = device
@@ -794,13 +829,12 @@ impl Restart<'_> {
         // names the step-1 read's shard, generation, pages and manifest. The arm's preempt named another host's key,
         // and a takeover can move the record between the earlier reread and the arm's preempt, so the arm rereads the
         // record and fences from that read.
-        let reread = arm;
+        let reread = step;
         #[cfg(test)]
-        let reread = reread && !tests::planted(tests::Plant::NoFinalReread);
-        let read = if reread {
-            self.current(client, &session).map_err(refuse)?
-        } else {
-            committed
+        let reread = reread.filter(|_| !tests::planted(tests::Plant::NoFinalReread));
+        let read = match reread {
+            Some(step) => self.current(client, &session, step).map_err(refuse)?,
+            None => committed,
         };
         let restarted = Restarted::complete(
             client,
@@ -810,9 +844,35 @@ impl Restart<'_> {
         )
         .map_err(|refused| refuse(Check::Coverage(refused)))?;
         Ok(Restarted {
-            lineage: arm,
+            lineage,
             ..restarted
         })
+    }
+
+    fn exits(
+        &self,
+        (report, own): (&Report<'_>, Pair),
+        volume: &VolumeRecord,
+        read: Target,
+        listed: bool,
+    ) -> bool {
+        let carried =
+            (self.behind).is_some_and(|tenure| tenure.names(self.shard, self.holder.volume, read));
+        let released = report.rtype == ReservationType::None;
+        let known = (report.entries.iter())
+            .all(|row| row.pair == own || volume.recorded().any(|pair| *pair == row.pair));
+        let room = listed || report.regctl < self.bounds.registrant_max();
+        carried && released && known && self.parted(volume) && room
+    }
+
+    /// `parted` requires `volume.fenced_beside(self.holder.host)` to succeed and every event for
+    /// `self.holder.instance`, including gone entries, to name `self.holder.host`.
+    fn parted(&self, volume: &VolumeRecord) -> bool {
+        let own = self.holder.host;
+        let fenced = volume.fenced_beside(own).is_ok();
+        let alone = !(volume.events.iter())
+            .any(|entry| entry.host != own && entry.instance == Some(self.holder.instance));
+        fenced && alone
     }
 
     /// The lineage arm's shard reread: the record it returns names `session`'s target and `self.holder.volume` as
@@ -832,17 +892,18 @@ impl Restart<'_> {
         &self,
         client: &mut Client<S, L>,
         own: (Pair, Option<u32>),
-    ) -> Result<(), Check> {
+        step: fn(Lineage) -> Check,
+    ) -> Result<Read<VolumeRecord>, Check> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
-            .map_err(|error| Check::Lineage(Lineage::Reread(error)))?;
+            .map_err(|error| step(Lineage::Reread(error)))?;
         if foreign(volume.value(), self.shard) {
             let named = Check::Volume(Trigger::VolumeState);
-            return Err(Check::Lineage(Lineage::Confirm(Box::new(named))));
+            return Err(step(Lineage::Confirm(Box::new(named))));
         }
         match own_ended(&self.holder, volume.value(), &Some(own)) {
             true => Err(Check::Local(Local::Ended)),
-            false => Ok(()),
+            false => Ok(volume),
         }
     }
 
@@ -850,10 +911,11 @@ impl Restart<'_> {
         &self,
         client: &mut Client<S, L>,
         session: &Session,
+        step: fn(Lineage) -> Check,
     ) -> Result<Read<ShardRecord>, Check> {
         named_tenure(client, self.shard, self.holder.volume, session)
-            .map_err(|error| Check::Lineage(Lineage::Reread(error)))?
-            .ok_or(Check::Lineage(Lineage::Superseded))
+            .map_err(|error| step(Lineage::Reread(error)))?
+            .ok_or_else(|| step(Lineage::Superseded))
     }
 
     /// Step 1: the volume record, then the shard record, which the bump conditions on. The restart keeps this order,
@@ -1175,6 +1237,9 @@ enum Fence {
         preempt: LineagePreempt,
         registered: bool,
     },
+    Unheld {
+        registered: bool,
+    },
 }
 
 /// The `(g, owner, E)` a bump error leaves this host knowing. The client returns [`StoreError::Log`] and
@@ -1291,6 +1356,7 @@ pub(crate) fn disposition(check: &Check) -> Disposition {
         | Check::NotSole(_)
         | Check::RecordedHolder
         | Check::Lineage(_)
+        | Check::UnheldExit(_)
         | Check::Unheld
         | Check::Unfenced
         | Check::Unobserved
@@ -1398,3 +1464,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "restart_request_tests.rs"]
 mod request_tests;
+
+#[cfg(test)]
+#[path = "restart_unheld_exit_tests.rs"]
+mod unheld_exit_tests;

@@ -9,8 +9,8 @@ use crate::failover::detect::host::Revalidated;
 use crate::failover::report::{Recovery as Part, RecoveryCheck, RecoveryNext, RecoveryOutcome};
 use crate::failover::restart::tests::{store, volume_id};
 use crate::failover::takeover::tests::{
-    d_host, designate, fence_owner, fence_page_zero, holder_on, shard_record, taken, volume_now,
-    with_c,
+    committed_c, d_host, designate, fence_owner, fence_page_zero, holder_on, shard_record, taken,
+    volume_now, with_c,
 };
 use crate::host::Inbound;
 use crate::host::fencer::Release;
@@ -958,7 +958,7 @@ fn a_takeover_refused_behind_its_write_hands_its_driver_to_the_caller_s_stop() {
         .expect("the refused takeover ends the incarnation");
     assert_eq!(
         (ending.exit.clone(), ending.left),
-        (Exit::Rerun(Rerun::Takeover), None)
+        (Exit::Rerun(Rerun::Takeover(Some(committed_c()))), None)
     );
     let Opening::Refused(Cause::Takeover(check)) = &ending.open else {
         panic!("the open ended {:?}", ending.open);
@@ -1013,7 +1013,7 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
         let ending = ran.ending.expect("the takeover ends the incarnation");
         assert_eq!(
             (ending.exit.clone(), ending.left),
-            (Exit::Rerun(Rerun::Takeover), None),
+            (Exit::Rerun(Rerun::Takeover(Some(committed_c()))), None),
             "{kept}"
         );
         assert_eq!(
@@ -1160,7 +1160,7 @@ fn a_standby_s_uncalled_vetting_step_whose_drop_unwinds_keeps_the_cause_and_the_
         assert_eq!(ends[0].2, *events, "{refused}: the same stop, and no park");
         assert_eq!((&ends[0].3, &ends[0].4), (stopped, custody), "{refused}");
         if refused {
-            assert_eq!(*quiet, Exit::Rerun(Rerun::Takeover));
+            assert_eq!(*quiet, Exit::Rerun(Rerun::Takeover(Some(committed_c()))));
             let unresolved = crate::failover::takeover::Check::Holder(HolderRefusal::Unresolved);
             assert_eq!(*open, Opening::Refused(Cause::Takeover(unresolved)));
             assert_eq!(*events, ["park", "told", "stop"]);
@@ -1415,7 +1415,7 @@ fn an_unused_clock_whose_drop_unwinds_beside_a_withheld_report_leaves_the_table_
     };
     let (exit, open, events, stopped, custody) = ends_with_an_unused_clock(withheld, false);
     let check = crate::failover::takeover::Check::FirstReport(restart::Failed(None));
-    assert_eq!(exit, Exit::Rerun(Rerun::Takeover));
+    assert_eq!(exit, Exit::Rerun(Rerun::Takeover(Some(committed_c()))));
     assert_eq!(open, Opening::Refused(Cause::Takeover(check)));
     assert_eq!(events, ["park", "told", "stop"]);
     assert_eq!(
@@ -1455,7 +1455,7 @@ fn an_unused_clock_whose_drop_unwinds_beside_a_refused_holder_leaves_the_driver_
     };
     let (exit, open, events, stopped, custody) = ends_with_an_unused_clock(unheld, false);
     let unresolved = crate::failover::takeover::Check::Holder(HolderRefusal::Unresolved);
-    assert_eq!(exit, Exit::Rerun(Rerun::Takeover));
+    assert_eq!(exit, Exit::Rerun(Rerun::Takeover(Some(committed_c()))));
     assert_eq!(open, Opening::Refused(Cause::Takeover(unresolved)));
     assert_eq!(events, ["park", "told", "stop"]);
     assert_eq!(

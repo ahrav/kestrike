@@ -6234,7 +6234,7 @@ impl<'c> Fleet<'c> {
                 &stood,
                 super::owners::Stood::Tenure(..)
                     | super::owners::Stood::Ended(
-                        Exit::Rerun(Rerun::Takeover | Rerun::Unwound) | Exit::Held { .. },
+                        Exit::Rerun(Rerun::Takeover(_) | Rerun::Unwound) | Exit::Held { .. },
                         _
                     )
             );
@@ -6277,10 +6277,9 @@ impl<'c> Fleet<'c> {
             }
             // The takeover's refusal ends the incarnation, and the next one reads its role and recovers.
             super::owners::Stood::Ended(
-                crate::host::Exit::Rerun(crate::host::Rerun::Takeover),
+                exit @ crate::host::Exit::Rerun(crate::host::Rerun::Takeover(_)),
                 refusal,
             ) => {
-                let exit = crate::host::Exit::Rerun(crate::host::Rerun::Takeover);
                 self.note_exit(member, at, &exit);
                 self.log
                     .takeovers
@@ -6296,7 +6295,8 @@ impl<'c> Fleet<'c> {
                 let mut client = self.owner_client(member, at);
                 let restart_from = self.cells[at].world.reservation.borrow().log.len();
                 let cell = (&self.cells[at], of, pair);
-                let started = self.start(member, at);
+                let (round, run, ended, wire, _) = self.start(member, at);
+                let started = (round, run, ended, wire, Some(exit));
                 let (incarnation, role, _) =
                     super::owners::incarnate_read(cell, started, ground.0, &mut client, sources);
                 self.note_ended(member, at, &incarnation);

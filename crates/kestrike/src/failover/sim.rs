@@ -2159,6 +2159,13 @@ impl crate::failover::restart::Device for RestartCard<'_> {
     ) -> Result<(), crate::failover::restart::Failed> {
         unreachable!("this world's reservation holds no other host's recorded pair")
     }
+
+    fn acquire(
+        &mut self,
+        _: crate::failover::evidence::Pair,
+    ) -> Result<(), crate::failover::restart::Failed> {
+        unreachable!("this world's restarts follow no takeover")
+    }
 }
 
 impl World {
@@ -2380,6 +2387,13 @@ impl crate::failover::restart::Device for ReportBeforeReady<'_, '_> {
         _: crate::storage::LineagePreempt,
     ) -> Result<(), crate::failover::restart::Failed> {
         unreachable!("this world's reservation holds no other host's recorded pair")
+    }
+
+    fn acquire(
+        &mut self,
+        _: crate::failover::evidence::Pair,
+    ) -> Result<(), crate::failover::restart::Failed> {
+        unreachable!("this world's restarts follow no takeover")
     }
 }
 

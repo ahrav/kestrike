@@ -456,3 +456,25 @@ fn a_takeover_over_the_computed_peers_admits_a_bound_unenrolled_attach() {
     assert_eq!(card.log, FULL);
     assert_eq!(shard_now(&store).owner, c_host());
 }
+
+#[test]
+fn only_the_exit_of_a_committed_takeover_gives_the_next_incarnation_s_restart_its_tenure() {
+    use crate::host::{Exit, Rerun};
+    let committed = takeover_tests::committed_c();
+    let carried = Exit::Rerun(Rerun::Takeover(Some(committed)));
+    let inputs = inputs_of(c_host());
+    let behind = |inputs: &Inputs| restart(inputs, &[]).behind;
+    assert_eq!(behind(&inputs), None, "a process start");
+    let next = inputs.behind(&carried);
+    assert_eq!(behind(&next), Some(committed));
+    let recovery = Target::of(&takeover_tests::shard_record());
+    for exit in [
+        Exit::Rerun(Rerun::Takeover(None)),
+        Exit::Rerun(Rerun::Records),
+        Exit::Rerun(Rerun::Unwound),
+        Exit::Held { recovery },
+        Exit::Stopped,
+    ] {
+        assert_eq!(behind(&next.behind(&exit)), None, "{exit:?}");
+    }
+}

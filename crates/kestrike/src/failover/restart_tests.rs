@@ -150,6 +150,7 @@ pub(crate) fn restart_of(shard: Shard, holder: Holder) -> Restart<'static> {
         limits: limits(),
         peers: &[],
         intervals: 4,
+        behind: None,
     }
 }
 
@@ -429,6 +430,25 @@ impl Device for Card {
         if let Some(hook) = self.after_lineage.take() {
             hook(&mut self.entries);
         }
+        Ok(())
+    }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        self.command("acquire")?;
+        assert_eq!(
+            self.exhid,
+            Some(own.exhid),
+            "the host ID is set before the Acquire"
+        );
+        let registered = self.entries.iter().any(|entry| entry.pair == own);
+        let held = (self.entries.iter()).any(|entry| entry.holder && entry.pair != own);
+        if !registered || held {
+            return Err(Failed(Some(DeviceStatus::Nvme(0x83 << 1))));
+        }
+        for entry in &mut self.entries {
+            entry.holder = entry.pair == own;
+        }
+        self.rtype = 2;
         Ok(())
     }
 }
@@ -1441,6 +1461,7 @@ fn a_restart_flips_only_on_observed_evidence() {
             Check::Lineage(Lineage::Preempt(failed)),
         ]);
     }
+    checks.push(Check::UnheldExit(Lineage::Acquire(Failed(None))));
     checks.push(Check::Lineage(Lineage::Superseded));
     checks.push(Check::Lineage(Lineage::Full));
     checks.extend(refusals.map(Check::NotHolding));
@@ -1463,6 +1484,7 @@ fn a_restart_flips_only_on_observed_evidence() {
             }
             Check::RecordedHolder
             | Check::Lineage(_)
+            | Check::UnheldExit(_)
             | Check::Unheld
             | Check::Unfenced
             | Check::Unobserved

@@ -3860,7 +3860,7 @@ fn the_starting_statuses_of_a_volume_reach_the_agent_in_their_order_ahead_of_two
         let moved = live[at].take().expect("the boot tenure");
         live.push(Some(moved));
         fleet.depose(at, member);
-        let (_, first, ended, wire) = fleet.start(member, at);
+        let (_, first, ended, wire, _) = fleet.start(member, at);
         let starting = Status {
             ended,
             ..Status::idle(shard, volume, first, Phase::Starting)
@@ -9770,7 +9770,7 @@ fn a_standby_period_that_ends_at_an_unmodeled_exit_fails_the_credit_by_name() {
         (Wait::Idle, Exit::Rerun(Rerun::RoleChanged)),
         (Wait::Idle, Exit::Rerun(Rerun::Records)),
         (Wait::Idle, Exit::Fault("device".into())),
-        (Wait::Nominated, Exit::Rerun(Rerun::Takeover)),
+        (Wait::Nominated, Exit::Rerun(Rerun::Takeover(None))),
         (Wait::Nominated, held.clone()),
         (Wait::Nominated, Exit::Stopped),
         (Wait::Unnamed, Exit::Rerun(Rerun::Records)),
@@ -9780,7 +9780,7 @@ fn a_standby_period_that_ends_at_an_unmodeled_exit_fails_the_credit_by_name() {
     }
     let unmodeled = [
         (Wait::Idle, Exit::Deposed),
-        (Wait::Idle, Exit::Rerun(Rerun::Takeover)),
+        (Wait::Idle, Exit::Rerun(Rerun::Takeover(None))),
         (Wait::Idle, held),
         (Wait::Nominated, Exit::Fault("device".into())),
         (Wait::Nominated, Exit::Retired),

@@ -3,6 +3,7 @@ use crate::failover::detect::host::Revalidated;
 use crate::failover::report::{
     RecordedRole, Recovery as Part, RecoveryCheck, RecoveryNext, RecoveryOutcome, VolumeEntry,
 };
+use crate::failover::takeover::tests::committed_c;
 use crate::host::Inbound;
 
 struct Turned {
@@ -509,7 +510,7 @@ fn the_successor_of_a_takeover_that_found_nobody_holding_parks_on_its_refusal_an
             .expect("the refused takeover ends the incarnation");
         assert_eq!(
             (ending.exit, ending.left),
-            (Exit::Rerun(Rerun::Takeover), None),
+            (Exit::Rerun(Rerun::Takeover(Some(committed_c()))), None),
             "{rows} rows"
         );
         let record = shard_now(&world.store);
@@ -615,7 +616,7 @@ fn a_named_standby_takes_over_a_no_holder_park_once_it_stops_and_its_takeover_re
     let ending = took.ending.expect("the refused takeover ends");
     assert_eq!(
         (ending.exit, ending.left),
-        (Exit::Rerun(Rerun::Takeover), None)
+        (Exit::Rerun(Rerun::Takeover(Some(committed_c()))), None)
     );
     let part = took.status.recovery(0);
     assert_eq!(

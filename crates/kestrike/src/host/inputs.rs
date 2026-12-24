@@ -10,9 +10,11 @@ use crate::failover::poll::{Holder, Reads};
 use crate::failover::records::{Execution, Host, Reach, ShardRecord, VolumeRecord};
 use crate::failover::restart::Restart;
 use crate::failover::single_reach;
-use crate::failover::takeover::Takeover;
+use crate::failover::takeover::{Committed, Takeover};
 use crate::net::ownership::Shard;
 use crate::storage::ReservationLimits;
+
+use super::exit::{Exit, Rerun};
 
 /// [`Inputs::new`] enforces agreement between `limits` and `bounds` on the registrant count and the Report deadline,
 /// the two values attach requires equal.
@@ -23,6 +25,7 @@ pub struct Inputs {
     bounds: Bounds,
     limits: ReservationLimits,
     intervals: usize,
+    behind: Option<Committed>,
 }
 
 impl Inputs {
@@ -40,7 +43,16 @@ impl Inputs {
             bounds,
             limits,
             intervals,
+            behind: None,
         })
+    }
+
+    pub fn behind(self, exit: &Exit) -> Self {
+        let behind = match exit {
+            Exit::Rerun(Rerun::Takeover(behind)) => *behind,
+            _ => None,
+        };
+        Self { behind, ..self }
     }
 
     pub fn shard(&self) -> Shard {
@@ -128,6 +140,7 @@ pub fn restart<'a>(inputs: &Inputs, peers: &'a [Peer]) -> Restart<'a> {
         limits: inputs.limits,
         peers,
         intervals: inputs.intervals,
+        behind: inputs.behind,
     }
 }
 

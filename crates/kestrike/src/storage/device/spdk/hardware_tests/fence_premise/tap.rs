@@ -69,4 +69,8 @@ impl<D: Device> Device for Tapped<'_, D> {
     fn preempt_lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
         self.device.preempt_lineage(preempt)
     }
+
+    fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        self.device.acquire(own)
+    }
 }

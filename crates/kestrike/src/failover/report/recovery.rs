@@ -375,9 +375,9 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
     match check {
         C::Records(error) => (R::Records, Some(error)),
         C::Deposed => (R::Deposed, None),
-        C::Lineage(restart::Lineage::Reread(error)) => (R::RecordedHolder, Some(error)),
-        C::Lineage(restart::Lineage::Confirm(check)) => (R::RecordedHolder, restart_check(check).1),
-        C::RecordedHolder | C::Lineage(_) => (R::RecordedHolder, None),
+        C::Lineage(step) => (R::RecordedHolder, step_store(step)),
+        C::UnheldExit(step) => (R::Unheld, step_store(step)),
+        C::RecordedHolder => (R::RecordedHolder, None),
         C::Unheld => (R::Unheld, None),
         C::Unfenced => (R::Unfenced, None),
         C::Fresh => (R::Fresh, None),
@@ -398,6 +398,18 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::SecondReport(_) => (R::SecondReport, None),
         C::NotSole(_) => (R::NotSole, None),
         C::Coverage(refused) => (R::Coverage, fence_store(refused)),
+    }
+}
+
+fn step_store(step: &restart::Lineage) -> Option<&StoreError> {
+    match step {
+        restart::Lineage::Reread(error) => Some(error),
+        restart::Lineage::Confirm(check) => restart_check(check).1,
+        restart::Lineage::Full
+        | restart::Lineage::Register(_)
+        | restart::Lineage::Acquire(_)
+        | restart::Lineage::Superseded
+        | restart::Lineage::Preempt(_) => None,
     }
 }
 

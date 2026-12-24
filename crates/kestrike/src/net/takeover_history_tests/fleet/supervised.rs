@@ -363,7 +363,7 @@ impl Fleet<'_> {
     pub(super) fn start(&self, member: usize, at: usize) -> super::owners::Started {
         let run = self.start_run(member, at);
         let behind = self.behind(member, at, run.1);
-        (self.round, run, behind, self.wire(member, at))
+        (self.round, run, behind, self.wire(member, at), None)
     }
 
     /// The link of cell `at`'s volume on `member`'s host, which its supervisor holds ([`Wire`]).

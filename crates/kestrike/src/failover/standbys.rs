@@ -413,7 +413,7 @@ pub enum Need {
     /// The owner is lost and the record names no standby or a lost one, as after owner and standby loss or after a
     /// successor owner is lost: attach a fresh host to the retained volume and designate it, so it takes over. Its
     /// takeover preempts a recorded registration of another host; with no registration holding, its Report #1
-    /// refuses `Holder(Unresolved)` and the volume stays retained (NO-HOLDER-HOLD in `failover::restart`).
+    /// refuses `Holder(Unresolved)`, and the volume stays retained.
     Fresh,
     /// The caller's evidence does not show the owner lost, and the record names no standby or a lost one: enroll or
     /// replace a standby. This answer does not establish that the owner is live; the planner checks that on its own.

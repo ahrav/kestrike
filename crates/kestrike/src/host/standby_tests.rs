@@ -27,9 +27,9 @@ use crate::failover::restart::tests::{
 };
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{
-    b_host, bound_record, c_host, c_pair, d_host, designate, fence_owner, fence_page_zero,
-    holder_of, holder_on, instance_of, marked, rewrite, shard_record, stored_b, stored_c,
-    successor_record, taken, volume_now, with_c, with_c_and_b,
+    b_host, bound_record, c_host, c_pair, committed_c, d_host, designate, fence_owner,
+    fence_page_zero, holder_of, holder_on, instance_of, marked, rewrite, shard_record, stored_b,
+    stored_c, successor_record, taken, volume_now, with_c, with_c_and_b,
 };
 use crate::host::link::tests::run;
 use crate::storage::gate_fixture::Ticking;
@@ -334,7 +334,7 @@ fn stood(
         ),
     };
     // Only a takeover refusal that ends the incarnation carries a class; every other exit of the wait carries none.
-    if exit != Some(Exit::Rerun(Rerun::Takeover)) {
+    if !matches!(exit, Some(Exit::Rerun(Rerun::Takeover(_)))) {
         assert_eq!(class, None, "{exit:?} carries no refusal class");
     }
     Stood {
@@ -757,7 +757,11 @@ fn an_unknown_takeover_write_reruns_with_no_device_command() {
             },
             &no_persist,
         );
-        assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Takeover)), "{commit}");
+        assert_eq!(
+            stood.exit,
+            Some(Exit::Rerun(Rerun::Takeover(None))),
+            "{commit}"
+        );
         let class = Some((RecoveryCheck::TakeOver, RecoveryNext::Restart));
         assert_eq!(stood.class, class, "{commit}: the takeover refusal's class");
         assert_eq!(stood.periods, 1);
@@ -793,7 +797,10 @@ fn a_refusal_after_the_acknowledged_takeover_write_reruns_with_the_driver() {
         &mut |_, _| Some(witness),
         &no_persist,
     );
-    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Takeover)));
+    assert_eq!(
+        stood.exit,
+        Some(Exit::Rerun(Rerun::Takeover(Some(committed_c()))))
+    );
     let class = Some((RecoveryCheck::Holder, RecoveryNext::Restart));
     assert_eq!(stood.class, class, "the takeover refusal's class");
     assert_eq!((stood.periods, stood.tenure), (1, None));
@@ -836,7 +843,7 @@ fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
         let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
         assert_eq!(
             stood.exit,
-            Some(Exit::Rerun(Rerun::Takeover)),
+            Some(Exit::Rerun(Rerun::Takeover(Some(committed_c())))),
             "{refused:?}"
         );
         assert_eq!(stood.cause.as_ref(), Some(&cause), "{refused:?}");
@@ -864,7 +871,10 @@ fn a_report_withheld_after_the_acknowledged_takeover_write_reruns_with_the_table
         &mut |_, _| Some(witness),
         &no_persist,
     );
-    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Takeover)));
+    assert_eq!(
+        stood.exit,
+        Some(Exit::Rerun(Rerun::Takeover(Some(committed_c()))))
+    );
     let class = Some((RecoveryCheck::FirstReport, RecoveryNext::Restart));
     assert_eq!(stood.class, class, "the takeover refusal's class");
     assert_eq!((stood.periods, stood.tenure), (1, None));
@@ -3193,7 +3203,7 @@ fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_wh
         },
         &no_persist,
     );
-    assert_eq!(ended.exit, Some(Exit::Rerun(Rerun::Takeover)));
+    assert_eq!(ended.exit, Some(Exit::Rerun(Rerun::Takeover(None))));
     let cause = ended
         .cause
         .as_ref()
