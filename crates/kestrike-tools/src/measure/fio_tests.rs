@@ -1734,20 +1734,20 @@ fn each_job_of_an_output_holds_the_workload_files_digest() {
         restamped.replace_range(desc.start..desc.start, "0");
         assert_eq!(
             refused(&restamped),
-            Refusal::Options(name.to_owned()),
+            Refusal::Desc(name.to_owned()),
             "{name}: a desc of another text"
         );
         let mut longer = OUTPUT.to_owned();
         longer.replace_range(desc.end..desc.end, "0");
         assert_eq!(
             refused(&longer),
-            Refusal::Options(name.to_owned()),
+            Refusal::Desc(name.to_owned()),
             "{name}: a desc that begins with the description"
         );
         for (other, digest) in redigested(OUTPUT, desc.clone()) {
             assert_eq!(
                 refused(&other),
-                Refusal::Options(name.to_owned()),
+                Refusal::Desc(name.to_owned()),
                 "{name}: another digit in the {digest} digest of its desc"
             );
         }
@@ -1757,7 +1757,7 @@ fn each_job_of_an_output_holds_the_workload_files_digest() {
         cased.replace_range(desc.clone(), &upper);
         assert_eq!(
             refused(&cased),
-            Refusal::Options(name.to_owned()),
+            Refusal::Desc(name.to_owned()),
             "{name}: a desc in capital letters"
         );
         let opening = ",\n      \"desc\" : \"";
@@ -1765,7 +1765,7 @@ fn each_job_of_an_output_holds_the_workload_files_digest() {
         bare.replace_range(desc.start - opening.len()..desc.end + 1, "");
         assert_eq!(
             refused(&bare),
-            Refusal::Options(name.to_owned()),
+            Refusal::Desc(name.to_owned()),
             "{name}: no desc"
         );
     }
@@ -2018,6 +2018,7 @@ fn a_recorded_entry_of_two_jobs_is_held_to_its_first_name_its_stamp_and_its_last
     };
     for (section, entry) in [("read", 1usize), ("write", 3)] {
         let refused = Err(Refusal::Options(section.to_owned()));
+        let undescribed = Err(Refusal::Desc(section.to_owned()));
         let last = format!("{section}-12288");
         let (first, last) = (
             jobs.iter().find(|job| job.name() == section),
@@ -2045,18 +2046,18 @@ fn a_recorded_entry_of_two_jobs_is_held_to_its_first_name_its_stamp_and_its_last
         let stamp = &FLUSHED[desc.clone()];
         assert_eq!(stamp, format!("workload_sha256={}", workload.sha256()));
         let other = stamp.replace("workload_sha256=", "workload_sha256=0");
-        assert_eq!(replaced(desc.clone(), &other), refused, "{section}");
-        assert_eq!(replaced(desc.end..desc.end, "0"), refused, "{section}");
+        assert_eq!(replaced(desc.clone(), &other), undescribed, "{section}");
+        assert_eq!(replaced(desc.end..desc.end, "0"), undescribed, "{section}");
         for (other, _) in redigested(FLUSHED, desc.clone()) {
             let judged = judge(&workload, other.as_bytes()).map(|verdict| verdict.lines().len());
-            assert_eq!(judged, refused, "{section}: another digit in its desc");
+            assert_eq!(judged, undescribed, "{section}: another digit in its desc");
         }
         let quoted = desc.start - 1..desc.end + 1;
-        assert_eq!(replaced(quoted.clone(), "5"), refused, "{section}");
+        assert_eq!(replaced(quoted.clone(), "5"), undescribed, "{section}");
         let member = ",\n      \"desc\" : ";
         let absent = quoted.start - member.len()..quoted.end;
         assert_eq!(&FLUSHED[absent.start..quoted.start], member);
-        assert_eq!(replaced(absent, ""), refused, "{section}: no desc");
+        assert_eq!(replaced(absent, ""), undescribed, "{section}: no desc");
         let name = format!("\"jobname\" : \"{section}\"");
         let named = FLUSHED.find(&name).expect("the entry's name");
         let renamed = format!("\"jobname\" : \"{section}-12288\"");
@@ -5214,13 +5215,17 @@ fn an_output_of_another_workload_shape_or_devices_file_fails_at_a_job_s_options(
     let mut restamped = SHAPED.to_owned();
     restamped.replace_range(desc.start..desc.start, "0");
     let refusal = shape_judge(&made(), &shape(), &devices(), restamped.as_bytes());
-    assert_eq!(refusal, options("read-rate-1"), "a desc of another text");
+    assert_eq!(
+        refusal,
+        Err(Refusal::Desc("read-rate-1".to_owned())),
+        "a desc of another text"
+    );
     let mut longer = SHAPED.to_owned();
     longer.replace_range(desc.end..desc.end, "0");
     let refusal = shape_judge(&made(), &shape(), &devices(), longer.as_bytes());
     assert_eq!(
         refusal,
-        options("read-rate-1"),
+        Err(Refusal::Desc("read-rate-1".to_owned())),
         "a desc with one more digit"
     );
     let others = redigested(SHAPED, desc);
@@ -5228,7 +5233,11 @@ fn an_output_of_another_workload_shape_or_devices_file_fails_at_a_job_s_options(
     assert_eq!(digests, ["workload_sha256", "shape_sha256"]);
     for (other, digest) in others {
         let refusal = shape_judge(&made(), &shape(), &devices(), other.as_bytes());
-        assert_eq!(refusal, options("read-rate-1"), "another {digest}");
+        assert_eq!(
+            refusal,
+            Err(Refusal::Desc("read-rate-1".to_owned())),
+            "another {digest}"
+        );
     }
 }
 

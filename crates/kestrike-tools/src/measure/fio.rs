@@ -610,6 +610,7 @@ pub enum Refusal {
     Name(usize),
     Error(String),
     Options(String),
+    Desc(String),
     Percentile(String, &'static str),
     Longest(String, &'static str, u128, u128, String, u128),
     /// `Table` records the entry count of a table of fewest terms whose reservation failed.
@@ -707,6 +708,9 @@ impl fmt::Display for Refusal {
             Refusal::Name(at) => write!(f, "jobs[{at}]: the job is not the job file's"),
             Refusal::Error(job) => write!(f, "job {job}: error is not 0"),
             Refusal::Options(job) => write!(f, "job {job}: its options are not the job file's"),
+            Refusal::Desc(job) => {
+                write!(f, "job {job}: its desc is not the job file's description")
+            }
             Refusal::Percentile(job, key) => write!(f, "job {job}: lat_ns lacks percentile {key}"),
             Refusal::Longest(job, side, max, 0, mean, min) => write!(
                 f,
@@ -1104,8 +1108,11 @@ fn judged(
             let desc = members.iter().find(|(key, _)| key == "desc");
             matches!(desc, Some((_, Value::Text(text))) if text == given)
         };
-        if !same || !stamp.is_some_and(stamped) {
+        if !same {
             return Err(Refusal::Options(job.name.clone()));
+        }
+        if !stamp.is_some_and(stamped) {
+            return Err(Refusal::Desc(job.name.clone()));
         }
         if let Mode::Shape(devices) = &mode
             && let (found, group) = (
