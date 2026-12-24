@@ -10339,12 +10339,15 @@
           "kind": "isa",
           "tests": [
             "net::sha_lanes_tests::the_lone_chain_runs_the_one_chain_kernel_and_matches_the_reference",
+            "net::sha_lanes_tests::the_lone_tail_runs_one_pass_a_chain_and_matches_the_composition",
             "net::auth_tests::a_frame_tagged_and_authenticated_alone_runs_the_one_chain_kernel",
             "net::auth_tests::a_group_of_one_frame_runs_the_one_chain_kernel"
           ],
           "witnesses": [
             "^isa: sha2-lone ran 82 times; aarch64 sha2=true sha3=true$",
-            "^isa: hmac-lone ran 8 times; aarch64 sha2=true sha3=true$",
+            "^isa: sha2-lone-tail ran 16 times; aarch64 sha2=true sha3=true$",
+            "^isa: hmac-lone ran 2 times; aarch64 sha2=true sha3=true$",
+            "^isa: hmac-lone-tail ran 2 times; aarch64 sha2=true sha3=true$",
             "^isa: group-lone ran 4 times; aarch64 sha2=true sha3=true$"
           ]
         },
