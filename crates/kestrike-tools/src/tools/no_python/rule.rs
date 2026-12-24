@@ -1000,6 +1000,38 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // the matching for the first start that asks which `<` the `>` behind its receiver
     // closes, and charged to the room as the other lists are.
     let mut openers: Option<Vec<usize>> = None;
+    // Whether the pieces between the `<` at `open` and the word at `index` spell a path that
+    // ends in that word: words and groups in angle brackets with `::` between them, the `$`
+    // of a parameter ahead of a word and a generic list directly behind one among them, and
+    // `::` or nothing ahead of the first. `list` holds the piece that opens each group. A
+    // reference, a pointer and a type behind `dyn` or `impl` spell no such path.
+    let path = |list: &[usize], open: usize, index: usize| {
+        let mut part = index;
+        loop {
+            part -= usize::from(mark(part - 1, b'$'));
+            if part - 1 == open {
+                return true;
+            }
+            if !(mark(part - 1, b':') && mark(part - 2, b':')) {
+                return false;
+            }
+            part -= 2;
+            if part - 1 == open {
+                return true;
+            }
+            let mut ahead = part - 1;
+            if mark(ahead, b'>') {
+                ahead = list[ahead];
+                if !(open < ahead && ahead < part) {
+                    return false;
+                }
+                ahead -= usize::from(matches!(at(ahead - 1), Some(Piece::Word(_))));
+            } else if !matches!(at(ahead), Some(Piece::Word(_))) {
+                return false;
+            }
+            part = ahead;
+        }
+    };
     for index in 0..pieces.len() {
         if at(index) != Some(Piece::Word(b"Command")) {
             continue;
@@ -1013,7 +1045,9 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         // `Command` is the receiver: behind a `>`, the `<` that opens the group which that
         // `>` closes stands behind no `::`, whatever the path between the two holds, as in
         // `<std::process::Command>::new` and `<<Runner as Tool>::Command>::new`, where the
-        // `<` of `Factory::<Command>::new` opens the list of another type.
+        // `<` of `Factory::<Command>::new` opens the list of another type. What stands
+        // between the two is a path that ends in `Command`: a reference to it, as in
+        // `<&Command>::new`, names another type, whose `new` is not the start.
         let colons = index + 1 + usize::from(mark(index + 1, b'>'));
         let opens = mark(colons, b':')
             && mark(colons + 1, b':')
@@ -1037,9 +1071,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 }
                 openers = Some(list);
             }
-            let open = openers.as_deref().and_then(|list| list.get(index + 1));
-            let own = open.is_some_and(|&open| {
-                open < pieces.len() && !(open >= 2 && mark(open - 1, b':') && mark(open - 2, b':'))
+            let list = openers.as_deref().unwrap_or_default();
+            let own = list.get(index + 1).is_some_and(|&open| {
+                open < pieces.len()
+                    && !(open >= 2 && mark(open - 1, b':') && mark(open - 2, b':'))
+                    && path(list, open, index)
             });
             if !own {
                 whole = plain;

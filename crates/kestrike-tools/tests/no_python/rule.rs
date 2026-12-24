@@ -1740,8 +1740,13 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
         ("<<Runner as Tool>::Command>", true),
         ("<Holder::<u8>::Command>", true),
         ("<$root::$module::Command>", true),
+        ("<Wrapper<u8>::Command>", true),
         ("Factory::<std::process::Command>", false),
         ("Pair::<u8, Command>", false),
+        ("<&Command>", false),
+        ("<&mut std::process::Command>", false),
+        ("<*const Command>", false),
+        ("<dyn Command>", false),
     ] {
         let start = format!("    {receiver}{list}");
         let expected = if drawn {
@@ -1754,6 +1759,16 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
     }
     let other = "    Factory::<Command>::new(\"python3\");";
     assert_eq!(launched(&format!("fn run() {{\n{other}\n}}\n")), [other]);
+    // The last four receivers are no path that ends in `Command`: a reference, a pointer and
+    // a type behind `dyn` name another type, whose `new` starts nothing, and a reader that
+    // takes any type in angle brackets that ends in the word for the receiver refuses them.
+    // With no list behind `new`, the count of `<` and `>` alone refuses such a call as it
+    // did, and a reader that reads no start behind a reference loses that line.
+    let borrowed = "    <&Command>::new(\"python3\");";
+    assert_eq!(
+        launched(&format!("fn run() {{\n{borrowed}\n}}\n")),
+        [borrowed]
+    );
 }
 
 /// A path to a constant may open with `::` or with a type in angle brackets, and a generic list
