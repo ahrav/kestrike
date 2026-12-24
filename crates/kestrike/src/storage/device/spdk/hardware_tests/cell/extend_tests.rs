@@ -502,6 +502,10 @@ fn owner_told(said: &[u8]) -> Option<u32> {
 
 /// `held_over` reads the owner's standard output until `owner_told` finds a process ID.
 ///
+/// # Errors
+///
+/// `held_over` propagates read errors from the owner's standard output.
+///
 /// # Panics
 ///
 /// `held_over` panics if the output ends or `PATIENCE` elapses first.
@@ -511,7 +515,7 @@ fn held_over(pipe: Box<dyn std::io::Read + Send>) -> std::io::Result<Listing> {
         let waiting = !said.ended && began.elapsed() < PATIENCE;
         let told = String::from_utf8_lossy(&said.text);
         assert!(waiting, "premise: the owner reaches its hold: {told}");
-        let _ = said.read(TICK);
+        said.read(TICK)?;
     }
     Ok(said)
 }
@@ -766,6 +770,19 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
 }
 
 const FAILED_PREMISE: &str = "premise: the reader's own check fails";
+
+#[test]
+fn the_hold_reader_returns_a_failed_read_of_the_owner_s_output_with_its_kind() {
+    struct Refusing;
+    impl std::io::Read for Refusing {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
+    }
+    let read = held_over(Box::new(Refusing)).map(drop);
+    let refused = Err(std::io::ErrorKind::PermissionDenied);
+    assert_eq!(read.map_err(|error| error.kind()), refused);
+}
 
 #[test]
 fn a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped() {
