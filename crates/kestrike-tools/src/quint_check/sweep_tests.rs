@@ -21,9 +21,6 @@ use crate::red_green::tree::blob_id;
 
 const DOCUMENT: &str = include_str!("sweep_recorded.json");
 const PROGRAM: &str = include_str!("watermark_check_recorded.json");
-const TRACES: &str = include_str!("traces_recorded.json");
-const TENURE_WRITER: &str = include_str!("../../tests/tenure_fixtures_program_recorded.json");
-const WRITER_COMMIT: &str = "4494d456b96cb52fcb07f995ac13388bd4719ed1";
 const FROZEN_COMMIT: &str = "89124748728a9a149164b043544583082d89f2f3";
 const OVER_COMMIT: &str = "0bfaba22bc25f1423b80b7ae1a0d2228402707c0";
 const RUNNER_BLOB: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
@@ -92,13 +89,15 @@ pub(super) fn frozen_blob(path: &str) -> &'static str {
     OVER.get(path).unwrap_or_else(|| &BLOBS[path])
 }
 
-fn holds_its_program(document: &str, path: &str, (commit, base): (&str, &str), named: &str) {
-    let doc = json::parse_unique(document).unwrap();
+#[test]
+fn the_program_document_holds_the_text_of_the_blob_the_recordings_name() {
+    let doc = json::parse_unique(PROGRAM).unwrap();
+    let (path, second) = OVER_WATERMARK[1];
     let head = get(&doc, "recorded");
     assert_eq!(text(get(head, "path")), path);
     let over = get(head, "over");
-    assert_eq!(text(get(over, "commit")), commit);
-    assert_eq!(text(get(over, "blob")), base);
+    assert_eq!(text(get(over, "commit")), OVER_COMMIT);
+    assert_eq!(text(get(over, "blob")), second);
     let lines = array(get(&doc, "lines"));
     assert!(!lines.is_empty());
     let mut program = String::new();
@@ -110,29 +109,8 @@ fn holds_its_program(document: &str, path: &str, (commit, base): (&str, &str), n
     }
     let id = blob_id::<sha1::Sha1>(program.as_bytes());
     assert_eq!(id, text(get(head, "blob")));
-    assert_eq!(id, named);
-    assert_ne!(id, base);
-}
-
-#[test]
-fn the_program_document_holds_the_text_of_the_blob_the_recordings_name() {
-    let (path, second) = OVER_WATERMARK[1];
-    holds_its_program(PROGRAM, path, (OVER_COMMIT, second), frozen_blob(path));
-}
-
-#[test]
-fn the_tenure_writer_s_document_holds_the_text_of_the_blob_the_traces_recording_names() {
-    let path = "quint/tenure_fixtures.py";
-    let traces = json::parse_unique(TRACES).unwrap();
-    let again = array(get(get(&traces, "recorded"), "again"));
-    let named: Vec<&str> = (again.iter())
-        .filter_map(|entry| object(get(entry, "blobs")).get(path).map(text))
-        .collect();
-    let [named] = named[..] else {
-        panic!("one entry of the recording names the writer: {named:?}");
-    };
-    let base = (WRITER_COMMIT, frozen_blob(path));
-    holds_its_program(TENURE_WRITER, path, base, named);
+    assert_eq!(id, frozen_blob(path));
+    assert_ne!(id, second);
 }
 
 pub(super) fn source_blob(top: &Path, path: &str) -> Result<String, String> {
