@@ -1716,8 +1716,10 @@ adds one keeps it above what a run takes:
   connection, held seven descriptors, the ten less the three connections:
   under a limit of 7 it ended at its start with exit 4, under 8 it ran and
   each tick's reread of the directory file failed so, and under 9 it ran
-  whole. With the three connections held those limits are 10, 11 and 12,
-  and no run of the three clients under a limit stands behind that sum. A
+  whole. With the three connections held on top, a publish meets a limit
+  of 10, a reread of the directory file meets a limit of 11, and a limit
+  of 12 holds both; no run of the three clients under a limit stands
+  behind that sum. A
   whole replace that meets the limit fails its
   raise: the store client withdraws under `Log` and the run exits 3, so
   read the unit's descriptor limit ahead of a repair of the disk behind a
