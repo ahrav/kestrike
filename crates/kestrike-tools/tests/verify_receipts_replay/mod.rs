@@ -165,14 +165,15 @@ fn noticed() -> String {
     )
 }
 
-/// `unlisted` puts `saved`, names of the join's saved files, in the place of the directory of
-/// the shard runs in the path list of the `evidence-quint` upload, in the workflow of the
-/// pointer cases' fixture at `top`.
-fn unlisted(top: &Path, saved: &[&str]) {
+/// `unlisted` puts `names`, each a path below the join's evidence directory, in the place of
+/// the directory of the shard runs in the path list of the `evidence-quint` upload, in the
+/// workflow of the pointer cases' fixture at `top`: names of the join's saved files, or a
+/// spelling of the directory that the admission reads as no name of it.
+fn unlisted(top: &Path, names: &[&str]) {
     let workflow = fs::read_to_string(top.join(pointer::WORKFLOW)).expect("the workflow reads");
     let line = |name: &&str| format!("            ${{{{ env.EVIDENCE }}}}/{name}\n");
-    let saved: String = saved.iter().map(line).collect();
-    let unlisted = workflow.replace(&line(&"shards"), &saved);
+    let names: String = names.iter().map(line).collect();
+    let unlisted = workflow.replace(&line(&"shards"), &names);
     assert_ne!(
         unlisted, workflow,
         "the fixture's upload lists the directory"

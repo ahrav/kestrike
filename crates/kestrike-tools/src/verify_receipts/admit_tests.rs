@@ -930,7 +930,13 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
 /// shards directory as under one that lists the saved files alone, with no Quint record in the
 /// catalog. So is a declaration that stands and holds no JSON text, a list in an object's place,
 /// or an object that repeats a member, which the lane's judge refuses to read. A checkout with
-/// no declaration is admitted under an upload that lists the directory and names no record.
+/// no declaration names no record and ends in no fault where no record asks for the file: under
+/// an upload that lists the directory, and under one that does not, a glob spelling of the
+/// directory among them, over a catalog with no Quint record or with one that fails the shape
+/// rule. Over a shape-valid Quint record an upload that does not list the directory still ends
+/// in the crash of the absent file. A check that chose that branch by a record's job alone would
+/// end the runs of the malformed record in the crash, and one that passed every absent
+/// declaration would name the last run's record.
 #[test]
 fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_shards_directory() {
     let scratch = Scratch::new("verify-receipts-admit");
@@ -984,9 +990,28 @@ fn a_malformed_blocked_mapping_is_a_fault_whether_or_not_the_upload_lists_the_sh
         }
     }
     fs::remove_file(&declaration).expect("the declaration is removed");
-    for paths in [lists[0], &["receipt.json", "/shards"]] {
+    let lacking = r#"{"records": [{"id": "lacking", "job": "quint"}]}"#;
+    let lacking = json::parse(lacking).expect("a catalog");
+    let unlisted: [&[&str]; 2] = [lists[1], &["receipt.json", "shards/**"]];
+    for paths in [lists[0], &["receipt.json", "/shards"]]
+        .into_iter()
+        .chain(unlisted)
+    {
         fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
         assert_eq!(named(&scratch.0), Ok(Vec::new()), "{paths:?}");
+        let malformed = joined(&scratch.0, &lacking).map_err(|fault| fault.to_string());
+        assert_eq!(malformed, Ok(Vec::new()), "a malformed record, {paths:?}");
+    }
+    let record = citing("joined", "unit::free", "unit::free");
+    let asked = json::parse(&format!(r#"{{"records": [{record}]}}"#)).expect("a catalog");
+    for paths in unlisted {
+        fs::write(&workflow, quint_workflow(paths)).expect("the workflow is written");
+        let fault = joined(&scratch.0, &asked).expect_err("the record asks for the file");
+        let fault = fault.to_string();
+        assert!(
+            fault.starts_with("Crash: unreadable ") && fault.contains("[Errno 2] No such file"),
+            "{paths:?}: {fault}"
+        );
     }
 }
 

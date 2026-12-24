@@ -524,44 +524,43 @@ fn action_trims(here: char) -> bool {
 /// [`quint_gates`]. Where the upload answers false, a gate withholds by id: no record of an id
 /// is named where one shape-valid Quint record of that id cites a blocked case, as [`withheld`]
 /// reads them, and every other such record is named, each record
-/// of an id that none withholds among them. Where the upload answers true, and where it
-/// answers false over a catalog that holds no shape-valid Quint record, there is no record to
-/// name, and it judges the declaration as the command's first open of it found it. That open is
+/// of an id that none withholds among them. Where the upload answers true it judges the
+/// declaration as the command's first open of it found it. That open is
 /// the lookup's where the lookup asked first, so a declaration that was read stays judged where
 /// its file is gone or replaced by now, and only a first open that found no file is no
-/// declaration: such a checkout names no id and ends in no fault of the declaration, whatever
-/// the upload's list names.
+/// declaration: such a checkout names no id under an upload that lists the directory. It
+/// names none either, and ends in no fault of the declaration, where the upload answers false
+/// over a catalog that holds no shape-valid Quint record: no record asks for the file there,
+/// as none does under an upload that lists the directory.
 ///
 /// # Errors
 ///
-/// `saved_join_only` propagates the fault of [`quint_shards_uploaded`] and, where the upload
-/// answers false, the fault of [`records_of`]. With no record to name, it returns the crash
-/// of [`QuintDeclaration::standing`], for a declaration whose open fails with another error
-/// than an absent file's or that gives no value once opened, and the fault of [`quint_gates`].
-/// With a record to name, it propagates, in this order, the crash of
-/// [`QuintDeclaration::value`], that of an absent declaration among them, the fault of
-/// [`quint_gates`], and the faults of [`withheld`] for each record in the catalog's order.
+/// `saved_join_only` propagates the fault of [`quint_shards_uploaded`]. Where the upload
+/// answers true, it returns the crash of [`QuintDeclaration::standing`], for a declaration
+/// whose open fails with another error than an absent file's or that gives no value once
+/// opened, and the fault of [`quint_gates`]. Where the upload answers false, it propagates, in
+/// this order, the fault of [`records_of`], the crash of [`QuintDeclaration::value`], that of
+/// an absent declaration among them where the catalog holds a shape-valid Quint record, the
+/// fault of [`quint_gates`], and the faults of [`withheld`] for each record in the catalog's
+/// order.
 pub(super) fn saved_join_only(
     top: &Path,
     declaration: &QuintDeclaration<'_>,
     catalog: &Value,
     fuzz: &[Text],
 ) -> Result<Vec<Text>, Fault> {
-    let records: Vec<&Value> = if quint_shards_uploaded(top)? {
-        Vec::new()
-    } else {
-        records_of(catalog)?
-            .iter()
-            .filter(|record| check_shape(record, fuzz).is_none())
-            .filter(
-                |record| matches!(member(record, "job"), Ok(Value::String(job)) if *job == "quint"),
-            )
-            .collect()
-    };
-    if records.is_empty() {
+    if quint_shards_uploaded(top)? {
         if let Some(declared) = declaration.standing()? {
             quint_gates(declared)?;
         }
+        return Ok(Vec::new());
+    }
+    let records: Vec<&Value> = records_of(catalog)?
+        .iter()
+        .filter(|record| check_shape(record, fuzz).is_none())
+        .filter(|record| matches!(member(record, "job"), Ok(Value::String(job)) if *job == "quint"))
+        .collect();
+    if records.is_empty() && declaration.standing()?.is_none() {
         return Ok(Vec::new());
     }
     let blocked = quint_gates(declaration.value()?)?;

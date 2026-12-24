@@ -235,7 +235,9 @@ fn the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable() {
 
 /// What stands where the checkout holds the declaration.
 #[derive(Clone, Copy, Debug)]
-enum Place {
+enum Place<'a> {
+    /// A regular file at the path that holds this text.
+    Text(&'a str),
     /// A link at the file to a readable declaration outside the checkout.
     LeafLink,
     /// A link at the file's directory, `verification/quint`, to a directory outside the
@@ -287,7 +289,7 @@ fn unrecorded(top: &Path) {
 }
 
 /// `placed` is [`placed_under`] with the upload's list of [`saved`] for `listed`.
-fn placed(place: Place, listed: bool, record: bool) -> (u8, Vec<String>) {
+fn placed(place: Place<'_>, listed: bool, record: bool) -> (u8, Vec<String>) {
     placed_under(place, saved(listed), record)
 }
 
@@ -297,7 +299,7 @@ fn placed(place: Place, listed: bool, record: bool) -> (u8, Vec<String>) {
 /// and over the checkout of [`unrecorded`] otherwise. It returns the run's exit status with the
 /// lines of its standard error that [`said`] keeps. The declaration that a link leads to is
 /// the fixture's own, which the admission passes.
-fn placed_under(place: Place, unlisted: Option<&[&str]>, record: bool) -> (u8, Vec<String>) {
+fn placed_under(place: Place<'_>, unlisted: Option<&[&str]>, record: bool) -> (u8, Vec<String>) {
     let (scratch, _removed) = CommandLine.scratch();
     let top = checkout(&scratch, unlisted);
     if !record {
@@ -309,6 +311,7 @@ fn placed_under(place: Place, unlisted: Option<&[&str]>, record: bool) -> (u8, V
         .expect("the declaration stands in a directory");
     let outside = scratch.join("outside");
     let made = match place {
+        Place::Text(text) => fs::write(&declared, text),
         Place::LeafLink => {
             fs::rename(&declared, &outside).and_then(|()| symlink(&outside, &declared))
         }
@@ -463,19 +466,10 @@ fn a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob
         let admitted = placed_under(place, Some(&GLOB), false);
         assert_eq!(admitted, (0, Vec::new()), "{place:?}");
     }
-    let declared = |text: &str, record: bool| {
-        let (scratch, _removed) = CommandLine.scratch();
-        let top = checkout(&scratch, Some(&GLOB));
-        if !record {
-            unrecorded(&top);
-        }
-        pointer::write(&top, EXPECTED, text);
-        let environ = [("PATH".into(), "/usr/bin:/bin".into())];
-        let (code, _, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
-        (code, said(&top, stderr))
-    };
     let unblocked = declaration(&[("blocked", "{}")]);
-    assert_eq!(declared(&unblocked, true), (0, vec![super::noticed()]));
+    let noticed = placed_under(Place::Text(&unblocked), Some(&GLOB), true);
+    assert_eq!(noticed, (0, vec![super::noticed()]));
     let gate = (2, vec![format!("{CRASH}{EMPTY_GATE}")]);
-    assert_eq!(declared(&refused(), false), gate);
+    let judged = placed_under(Place::Text(&refused()), Some(&GLOB), false);
+    assert_eq!(judged, gate);
 }
