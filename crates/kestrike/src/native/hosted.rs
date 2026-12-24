@@ -224,11 +224,11 @@
 //!   nothing the native libraries write to the process's streams. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
-//!   a write and ends no start by a signal. A `check`, and a step whose
+//!   a write and ends no start by a signal. A `check`, a `--help`, and a step whose
 //!   words are refused, block SIGXFSZ on the calling thread ahead of what
-//!   they write and leave it blocked, so the line of a `check` and the
-//!   usage of refused words fail as a write at that limit too, and the
-//!   step ends at 1 or at 2. A `stop` that runs keeps the disposition and
+//!   they write and leave it blocked, so the line of a `check`, the text of a `--help` and the
+//!   usage of refused words fail as a write at that limit too, and each
+//!   ends at 1 or at 2. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
@@ -466,7 +466,7 @@ impl Kind {
     }
 }
 
-/// One step of the program, by its first word.
+/// What a command line asks for: the program's text, or one step of the program, by its first word.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::large_enum_variant,
@@ -2370,7 +2370,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     };
     match step {
         Step::Help => {
-            // SIGNAL and STATUS, as for `check`: the text goes out with SIGXFSZ blocked on this thread, through a duplicate of standard output, so a write the descriptor refuses ends the step at 1.
+            // SIGNAL and STATUS, as for `check`: the text goes out with SIGXFSZ blocked on this thread, through a duplicate of standard output, so a write the descriptor refuses ends the call at 1.
             if !file_size_signal_blocked() {
                 return 1;
             }

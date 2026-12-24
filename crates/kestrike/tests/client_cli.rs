@@ -1242,7 +1242,12 @@ fn a_check_a_help_and_refused_words_at_the_file_size_limit_end_by_status_and_not
     let help: [&OsStr; 1] = ["--help".as_ref()];
     for (words, status, stream, said) in [
         (&check[..], [0, 1], "out", "RESULT {"),
-        (&help[..], [0, 1], "out", "kestrike-client --help\n"),
+        (
+            &help[..],
+            [0, 1],
+            "out",
+            "prints this text on standard output",
+        ),
         (&refused[..], [2, 2], "err", "usage: kestrike-client "),
     ] {
         let step = |under_limit: bool| {
@@ -1605,8 +1610,9 @@ fn help_as_the_one_word_prints_the_program_s_text_on_standard_output_and_exits_z
 }
 
 /// The help names each reason code as the program writes it, behind `check:`: the eight of `check`, the six
-/// of `check requests`, of which five are also a failed step's own, the two of a line the service runs no
-/// step for, and the loaded stop's seven, of which `put` and `get` stand in the six. The codes are listed
+/// of `check requests`, of which five are also a failed step's own, `frame`, the code of a reply that would
+/// pass the frame, `words`, the code of a line the service's reader refuses, and the loaded stop's seven,
+/// of which `put` and `get` stand in the six. The codes are listed
 /// here by hand, from the lines the program's steps write. A text that names a loaded stop's code with no
 /// `check:` ahead of it, or that leaves out `check:words`, fails here: a reader who searches the text for
 /// the code a line shows finds none.
@@ -1616,9 +1622,9 @@ fn the_help_names_each_reason_code_as_the_program_writes_it() {
         "state", "running", "count", "record", "first", "unequal", "release", "start",
     ];
     let requests = ["status", "fill", "put", "get", "miss", "concurrent"];
-    let unrun = ["frame", "words"];
+    let service = ["frame", "words"];
     let loaded = ["prepared", "sent", "held", "freed", "end"];
-    for code in check.iter().chain(&requests).chain(&unrun).chain(&loaded) {
+    for code in check.iter().chain(&requests).chain(&service).chain(&loaded) {
         assert!(HELP.contains(&format!("check:{code}`")), "check:{code}");
     }
 }

@@ -31,8 +31,8 @@ behind a `--` are the command a `stop` runs.
 `--help` or `-h` as the one word prints this text on standard output and
 exits 0; it reads no directory and takes no lock. Where standard output
 refuses the text it exits 1, with the reason on the error stream. Neither
-is a word of a step, and either with a second word that asks for no
-version is refused, with exit 2 and the usage line.
+is a word of a step, and either with further words, none of which asks
+for the version, is refused, with exit 2 and the usage line.
 
 `<dir>`, the state directory, is an existing directory of this client's
 own and, like the mappings file, an absolute path: a unit runs in
@@ -325,9 +325,10 @@ its submit, so what a start keeps of its puts has that bound.
 A line that names no request word, or whose words the step's reader
 refuses, is answered `failed code=check:words` and runs no step. A word
 reads its own words by that reader ahead of its send, so the line of a
-word of the service's own build is not answered so. A step that ran and
-did not pass names its own fact: `check:fill`, `check:put`, `check:get`,
-`check:miss` or `check:concurrent`.
+word of the service's own build is not answered so. A `fill`, a `put`, a
+`get`, a `miss` or a `concurrent-gets` that ran and did not pass, and
+whose reply fits the frame, names its own fact: `check:fill`,
+`check:put`, `check:get`, `check:miss` or `check:concurrent`.
 An accept that a signal cut, or whose connection was lost ahead of it,
 is tried again. A listener that fails otherwise ends the service at
 that error, though such an error might have passed, and with it the
