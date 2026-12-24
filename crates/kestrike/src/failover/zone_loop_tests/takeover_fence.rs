@@ -2619,3 +2619,43 @@ fn a_fence_whose_volume_listing_stays_unread_behind_the_end_alarms_fence_at_the_
         cell.clean();
     }
 }
+
+/// A host's directory row names its instance whatever zone the row stands in. An entry that binds none, of a third
+/// host or of the owner itself, takes its instance from that row, so the fence reads the listed instance as recorded
+/// and runs to its mark.
+#[test]
+fn a_fence_reads_the_directory_row_of_an_unbound_entry_s_host_in_another_zone() {
+    for third in [true, false] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby;
+        let elsewhere = if third { bystander(&cell) } else { owner };
+        let own = instance(elsewhere.get()).as_str().to_owned();
+        plant_volume(&cell, 1, |held| {
+            if third {
+                (held.push(EventKind::Attach, elsewhere, crate::failover::records::ERA)).unwrap();
+            }
+            let seq = held.live(elsewhere).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = None;
+        });
+        if third {
+            attachments(&mut cell).push(own);
+        }
+        let mut listing = super::directory::listing(cell.fixture.hosts, cell.fixture.shards);
+        let row = (listing.hosts.iter_mut()).find(|entry| entry.host == elsewhere);
+        row.unwrap().placement.zone = crate::failover::standbys::Zone(2);
+        cell.fixture.listing = Some(listing);
+        cell.restart();
+        let seen = run(&mut cell, standby, TICKS, |cell| {
+            marked(&cell.volume(1), owner)
+        });
+        let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+        let foreign = outcomes.find(|outcome| alarmed(owner, Reason::Foreign)(outcome));
+        assert_eq!(foreign, None, "third {third}: {elsewhere:?} elsewhere");
+        assert!(
+            marked(&cell.volume(1), owner),
+            "third {third}: no mark within {TICKS} ticks"
+        );
+        cell.clean();
+    }
+}
