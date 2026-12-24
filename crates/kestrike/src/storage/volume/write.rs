@@ -913,6 +913,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         std::mem::take(&mut self.refusal_saved)
     }
 
+    /// Returns `true` if a flush saved a refusal for a write set since the last [`take_refusal_saved`](Self::take_refusal_saved). The mark stays set.
+    pub(crate) fn refusal_saved(&self) -> bool {
+        self.refusal_saved
+    }
+
     /// Asks the driver for a loss latched since the table's last record, with the volume armed for the query's length.
     /// A query that unwinds leaves `self.armed` set and readiness withdrawn, so `is_lost`, the next tick and `close` read the volume as lost.
     fn flush_reads_loss(&mut self) -> bool {

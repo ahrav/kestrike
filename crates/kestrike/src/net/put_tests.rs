@@ -2290,13 +2290,18 @@ fn an_unwound_stage_ends_the_put_on_its_next_frame() {
 /// Polls the owner once with the simulated driver's next submit unwinding,
 /// and requires that unwind and the owner's poison; any other unwind resumes.
 fn unwound_write_submit(scene: &mut Scene<'_, '_>) {
-    scene.control.unwind_next(Some(Unwind::Submit));
+    unwound_poll(scene, 0, Unwind::Submit);
+}
+
+/// Polls the owner once while the simulated driver unwinds the call of kind `at` that follows `skips` returned calls of that kind. The poll must unwind with the driver's payload and leave the owner poisoned; an unwind with another payload propagates.
+fn unwound_poll(scene: &mut Scene<'_, '_>, skips: usize, at: Unwind) {
+    scene.control.unwind_after(skips, Some(at));
     let now = scene.turn * 100;
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene.owner.poll(now)));
     scene.control.unwind_next(None);
     scene.turn += 1;
     match unwound {
-        Ok(()) => panic!("the write submit unwound the turn"),
+        Ok(()) => panic!("the driver's call of kind {at:?} unwound the turn"),
         Err(payload) if payload.downcast_ref::<&str>() == Some(&"the driver unwound") => {}
         Err(payload) => std::panic::resume_unwind(payload),
     }
@@ -14100,9 +14105,7 @@ fn a_waiting_run_ended_ahead_of_put_progress_answers_an_upload_with_fragments_to
     let storage = crate::storage::owner_fixture::storage_joining(4 * unit as u32);
     scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
         let at = request(1, 1);
-        let object = payload(6 * FRAGMENT_LEN as usize, 41);
-        let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
-        let mut before = scene.owner.volume_report();
+        let (serial, before) = four_of_six_fragments_behind_a_full_queue(&mut scene, at);
         let full = SubmitRefusal {
             reason: RefusalReason::QueueFull,
             code: None,
@@ -14111,31 +14114,6 @@ fn a_waiting_run_ended_ahead_of_put_progress_answers_an_upload_with_fragments_to
             reason: RefusalReason::InvalidRange,
             code: None,
         };
-        scene.control.refuse_next(full);
-        for index in 0..4 {
-            let (header, body) = scene.fragment_from(1, at, serial, 7, &object, index);
-            scene.inject_edited(1, &header, &body, |_| {});
-        }
-        take_refused_walks();
-        scene.turns(1);
-        let mut report = scene.owner.volume_report();
-        assert_eq!(
-            (
-                report.writes_submitted - before.writes_submitted,
-                report.writes_refused - before.writes_refused,
-                take_refused_walks()
-            ),
-            (0, 1, 0),
-            "premise: {ended:?}: a full queue sent back the run the DATA poll opened, so the run waits and no refusal is saved"
-        );
-        assert_eq!(
-            (answers(&mut scene, 1, at).iter())
-                .map(|answer| (answer.0, answer.1))
-                .collect::<Vec<_>>(),
-            [(Kind::PutAck, None)],
-            "premise: {ended:?}: the DATA poll acknowledged the four fragments and the upload stays ready"
-        );
-        before = report;
         let (attempts, status) = match ended {
             Ended::AtTheFirstFlush => {
                 scene.control.refuse_next(range);
@@ -14152,7 +14130,7 @@ fn a_waiting_run_ended_ahead_of_put_progress_answers_an_upload_with_fragments_to
             }
         };
         scene.turns(1);
-        report = scene.owner.volume_report();
+        let report = scene.owner.volume_report();
         assert_eq!(
             (
                 report.writes_submitted - before.writes_submitted,
@@ -14182,6 +14160,104 @@ fn a_waiting_run_ended_ahead_of_put_progress_answers_an_upload_with_fragments_to
             "{ended:?}: the take cleared the mark, so the poll behind walks no upload and sends the ended one nothing"
         );
         assert!(!scene.visible(7), "{ended:?}: nothing published");
+    });
+}
+
+fn four_of_six_fragments_behind_a_full_queue(
+    scene: &mut Scene<'_, '_>,
+    at: u64,
+) -> (u64, crate::storage::VolumeReport) {
+    let object = payload(6 * FRAGMENT_LEN as usize, 41);
+    let serial = ready_upload_from(scene, 1, at, 7, &object);
+    let before = scene.owner.volume_report();
+    scene.control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    });
+    for index in 0..4 {
+        let (header, body) = scene.fragment_from(1, at, serial, 7, &object, index);
+        scene.inject_edited(1, &header, &body, |_| {});
+    }
+    take_refused_walks();
+    scene.turns(1);
+    let report = scene.owner.volume_report();
+    assert_eq!(
+        (
+            report.writes_submitted - before.writes_submitted,
+            report.writes_refused - before.writes_refused,
+            take_refused_walks()
+        ),
+        (0, 1, 0),
+        "premise: a full queue sent back the run the DATA poll opened, so the run waits and no refusal is saved"
+    );
+    assert_eq!(
+        (answers(scene, 1, at).iter())
+            .map(|answer| (answer.0, answer.1))
+            .collect::<Vec<_>>(),
+        [(Kind::PutAck, None)],
+        "premise: the DATA poll acknowledged the four fragments and the upload stays ready"
+    );
+    (serial, report)
+}
+
+#[test]
+fn a_walk_that_unwinds_at_its_loss_query_runs_again_in_the_next_poll_and_answers_the_upload() {
+    let unit = crate::storage::IO_UNIT;
+    let storage = crate::storage::owner_fixture::storage_joining(4 * unit as u32);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let (serial, before) = four_of_six_fragments_behind_a_full_queue(&mut scene, at);
+        let failed = scene.owner.put_report().failed_other;
+        scene.control.refuse_next(SubmitRefusal {
+            reason: RefusalReason::InvalidRange,
+            code: None,
+        });
+        let queries = scene.control.loss_queries();
+        // The poll makes its first loss query behind the refused submit and its fourth inside the walk.
+        unwound_poll(&mut scene, 3, Unwind::LossQuery);
+        let report = scene.owner.volume_report();
+        assert_eq!(
+            (
+                report.writes_submitted - before.writes_submitted,
+                report.writes_refused - before.writes_refused,
+                scene.control.loss_queries() - queries,
+                take_refused_walks(),
+                scene.owner.put_report().failed_other - failed,
+                answers(&mut scene, 1, at)
+            ),
+            (0, 1, 4, 1, 0, vec![]),
+            "premise: the poll's first flush made the run's one refused submit attempt and saved the refusal, so the walk began, and the poll's fourth loss query unwound inside the walk, ahead of the upload's failure and of the send round"
+        );
+        scene.turns(1);
+        assert_eq!(
+            answers(&mut scene, 1, at),
+            [(
+                Kind::PutError,
+                Some(Status::OwnerUnavailable),
+                key(7),
+                serial
+            )],
+            "the poll behind the unwound walk takes no frame and sends the upload's PUT ERROR, with the saved cause's status on a lost volume, the upload's key and its allocation"
+        );
+        assert_eq!(
+            (
+                take_refused_walks(),
+                scene.owner.put_report().failed_other - failed
+            ),
+            (1, 1),
+            "the mark stood behind the walk that unwound, so that poll walked the live uploads once and the upload failed once"
+        );
+        scene.turns(1);
+        assert_eq!(
+            (
+                take_refused_walks(),
+                answers(&mut scene, 1, at),
+                scene.owner.put_report().failed_other - failed
+            ),
+            (0, vec![], 1),
+            "the walk that returned cleared the mark, so the poll behind it walks no upload and sends the ended one nothing"
+        );
+        assert!(!scene.visible(7), "nothing published");
     });
 }
 

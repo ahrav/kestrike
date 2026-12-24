@@ -3833,6 +3833,7 @@
             "net::put_tests::a_tail_s_run_refused_at_the_header_segment_s_flush_answers_the_upload_in_that_poll",
             "net::put_tests::a_version_2_put_data_is_dropped_alone_and_within_a_data_group",
             "net::put_tests::a_waiting_placement_is_refused_closed_by_retry_once_runs_form_after_the_owner_closes",
+            "net::put_tests::a_walk_that_unwinds_at_its_loss_query_runs_again_in_the_next_poll_and_answers_the_upload",
             "net::put_tests::a_write_allowance_of_zero_refuses_start_on_a_volume_that_joins",
             "net::put_tests::an_invalidate_while_a_cold_bootstrap_loads_holds_its_entry_and_queues_its_pair",
             "net::put_tests::an_invalidate_while_a_warm_bootstrap_loads_refuses_contended_and_holds_nothing",
