@@ -5278,11 +5278,26 @@ const AT_SECOND: &str = "libfuzzer: crash in kestrike::b::second: libFuzzer: dea
 fn crashed(session: &Session<'_>, name: &str, file: &str, output: Option<&str>) -> Filed {
     let artifacts = left(session, name, &[(file, name)]);
     if let Some(output) = output {
+        let output = output.replace("crash-b567", file);
         std::fs::write(session.directory.join(format!("{name}.stderr")), output).unwrap();
     }
     let filed = filed(session, &artifacts).unwrap();
     assert!(names(&artifacts).is_empty(), "{name} keeps a file");
     filed
+}
+
+fn timed_out(frames: &[&str]) -> String {
+    let report = reported("libFuzzer: timeout after 61 seconds", frames);
+    let (report, unit) = report.split_once("MS: 0").unwrap();
+    format!("ALARM: working on the last Unit for 61 seconds\nMS: 0{unit}{report}")
+}
+
+fn drained(session: &Session<'_>, name: &str) {
+    let run = session.held_run().unwrap();
+    let failure = Failure::new("campaign", &[], &run, OsStr::new(name)).unwrap();
+    session.drained(&session.origin(), &failure, None).unwrap();
+    let left = names(&session.directory.join(name));
+    assert!(left.is_empty(), "{name} keeps {left:?}");
 }
 
 fn input(root: &Path, key: &str) -> String {
@@ -5373,24 +5388,67 @@ fn a_double_free_from_two_callers_is_two_keys_each_with_its_input() {
 }
 
 #[test]
-fn a_merge_directory_with_two_inputs_keeps_the_kind_key() {
+fn an_input_that_no_report_names_keeps_the_kind_key() {
     session!(case, plan, worker, session);
     let output = reported(OVERREAD, &FIRST);
-    let shared = left(&session, "w0", &[("crash-1", "a"), ("crash-2", "b")]);
+    left(&session, "w0", &[("crash-1", "a"), ("crash-2", "b")]);
     std::fs::write(session.directory.join("w0.stderr"), &output).unwrap();
-    assert_eq!(filed(&session, &shared).unwrap().key, "libfuzzer: crash");
-    assert_eq!(names(&shared), ["crash-2"]);
-
-    left(&session, "merge", &[("crash-3", "c"), ("crash-4", "d")]);
-    std::fs::write(session.directory.join("merge.stderr"), &output).unwrap();
-    let run = session.held_run().unwrap();
-    let failure = Failure::new("campaign", &[], &run, OsStr::new("merge")).unwrap();
-    let first = session.drained(&session.origin(), &failure, None).unwrap();
-    assert_eq!(first.unwrap().key, "libfuzzer: crash");
-    assert!(names(&session.directory.join("merge")).is_empty());
+    drained(&session, "w0");
     assert_eq!(keys(&plan.root), ["libfuzzer: crash"]);
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(2));
+
+    left(&session, "w1", &[("crash-3", "c"), ("crash-4", "d")]);
+    let named = output.replace("crash-b567", "crash-4");
+    std::fs::write(session.directory.join("w1.stderr"), named).unwrap();
+    drained(&session, "w1");
+    assert_eq!(keys(&plan.root), ["libfuzzer: crash", AT_FIRST]);
     assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(3));
+    assert_eq!(count(&plan.root, AT_FIRST), Some(1));
+    assert_eq!(input(&plan.root, AT_FIRST), "d");
+
+    left(&session, "merge", &[("crash-5", "e"), ("crash-6", "f")]);
+    std::fs::write(session.directory.join("merge.stderr"), &output).unwrap();
+    drained(&session, "merge");
+    assert_eq!(keys(&plan.root), ["libfuzzer: crash", AT_FIRST]);
+    assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(5));
     assert_eq!(input(&plan.root, "libfuzzer: crash"), "a");
+}
+
+#[test]
+fn each_input_of_a_merge_is_keyed_by_its_own_report() {
+    session!(case, plan, worker, session);
+    let named = |report: String, file: &str| report.replace("crash-b567", file);
+    let filler = "INFO: a line of an inner process\n".repeat(4096);
+    let output = [
+        named(reported(OVERREAD, &FIRST), "crash-1"),
+        filler.clone(),
+        named(timed_out(&SECOND), "timeout-3"),
+        named(reported("libFuzzer: deadly signal", &SECOND), "crash-2"),
+        filler,
+        reported(USED, &FIRST),
+    ]
+    .concat();
+    let files = [
+        ("crash-1", "a"),
+        ("crash-2", "b"),
+        ("timeout-3", "c"),
+        ("crash-4", "d"),
+    ];
+    left(&session, "merge", &files);
+    std::fs::write(session.directory.join("merge.stderr"), output).unwrap();
+    drained(&session, "merge");
+    let timed = "libfuzzer: timeout in kestrike::b::second: libFuzzer: timeout";
+    let filed = [
+        (timed, "c"),
+        (AT_FIRST, "a"),
+        (AT_SECOND, "b"),
+        ("libfuzzer: crash", "d"),
+    ];
+    assert_eq!(keys(&plan.root), filed.map(|(key, _)| key));
+    for (key, bytes) in filed {
+        assert_eq!(input(&plan.root, key), bytes, "{key}");
+        assert_eq!(count(&plan.root, key), Some(1), "{key}");
+    }
 }
 
 #[test]
@@ -5437,8 +5495,7 @@ fn a_crash_with_no_frame_in_its_output_keeps_libfuzzer_crash() {
         (placed.key.as_str(), placed.rerun),
         (AT_FIRST, Some("not run"))
     );
-    let timeout = reported("libFuzzer: timeout after 61 seconds", &SECOND);
-    let late = crashed(&session, "w6", "timeout-1", Some(&timeout));
+    let late = crashed(&session, "w6", "timeout-1", Some(&timed_out(&SECOND)));
     let timed = "libfuzzer: timeout in kestrike::b::second: libFuzzer: timeout";
     assert_eq!(late.key, timed);
     assert_eq!(keys(&plan.root), ["libfuzzer: crash", AT_FIRST, timed]);

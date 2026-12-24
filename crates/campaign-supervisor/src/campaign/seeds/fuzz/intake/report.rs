@@ -1,4 +1,8 @@
+use std::collections::BTreeMap;
+
 const ERROR: &str = "ERROR: ";
+
+const WRITTEN: &str = "Test unit written to ";
 
 const RUNTIMES: [&str; 14] = [
     "__sanitizer",
@@ -141,7 +145,7 @@ fn passed(function: &str) -> bool {
         || bare.is_some() && (function.contains(ALLOCATOR) || standard())
 }
 
-pub(super) fn place(output: &str) -> Option<String> {
+fn place(output: &str) -> Option<String> {
     let (_, lines) = last(output)?;
     lines
         .skip_while(|line| frame(line).is_none())
@@ -154,7 +158,7 @@ pub(super) fn place(output: &str) -> Option<String> {
 /// An `ERROR: ` line names its error ahead of the word `on`, `after` or
 /// `at` and ahead of its first address, count or time, as in
 /// `AddressSanitizer: heap-buffer-overflow on address 0x...`.
-pub(super) fn error_type(output: &str) -> Option<String> {
+fn error_type(output: &str) -> Option<String> {
     let (stated, _) = last(output)?;
     let words = stated.split_whitespace().take_while(|word| {
         !["on", "after", "at"].contains(word)
@@ -162,6 +166,53 @@ pub(super) fn error_type(output: &str) -> Option<String> {
     });
     let named = words.collect::<Vec<_>>().join(" ");
     (!named.is_empty()).then_some(named)
+}
+
+pub(super) fn paired(output: &str) -> BTreeMap<String, (String, String)> {
+    let mut pairs = BTreeMap::new();
+    let mut pair = |file: &str, report: &str| {
+        if let Some(named) = place(report).zip(error_type(report)) {
+            pairs.entry(file.to_owned()).or_insert(named);
+        }
+    };
+    let (mut report_awaiting_file, mut timeout_awaiting_report) = (None, None);
+    let mut end = 0;
+    for line in output.split_inclusive('\n') {
+        if !line.ends_with('\n') {
+            break;
+        }
+        let start = end;
+        end += line.len();
+        let written = line.split_once(WRITTEN);
+        let file = written.and_then(|(_, path)| path.trim_end().rsplit('/').next());
+        if file.is_none() && !line.contains(ERROR) {
+            continue;
+        }
+        if let Some((timeout, Some(report))) = timeout_awaiting_report {
+            pair(timeout, &output[report..start]);
+            timeout_awaiting_report = None;
+        }
+        match file {
+            Some(file) if file.starts_with("timeout-") => {
+                report_awaiting_file = None;
+                timeout_awaiting_report = Some((file, None));
+            }
+            Some(file) => {
+                if let Some(report) = report_awaiting_file.take() {
+                    pair(file, &output[report..start]);
+                }
+                timeout_awaiting_report = None;
+            }
+            None => match timeout_awaiting_report {
+                Some((timeout, _)) => timeout_awaiting_report = Some((timeout, Some(start))),
+                None => report_awaiting_file = Some(start),
+            },
+        }
+    }
+    if let Some((timeout, Some(report))) = timeout_awaiting_report {
+        pair(timeout, &output[report..end]);
+    }
+    pairs
 }
 
 #[cfg(test)]

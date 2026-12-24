@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -47,7 +47,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::super::pen::Pen;
 use super::super::{Error, KEYS, OTHER, held, key};
-use super::{Ended, Filing, Job, Session, Slot, entry, form, store, tail_of};
+use super::{BOUNDS, Ended, Filing, Job, Session, Slot, entry, form, opening, store, tail_of};
 use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
 use crate::store::{Found, HeldDir, Identity, ListFile, Name, NewDir, Opened, Unreadable};
@@ -88,6 +88,7 @@ pub(super) struct Failure<'a> {
     pub killed: bool,
     pub memory: bool,
     log: Option<&'a Opened>,
+    reports: OnceLock<BTreeMap<String, (String, String)>>,
 }
 
 fn unopened(name: &OsStr, error: io::Error) -> Error {
@@ -168,6 +169,7 @@ impl<'a> Failure<'a> {
             killed: false,
             memory: false,
             log: None,
+            reports: OnceLock::new(),
         })
     }
 
@@ -189,20 +191,41 @@ impl<'a> Failure<'a> {
             killed: ended.killed.is_some(),
             memory: ended.out_of_memory,
             log: Some(log),
+            reports: OnceLock::new(),
+        }
+    }
+
+    fn output<T>(&self, read: impl FnOnce(&Opened) -> Option<T>) -> Option<T> {
+        match self.log {
+            Some(log) => read(log),
+            None => {
+                let mut log = self.name.to_owned();
+                log.push(".stderr");
+                read(&self.beside.opened(&log).ok().flatten()?)
+            }
         }
     }
 
     fn tail(&self) -> Vec<u8> {
-        let named = || {
-            let mut log = self.name.to_owned();
-            log.push(".stderr");
-            self.beside.opened(&log).ok().flatten()
-        };
-        let tail = match self.log {
-            Some(log) => tail_of(log),
-            None => named().and_then(|opened| tail_of(&opened)),
-        };
-        tail.unwrap_or_default()
+        self.output(tail_of).unwrap_or_default()
+    }
+
+    /// `reported` returns the place and the error type of the report
+    /// whose `Test unit written to` line names `file`. It reads a worker's
+    /// reports from the tail of its output. A merge's inner processes
+    /// share one output, so it reads a merge's reports from the output's
+    /// start up to `BOUNDS.output`.
+    fn reported(&self, file: &OsStr) -> Option<&(String, String)> {
+        let reports = self.reports.get_or_init(|| {
+            let output = if self.name == OsStr::new("merge") {
+                self.output(|log| opening(log, BOUNDS.output).ok())
+            } else {
+                self.output(tail_of)
+                    .map(|tail| String::from_utf8_lossy(&tail).into_owned())
+            };
+            output.map_or_else(BTreeMap::new, |output| report::paired(&output))
+        });
+        reports.get(file.to_str()?)
     }
 
     fn standing(&self) -> Result<(), Error> {
@@ -289,8 +312,6 @@ struct Evidence {
     /// The identity each name gave at its capture, or `None` for a name
     /// found vacant.
     read: Vec<(OsString, Option<Identity>)>,
-    /// The count of [`KINDS`] files in the directory.
-    kinds: usize,
 }
 
 /// Crash and timeout reports can identify the stack location and error
@@ -298,16 +319,12 @@ struct Evidence {
 const PLACED: [&str; 2] = ["libfuzzer: crash", "libfuzzer: timeout"];
 
 impl Evidence {
-    /// `placed` attributes the output tail to one input when a non-merge
-    /// directory contains exactly one [`KINDS`] file.
     fn placed(&mut self, failure: &Failure<'_>) {
-        let alone = self.kinds == 1 && failure.name != OsStr::new("merge");
-        if !alone || !PLACED.contains(&self.key.as_str()) {
+        if !PLACED.contains(&self.key.as_str()) {
             return;
         }
-        let tail = failure.tail();
-        let output = String::from_utf8_lossy(&tail);
-        if let (Some(place), Some(error)) = (report::place(&output), report::error_type(&output)) {
+        let own = self.input.as_deref();
+        if let Some((place, error)) = own.and_then(|input| failure.reported(input)) {
             self.key = key(&format!("{} in {place}: {error}", self.key)).to_owned();
         }
     }
@@ -489,8 +506,6 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
     let input = kept.or(ending
         .filter(|_| claim.is_none())
         .map(|(_, name)| name.clone()));
-    let kinds = written.iter().filter(|(rank, _)| *rank < KINDS.len());
-    let kinds = kinds.count();
     let names = written.iter().rev().map(|(_, name)| name.clone());
     Ok(Evidence {
         key,
@@ -501,7 +516,6 @@ fn evidence(artifacts: &HeldDir, killed: bool, memory: bool) -> Result<Evidence,
         claim,
         bytes: None,
         read,
-        kinds,
     })
 }
 

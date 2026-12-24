@@ -1657,17 +1657,25 @@ A failed worker is filed under one key, the first of these that applies:
 | --- | --- |
 | the claim's text, cut at 256 bytes of its JSON form; a claim that is the text `other`, or starts with `claim: `, `worker: ` or `libfuzzer: `, is keyed `claim: ` and its text, cut alike | `first-failure.claim`: a violation, a harness defect or a panic that the worker judged and kept |
 | `worker: input without a claim` | `first-failure.input` and no claim |
-| `libfuzzer: crash in <place>: <error type>`, cut as a claim's text is | a `crash-` file that libFuzzer wrote, the one `timeout-`, `oom-` or `crash-` file of a worker's directory, and a report in the worker's output that names a place and an error type |
-| `libfuzzer: timeout in <place>: <error type>`, cut alike | a `timeout-` file in such a directory, and such a report |
+| `libfuzzer: crash in <place>: <error type>`, cut as a claim's text is | a `crash-` file that libFuzzer wrote, and a report in the process's output that names that file, a place and an error type |
+| `libfuzzer: timeout in <place>: <error type>`, cut alike | a `timeout-` file that libFuzzer wrote, and such a report |
 | `libfuzzer: timeout`, `libfuzzer: oom`, `libfuzzer: crash` | a `timeout-`, `oom-` or `crash-` file that libFuzzer wrote |
 | `libfuzzer: other artifact` | another file that libFuzzer wrote, other than a `slow-unit-` file |
 | `worker: killed at a bound` | nothing; the run killed it at the output or time bound |
 | `worker: out of memory` | nothing; the kernel killed a process of its cgroup for memory |
 | `worker: ended without an input` | nothing |
 
-The place and the error type come from the last report in the last
-64 KiB of the worker's output, `runs/N/wK.stderr`: the last line that
-holds `ERROR: ` and the first stack trace behind it. The error type is
+The place and the error type come from the report that names the filed
+file. A report is a line that holds `ERROR: ` and the first stack trace
+behind it. libFuzzer names the file it wrote an input to in a line that
+holds `Test unit written to `, behind a crash's report and ahead of a
+timeout's, and a report belongs to that line where no other line that
+holds `ERROR: ` or `Test unit written to ` stands between the two. A
+worker's reports are read from the last 64 KiB of its output,
+`runs/N/wK.stderr`. The inner processes of a merge share
+`runs/N/merge.stderr`, which is read from its start up to 64 MiB, the
+bound at which the run kills a merge, so each failing input of a merge
+is keyed by its own report. The error type is
 that line's words behind `ERROR: `, up to the first word that is `on`,
 `after` or `at` or holds a digit, such as
 `AddressSanitizer: heap-buffer-overflow` or `libFuzzer: deadly signal`.
@@ -1685,8 +1693,8 @@ as `sim_worker::net::...`. The sanitizer names a frame through
 none there every frame is unnamed. A report with no named frame outside
 the runtimes, or with no error type, keeps the kind key. So does an
 `oom-` file, whose report prints a heap profile in place of the failing
-stack; a merge's directory, whose processes share one directory and one
-output; and a directory that holds several such files. A root that an
+stack, and a file that no report names: the second file of a directory
+whose output holds one report keeps the kind key. A root that an
 earlier `campaign` wrote keeps its `libfuzzer: crash` key with its count
 and directory, and a later crash whose report names a place files beside
 it.

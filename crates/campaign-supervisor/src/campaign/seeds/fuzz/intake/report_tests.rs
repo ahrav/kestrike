@@ -202,3 +202,32 @@ freed by thread T0 here:
         None
     );
 }
+
+#[test]
+fn a_report_pairs_with_the_line_that_names_its_input() {
+    let named = |file: &str, place: &str, error: &str| {
+        (file.to_owned(), (place.to_owned(), error.to_owned()))
+    };
+    let overflow = "AddressSanitizer: heap-buffer-overflow";
+    let first = named("crash-b567", "kestrike::a::first", overflow);
+    let hung = named("timeout-dd50", "kestrike::b::hung", "libFuzzer: timeout");
+    let crash = reported(OVERREAD, &[READ, "in kestrike::a::first /src/a.rs:606:22"]);
+    assert_eq!(paired(&crash), [first.clone()].into());
+    assert_eq!(paired(TIMEOUT), [hung.clone()].into());
+    let both = format!("{TIMEOUT}{crash}");
+    assert_eq!(paired(&both), [first.clone(), hung.clone()].into());
+    let again = crash.replace("kestrike::a::first", "kestrike::c::third");
+    assert_eq!(paired(&format!("{crash}{again}")), [first.clone()].into());
+
+    let unreported = format!("{TIMEOUT}artifact_prefix='./'; Test unit written to ./crash-0000\n");
+    assert_eq!(paired(&unreported), [hung].into());
+    let behind = crash.replace("crash-b567", "timeout-b567");
+    assert_eq!(paired(&behind), BTreeMap::new());
+    let ahead = TIMEOUT.replace("timeout-dd50", "crash-dd50");
+    assert_eq!(paired(&ahead), BTreeMap::new());
+    let unit = crash.replace("MS: 0 ;", "ERROR: text of the unit\nMS: 0 ;");
+    assert_eq!(paired(&unit), BTreeMap::new());
+    let (cut, _) = crash.split_once("\nBase64").unwrap();
+    assert_eq!(paired(cut), BTreeMap::new());
+    assert_eq!(paired(&format!("{cut}\n")), [first].into());
+}
