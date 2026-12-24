@@ -29,13 +29,14 @@ use crate::storage::layout::SECTOR;
 use crate::storage::lookup::LookupError;
 use crate::storage::lookup_tests::lookup;
 use crate::storage::record::Crc32c;
-use crate::storage::recovery::delta::{Block, BlockHole, open};
+use crate::storage::recovery::CaptureEntry;
+use crate::storage::recovery::delta::{Block, BlockHole, Record, open};
 use crate::storage::recovery::delta_tests::packed_at;
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::{MAINTENANCE_LEN, read_back};
 use crate::storage::warm_sim::{
     acknowledged_invalidation, append_suffix_to, attach_successor, block_unit, invalidation_of,
-    manifest, object_key, removal_of, shard_store, storage, tenure_replacing, tick,
+    manifest, object_key, payload_unit, removal_of, shard_store, storage, tenure_replacing, tick,
 };
 use crate::storage::{
     CacheVersion, IO_UNIT, MetadataOutcome, ReadStatus, Readiness, ServingAuthority,
@@ -118,7 +119,10 @@ struct History {
     buffer: u32,
     /// `returned(lsn, issue)` names the bytes the block's zero-based read `issue` returns.
     returned: fn(u64, usize) -> Returned,
+    reused: bool,
 }
+
+const REUSER: u8 = COUNT + 1;
 
 /// `AT_REST` is the uncertified suffix of two blocks whose every read returns the bytes at rest.
 const AT_REST: History = History {
@@ -126,6 +130,7 @@ const AT_REST: History = History {
     certified: None,
     buffer: 0,
     returned: |_, _| Returned::Rest,
+    reused: false,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,6 +239,30 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
     if removal == Removal::Invalidated {
         acknowledged_invalidation(&records, object_key(NAMED));
     }
+    let recorded = shard_now(&records).ancestry.as_slice().first().copied();
+    let owner = recorded.expect("premise: the record names the owner's suffix");
+    if history.reused {
+        let named = captured(NAMED);
+        let reuser = CaptureEntry {
+            key: object_key(REUSER),
+            extents: named.extents.clone(),
+            ..captured(OTHER).clone()
+        };
+        let block = Block {
+            shard: shard(),
+            session: owner.session,
+            lsn: LAST,
+        };
+        let insert = Record::Insert(reuser);
+        let packed = packed_at(block, [(LAST, &suffix[1]), (LAST + 1, &insert)]);
+        assert_eq!(packed.len(), 1, "premise: the two records fill one block");
+        let mut medium = a.media.borrow_mut();
+        let at = block_unit(LAST) as usize * IO_UNIT;
+        medium[at..at + IO_UNIT].copy_from_slice(&packed[0][..]);
+        let from = payload_unit(captured(OTHER)) as usize * IO_UNIT;
+        let to = payload_unit(named) as usize * IO_UNIT;
+        medium.copy_within(from..from + IO_UNIT, to);
+    }
     let sector = match tail {
         Tail::Whole => None,
         Tail::HeaderFailed => Some(0),
@@ -245,8 +274,6 @@ fn recovered_under(removal: Removal, tail: Tail, history: History) -> Seen {
         let inverted = &mut medium[at..at + SECTOR];
         inverted.iter_mut().for_each(|byte| *byte = !*byte);
     }
-    let recorded = shard_now(&records).ancestry.as_slice().first().copied();
-    let owner = recorded.expect("premise: the record names the owner's suffix");
 
     let unit_at = |lsn: u64| block_unit(lsn) as usize * IO_UNIT;
     let lsns = START..START + suffix.len() as u64;
@@ -460,4 +487,41 @@ fn a_failed_last_suffix_block_revives_no_invalidated_key_and_restores_an_evicted
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn an_evicted_key_whose_payload_unit_holds_another_objects_record_reads_as_a_key_mismatch_behind_a_failed_last_block()
+ {
+    let history = History {
+        reused: true,
+        ..AT_REST
+    };
+    for tail in [Tail::HeaderFailed, Tail::ChunkFailed] {
+        let seen = recovered_under(Removal::Evicted, tail, history);
+        assert!(
+            seen.reserved && seen.sealed == [START, LAST] && seen.certified == Some(START),
+            "premise, {tail:?}: the owner's uncertified suffix holds sealed blocks 0 and 1: {seen:?}"
+        );
+        assert!(
+            seen.fenced && seen.outcome == MetadataOutcome::Open && seen.live,
+            "premise, {tail:?}: C fenced every page, its load ends open and it goes live: {seen:?}"
+        );
+        assert_eq!(
+            (seen.damage, seen.tails, seen.installed),
+            (0, 1, 5),
+            "{tail:?}: the load takes the last block for the tail and restores the evicted object's entry: {seen:?}"
+        );
+        let answers: Vec<_> = (1..=COUNT)
+            .map(|n| match n {
+                NAMED => (n, Answer::Other("HeaderMismatch(Key)".to_string())),
+                BYSTANDER => (n, Answer::Missing),
+                _ => (n, Answer::Bytes(content(n))),
+            })
+            .collect();
+        assert_eq!(
+            seen.answers, answers,
+            "{tail:?}: the read of the evicted object ends as a key mismatch with no byte of the other object's \
+             record, and every other object answers its own bytes"
+        );
+    }
 }
