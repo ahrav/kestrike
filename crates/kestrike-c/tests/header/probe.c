@@ -5,10 +5,15 @@
  * linked against: the version call, the starts the library refuses ahead of
  * any native step (no record, a record at another size, one at another
  * version, one whose only defect is its null credential, one the hosted
- * client refuses for its empty list of nodes, and three it refuses behind
- * its checks of the arena, the deadlines and the hugepage directory: one
- * for no payload descriptor, one for a batch of no datagram and one for no
- * mappings path), and each call of a token that names nothing.
+ * client refuses for its empty list of nodes), and each call of a token
+ * that names nothing. Behind the refused calls it reads back the start's
+ * result whole, one member of the submit's record and one of the lend's,
+ * and the two scalars a write and a cancel take: each as it stood. It reads
+ * nothing of the take's record and no other member of those two; the
+ * boundary's own cases hold every out-parameter of every refused call.
+ * Last come three starts the library refuses behind its checks of the
+ * arena, the deadlines and the hugepage directory: one for no payload
+ * descriptor, one for a batch of no datagram and one for no mappings path.
  *
  * Each line it prints is a name, the number the call or the initializer
  * gave, and the number the header states for it. The test holds the two
@@ -56,7 +61,7 @@ static uint64_t stated(const kestrike_config *config)
 
 int main(void)
 {
-	static const uint8_t key[32] = { 0 };
+	static const uint8_t credential[32] = { 0 };
 	static const uint32_t nodes[1] = { 0 };
 	static const kestrike_pool pools[1] = {
 		{ KESTRIKE_POOL_READ_RESPONSE, 1, 4096 },
@@ -70,6 +75,15 @@ int main(void)
 	kestrike_handle_token no_handle = { 0, 0 };
 	kestrike_stop_report report;
 	kestrike_counters_record record;
+	kestrike_submit_result submit = { { 7, 7 }, 7, 7, 7 };
+	kestrike_lend_result lending = { { 7, 7 }, 7, 7, 7 };
+	kestrike_loan_token no_loan = { 0, 0 };
+	kestrike_ticket no_ticket = { 0, 0 };
+	kestrike_put put = { NULL, 1, 0, 1, 0, 1, 1 };
+	kestrike_taken taken;
+	uint8_t key[KESTRIKE_OBJECT_KEY_LEN] = { 0 };
+	uint64_t written = 7;
+	uint32_t ended = 7;
 	uint64_t now = 0;
 
 	line("version", kestrike_version(), KESTRIKE_ABI_VERSION);
@@ -89,7 +103,7 @@ int main(void)
 	config.no_iommu = KESTRIKE_NO_IOMMU_REFUSED;
 	line("start-no-credential", (uint64_t)kestrike_start(&config, &result),
 	     KESTRIKE_REFUSED);
-	config.key = key;
+	config.key = credential;
 	line("start-no-nodes", (uint64_t)kestrike_start(&config, &result),
 	     KESTRIKE_START_CONFIG_DATAPLANE_NODES);
 	line("result-slot", result.runtime.slot, 7);
@@ -105,6 +119,41 @@ int main(void)
 	     (uint64_t)kestrike_counters(no_handle, (uint32_t)sizeof(record),
 					 &record),
 	     KESTRIKE_REFUSED);
+	put.key = key;
+	line("get-nothing",
+	     (uint64_t)kestrike_get(no_handle, key, 0, 1, &submit),
+	     KESTRIKE_REFUSED);
+	line("invalidate-nothing",
+	     (uint64_t)kestrike_invalidate(no_handle, key, 1, 2, 0, 1, &submit),
+	     KESTRIKE_REFUSED);
+	line("lend-nothing", (uint64_t)kestrike_lend(no_handle, &lending),
+	     KESTRIKE_REFUSED);
+	line("lent-write-nothing",
+	     (uint64_t)kestrike_lent_write(no_handle, no_loan, key, 1,
+					   &written),
+	     KESTRIKE_REFUSED);
+	line("lent-put-nothing",
+	     (uint64_t)kestrike_lent_put(no_handle, no_loan, &put, &submit),
+	     KESTRIKE_REFUSED);
+	line("lent-release-nothing",
+	     (uint64_t)kestrike_lent_release(no_handle, no_loan),
+	     KESTRIKE_REFUSED);
+	line("take-nothing",
+	     (uint64_t)kestrike_take(no_handle, no_ticket, &taken),
+	     KESTRIKE_REFUSED);
+	line("wait-nothing",
+	     (uint64_t)kestrike_wait(no_handle, no_ticket, &taken),
+	     KESTRIKE_REFUSED);
+	line("cancel-nothing",
+	     (uint64_t)kestrike_cancel(no_handle, no_ticket, &ended),
+	     KESTRIKE_REFUSED);
+	line("completion-release-nothing",
+	     (uint64_t)kestrike_completion_release(no_handle, no_ticket),
+	     KESTRIKE_REFUSED);
+	line("submit-entry", submit.ticket.entry, 7);
+	line("lending-slot", lending.loan.slot, 7);
+	line("written", written, 7);
+	line("ended", ended, 7);
 	/*
 	 * The record as the initializer left its descriptors and its batch,
 	 * with what the checks ahead of them take: each zero returns its own

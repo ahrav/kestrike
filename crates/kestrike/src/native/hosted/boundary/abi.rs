@@ -13,7 +13,7 @@ use crate::storage::{BufferConfigError, HugepageSize, PoolKind};
 
 /// The generation of the interface's ABI: the header's constant, the second head word its initializer writes, and the version call's answer.
 pub const VERSION: u32 = 1;
-/// A call that did what it was asked.
+/// A call of the boundary that ran to its end and wrote its out-parameter, where it has one. What the handle answered, a refusal's cause among them, stands in that record.
 pub const OK: i32 = 0;
 /// A call the boundary refused for an argument: it wrote no out-parameter and changed nothing.
 pub const REFUSED: i32 = 1;
@@ -215,7 +215,7 @@ pub struct LoanToken {
     pub generation: u64,
 }
 
-/// What a get, an invalidate and a put answer: `kestrike_submit_result`. The ticket stands under `ticket_present`; absent, the call was refused for `cause`, which reads zero beside a ticket. `attempted_us` is the handle's read of its clock for the call, for a put its lend's: the read stands behind the boundary's checks of the call's arguments and its lookup of the token, which may wait on the tables' lock. The deadline is judged at the handle's read of its clock for the submitting call, which for a get and an invalidate is the read `attempted_us` reports and for a put is a later one, at the put: so a put made at or after its deadline is refused as invalid though its stamp stands ahead of the deadline.
+/// What a get, an invalidate and a put answer: `kestrike_submit_result`. The ticket stands under `ticket_present`; absent, the call was refused for `cause`, which reads zero beside a ticket. `attempted_us` is the handle's read of its clock for the call, for a put its lend's: the read stands behind the boundary's checks of the call's arguments and its lookup of the token, which may wait on the tables' lock. The deadline is judged at the handle's read of its clock for the submitting call, which for a get and an invalidate is the read `attempted_us` reports and for a put is a later one, at the put: so, while admission is open, a put made at or after its deadline is refused as invalid, also where its stamp stands ahead of the deadline. Behind a stop a put is refused as stopped, whatever its deadline. Its stamp is its lend's in either case.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubmitResult {
