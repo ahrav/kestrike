@@ -3477,37 +3477,30 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     let long = whole(OUTPUT, "read-rate", "job_runtime", 1_000_000);
     let long = member(&long, "read-rate", "read", "runtime", 1_000_000);
     assert_eq!(refused(&long), Refusal::Overtime("read-rate".to_owned()));
-    let slow = latency(OUTPUT, "read-rate", "read", "max", 5_000_000);
-    for (total, held) in [(1015u128, true), (1016, false)] {
-        let output = whole(&slow, "read-rate", "job_runtime", total);
-        let output = member(&output, "read-rate", "read", "runtime", total + 1);
-        let judged = judge(&made(), output.as_bytes());
-        match held {
-            true => assert!(judged.is_ok(), "{total} ms: {judged:?}"),
-            false => assert_eq!(
-                judged,
-                Err(Refusal::Overtime("read-rate".to_owned())),
-                "{total} ms"
-            ),
+    let bound = |workload: &Workload, base: &str, job: &str, side: &str, held: &[u128]| {
+        let at = |total: u128| {
+            let output = whole(base, job, "job_runtime", total);
+            let output = member(&output, job, side, "runtime", total + 1);
+            judge(workload, output.as_bytes())
+        };
+        for &total in held {
+            let judged = at(total);
+            assert!(judged.is_ok(), "{job} at {total} ms: {judged:?}");
         }
-    }
+        let past = held[held.len() - 1] + 1;
+        assert_eq!(
+            at(past),
+            Err(Refusal::Overtime(job.to_owned())),
+            "{job} at {past} ms"
+        );
+    };
+    let slow = latency(OUTPUT, "read-rate", "read", "max", 5_000_000);
+    bound(&made(), &slow, "read-rate", "read", &[1015]);
     let workload = flushed_mixed();
     let slow = latency(FLUSHED, "write-rate", "write", "max", 1_500_000);
     let slow = latency(&slow, "write-rate", "sync", "max", 2_500_000);
     let slow = synced(&slow, "write-rate", 949);
-    for (total, held) in [(1014u128, true), (1015, false)] {
-        let output = whole(&slow, "write-rate", "job_runtime", total);
-        let output = member(&output, "write-rate", "write", "runtime", total + 1);
-        let judged = judge(&workload, output.as_bytes());
-        match held {
-            true => assert!(judged.is_ok(), "{total} ms: {judged:?}"),
-            false => assert_eq!(
-                judged,
-                Err(Refusal::Overtime("write-rate".to_owned())),
-                "{total} ms"
-            ),
-        }
-    }
+    bound(&workload, &slow, "write-rate", "write", &[1014]);
     let recorded = judge(&workload, FLUSHED.as_bytes());
     let longest = &FLUSHED[figure(FLUSHED, "write", "write", "max")];
     assert_eq!(longest, "1947285", "the longest write of the rated section");
@@ -3539,36 +3532,12 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     let busy = latency(OUTPUT, "read", "read", "max", 962_000);
     let busy = latency(&busy, "read", "read", "min", 500_000);
     let busy = latency(&busy, "read", "read", "mean", "700000.000000");
-    for (total, held) in [(2005u128, true), (2020, true), (2021, false)] {
-        let output = whole(&busy, "read", "job_runtime", total);
-        let output = member(&output, "read", "read", "runtime", total + 1);
-        let judged = judge(&made(), output.as_bytes());
-        match held {
-            true => assert!(judged.is_ok(), "read at {total} ms: {judged:?}"),
-            false => assert_eq!(
-                judged,
-                Err(Refusal::Overtime("read".to_owned())),
-                "{total} ms"
-            ),
-        }
-    }
+    bound(&made(), &busy, "read", "read", &[2005, 2020]);
     let busy = latency(FLUSHED, "write-rate", "write", "max", 887_000);
     let busy = latency(&busy, "write-rate", "write", "mean", "850000.000000");
     let busy = latency(&busy, "write-rate", "sync", "max", 6_198_000);
     let busy = synced(&busy, "write-rate", 949);
-    for (total, held) in [(1009u128, true), (1017, true), (1018, false)] {
-        let output = whole(&busy, "write-rate", "job_runtime", total);
-        let output = member(&output, "write-rate", "write", "runtime", total + 1);
-        let judged = judge(&workload, output.as_bytes());
-        match held {
-            true => assert!(judged.is_ok(), "a flushed job at {total} ms: {judged:?}"),
-            false => assert_eq!(
-                judged,
-                Err(Refusal::Overtime("write-rate".to_owned())),
-                "{total} ms"
-            ),
-        }
-    }
+    bound(&workload, &busy, "write-rate", "write", &[1009, 1017]);
     assert_eq!(
         Refusal::Overtime("read".to_owned()).to_string(),
         "job read: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, for write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds, twice where its syncs are below the most its writes and passes give"
