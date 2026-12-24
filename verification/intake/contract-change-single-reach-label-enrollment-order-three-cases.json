@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-label-enrollment-order-three-cases",
+  "kind": "contract-change",
+  "changed": "The tests of the obligation record single-reach-label-enrollment-order gain three cases of host::serve::record_tests::label_tests that stood in no record's list: a_stepped_enrollment_held_between_its_reset_roots_writes_no_commit_until_the_second_root_s_terminal, a_recovered_tenure_s_label_writes_condition_on_its_sequence_s_read_and_on_the_pending_write and a_shard_version_moved_between_the_pending_write_and_the_commit_holds_the_commit_short_of_live. The transition, the invariant, the controls and the reference stand word for word.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-label-enrollment-order",
+    "reason": "Each of the three runs a bring-up over the simulated disk and the store double and observes a clause the invariant already states: the stepped case that the commit follows the second RESET root's terminal, and the other two that the pending write and the commit are exact-version writes on the sequence's last shard read and on the pending write's version. Outside a record's list the test selection and the receipt checks read none of the three."
+  }
+}

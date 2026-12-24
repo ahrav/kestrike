@@ -832,7 +832,9 @@ the requester, `{runbook_owner}`, the `{escalation_*}` contacts), places
 (`{reconciler_host}`, `{state_dir}`, `{config}`, `{directory_file}`,
 `{region}`, `{zone_name}`, `{store_table}`, `{evidence_store}`), access
 (`{store_read_role}` and `{ec2_read_role}`, used through the AWS CLI profiles
-`{store_read_profile}` and `{ec2_read_profile}`), tools (`{report_viewer}`) and
+`{store_read_profile}` and `{ec2_read_profile}`, and `{directory_lock}`, a
+lock file the operator file names for one zone's directory file, which an
+edit takes with `flock --nonblock`), tools (`{report_viewer}`) and
 the waits, wave values and controller commands each runbook names. A read step
 runs under a read-only role. A runbook that needs a value the operator file
 does not hold stops at that step.
@@ -846,10 +848,47 @@ directory file, record its host and a SHA-256 of the key.
 ## Editing the directory file
 
 Several procedures change the fleet directory file `{directory_file}` (a host's
-`state`, `zone_hold`, a key). Every such edit follows these rules:
+`state`, `zone_hold`, a key). Every such edit runs these commands in this
+order on `{reconciler_host}`, in one shell that keeps descriptor 9 open until
+its last line. Run each numbered part by itself and go on only as its comment
+says; write each path parameter as one shell-quoted word:
+
+```sh
+# 1. The lock. Go on only where this prints "locked".
+exec 9>>{directory_lock} && flock --nonblock 9 && echo locked
+# 2. The target proof's readings. Go on only where the proof below holds and both zones read the same.
+sudo -u {reconciler_user} jq '.zone, .version' -- {directory_file} &&
+  stat -c '%F %Y' -- {directory_file} && stat -L -c %Y -- {directory_file} &&
+  systemctl show -p InvocationID --value kestrike-reconciler &&
+  sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .zone, .tick, (.observed_at_us / 1000000 | floor, todate), .directory_version, ([.shards[] | select(.state == "Unobserved") | .source] | unique | join(" "))'
+# 3. The kept copy and the candidate, each a new name of mode 0600. Go on only where this prints "prepared".
+kept=$(sudo -u {reconciler_user} mktemp -- {directory_file}.kept.XXXXXXXX) &&
+  new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
+  sudo -u {reconciler_user} sh -c 'umask 077 && cp -- "$1" "$2" && jq -f "$3" -- "$1" > "$4" 2> /dev/null && sync -- "$2" "$4"' sh {directory_file} "$kept" {directory_edit} "$new" &&
+  echo "prepared $kept $new"
+# 4. The check. Go on only behind exit 0 and a line that names this step's edit alone.
+sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new"
+# 5. The rename, the directory's sync and the clock. Go on only where this prints a count of seconds.
+sudo -u {reconciler_user} mv -T -- "$new" {directory_file} &&
+  sudo -u {reconciler_user} sync -- "$(dirname -- {directory_file})" && date -u +%s
+# 6. The release, behind the expected result, its timeout or a stop.
+exec 9>&-
+```
+
+`{directory_edit}` is a file, private to `{reconciler_user}`, that holds the
+jq program of the step's one edit with `.version += 1`, as
+`.version += 1 | .zone_hold = true`. Where the edit writes a key, that file
+is the one place the key stands beside the directory file: no argument
+carries it, and the step removes the file behind the rename.
+The rules below state what each part shows and where the edit stops:
 
 - Hold the zone's directory lock `{directory_lock}` for the whole edit, so two
-  operators never edit one zone's file at once.
+  operators never edit one zone's file at once. Part 1 takes it:
+  `flock --nonblock` exits 1 at once and prints nothing while another holds
+  the lock, and the edit then stops. A caller that already holds the lock on
+  descriptor 9 of this shell starts at part 2. Part 6 releases it, behind the
+  wait for the expected result; a stop ahead of the rename removes `$new` and
+  `$kept` and then releases it, unless the calling procedure still needs it.
 - Target proof: the latest `status.json` comes from a tick whose `observed_at_us`
   is later than the file's last modification, its `directory_version` equals the
   file's `version`, `{directory_file}` is the path that the running unit loaded,
@@ -868,6 +907,10 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   counts are readings of one clock, the wall clock of `{reconciler_host}`,
   where that host's kernel stamped each file time at a write: a time that a
   tool set or a file server stamped is no such reading and shows no order.
+  Neither do counts between which the wall clock stepped: where a step cannot
+  be ruled out, wait, under the lock, for a document of the `InvocationID`
+  read in part 2 whose `tick` is two or more above the `tick` first read, and
+  take the proof's other parts from it; without one the proof is unmet.
   Record each count with its time in UTC, which `date -u -d @<seconds>` prints
   for a count of `stat`. This
   proof does not cover a writer that
@@ -882,7 +925,33 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   change cannot be read, stop.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
-  ([the reconciler guide](../../agents/reconciler.md#directory-file)).
+  ([the reconciler guide](../../agents/reconciler.md#directory-file)). Parts 3
+  to 5 do so. `mktemp` makes each name new and at mode 0600 before a byte is
+  written, `cp` writes into the name it is given and leaves that mode, and
+  `jq`'s own messages, which can quote a key, go nowhere: where
+  part 3 prints no `prepared`, remove both names and stop. `$kept` holds the
+  content the loop last admitted: keep it until part 5 has printed its count
+  and a status document reads the new `directory_version`, and remove it then.
+  That document shows the admission; the syncs of parts 3 and 5 make the edit
+  durable on a file system that honors them. `check` reads `$new` by the
+  loop's own checks and prints what it changes from `{directory_file}`. Go on
+  to the `mv` only behind exit 0 and a line whose phrases are the `version`
+  raised by one and this step's edit alone. The loop admits more than this
+  rule allows, a removed shard or a host set from `draining` back to `active`
+  among it, so the phrases, and no exit status, show what the edit changed.
+  A phrase names an added host's instance and placement and prints no key and
+  no layout value: hold an added or replaced key to the approved value by its
+  SHA-256, and an added or changed layout to the approved one, ahead of the
+  `mv`. On exit 2 remove `$new` and `$kept` and stop: the line names the
+  failed check or the refusal. One exit 2 is no stop: for a unit stopped over
+  a directory file that fails a check,
+  `uncompared: it passes the directory file's checks, and directory file ... fails one: ...`,
+  naming `{directory_file}` and the error its journal names, stands in place
+  of exit 0 for the repair that
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restore-the-reconciler-service)
+  approves by a comparison of the two files; `$kept` is then the failing file.
+  A start applies one check more than a tick or `check`: with no
+  `population_cap` in `{config}` it refuses a file that lists no shard.
 - Expected result: the next document reads the new `directory_version`. A file
   the loop refuses leaves the shards `Unobserved` with source `Succession` (a
   succession refusal) or `Directory` (a failed check), and the journal names the
@@ -901,6 +970,28 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   failed read, or cannot be read, keep the file as it is and escalate the same
   way. Only where the journal names a check that this file failed, restore the
   previous content at a version above both and stop.
+- Repair, while the loop refuses this edit's file: leave the unit running. A
+  restart admits the file on disk with no comparison, a file that the run
+  before it refused by succession among them, and stops on one that fails a
+  check. Under the same lock, run parts 3 to 5 again with three changes. Make
+  no new copy: drop the `mktemp` of `kept` and the `cp`, so `$kept` stays as
+  it is. Give `jq` the kept copy, `"$2"`, as its input, with a
+  `{directory_edit}` that sets `.version` above both the kept and the refused
+  version. Give `check` `--prior "$kept"`, since with no `--prior` it compares
+  with the refused file. Go on to the `mv` only behind exit 0 and a line whose
+  first phrase reads from the kept version to the new one, as
+  `version 4 -> 6`, with no other phrase than the calling step's restore
+  names. This holds while the unit reads active under the `InvocationID` read
+  in part 2. Under another value the loop has started again and holds the file
+  on disk, or has stopped on it: `$kept` is then no content it holds, so read
+  the new run's first `admitted` line and compare with the file on disk, with
+  no `--prior`. With no kept copy, with a refused version that cannot be read,
+  or where the journal names a failed read, stop and escalate to the contact
+  that the runbook's Escalation row names. A repair has its own stop, in place
+  of the stops of the rules above: at every stop of a repair remove `$new`
+  alone, and keep `$kept` until a status document reads the repaired version.
+  While the refused file stands at `{directory_file}`, `$kept` is the only
+  file that holds the content the loop last admitted.
 
 ## Production reach on this tree
 
