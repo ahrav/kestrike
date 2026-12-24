@@ -11,7 +11,9 @@ use crate::genmc::refusal::Error;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::quint_check::{Case, CaseFields, Command, Expected};
+use crate::quint_check::{
+    Case, CaseFields, Command, DISPATCH, Expected, Refused, SessionModel, judge,
+};
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("result_recorded.json");
@@ -1083,9 +1085,36 @@ fn a_replay_of_committed_traces_reports_the_results_traces_and_actions() {
     judged_at("traces");
 }
 
+/// The `longest = 0` row supplies the script's facts for the result check.
+/// `judge` returns `Refused::Mismatch` because the log reports 2050 actions across 60 traces with `longest = 0`.
 #[test]
 fn a_connect_replay_short_of_its_traces_its_longest_its_actions_or_an_action_is_a_mismatch() {
     judged_at("replay");
+    let change = "quint.log and the summary with longest 0";
+    let rows: Vec<_> = kind_rows()
+        .filter(|row| string(get(row, "change")) == change)
+        .collect();
+    let [row] = rows[..] else {
+        panic!("one row holds a longest of 0: {}", rows.len())
+    };
+    let zero = Value::Integer(Integer::from(0u64));
+    assert_eq!(object(get(row, "facts")).get("longest"), Some(&zero));
+    let replay = CaseFields {
+        command: Command::Replay,
+        ..CaseFields::new("connect-replay")
+    };
+    let case = Case::try_from(replay).expect("the Connect replay's case");
+    let model = include_str!("../../../../quint/session.qnt");
+    let session = SessionModel::new(model, Path::new("quint/session.qnt"));
+    let session = session.expect("the session model lists its actions");
+    assert_eq!(
+        judge(&DISPATCH, &case, string(get(row, "log")), &zero, &session),
+        Err(Refused::Mismatch(
+            "connect-replay: the replay ran 60 traces of 2050 actions, more than 60 traces of its \
+             longest, 0 actions, hold"
+                .into()
+        ))
+    );
 }
 
 #[test]
