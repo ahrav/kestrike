@@ -150,7 +150,8 @@ line reads `ahead of its removal` leaves an earlier receipt as it stands, and so
 an exit 2 ahead of the removal, which starts no command: the tool could not read its
 words, the ledger or the row, the ledger is
 not that checkout's own `chaos/ledger.json` or its place cannot be resolved, the ledger
-holds no such fence or holds its id more than once, the tool could not install its
+holds no such fence or holds its id more than once, a string of the row does not split
+into words that can start, the tool could not install its
 signal handlers or was started with SIGCHLD
 ignored, the directory
 `chaos/receipts/fences/` is absent or is reached through a link, or the receipt could

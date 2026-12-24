@@ -20,7 +20,10 @@
 //! Behind the removal the tool starts the row's `probe.identity` and its `probe.command`, in
 //! that order. Each string is split into words by `split` of the crate's module `shell`, whose
 //! text states its rules for blanks, quotations and backslashes, with nothing in a word
-//! expanded. Its words are started by `execve` alone, with no shell, in the checkout's top, with
+//! expanded. The tool splits both strings and encodes each word ahead of the removal: a string
+//! that ends inside a quotation or behind a backslash, and a word that holds a surrogate no
+//! byte encodes or a NUL, can never start, so either ends the tool there. A string's words are
+//! started by `execve` alone, with no shell, in the checkout's top, with
 //! the tool's own environment and standard input. A command's output is its standard output with
 //! its standard error behind it, read as UTF-8 with U+FFFD in the place of each malformed
 //! sequence and cut to its first 4,000 code points. A command that the tool does not see end
@@ -49,10 +52,11 @@
 //! tool wrote records its row's two strings as the tool started them and a refusal. An ending
 //! ahead of the removal starts no command and leaves an earlier receipt as it stands: words, an
 //! id, a ledger or a row the tool cannot read, a ledger that is not the checkout's own or whose
-//! place cannot be resolved, a fence the ledger does not hold or holds more than once, signal
-//! handlers the tool cannot install, a start with SIGCHLD ignored, a receipts' directory that is
-//! absent or that stands outside its place or behind a link, a signal recorded by then, and a
-//! receipt the tool cannot remove. The judgment of the receipts'
+//! place cannot be resolved, a fence the ledger does not hold or holds more than once, a string
+//! of the row that can never start, signal handlers the tool cannot install, a start with
+//! SIGCHLD ignored, a receipts' directory that is absent or that stands outside its place or
+//! behind a link, a signal recorded by then, and a receipt the tool cannot remove. The judgment
+//! of the receipts'
 //! directory comes a second time, ahead of the write: where the directory was moved, replaced by
 //! another directory or put behind a link while the commands ran, the tool ends there with exit
 //! 2, behind both commands,
@@ -82,8 +86,9 @@
 //! probe that was not refused, and 2 for a run on another system than Linux, a start where
 //! SIGXFSZ cannot be caught, words it cannot read, an id of another form than the ledger's ids,
 //! a ledger that is not the checkout's own, a ledger or a row it cannot read, a fence the ledger
-//! does not hold or holds more than once, signal handlers it cannot install, a start with
-//! SIGCHLD ignored, a receipts' directory out of its place, a receipt it cannot remove or write,
+//! does not hold or holds more than once, a string of the row that can never start, signal
+//! handlers it cannot install, a start with SIGCHLD ignored, a receipts' directory out of its
+//! place, a receipt it cannot remove or write,
 //! a removal it cannot sync, a command that does not start, that it does not see end within 120
 //! seconds or whose end gives no exit status, and an identity command that fails or prints
 //! nothing, which ends the tool ahead of the probe. It exits 128 plus the signal's number for a
@@ -111,6 +116,7 @@ mod recorder {
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::io::ErrorKind;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
@@ -159,20 +165,48 @@ mod recorder {
         }
     }
 
-    /// `ran` starts `line` in `top` and returns its exit status and its output as a receipt keeps
-    /// it. A recorded signal ends the tool ahead of the start and while `line` runs, and a
-    /// command whose end gives no exit status ends it behind the run.
-    fn ran(line: &Text, top: &Path) -> Result<(i32, Text), Stop> {
-        let cannot = |why: String| unrecorded(format!("cannot run {}: {why}", line.repr()));
+    /// An ending for a string of the row that the tool cannot start or cannot see end: exit 2
+    /// with `why` behind the string.
+    fn unrun(line: &Text, why: &str) -> Stop {
+        unrecorded(format!("cannot run {}: {why}", line.repr()))
+    }
+
+    /// The program and the arguments that a string of the row starts.
+    type Words = (OsString, Vec<OsString>);
+
+    /// `words` splits `line`, a string of the row, by `split` of the module `shell` and encodes
+    /// each word as a start takes it, the program first. It refuses a string that ends inside a
+    /// quotation or behind a backslash, a word that holds a surrogate no byte encodes or a NUL,
+    /// and a string of no word: none of them can start.
+    fn words(line: &Text) -> Result<Words, Stop> {
+        let cannot = |why: String| unrun(line, &why);
+        let split = shell::split(line)
+            .map_err(|_| cannot("it ends inside a quotation or behind a backslash".to_owned()))?;
+        let encoded = |word: &Text| match word.to_os() {
+            Some(bytes) if !bytes.as_bytes().contains(&0) => Ok(bytes),
+            Some(_) => Err(cannot(format!("its word {} holds a NUL", word.repr()))),
+            None => Err(cannot(format!(
+                "its word {} cannot be encoded",
+                word.repr()
+            ))),
+        };
+        let words: Result<Vec<OsString>, Stop> = split.iter().map(encoded).collect();
+        let mut words = words?.into_iter();
+        let program = words
+            .next()
+            .ok_or_else(|| cannot("its words name no program".to_owned()))?;
+        Ok((program, words.collect()))
+    }
+
+    /// `ran` starts the words of `line` in `top` and returns the command's exit status and its
+    /// output as a receipt keeps it. A recorded signal ends the tool ahead of the start and
+    /// while the command runs, and a command whose end gives no exit status ends it behind the
+    /// run.
+    fn ran(line: &Text, (program, arguments): &Words, top: &Path) -> Result<(i32, Text), Stop> {
+        let cannot = |why: String| unrun(line, &why);
         INTERRUPT
             .check()
             .map_err(|stop| signalled(stop, &format!("ahead of its start of {}", line.repr())))?;
-        let words = shell::split(line)
-            .map_err(|_| cannot("it ends inside a quotation or behind a backslash".to_owned()))?;
-        let words: Option<Vec<OsString>> = words.iter().map(Text::to_os).collect();
-        let Some([program, arguments @ ..]) = words.as_deref() else {
-            return Err(cannot("its words name no program".to_owned()));
-        };
         let mut command = Command::new(program);
         command
             .args(arguments)
@@ -289,6 +323,9 @@ mod recorder {
         };
         let (identity, command, expect) =
             (stated("identity")?, stated("command")?, stated("expect")?);
+        // Both strings are split and encoded ahead of the removal, so a string that can never
+        // start leaves an earlier receipt as it stands.
+        let (asks, probes) = (words(identity)?, words(command)?);
         let receipt = top
             .join("chaos/receipts/fences")
             .join(format!("{fence}.json"));
@@ -319,7 +356,7 @@ mod recorder {
         folder
             .sync_all()
             .map_err(|error| unrecorded(format!("cannot sync the removal of {shown}: {error}")))?;
-        let (known, printed) = ran(identity, top)?;
+        let (known, printed) = ran(identity, &asks, top)?;
         let who = printed.strip();
         if known != 0 || who.is_empty() {
             return Err(unrecorded(format!(
@@ -329,7 +366,7 @@ mod recorder {
                 printed.repr()
             )));
         }
-        let (status, output) = ran(command, top)?;
+        let (status, output) = ran(command, &probes, top)?;
         if status == 0 || !output.contains(expect) {
             return Err(Stop::refused(format!(
                 "the probe of {fence} was not refused: it exited {status} and printed {}, where a \

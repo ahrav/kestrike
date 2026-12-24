@@ -1047,3 +1047,58 @@ fn a_line_stays_one_line_where_the_fence_s_id_ends_in_a_line_feed() {
     let recorded = written.is_some_and(|receipt| receipt.contains(r#""fence": "one-fence\n""#));
     assert!(recorded, "the receipt records the id with its line feed");
 }
+
+/// `ahead` holds a run to an ending ahead of the tool's removal: status 2 and one line of cause,
+/// the receipt of an earlier attempt with its bytes, and no stand-in's file.
+#[track_caller]
+fn ahead(ran: &Output, top: &Path, row: &str) {
+    stopped(ran, 2, row);
+    assert_eq!(kept(top, PLACE).as_deref(), Some("{}\n"), "{row}");
+    assert_eq!(made(top), NONE, "{row}");
+}
+
+/// A string of the row that can never start ends the tool ahead of its removal and of both
+/// commands. A string that ends inside a quotation, and one with a word that holds a lone
+/// surrogate, which no byte encodes, stand once as the identity's string and once as the
+/// probe's. Each ends the tool with status 2 and one line that names the cause, the quotation
+/// or the encoding; the earlier receipt holds its bytes, and neither stand-in made its file. A
+/// tool that splits and encodes a string where it starts it has removed the earlier receipt by
+/// then, and has started the identity ahead of a probe's string.
+#[test]
+fn a_string_that_can_never_start_ends_the_tool_ahead_of_its_removal() {
+    let (open, lone) = ("/bin/sh  'never closed", r"/bin/sh  \ud800");
+    let rows = [
+        (
+            "an identity that ends inside a quotation",
+            open,
+            REFUSED,
+            "quotation",
+        ),
+        (
+            "a probe that ends inside a quotation",
+            IDENTITY,
+            open,
+            "quotation",
+        ),
+        (
+            "an identity with a word that does not encode",
+            lone,
+            REFUSED,
+            "encoded",
+        ),
+        (
+            "a probe with a word that does not encode",
+            IDENTITY,
+            lone,
+            "encoded",
+        ),
+    ];
+    for (row, identity, command, named) in rows {
+        let tree = tree(identity, command, EXPECT);
+        earlier(&tree.0);
+        let ran = probed(&tree.0, FENCE);
+        ahead(&ran, &tree.0, row);
+        let cause = text(&ran.stderr);
+        assert!(cause.contains(named), "{row}: {cause}");
+    }
+}
