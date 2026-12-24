@@ -617,7 +617,13 @@
   unit in that run, shows a start only where that run left the unit stopped and the unit reads `active`,
   `activating`, `reloading` or `deactivating` then. A start that lands between the record and that later read
   and leaves the unit in none of those states at the read, and a start that lands behind the read, are caught
-  by no read of this step ahead of that start and by no read of that run's Action. For every
+  by no read of this step ahead of that start and by no read of that run's Action. Ahead of the branches
+  by exit status, read whether the ended run was the first on another file: hold the SHA-256 of the file at
+  the path that `systemctl show -p ExecStart kestrike-reconciler` prints as `path=`, which `sha256sum` prints
+  for it, against the zone's running-file record
+  ([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)).
+  Where the two differ, record both digests with the run's line: a line that no run of the recorded file
+  printed can be the new file's own refusal, as of an input that stands in the state directory. For every
   unit not under the hold, by exit status:
   - The exit status is read by the unit's state (`systemctl status kestrike-reconciler`):
     - `Unit kestrike-reconciler.service could not be found`: no unit is installed on this host, and this step

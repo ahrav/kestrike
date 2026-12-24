@@ -127,6 +127,19 @@ pub(crate) fn within(handle: &File, name: &str) -> PathBuf {
     PathBuf::from(format!("/proc/thread-self/fd/{}", handle.as_raw_fd())).join(name)
 }
 
+fn opened(path: &Path) -> io::Result<File> {
+    let named: PathBuf = path.components().collect();
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(named)
+}
+
+pub(crate) fn place(path: &Path) -> io::Result<crate::file::Place> {
+    let meta = opened(path)?.metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
+
 /// `LockedState` holds the directory lock before the staging sweep produces a [`State`].
 #[derive(Debug)]
 pub struct LockedState {
@@ -145,12 +158,7 @@ impl LockedState {
     pub fn open(path: &Path) -> Result<Self, StateError> {
         // `O_NOFOLLOW` covers the final component only, and Linux follows a symlink named with a trailing `/` or
         // `/.`. The path's components drop both endings, so the flag applies to the directory's own name.
-        let named: PathBuf = path.components().collect();
-        let handle = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(named)
-            .map_err(StateError::Io)?;
+        let handle = opened(path).map_err(StateError::Io)?;
         let meta = handle.metadata().map_err(StateError::Io)?;
         if !crate::file::private(&meta).map_err(StateError::Io)? {
             return Err(StateError::Shared);

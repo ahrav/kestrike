@@ -906,8 +906,8 @@ directory file, record its host and a SHA-256 of the key.
 
 ## Editing the directory file
 
-Several procedures change the fleet directory file `{directory_file}` (a host's
-`state`, `zone_hold`, a key). Every such edit runs these commands in this
+Several procedures change the fleet directory file `{directory_file}`.
+Every such edit runs these commands in this
 order on `{reconciler_host}`, in one shell that keeps descriptor 9 open until
 its last line. Run each numbered part by itself and go on only as its comment
 says; write each path parameter as one shell-quoted word:
@@ -939,8 +939,7 @@ stands beside the directory file: no argument carries it, and the step
 removes the file behind the install.
 
 - Hold the zone's directory lock `{directory_lock}` for the whole edit, so two
-  operators never edit one zone's file at once. Part 1 prints nothing while
-  another holds the lock, and the edit then stops. A caller that already holds the lock on
+  operators never edit one zone's file at once. A caller that already holds the lock on
   descriptor 9 of this shell starts at part 2. Part 5 hands descriptor 9 to
   `install`, which takes the lock through it: a shell without the descriptor
   does not start the part, and one whose lock another holds ends at exit 6.
@@ -984,7 +983,9 @@ removes the file behind the install.
   file: record that path as `$kept`, keep it until a status document reads
   the new `directory_version`, and remove it then. On any other exit of part
   4 or 5 remove `$new` and stop: the line says what `{directory_file}`
-  holds, behind exit 10 the new file, whose expected result is then read.
+  holds, behind exit 10 the new file, whose expected result is then read,
+  and `unknown command` is the answer of an executable built before that
+  command, which judged and renamed nothing.
   For a unit stopped over a directory file that fails a check, part 4's exit
   2 with `uncompared: ...`, naming `{directory_file}` and the error its
   journal names, stands in place of exit 0 for the repair that

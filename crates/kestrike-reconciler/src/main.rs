@@ -5,10 +5,10 @@
 //! `run::serve`. The run sends only `DescribeTable`, `GetItem`, `DescribeVolumes`, `DescribeVolumeStatus` and
 //! `DescribeInstanceStatus`.
 //!
-//! `verdict` constructs the zone listings, which sends no request, and hands `process::verdict` the zone's bounds
-//! and the volume listing, and nothing else; that function runs the command over the boot clock and standard
-//! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
-//! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
+//! `verdict` constructs the zone listings, which sends no request, and hands `process::verdict` the loaded service
+//! and the volume listing; that function runs the command over the boot clock and standard
+//! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`.
+//! Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
 
 use std::ffi::OsString;
@@ -205,5 +205,5 @@ fn run(service: &Service) -> u8 {
 fn verdict(service: &Service) -> u8 {
     let (_, mut volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
-    process::verdict(service.bounds(), &mut volumes)
+    process::verdict(service, &mut volumes)
 }

@@ -8,9 +8,9 @@
 //! region, and returns the first failed check, so a [`Service`] exists only for a configuration whose every file
 //! and value passed. The service reads this file and the status key file once, at its start.
 
-use std::fmt;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
+use std::{fmt, io};
 
 use kestrike::failover::records::Host;
 use kestrike::failover::report::status::StatusKey;
@@ -73,14 +73,25 @@ impl Service {
     /// `outside` rejects an input whose path passed an entry of the directory held by `state` in `load`, or
     /// passes one in this call.
     pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
+        self.outside_of(|directory| state.holds(directory))
+    }
+
+    fn outside_of(&self, holds: impl Fn(file::Place) -> bool) -> Result<(), ConfigError> {
         for input in &self.inputs {
-            let locked = file::passed(&input.path).map_err(input.unread)?;
-            let mut passed = input.loaded.iter().chain(&locked);
-            if passed.any(|directory| state.holds(*directory)) {
+            let walked = file::passed(&input.path).map_err(input.unread)?;
+            let mut passed = input.loaded.iter().chain(&walked);
+            if passed.any(|directory| holds(*directory)) {
                 return Err(ConfigError::InState(input.field, self.state.clone()));
             }
         }
         Ok(())
+    }
+
+    /// `placed` applies [`Service::outside`]'s comparison to the directory at the configured `state` path. The
+    /// outer `io::Result` propagates errors from `crate::state::place`.
+    pub fn placed(&self) -> io::Result<Result<(), ConfigError>> {
+        let state = crate::state::place(&self.state)?;
+        Ok(self.outside_of(|directory| directory == state))
     }
 
     pub fn times(&self) -> String {

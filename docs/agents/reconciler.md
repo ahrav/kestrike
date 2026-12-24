@@ -99,11 +99,20 @@ kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --cand
   and the zone loop's verdict for it ([Verdict output](#verdict-output)).
   For an incomplete read it prints one line on standard error that names
   the listing's first failure.
-  It writes nothing: it opens neither the state directory nor the store
-  table, takes no lock, reads no watermark and publishes no status file.
-  The `state` path and the
-  `table` name of its configuration are checked as words and never opened,
-  so it runs beside a running service and on a host where `init` never ran.
+  It writes nothing: it opens no store table, takes no lock, reads no
+  watermark and publishes no status file. It opens the state directory
+  once, for a read of that directory's device and inode numbers, and
+  compares each input's path with it as `init` and `run` do behind their
+  lock ([State directory](#state-directory)): an input that stands in the
+  state directory ends the run at exit 2 with `run`'s own line, ahead of
+  the read of the volumes, so the comparison shows ahead of a start what
+  that start would refuse. Where the state directory does not open, as on
+  a host where `init` never ran, the run prints
+  `state directory <path>: <error>; no input's place was compared with it`
+  on standard error and goes on, with every other line and its exit code
+  as they would stand. The `table` name of its configuration is checked as
+  a word and never opened, so it runs beside a running service and on a
+  host where `init` never ran.
   Run it as the service's user, as `init` is run
   (`sudo -u kestrike-reconciler kestrike-reconciler verdict --config ...`):
   the loader takes the directory file and the status key file only from a
@@ -624,7 +633,7 @@ shard.
 | --- | --- |
 | 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, or `--version` printed a recorded revision. |
 | 1 | `--version` of a build that recorded no revision, or a version text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
-| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or an input file stands in the state directory (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `install` also: the lock file failed to open. Behind each of `install`'s, the configured name holds what it held. |
+| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or an input file stands in the state directory (`init`, `run`, `verdict`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `install` also: the lock file failed to open. Behind each of `install`'s, the configured name holds what it held. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, or `does not decode as a watermark`; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
@@ -912,8 +921,9 @@ creates it when its parent exists and the user may write there; otherwise
 create it first, for example
 `install -d -o kestrike-reconciler -g kestrike-reconciler -m 0700 /var/lib/kestrike-reconciler`.
 `init` and `run` each hold an exclusive `flock` on it while they run, so a
-second `init` or `run` on the same directory exits 4; `verdict`, `check`
-and `install` open no state directory and take no lock on one. The directory holds `watermark`, the store
+second `init` or `run` on the same directory exits 4; `verdict` opens it
+for one read and takes no lock, and `check` and `install` open no state
+directory. The directory holds `watermark`, the store
 client's durable watermark, which only `init` creates. `init` and `run` reach
 the files through the directory they opened and locked, so renaming the
 configured path while one of them runs leaves it working in the locked
@@ -942,8 +952,11 @@ as the load made it while it held the file open, and refuse where either
 walk passes the state directory: a file in it, a link in it to a file
 outside, a path that goes through a link that stands in it, and a link
 that named a file there at the load. A file moved there later is not seen:
-a reread directory file is read as any other. `verdict` and `check` open
-no state directory and make no such comparison.
+a reread directory file is read as any other. `verdict` makes the same
+comparison with the directory at the configured `state` path, which it
+opens for a read of the directory's device and inode numbers and does not
+lock, so it runs beside a service that holds the lock. `check` and
+`install` open no state directory and make no such comparison.
 
 Keep the directory on a read-write xfs mount or a journaled ext4 mount
 (`data=ordered` or `data=journal`, barriers on), whose syncs make a renamed
@@ -1703,6 +1716,29 @@ empty `InvocationID`, where an enabled unit, and a unit that ended
 `failed`, keep all three of their last run. The runbooks read those
 values of a stopped unit, so enable the unit on each host that runs it.
 
+An upgrade, or a way back, on a host whose unit runs goes in this order.
+Keep the file that runs at a path that no unit starts, under the digest of
+the status reader entry's running-file record: the install removes its
+name, and the process holds the file only until it ends. Ahead of the
+first restart of the unit on a new executable, run that executable's
+`verdict` over the installed configuration as the service's user: exit 2
+is the loader's refusal, as of a `tick_us` below one millisecond
+(`TickFloor`), or the refusal of an input that stands in the state
+directory, either of which would stop the unit at that restart, so
+correct the value or move the input first; `verdict` makes one provider
+read. Place the new file with
+`install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
+which replaces the name; `cp` over the name of a file that runs fails
+with `Text file busy`. Bring the new build's unit file where it differs,
+and reload the service manager (`systemctl daemon-reload`). Restart the
+unit (`systemctl restart kestrike-reconciler`), since without a restart
+the former file runs until its next exit. Read the new run as step 3 of
+`docs/runbooks/failover/RB-control-plane.md` reads a start. Where that
+first run ends by exit 2 or 4 with a line that no run of the former file
+printed, the escalation owner that step names rules whether the kept file
+goes back, since the new line can name a true hazard; the kept file's
+return takes no new check, since its running-file record covers it.
+
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for
 writes with `ReadWritePaths=`, which leaves the directory's owner and mode
@@ -1716,12 +1752,7 @@ The unit restarts the service after every exit except 2, 3 and 4, which
 need an operator: a configuration or state directory to repair, or a
 withdrawn store client to diagnose. A restart follows the run's end by 75 s
 (`RestartSec=75`), above the 60 s window of `status-absent`
-([Status output](#status-output)). Ahead of the first restart of the unit
-on a new executable, run that executable's `verdict` over the installed
-configuration as the service's user: exit 2 is the loader's refusal, as
-of a `tick_us` below one millisecond (`TickFloor`), which would stop the
-unit at that restart, so correct the value first; `verdict` makes one
-provider read, and it compares no input with the state directory. A stop waits for the tick in progress,
+([Status output](#status-output)). A stop waits for the tick in progress,
 up to `TimeoutStopSec` ([Tick timing](#tick-timing)).
 
 The unit sets no `LimitNOFILE=`, `TasksMax=` or `MemoryMax=`. A site that
@@ -1814,20 +1845,24 @@ store client and the table. A second test holds that the module's run
 creates no entry at the configured `state` path and, by the modification
 time of the directory that holds its files, makes no entry there that it
 removes again; a run that set that time back itself would pass it. The
-binary hands the zone's bounds and the volume listing it built to one
+binary hands the loaded service and the volume listing it built to one
 function of the crate,
-`process::verdict`, which runs the command over the process's boot clock and
+`process::verdict`, which compares each input's path with the state
+directory and runs the command over the process's boot clock and
 standard output and returns its exit code. The crate's tests run that
 function over a volume listing of their own, each in a process of its own,
-and hold its lines on standard output, its empty standard error, its exit
-code and what the directory that holds its files held ahead of the run. No
+and hold its lines on standard output, its lines on standard error, its exit
+code and what the directory that holds its files held ahead of the run.
+One of them runs it beside a holder of the state directory's lock, over an
+input of each kind in that directory, a link there to a file outside, a
+link outside to a file there and no input there. No
 test runs the binary's own `verdict` over a configuration that loads, since
 the listing the binary builds would call EC2: the dispatch of such a
 command line to `verdict`, the construction of that listing and its
 hand-over are the statements of the binary that no test runs, and a crate
 test over the binary's source holds the body of its `verdict` function and
 the statements of `main` ahead of its dispatch free of the names by which
-the binary opens the state directory and the store table. The branch of
+the binary locks or writes the state directory and opens the store table. The branch of
 `process::verdict` for a boot clock that fails to read is run by no test
 either, since the clock is the process's own.
 

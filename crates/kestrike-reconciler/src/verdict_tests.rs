@@ -624,7 +624,7 @@ fn the_command_line_takes_the_word_with_its_configuration() {
 }
 
 /// No write, at the binary: the body of `fn verdict` in `main.rs` and the statements of `fn main` ahead of its
-/// dispatch name nothing through which the binary opens the state directory or the store table. The names are
+/// dispatch name nothing through which the binary locks or writes the state directory or opens the store table. The names are
 /// the ones `fn init` and `fn run` reach the two by: `State` and `.state(` in the first, `aws::table` and
 /// `run::` in the second. The case finds each name in that function's body through the cut it bans the name
 /// with, so a cut that took no text fails here. No case runs `fn verdict`, whose listing calls the provider, so

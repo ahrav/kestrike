@@ -2513,6 +2513,15 @@ mod verdicts {
 
     /// The line the child writes on standard output ahead of the command's own output.
     const STARTED: &str = "verdicts::child runs the command";
+    const CONFIG: &str = "KESTRIKE_RECONCILER_VERDICT_CONFIG";
+
+    fn uncompared(scratch: &Scratch) -> String {
+        format!(
+            "kestrike-reconciler: state directory {}: No such file or directory (os error 2); no input's place \
+             was compared with it\n",
+            scratch.path().join("state").display()
+        )
+    }
 
     /// The child process: loads the configuration in the scratch directory [`CHILD`] names, writes [`STARTED`],
     /// runs `process::verdict` over the listing [`LISTING`] names, and exits with its code. A run that did not
@@ -2530,14 +2539,20 @@ mod verdicts {
             return;
         }
         let name = std::env::var(LISTING).unwrap();
-        let service = config::load(&scratch.join("config.json")).unwrap();
+        let config = std::env::var_os(CONFIG).map(PathBuf::from);
+        let config = config.unwrap_or_else(|| scratch.join("config.json"));
+        let service = config::load(&config).unwrap();
         let mut volumes = Injected {
             answer: listing(&name),
             calls: Vec::new(),
         };
         println!("{STARTED}");
-        let code = process::verdict(service.bounds(), &mut volumes);
-        assert_eq!(volumes.calls, [service.bounds().config().zone]);
+        let code = process::verdict(&service, &mut volumes);
+        let read: &[Zone] = match code {
+            2 => &[],
+            _ => &[service.bounds().config().zone],
+        };
+        assert_eq!(volumes.calls, read);
         std::process::exit(i32::from(code));
     }
 
@@ -2636,7 +2651,7 @@ mod verdicts {
             "volume=vol-0d state=Error status=Ok verdict=Impaired\n",
         ];
         assert_eq!(written, lines.concat());
-        assert_eq!(errors, "");
+        assert_eq!(errors, uncompared(&scratch));
         assert_eq!(code, Some(0));
         assert_eq!(entries(&scratch), files);
     }
@@ -2664,7 +2679,10 @@ mod verdicts {
         );
         assert_eq!(
             errors,
-            format!("kestrike-reconciler: the volume listing: {REFUSED}\n")
+            format!(
+                "{}kestrike-reconciler: the volume listing: {REFUSED}\n",
+                uncompared(&scratch)
+            )
         );
         assert_eq!(code, Some(5));
     }
@@ -2689,7 +2707,7 @@ mod verdicts {
             written,
             "kestrike-reconciler: verdict zone=1 volumes=incomplete observations=1 loss_run=2\n"
         );
-        assert_eq!(errors, "");
+        assert_eq!(errors, uncompared(&scratch));
         assert_eq!(code, Some(5));
         let (written, errors, code) = run(&scratch, "one-form");
         let lines = [
@@ -2698,8 +2716,120 @@ mod verdicts {
             "volume=vol-0b state=InUse status=Ok verdict=Available\n",
         ];
         assert_eq!(written, lines.concat());
-        assert_eq!(errors, "");
+        assert_eq!(errors, uncompared(&scratch));
         assert_eq!(code, Some(0));
+    }
+
+    fn placed(scratch: &Scratch, config: &Path) -> (String, String, Option<i32>) {
+        let output = Command::new("/proc/self/exe")
+            .args([
+                "verdicts::child",
+                "--exact",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(CHILD, scratch.path())
+            .env(CONFIG, config)
+            .env(LISTING, "one-form")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let (_, written) = stdout
+            .split_once(&format!("{STARTED}\n"))
+            .unwrap_or_else(|| panic!("the child ran no command: {stdout}"));
+        (written.to_owned(), stderr(&output), output.status.code())
+    }
+
+    #[test]
+    fn verdict_refuses_an_input_placed_in_the_state_directory_by_run_s_line_beside_a_holder_of_the_lock()
+     {
+        use kestrike_reconciler::state::LockedState;
+        let file = "configuration field \"directory\": its file";
+        let key = "configuration field \"status_key\": its file";
+        let cases = [
+            ("the status key file in it", Some(key)),
+            ("the directory file in it", Some(file)),
+            (
+                "the configuration file in it",
+                Some("configuration file: it"),
+            ),
+            ("a link in it to a file outside", Some(file)),
+            ("a link outside to a file in it", Some(file)),
+            ("no input in it", None),
+        ];
+        for (name, opens) in cases {
+            let scratch = Scratch::new("verdict-placed");
+            let root = scratch.path();
+            let state = root.join("state");
+            let init = command("init", &scratch.config(|_| {}));
+            assert_eq!(init.status.code(), Some(0), "{name}: {}", stderr(&init));
+            let moved = |file: &str| {
+                fs::rename(root.join(file), state.join(file)).unwrap();
+                state.join(file)
+            };
+            let linked = |target: PathBuf, link: PathBuf| {
+                std::os::unix::fs::symlink(target, &link).unwrap();
+                link
+            };
+            let field = match name {
+                "the status key file in it" => Some(("status_key", moved("status.key"))),
+                "the directory file in it" => Some(("directory", moved("directory.json"))),
+                "a link in it to a file outside" => {
+                    let link = linked(root.join("directory.json"), state.join("link.json"));
+                    Some(("directory", link))
+                }
+                "a link outside to a file in it" => {
+                    let link = linked(moved("directory.json"), root.join("link.json"));
+                    Some(("directory", link))
+                }
+                _ => None,
+            };
+            let mut config = scratch.config(|config| {
+                if let Some((field, path)) = &field {
+                    config[*field] = json!(path);
+                }
+            });
+            if name == "the configuration file in it" {
+                config = moved("config.json");
+            }
+            let line = opens.map(|opens| {
+                format!(
+                    "kestrike-reconciler: {opens} stands in the state directory {}, which the service writes\n",
+                    state.display()
+                )
+            });
+            if let Some(line) = &line {
+                let ran = command("run", &config);
+                assert_eq!(ran.status.code(), Some(2), "{name}: {}", stderr(&ran));
+                assert_eq!(&stderr(&ran), line, "{name}");
+            }
+            let listed = || {
+                let mut names: Vec<_> = fs::read_dir(&state)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect();
+                names.sort();
+                (names, fs::metadata(&state).unwrap().modified().unwrap())
+            };
+            let before = listed();
+            let holder = LockedState::open(&state).unwrap();
+            let (written, errors, code) = placed(&scratch, &config);
+            match line {
+                Some(line) => {
+                    assert_eq!((written.as_str(), code), ("", Some(2)), "{name}: {errors}");
+                    assert_eq!(errors, line, "{name}");
+                }
+                None => {
+                    assert_eq!(code, Some(0), "{name}: {errors}");
+                    let opens = "kestrike-reconciler: verdict zone=1 volumes=complete ";
+                    assert!(written.starts_with(opens), "{name}: {written}");
+                    assert_eq!(errors, "", "{name}");
+                }
+            }
+            assert!(listed() == before, "{name}: the state directory changed");
+            drop(holder);
+        }
     }
 }
 

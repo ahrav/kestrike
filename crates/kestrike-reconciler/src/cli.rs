@@ -50,8 +50,7 @@ pub enum Command {
     /// Surveys the zone and publishes its status each tick until a stop request, a withdrawn store client, or a
     /// state directory or store table that fails to open.
     Run { config: PathBuf },
-    /// Reads the zone's volume listing once and prints the zone loop's verdict for each listed volume. It opens
-    /// neither the state directory nor the store table.
+    /// Reads the zone's volume listing once and prints the zone loop's verdict for each listed volume.
     Verdict { config: PathBuf },
     Check {
         config: PathBuf,
