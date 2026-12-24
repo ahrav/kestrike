@@ -793,6 +793,7 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
     let first = arena_on(TestPlatform::linux(), 16, 5);
     let (registration, disk) = attach_as(&lock, &env, &first, config(24), (own, limits), refused)
         .unwrap_or_else(|failure| panic!("{failure}"));
+    let guard = ParkOnUnwind;
     let facts = disk.attach_facts().expect("the attach's facts").clone();
     let depth = disk.geometry().queue_depth;
     let shape = AttachShape::granted(&disk, 8192);
@@ -808,6 +809,7 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
         "the selected table of {} fits the driver's depth of {depth}",
         shape.table_depth
     );
+    drop(guard);
     drop(super::connect::stop(disk, registration, PATIENCE).expect("the proven stop"));
     assert!(matches!(
         first.release(),
@@ -825,6 +827,7 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
     let (registration, disk) =
         attach_as(&lock, &env, &second, config(depth), (own, limits), refused)
             .unwrap_or_else(|failure| panic!("{failure}"));
+    let guard = ParkOnUnwind;
     let again = disk.attach_facts().expect("the attach's facts").clone();
     crate::soak::complain(format_args!(
         "grant: again {:?} queue_depth {} serial {} nsid {}",
@@ -838,6 +841,7 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
         (facts.identity.serial, facts.identity.nsid)
     );
     assert_eq!(AttachShape::granted(&disk, 8192), Ok(shape));
+    drop(guard);
     drop(super::connect::stop(disk, registration, PATIENCE).expect("the proven stop"));
     assert!(matches!(
         second.release(),
