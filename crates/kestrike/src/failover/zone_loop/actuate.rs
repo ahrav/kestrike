@@ -814,6 +814,7 @@ pub(super) struct Budget<'a> {
     kept: u32,
     /// The survey's time plus `tick_us`.
     ends_us: u64,
+    read_us: u64,
     clock: &'a mut dyn Elapsed,
     late: bool,
 }
@@ -828,7 +829,10 @@ impl Budget<'_> {
     /// CALL-IN-TICK: returns `Overrun` when the clock reads `ends_us` or later, or returns no reading.
     pub(super) fn in_tick(&mut self) -> Result<u64, Reason> {
         match self.clock.elapsed_us() {
-            Some(now_us) if now_us < self.ends_us => Ok(now_us),
+            Some(now_us) if (self.read_us..self.ends_us).contains(&now_us) => {
+                self.read_us = now_us;
+                Ok(now_us)
+            }
             _ => {
                 self.late = true;
                 Err(Reason::Overrun)
@@ -840,7 +844,10 @@ impl Budget<'_> {
     /// that admitted the request's spend, and `ends_us` otherwise.
     pub(super) fn behind(&mut self, ahead_us: u64) -> u64 {
         match self.clock.elapsed_us() {
-            Some(now_us) if now_us >= ahead_us => now_us,
+            Some(now_us) if now_us >= ahead_us => {
+                self.read_us = now_us;
+                now_us
+            }
             _ => self.ends_us,
         }
     }
@@ -991,6 +998,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             calls: config.calls_per_tick,
             kept: 0,
             ends_us: surveyed_us.saturating_add(config.tick_us),
+            read_us: now_us,
             clock: &mut clock,
             late: false,
         };

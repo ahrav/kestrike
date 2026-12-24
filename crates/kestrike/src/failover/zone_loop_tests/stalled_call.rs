@@ -241,7 +241,7 @@ fn judged(cell: &mut Cell, call: Call, held: &Held, stall_us: Option<u64>) -> u6
 
 fn exact(row: impl Fn(u64) -> u64) {
     let stop_us = row(TICK_US);
-    assert!(stop_us >= TICK_US);
+    assert!(stop_us >= 2 * TICK_US);
     assert_eq!(row(stop_us), stop_us);
 }
 
