@@ -287,6 +287,8 @@ pub(super) struct Filed {
     /// A stop kept the rerun of a kept input from running to its end.
     /// Its stored result is `not run`, as for a failure with no input.
     pub cut: bool,
+    /// Intake left the failure's files in its artifact directory.
+    pub kept: bool,
 }
 
 /// The directory name of `key`: its SHA-256.
@@ -630,6 +632,21 @@ fn holds(rows: &Rows, id: &str, record: &Value) -> bool {
         .is_some_and(|rows| rows.contains(&row(id, record)))
 }
 
+fn withheld(key: &str, failure: &Failure<'_>) -> String {
+    let name = id(key);
+    let above = failure.above.as_ref();
+    let mut repeat = above.map_or_else(Vec::new, |(_, path)| path.clone());
+    repeat.push(failure.name.to_string_lossy().into_owned());
+    let row = json!({
+        "id": name,
+        "key": key,
+        "directory": format!("failures/{name}"),
+        "stored_input": format!("differs from {STAGED}"),
+        "repeat": repeat.join("/"),
+    });
+    format!("{row}\n")
+}
+
 /// Makes the records under `base` agree with its failure directories:
 /// cuts a last line of `findings.jsonl` a kill left without its newline,
 /// appends the line of each directory that has none, once `failures/` is
@@ -734,7 +751,12 @@ struct Stored {
     key: String,
     record: Value,
     file: Identity,
+    input: Option<Digest>,
 }
+
+/// The member of `record.json` that holds the SHA-256 of the `input`
+/// intake staged.
+const STAGED: &str = "input_sha256";
 
 impl Stored {
     fn read(failures: &HeldDir, name: &str) -> Result<Option<Self>, Error> {
@@ -770,6 +792,13 @@ impl Stored {
         };
         let whole = build.is_some() && rerun.is_some() && revision && record["run"].is_u64();
         let whole = whole && texts("worker") && texts("rerun_arguments");
+        let input = match record.get(STAGED) {
+            None => None,
+            Some(digest) => {
+                let digest = digest.as_str().and_then(Digest::parse);
+                Some(digest.ok_or_else(|| unrecorded(name))?)
+            }
+        };
         let key = stored.filter(|_| whole).ok_or_else(|| unrecorded(name))?;
         let key = key.to_owned();
         Ok(Some(Self {
@@ -777,6 +806,7 @@ impl Stored {
             key,
             record,
             file: read,
+            input,
         }))
     }
 
@@ -791,15 +821,39 @@ impl Stored {
         Ok(file.map(|file| file.identity()) == Some(self.file))
     }
 
-    fn kept(&self) -> Result<(), Error> {
-        let input = self.dir.opened(OsStr::new("input"));
-        if self.record["rerun"] == "not run" || matches!(input, Ok(Some(_))) {
-            return Ok(());
-        }
-        Err(Error::Held(format!(
-            "failures/{}/input is no regular file that opens, and the record's rerun ran on it",
-            id(&self.key)
-        )))
+    /// `replays` returns whether the stored `input` matches the record.
+    /// For a record with the [`STAGED`] member, `input` is a regular file
+    /// within [`ARTIFACT_BOUND`] whose bytes have that digest. For a
+    /// record without the member, the rerun is `not run` or `input` is a
+    /// regular file that opens.
+    ///
+    /// # Errors
+    ///
+    /// `replays` returns [`Error::Held`] for a record without the member
+    /// whose rerun ran and whose `input` is absent or another kind of
+    /// file. `replays` propagates other open errors and maps read errors
+    /// through [`held`].
+    fn replays(&self) -> Result<bool, Error> {
+        let input = match self.dir.opened(OsStr::new("input")) {
+            Err(Unreadable::NotRegular) => None,
+            input => input?,
+        };
+        let Some(staged) = self.input else {
+            if self.record["rerun"] == "not run" || input.is_some() {
+                return Ok(true);
+            }
+            return Err(Error::Held(format!(
+                "failures/{}/input is no regular file that opens, and the record's rerun ran \
+                 on it",
+                id(&self.key)
+            )));
+        };
+        let Some(mut input) = input.filter(|input| input.len() <= ARTIFACT_BOUND) else {
+            return Ok(false);
+        };
+        let bound = input.len().saturating_add(1);
+        let stands = Digest::read(io::Read::take(&mut input, bound)).map_err(held)?;
+        Ok(stands == staged)
     }
 }
 
@@ -844,7 +898,12 @@ pub(super) fn caught(base: &HeldDir, filed: &Filed) -> Result<bool, Error> {
     if !holds(&listed(base)?, &name, &stored.record) {
         return Ok(false);
     }
-    stored.kept().map(|()| true)
+    match stored.replays()? {
+        true => Ok(true),
+        false => Err(Error::Held(format!(
+            "failures/{name}/input holds other bytes than the control's filing staged"
+        ))),
+    }
 }
 
 const ASIDE: &str = "corpus.intake";
@@ -1618,9 +1677,10 @@ impl Session<'_> {
         }
         found.standing(&failure.artifacts)?;
         failure.standing()?;
-        if let Some(stored) = stored.as_ref().filter(|_| key != OTHER) {
-            stored.kept()?;
-        }
+        let stale = match stored.as_ref().filter(|_| key != OTHER) {
+            Some(stored) => !stored.replays()?,
+            None => false,
+        };
         let rerun = if repeat {
             None
         } else {
@@ -1663,7 +1723,7 @@ impl Session<'_> {
             }
             Some(rerun)
         };
-        if rooted {
+        if rooted && !stale {
             let keys = &mut filing.record.keys;
             // For a repeat missing from `keys`, syncing `failures/` makes
             // the directory entry durable.
@@ -1693,12 +1753,17 @@ impl Session<'_> {
         if key == OTHER {
             let _ = self.stop.set("key table full");
         }
-        if !(repeat && key == OTHER) {
+        let overflow = repeat && key == OTHER;
+        if stale && rooted {
+            printed(&withheld(&key, failure));
+        }
+        if !overflow {
             let discarding = self.discarding.lock();
             let mut discarding = discarding.unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut hold = Hold::under(base.dir, self.number, &mut discarding);
             let owned: Vec<_> = owned
                 .into_iter()
+                .filter(|_| !stale)
                 .map(|(file, copy)| {
                     let identity = copy.or(found.captured(&file));
                     (file, identity)
@@ -1709,7 +1774,13 @@ impl Session<'_> {
         }
         // With a pen and an input, a stop alone leaves a rerun `not run`.
         let cut = rerun == Some("not run") && pen.is_some() && found.input.is_some();
-        Ok(Filed { key, rerun, cut })
+        let kept = overflow || stale;
+        Ok(Filed {
+            key,
+            rerun,
+            cut,
+            kept,
+        })
     }
 
     pub(super) fn settled(&self) -> Result<(), Error> {
@@ -1806,6 +1877,9 @@ impl Session<'_> {
             record["environment"] = json!(build.environment);
             record["dirty"] = json!(build.dirty);
             record["untracked"] = json!(build.untracked);
+        }
+        if let Some((_, Some(input))) = written.first() {
+            record[STAGED] = json!(input.to_string());
         }
         let bytes = serde_json::to_vec(&record).expect("the record encodes");
         staged
@@ -1949,7 +2023,7 @@ impl Session<'_> {
             }
             let filed = self.intake(&self.base(), origin, failure, pen)?;
             self.settled()?;
-            let left = filed.key == OTHER && filed.rerun.is_none();
+            let left = filed.kept;
             first.get_or_insert(filed);
             if left {
                 break;

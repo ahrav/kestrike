@@ -964,6 +964,7 @@ fn a_control_is_caught_only_by_the_planted_claim_reproduced_and_stored() {
         key: key.to_owned(),
         rerun,
         cut: false,
+        kept: false,
     };
     // A claim that shares the prefix `planted: ` and is another one.
     let near = "planted: infrastructure defect";
@@ -999,6 +1000,29 @@ fn a_control_is_caught_only_by_the_planted_claim_reproduced_and_stored() {
         "{unkept:?}"
     );
     std::fs::write(&input, "the planted input").unwrap();
+    assert!(caught(&filed(PLANTED, Some("reproduced"))));
+    let staged = |digest: Option<&str>| {
+        let mut stored = json(&record);
+        match digest {
+            Some(digest) => stored["input_sha256"] = json!(digest),
+            None => drop(stored.as_object_mut().unwrap().remove("input_sha256")),
+        }
+        let row = line(&id(PLANTED), &stored);
+        std::fs::write(&record, stored.to_string()).unwrap();
+        std::fs::write(&list, row).unwrap();
+    };
+    // `sha256sum` gives this digest for `b"the planted input"`.
+    staged(Some(
+        "67811940bb9aee63e60bd97720cd7328d55826a2114cc33bd2ae9d51fe657d09",
+    ));
+    assert!(caught(&filed(PLANTED, Some("reproduced"))));
+    std::fs::write(&input, "THE PLANTED INPUT").unwrap();
+    let changed = super::caught(&control, &filed(PLANTED, Some("reproduced")));
+    assert!(
+        matches!(&changed, Err(Error::Held(reason)) if reason.contains("input holds other bytes")),
+        "{changed:?}"
+    );
+    staged(None);
     assert!(caught(&filed(PLANTED, Some("reproduced"))));
     verdict("diverged");
     let differs = super::caught(&control, &filed(PLANTED, Some("reproduced")));
@@ -3600,6 +3624,7 @@ fn a_control_directory_that_left_its_name_is_judged_held_with_the_counts_unchang
         key: stored.key,
         rerun: Some("reproduced"),
         cut: false,
+        kept: false,
     };
     let (named, aside) = (plan.root.join("control"), plan.root.join("aside"));
     let displaced = |filed: Option<&Filed>, state: &str| {
@@ -3636,6 +3661,7 @@ fn a_control_directory_displaced_during_the_judgment_s_reads_is_held_uncounted()
         key: stored.key,
         rerun: Some("reproduced"),
         cut: false,
+        kept: false,
     };
     let (named, aside) = (plan.root.join("control"), plan.root.join("aside"));
     for filed in [None, Some(&caught)] {
@@ -5543,6 +5569,7 @@ fn the_judgment_reads_the_findings_list_through_an_admitted_handle() {
         key: stored.key,
         rerun: Some("reproduced"),
         cut: false,
+        kept: false,
     };
     let list = plan.root.join("control/findings.jsonl");
     let link = case.root.join("link");
@@ -6711,6 +6738,192 @@ fn a_repeat_keeps_its_files_where_the_stored_input_of_a_rerun_is_gone() {
     assert!(names(&artifacts).is_empty());
 }
 
+/// `sha256sum` gives `INPUT_SHA256` for `b"the input"` and `I_SHA256`
+/// for `b"i"`.
+const INPUT_SHA256: &str = "65d1a0fe71d083171eb4a5662f92b5a29e061bc5f563411a6dc38dce2f14141c";
+const I_SHA256: &str = "de7d1b721a1e0632b7cf04edf5032c8ecffa9f9a08492152b926f1a5a7e765d7";
+
+#[test]
+fn a_repeat_keeps_its_files_uncounted_where_the_stored_input_left_the_record_s_digest() {
+    for damage in ["other bytes", "absent", "a directory", "past the bound"] {
+        session!(case, plan, worker, session);
+        let files = [
+            ("first-failure.claim", "a claim\n"),
+            ("first-failure.input", "the input"),
+        ];
+        let first = filed(&session, &left(&session, "w0", &files)).unwrap();
+        assert!(!first.kept, "{damage}");
+        let stored = plan.root.join("failures").join(id("a claim"));
+        let input = stored.join("input");
+        assert_eq!(
+            json(&stored.join("record.json"))["input_sha256"],
+            INPUT_SHA256
+        );
+        std::fs::remove_file(&input).unwrap();
+        match damage {
+            "other bytes" => std::fs::write(&input, "THE INPUT").unwrap(),
+            "a directory" => std::fs::create_dir(&input).unwrap(),
+            "past the bound" => {
+                let sparse = std::fs::File::create(&input).unwrap();
+                sparse.set_len((64 << 20) + 1).unwrap();
+            }
+            _ => {}
+        }
+        let corpus = plan.root.join("corpus");
+        std::fs::write(corpus.join("copy"), "the input").unwrap();
+        let artifacts = left(&session, "w1", &files);
+        let run = session.held_run().unwrap();
+        let failure = Failure::new("campaign", &[], &run, OsStr::new("w1")).unwrap();
+        let failure = failure.under(session.root, &["runs", "0"]);
+        let drained = session.drained(&session.origin(), &failure, None);
+        let withheld = drained.unwrap().unwrap();
+        assert_eq!((withheld.key.as_str(), withheld.rerun), ("a claim", None));
+        assert!(withheld.kept, "{damage}");
+        assert_eq!(count(&plan.root, "a claim"), Some(1), "{damage}");
+        assert_eq!(names(&artifacts), files.map(|(file, _)| file), "{damage}");
+        assert_eq!(findings(&plan.root).len(), 1, "{damage}");
+        assert!(names(&corpus).is_empty(), "{damage}");
+        assert_eq!(session.stop.get(), None, "{damage}");
+        let name = id("a claim");
+        let row = json!({
+            "id": name, "key": "a claim", "directory": format!("failures/{name}"),
+            "stored_input": "differs from input_sha256", "repeat": "runs/0/w1",
+        });
+        assert_eq!(super::withheld("a claim", &failure), format!("{row}\n"));
+        let _ = std::fs::remove_dir(&input);
+        std::fs::copy(artifacts.join("first-failure.input"), &input).unwrap();
+        let repeat = filed(&session, &artifacts).unwrap();
+        assert!(!repeat.kept, "{damage}");
+        assert_eq!(count(&plan.root, "a claim"), Some(2), "{damage}");
+        assert!(names(&artifacts).is_empty(), "{damage}");
+    }
+}
+
+#[test]
+fn a_repeat_under_a_record_with_no_input_digest_is_counted_whatever_bytes_the_stored_input_holds() {
+    for rerun in ["not run", "reproduced"] {
+        session!(case, plan, worker, session);
+        let stored = recorded_at(&plan.root, "a claim");
+        let mut record = whole("a claim");
+        record["rerun"] = json!(rerun);
+        assert!(record.get("input_sha256").is_none());
+        std::fs::write(stored.join("record.json"), record.to_string()).unwrap();
+        std::fs::write(stored.join("input"), "THE INPUT").unwrap();
+        let files = [
+            ("first-failure.claim", "a claim\n"),
+            ("first-failure.input", "the input"),
+        ];
+        let artifacts = left(&session, "w0", &files);
+        let repeat = filed(&session, &artifacts).unwrap();
+        assert!(!repeat.kept, "{rerun}");
+        assert_eq!(count(&plan.root, "a claim"), Some(2), "{rerun}");
+        assert!(names(&artifacts).is_empty(), "{rerun}");
+        let mut malformed = record.clone();
+        malformed["input_sha256"] = json!(&INPUT_SHA256[1..]);
+        std::fs::write(stored.join("record.json"), malformed.to_string()).unwrap();
+        let held = filed(&session, &left(&session, "w1", &files));
+        assert!(
+            matches!(&held, Err(Error::Held(reason)) if reason.contains("is no record")),
+            "{rerun}: {held:?}"
+        );
+    }
+}
+
+#[test]
+fn a_record_with_the_input_digest_keeps_every_earlier_member_and_the_same_line() {
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    let name = id("a claim");
+    let record = json(&plan.root.join("failures").join(&name).join("record.json"));
+    let members: Vec<&str> = record
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        members,
+        [
+            "build",
+            "cargo",
+            "dirty",
+            "environment",
+            "input_sha256",
+            "key",
+            "rerun",
+            "rerun_arguments",
+            "revision",
+            "run",
+            "toolchain",
+            "untracked",
+            "worker"
+        ]
+    );
+    let revision = worker.provenance.revision.as_str();
+    let row = json!({
+        "id": name, "key": "a claim", "build": "b".repeat(64), "revision": revision,
+        "run": 0, "directory": format!("failures/{name}"), "rerun": "not run",
+    });
+    assert_eq!(findings(&plan.root), [row]);
+    let claimed = filed(
+        &session,
+        &left(&session, "w1", &[("first-failure.claim", "bare\n")]),
+    );
+    assert_eq!(claimed.unwrap().key, "bare");
+    let bare = json(
+        &plan
+            .root
+            .join("failures")
+            .join(id("bare"))
+            .join("record.json"),
+    );
+    assert!(bare.get("input_sha256").is_none(), "{bare}");
+}
+
+#[test]
+fn a_kill_ahead_of_the_publication_s_rename_leaves_the_staged_record_with_its_input_digest() {
+    use crate::step::{Outcome, Step};
+    use crate::store::fixture::scripted;
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let mut publication = None;
+    for killed in [false, true] {
+        session!(case, plan, worker, session, locked);
+        let artifacts = left(&session, "w0", &files);
+        let kill = publication.filter(|_| killed).map(|at| (at, Outcome::Kill));
+        let (filing, reached) = scripted(kill, || filed(&session, &artifacts));
+        let failures = plan.root.join("failures");
+        let (stage, stored) = (
+            failures.join(format!("{}.tmp", id("a claim"))),
+            failures.join(id("a claim")),
+        );
+        if !killed {
+            filing.unwrap().unwrap();
+            let mut renames = (0..reached.len()).filter(|&at| reached[at] == Step::Rename);
+            publication = renames.nth(4);
+            assert!(publication.is_some() && stored.is_dir() && !stage.exists());
+            continue;
+        }
+        assert!(filing.is_none(), "{filing:?}");
+        assert_eq!(json(&stage.join("record.json"))["input_sha256"], I_SHA256);
+        assert_eq!(std::fs::read(stage.join("input")).unwrap(), b"i");
+        assert!(!stored.exists() && findings(&plan.root).is_empty());
+        assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+        drop(session);
+        started(&plan, &worker, PEN, &locked).unwrap();
+        assert_eq!(json(&stored.join("record.json"))["input_sha256"], I_SHA256);
+        assert!(!stage.exists() && names(&artifacts).is_empty());
+        assert_eq!(findings(&plan.root).len(), 1);
+        assert_eq!(count(&plan.root, "a claim"), Some(1));
+    }
+}
+
 #[test]
 fn a_repair_lists_a_directory_whose_only_row_differs_from_its_record() {
     session!(case, plan, worker, session);
@@ -7285,6 +7498,7 @@ fn a_record_without_its_newline_catches_no_control() {
         key: PLANTED.into(),
         rerun: Some("reproduced"),
         cut: false,
+        kept: false,
     };
     std::fs::write(&list, format!("{{\"id\":\"{listed}\"}}\n")).unwrap();
     let bare = caught(&base, &filed);
