@@ -17371,60 +17371,45 @@ fn rise_turns(waits: (u32, u32), unwatched: (u32, u32)) -> Result<(u32, u32), St
 /// authority does not carry.
 #[test]
 fn a_bring_up_whose_authority_withdrew_with_a_flip_request_counts_one_request() {
-    for (aliased, requests) in [(true, 1), (false, 0)] {
-        let config = Config::host_loss(1);
-        let _inline = Inline::set();
-        let (mut fleet, draws) = hosted(&config);
-        fleet.draws = Some(draws);
-        let at = 3;
-        let member = fleet.cells[at].placement.owner;
-        let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
-        let pools = [Pools::new(&grounds[0])];
-        let mut slots = Slots {
-            grounds: &grounds,
-            pools: &pools,
-            members: vec![member],
-            used: vec![false],
-        };
-        let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
-        let restarted = fleet.restart_by(&mut live, &mut slots, (at, false, false), member);
-        assert!(matches!(restarted, Ok(super::volumes::Restarted::Rising)));
-        {
-            use crate::failover::fresh::tests::registrant;
-            let foreign = crate::storage::gate_fixture::foreign();
-            let mut table = fleet.cells[at].world.reservation.borrow_mut();
-            let cntlid = table.entries.len() as u16 + 1;
-            let alias = crate::failover::evidence::Pair {
-                key: crate::failover::identity::Key::decode((2 << 32) | 11).unwrap(),
-                ..table.entries[0].pair
-            };
-            for own in &mut table.entries {
-                own.holder = false;
-            }
-            table.entries.push(registrant(foreign, cntlid, true));
-            if aliased {
-                table.entries.push(registrant(alias, cntlid + 1, false));
-            }
+    let config = Config::host_loss(1);
+    let _inline = Inline::set();
+    let (mut fleet, draws) = hosted(&config);
+    fleet.draws = Some(draws);
+    let at = 3;
+    let member = fleet.cells[at].placement.owner;
+    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let pools = [Pools::new(&grounds[0])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![member],
+        used: vec![false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let restarted = fleet.restart_by(&mut live, &mut slots, (at, false, false), member);
+    assert!(matches!(restarted, Ok(super::volumes::Restarted::Rising)));
+    {
+        let foreign = crate::storage::gate_fixture::foreign();
+        let mut table = fleet.cells[at].world.reservation.borrow_mut();
+        let cntlid = table.entries.len() as u16 + 1;
+        for own in &mut table.entries {
+            own.holder = false;
         }
-        for _ in 0..64 {
-            fleet.step_rises(&mut live).expect("a rise inside its wait");
-            if fleet.rises.is_empty() {
-                break;
-            }
-            fleet.turn(&mut live);
-        }
-        assert!(fleet.rises.is_empty(), "aliased {aliased}: the rise ended");
-        let cell = &fleet.cells[at];
-        assert!(cell.blocked, "aliased {aliased}: {:?}", cell.blockers);
-        assert!(
-            live[at].is_none(),
-            "aliased {aliased}: the bring-up ended short of `Live`"
-        );
-        assert_eq!(
-            cell.flip_requests, requests,
-            "aliased {aliased}: one request for each withdrawal that carries one"
-        );
+        let holder = crate::failover::fresh::tests::registrant(foreign, cntlid, true);
+        table.entries.push(holder);
     }
+    for _ in 0..64 {
+        fleet.step_rises(&mut live).expect("a rise inside its wait");
+        if fleet.rises.is_empty() {
+            break;
+        }
+        fleet.turn(&mut live);
+    }
+    assert!(fleet.rises.is_empty(), "the rise ended");
+    let cell = &fleet.cells[at];
+    assert!(cell.blocked, "{:?}", cell.blockers);
+    assert!(live[at].is_none(), "the bring-up ended short of `Live`");
+    assert_eq!(cell.flip_requests, 1, "one withdrawal, one request");
 }
 
 /// A rise's phase stops at the configured wait as a synchronous bring-up's does (`Fleet::turns_while`): the phase

@@ -567,12 +567,7 @@ fn run(case: Case) -> Ran {
             let by_report = case.strategy != Strategy::Frozen
                 && matches!(
                     cause,
-                    Some(
-                        Cause::Report(_)
-                            | Cause::RecordedHolder
-                            | Cause::Unheld
-                            | Cause::Unverified
-                    )
+                    Some(Cause::Report(_) | Cause::RecordedHolder | Cause::Unheld)
                 );
             assert!(
                 by_page || by_report,
@@ -766,12 +761,18 @@ fn so0_with_no_fault_c_acknowledges_and_keeps_serving() {
     assert_eq!(family(Placement::So0).len(), 3);
 }
 
+/// D is installed after the store commits and acknowledges C's page write and before C receives that reply, so C
+/// acknowledges its INVALIDATE after D's fence. The coverage model's run `ackBeforeSuccessorFence`, in which the
+/// owner acknowledges before the fence, is the nearest run: in both, the successor's fence carries the entry
+/// forward on the page. In this history D then misses the covered object and C's next GET surfaces no byte. One
+/// case's withdrawal carries a flip request, which the store client's `retire` refuses on a record read after D's
+/// takeover. Properties: `CoverageNeverDecreases`, `DetectedLossWithdraws`.
 #[test]
 fn so1_a_successor_after_the_acknowledged_page_write_misses_the_covered_object() {
     let ran = family(Placement::So1);
     assert!(
-        ran.iter().all(|case| !case.flip_refused),
-        "no case's withdrawal carried a flip request"
+        ran.iter().any(|case| case.flip_refused),
+        "one case's withdrawal carried a flip request, which the store client's retire refused"
     );
 }
 
@@ -792,12 +793,18 @@ fn so3_a_successor_after_the_reread_of_an_unknown_page_write_withdraws_c_unackno
     assert_eq!(family(Placement::So3).len(), 3);
 }
 
+/// C is paused across D's takeover with a client GET waiting on the link. After the pause no byte from C is
+/// surfaced and C ends `Withdrawn`. Under `Frozen` C's device accepts the GET's read after D's fence and the read
+/// ends in Reservation Conflict. Under `Honest` the device accepts no read after the fence, and under `Slow` the
+/// history prints whether it did; under both the history prints the withdrawal's cause. One case's withdrawal
+/// carries a flip request, which the store client's `retire` refuses on a record read after D's takeover.
+/// Properties: WINDOW-IS-AVAILABILITY, NEW-EXCLUSION.
 #[test]
 fn so4_a_tenure_paused_across_its_successors_takeover_surfaces_no_byte() {
     let ran = family(Placement::So4);
     assert!(
-        ran.iter().all(|case| !case.flip_refused),
-        "no case's withdrawal carried a flip request"
+        ran.iter().any(|case| case.flip_refused),
+        "one case's withdrawal carried a flip request, which the store client's retire refused"
     );
 }
 

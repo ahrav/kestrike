@@ -160,8 +160,6 @@ pub struct ServingAuthority {
     /// The count of trailing pairs of `recorded` that a Report listed under an ended attach's key; the pairs before
     /// them are the volume record's, the holders RECORDED-HOLDER-HOLD validates.
     pub(super) ended_admitted: usize,
-    /// True once an owner poll has read the tenure's volume record.
-    pub(super) polled_volume: bool,
     /// The subset of `recorded` that the volume-record read associated with an ended attach.
     pub(super) ended_pairs: Box<[Pair]>,
     /// The number of the attach entry for which the admission's volume record enrolled the token's pair, which
@@ -465,7 +463,6 @@ impl ServingAuthority {
             label: crate::storage::recovery::Labeled::Shared,
             recorded: None,
             ended_admitted: 0,
-            polled_volume: false,
             ended_pairs: Box::new([]),
             attach: None,
             pending: Vec::new(),
@@ -1136,7 +1133,6 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             // and refuses one key under two host IDs, and the deferrals are in key order, so one position passes
             // over the earlier deferrals as the census passes over the entries. A pair listed twice fills adjacent
             // entries, and the second finds the deferral the first took at the list's end.
-            let unpolled = !self.authority.polled_volume;
             let pending = &mut self.authority.pending;
             let anchors = pending.len();
             let (mut within_bound, mut unlapsed) = (true, true);
@@ -1179,7 +1175,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             let deferred = defers && within_window;
             // RECORDED-HOLDER-HOLD: a holder of the recorded pairs, beside registrants that are recorded or deferred
             // within their window, withdraws the owner with no flip request, so a reservation change by a recorded
-            // attachment of the authority's last volume-record read leaves the volume active. NO-HOLDER-HOLD: a
+            // attachment never retires the volume. NO-HOLDER-HOLD: a
             // Report with nobody holding withdraws the same way with `Cause::Unheld` when every registrant is the own
             // pair, a recorded pair, or a pair SERVING-DEFERS-UNRECORDED holds within its window, which the Report
             // anchors as a deferral does; the owner's poll then judges that pair against a fresh volume record. An
@@ -1194,15 +1190,8 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             };
             let holds = match (verdict, holders) {
                 (Err(NotSole::ForeignHolder), Some(holders)) if within_bound => {
-                    use super::super::device::{held_by_recorded, held_by_unrecorded};
-                    if held_by_recorded(report, &beside, holders, own, bounds) {
-                        Some(Cause::RecordedHolder)
-                    } else if unpolled && held_by_unrecorded(report, &beside, holders, own, bounds)
-                    {
-                        Some(Cause::Unverified)
-                    } else {
-                        None
-                    }
+                    super::super::device::held_by_recorded(report, &beside, holders, own, bounds)
+                        .then_some(Cause::RecordedHolder)
                 }
                 (
                     Err(NotSole::ReservationType | NotSole::NotHolder | NotSole::ForeignRegistrant),
@@ -1608,7 +1597,6 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             .filter(|record| record.volume == holder.volume && !foreign(record, shard));
         if let Some(record) = volume {
             let a = &mut self.authority;
-            a.polled_volume = true;
             a.pending
                 .retain(|(pair, _)| record.registrant(pair) == Registration::Unknown);
             let held = a.recorded.as_deref().unwrap_or_default();

@@ -150,7 +150,6 @@ pub(crate) mod roster;
 pub(crate) mod successive;
 pub(crate) mod supervised;
 pub(crate) mod topology;
-pub(crate) mod unattached;
 pub(crate) mod volumes;
 pub(crate) mod waves;
 pub(crate) mod zones;
@@ -185,8 +184,6 @@ mod serving_tests;
 mod successive_tests;
 #[cfg(test)]
 pub(super) mod tests;
-#[cfg(test)]
-mod unattached_tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
@@ -3483,7 +3480,6 @@ impl Cell {
         self.settle_held(serving.tenure);
         self.reports += serving.registry.borrow().reports() - serving.reports_from;
         let authority = serving.owner.authority_report();
-        unattached::closed(serving, &authority);
         self.flip_requests += usize::from(authority.flip.is_some());
         let unnamed = serving.duty_exit.is_none();
         self.withdrawals += usize::from(counted && unnamed && authority.state != State::Serving);
@@ -5002,7 +4998,6 @@ impl<'c> Fleet<'c> {
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
-        self.unattached_round(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving

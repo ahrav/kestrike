@@ -1412,6 +1412,10 @@ fn a_view_record_that_does_not_decode_ends_the_tenure() {
     }
 }
 
+/// A view of an opened tenure whose store read holds no volume record, or no shard record, ends the tenure with
+/// `Rerun(Withdrawn)` on the first such view and stops the open. The lane client marks the shard record it read
+/// and keeps no mark for a volume record: the turn that ends the tenure over the missing volume record reports no
+/// withdrawal, and over the missing shard record it reports the authority withdrawn under `Cause::Regression`.
 #[test]
 fn an_absent_view_record_ends_the_tenure() {
     let mut outcomes = Vec::new();
@@ -1728,44 +1732,3 @@ fn a_view_refreshes_the_freshness_clock_on_the_serving_clock() {
 
 #[path = "duties_view_exposure_tests.rs"]
 mod exposure_tests;
-
-#[test]
-fn an_unpolled_tenure_holds_a_holder_no_record_names_and_requests_the_flip_behind_its_first_poll() {
-    use crate::failover::evidence::NotSole;
-    use crate::failover::serving::ReportTrigger;
-    use crate::storage::gate_fixture::foreign;
-    staged(|mut stage| {
-        let (mut duties, _store) = view_duties(&stage, None);
-        let registry = stage.registry.clone();
-        let (mut seen, mut turns, mut flip) = (Vec::new(), 0, None);
-        let (served, _) = stage.serve_until(
-            |_, _, _| {},
-            |owner, now| {
-                if turns == 0 {
-                    registry.borrow_mut().entries =
-                        vec![registrant(own(), 1, false), registrant(foreign(), 2, true)];
-                }
-                turns += 1;
-                if turns > 64 {
-                    return Some(Exit::Stopped);
-                }
-                let exit = duties.turn(owner, now);
-                let report = owner.authority_report();
-                flip = flip.or(report.flip);
-                let read = (report.state, report.withdrawal, report.flip.is_some());
-                if seen.last() != Some(&read) {
-                    seen.push(read);
-                }
-                exit
-            },
-        );
-        let requested = ReportTrigger::new(NotSole::ForeignHolder).map(Cause::Report);
-        let expected = [
-            (State::Serving, None, false),
-            (State::Withdrawn, Some(Cause::Unverified), false),
-            (State::Withdrawn, requested, true),
-        ];
-        assert_eq!(seen, expected);
-        assert_eq!(Some(served.exit), flip.map(Exit::Retire));
-    });
-}

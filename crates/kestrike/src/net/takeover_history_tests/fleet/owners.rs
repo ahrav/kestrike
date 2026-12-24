@@ -35,8 +35,6 @@ use crate::host::incarnation::Begun;
 use crate::host::link::Run;
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
-use crate::storage::SpdkAttachError;
-use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{SimControl, sim_attached};
 use crate::storage::gate_fixture::{OwnerClock, Reserving, limits, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
@@ -317,7 +315,6 @@ where
     let released = Released(&grounds.fencer);
     grounds.fencer.drive(&control);
     let gate = HostGate::qualified();
-    let gone = super::unattached::absent(cell.placement.volume, of.host);
     let standby = crate::failover::reconcile::StandbyGate::qualified();
     let announce = host::incarnation::Announce {
         link: &wire.link,
@@ -327,10 +324,7 @@ where
         taken_us: 1,
     };
     let device = host::incarnation::Device {
-        connect: move || match gone {
-            true => Err(ConnectError::Attach(SpdkAttachError::Connect)),
-            false => Ok((disk, pair)),
-        },
+        connect: move || Ok((disk, pair)),
         arena: &grounds.buffers,
         clock: &grounds.fencer,
     };
@@ -676,9 +670,6 @@ where
         let own = acked.is_some_and(|acked| acked.last_acknowledged(shard));
         if !follows(met, host, own) {
             early_call.set(Some(met));
-        }
-        if super::unattached::absent(cell.placement.volume, host) {
-            return Err(ConnectError::Attach(SpdkAttachError::Connect));
         }
         let (disk, control) = device(cell, pair);
         grounds.fencer.drive(&control);
