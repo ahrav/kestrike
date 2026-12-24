@@ -28,7 +28,8 @@
 //!   `WriteRefused::Tenure`, and the successor then attempts the fill.
 //! - In a successor, behind a block its load misread: the first tenure publishes a checkpoint of 40 fills, opens its
 //!   suffix and acknowledges the fill of key 41, whose record lands in the first block of the suffix. The second
-//!   tenure's read of that block gets the simulated device's `Fault::CorruptSuccess`: the command reports success
+//!   tenure's load reads that block twice, and each read gets the simulated device's `Fault::CorruptSuccess`: each
+//!   command reports success
 //!   with other bytes and the media keep the written bytes. Its load takes the block for the unflushed tail, ends
 //!   `Open` with 40 entries and reports no damage. It opens its suffix and attempts the fill of one new key in a
 //!   slot and a unit that key 41 never held. The third tenure's load meets no fault. Key 41 is not judged from the
@@ -118,6 +119,7 @@ use crate::storage::lookup_tests::lookup;
 use crate::storage::publication_tests::{publish as fill, reserved};
 use crate::storage::publish_tests::key;
 use crate::storage::record::Crc32c;
+use crate::storage::recovery::LSN_SHIFT;
 use crate::storage::recovery::capture_tests::{drain, finish};
 use crate::storage::recovery::delta::Record;
 use crate::storage::recovery::session_at;
@@ -659,6 +661,7 @@ fn first_tenure_on(
         (storage, &[]),
         BOUNDS,
     )
+    .0
     .expect("premise: the tenure's suffix is recorded");
     assert!(opened, "premise: the tenure's suffix log opens");
     drop(held);
@@ -733,9 +736,9 @@ struct Warm {
     /// shards when `None`. The field chooses the storage in `warm_tenure` alone: [`warm_tenure_on`] runs its
     /// caller's storage, whatever its pool, under a plan that names none.
     slots: Option<(usize, [usize; 2])>,
-    /// The warm load misreads this many blocks from the first block of the first tenure's suffix: the first read
-    /// command that covers the device unit of each gets the simulator's `Fault::CorruptSuccess`, so the command
-    /// reports success with other bytes and the media keep the written bytes.
+    /// The warm load misreads this many blocks from the first block of the first tenure's suffix.
+    /// `Fault::CorruptSuccess` applies to both reads of the first selected block and the single read of each later
+    /// selected block, so each command reports success with other bytes and the media keep the written bytes.
     misread: u32,
     /// The tenure publishes a checkpoint of its membership and runs one store step of its suffix.
     checkpoint: bool,
@@ -859,7 +862,8 @@ fn warm_tenure_on(
     let buffers = arena_with(4, 9);
     let (mut volume, control) =
         attach_under(storage, &buffers, medium, authority).expect("premise: the warm attach");
-    let mut misread: Vec<u32> = (first_block()..first_block() + plan.misread).collect();
+    let misread: Vec<u32> = (first_block()..first_block() + plan.misread).collect();
+    let mut faulted: Vec<u32> = Vec::new();
     for _ in 0..1024 {
         if !volume.readiness().initializing() {
             break;
@@ -872,18 +876,21 @@ fn warm_tenure_on(
                 let units = u32::from(u16::from_be_bytes([bytes[11], bytes[12]])) / 8;
                 let start = u32::from_be_bytes([0, bytes[13], bytes[14], bytes[15]]);
                 let covered = |unit: &u32| start <= *unit && *unit < start + units;
-                if bytes[10] == 0 && misread.iter().any(covered) {
-                    control.fault(token, Fault::CorruptSuccess);
-                    misread.retain(|unit| !covered(unit));
+                if bytes[10] == 0
+                    && misread.iter().any(covered)
+                    && control.try_fault(token, Fault::CorruptSuccess).is_ok()
+                {
+                    faulted.extend(misread.iter().copied().filter(covered));
                 }
             }
         }
         tick(&mut volume, &control);
     }
+    let issues = |unit: u32| faulted.iter().filter(|held| **held == unit).count();
     assert_eq!(
-        misread,
-        Vec::<u32>::new(),
-        "premise: the warm load read the device units of its faults"
+        misread.iter().map(|unit| issues(*unit)).collect::<Vec<_>>(),
+        vec![2; misread.len()],
+        "premise: the warm load read each misread block twice, each time with the fault"
     );
     let outcome = volume.metadata_outcome();
     let report = volume.recovery_report().warm;
@@ -947,6 +954,7 @@ fn warm_tenure_on(
         (storage, &ends),
         BOUNDS,
     )
+    .0
     .expect("premise: the successor's suffix is recorded");
     assert!(opened, "premise: the successor's suffix log opens");
     let mut dev = Device { volume, control };
@@ -1255,6 +1263,7 @@ fn a_replacement_pass_refuses_fills_until_the_suffix_opens_and_publishes() {
         (&storage, &[]),
         BOUNDS,
     )
+    .0
     .expect("premise: the tenure's suffix is recorded");
     let after = attempted(&storage, &mut dev, 4);
     landed(&storage, &mut dev);
@@ -1611,6 +1620,7 @@ fn wide_first_tenure(keys: &Keys, tail: Tail) -> (Shared, Media, usize) {
         (&storage, &[]),
         BOUNDS,
     )
+    .0
     .expect("premise: the tenure's suffix is recorded");
     assert!(opened, "premise: the tenure's suffix log opens");
     if tail == Tail::Suffix {
@@ -1818,6 +1828,7 @@ fn two_extent_tenure() -> Rows {
         (&storage, &[]),
         BOUNDS,
     )
+    .0
     .expect("premise: the tenure's suffix is recorded");
     assert!(opened, "premise: the tenure's suffix log opens");
     let before = membership(&storage);
@@ -2028,6 +2039,7 @@ fn placement_behind_a_close(plant: bool) -> Placement {
         (&storage, &[]),
         BOUNDS,
     )
+    .0
     .expect("premise: the tenure's suffix is recorded");
     assert!(opened, "premise: the tenure's suffix log opens");
     let at_open = writes(&dev.control);
@@ -2070,7 +2082,7 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     let (open, queued) = queue();
     let position = slot_position(&storage, entry.slot_index());
     let tail = storage.pool().suffix_tail.load(Ordering::Relaxed);
-    let block = position >> 32;
+    let block = position >> LSN_SHIFT;
     assert_eq!(
         (idle, queued.0, queued.1 > 0, open, block),
         ((0, 0), 1, true, head, open),

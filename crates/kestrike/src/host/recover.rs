@@ -302,6 +302,7 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) named: Option<Read<ShardRecord>>,
 }
 
+/// `Enrollment::read` carries the version committed by the acknowledged shard write.
 #[derive(Debug, Clone)]
 pub(crate) struct Enrollment(Enrolled);
 
@@ -1274,8 +1275,8 @@ pub fn held_status(
 /// entry's tenure is the `(g, 2E)` of that tenure's session, and it carries metadata `unloadable`, the refusal and
 /// the retention account of `load`, a served count of zero and the recovery part `recovery` reads at `now_us`.
 /// `None` for every other end: an exit other than [`Exit::Held`], no refused load, a load whose tenure completed
-/// a read, a target at `E = 0`, and a `recovery` that reads the unknown-bump hold, whose final status
-/// [`held_status`] builds.
+/// a read, a load whose cause and class do not pair ([`VolumeEntry::classed`]), a target at `E = 0`, and a
+/// `recovery` that reads the unknown-bump hold, whose final status [`held_status`] builds.
 ///
 /// The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it
 /// (REPORTS-CONFER-NO-AUTHORITY). [`bring_up`](super::serve::bring_up) is the caller: it reads `load` from the
@@ -1303,6 +1304,7 @@ pub fn held_load_status(
         metadata: Some(Metadata::Unloadable),
         load_refusal: Some(load.refusal),
         load_cause: load.cause,
+        clock_class: load.class,
         retention: load.retention,
         recovery: recovery.recovery(now_us),
         served: Some(load.served),
@@ -1603,10 +1605,8 @@ fn split(refused: &restart::Refused) -> Exit {
 ///
 /// - a deposing or superseding record, and a coverage page a later tenure fenced, end `Deposed`;
 /// - a failed record read and a step-1 record of the restart rerun as `Rerun(Records)`;
-/// - the coverage refusals that recur on every rerun park as `Refused`, the page cap that the record checks refuse
-///   ahead of the bump among them;
-/// - every other refusal ends the incarnation as `Rerun(Unactivated)`, and the next role read finds the record's
-///   current `E`.
+/// - the coverage refusals that recur on every rerun park as `Refused`. A `PageCap` refusal in the pre-bump record
+///   checks parks as `Refused`.
 pub(super) fn fresh_exit(refused: &fresh::Refused, volume: VolumeId) -> Exit {
     if let Some(retirement) = refused.retirement(volume) {
         return Exit::Retire(retirement.target);
@@ -1626,6 +1626,7 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
         F::Retention { original, .. } => fresh_class(original, outer),
         F::Deposed | F::Superseded => Exit::Deposed,
         F::Records(_) | F::Restart | F::Reach(_) => Exit::Rerun(Rerun::Records),
+        F::PastLimit(_) => Exit::Refused(Refusal::Fresh(outer.clone())),
         F::Fence(withdraw) => fenced(FenceRefused::Fence(*withdraw)),
         F::Fencing(refusal) => fenced(FenceRefused::Fencing(*refusal)),
         // The page cap the record checks refused is the fence's `PageCap` ahead of the bump, and parks as it does.
@@ -1689,6 +1690,7 @@ pub(crate) fn single_exit(
             Coverage::Sequence => rerun,
         },
         C::Volume(_)
+        | C::PastLimit(_)
         | C::Exhausted(_)
         | C::SuffixOnly
         | C::Origin

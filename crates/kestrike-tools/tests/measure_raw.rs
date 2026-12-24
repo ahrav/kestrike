@@ -4,9 +4,11 @@
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
+use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, Permissions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -25,7 +27,10 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const COMMIT: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4";
 const SPAN: u64 = 1 << 30;
 const RESERVE_S: u64 = 365;
+const PREFILL_S: u64 = 1;
 const TIMED_S: u64 = 8;
+const NEED_S: u64 = PREFILL_S + TIMED_S;
+const MARGIN_MAX_S: u64 = 128;
 const FILES: [&str; 5] = [
     "cell-job",
     "cell-receipt",
@@ -62,6 +67,30 @@ const RECEIPT_MEMBERS: [&str; 5] = [
 
 const STAND_IN: &str = r#"#!/bin/bash
 dir=${0%/*}
+if [ "$1" = --version ]; then
+  echo asked >> "$dir/asked"
+  readlink /proc/self/cwd > "$dir/asked.cwd"
+  if flock -x -n . true 2> /dev/null; then echo free; else echo held; fi > "$dir/asked.lock"
+  if [ -f "$dir/leave" ]; then
+    cat "$dir/leave" > left || exit 1
+  fi
+  if [ -f "$dir/litter" ]; then
+    (
+      cd "$dir" || exit 1
+      setsid sh -c 'echo $$ > "$1" && exec sleep "$2"' sh "$dir/litter.pid" \
+        "$(cat "$dir/litter")" < /dev/null > /dev/null 2>&1 &
+    )
+  fi
+  if [ -f "$dir/mute" ]; then
+    cd "$dir" || exit 1
+    [ -f "$dir/deaf" ] && trap '' TERM
+    echo $$ > "$dir/mute.pid"
+    exec sleep 600
+  fi
+  cat "$dir/release" || exit 1
+  [ -f "$dir/release-status" ] && exit "$(cat "$dir/release-status")"
+  exit 0
+fi
 out=
 for arg in "$@"; do
   case $arg in
@@ -140,6 +169,10 @@ sed "s/$old/$new/" "$state/cell-receipt" > "$dir/swap-receipt" || exit 1
 cat "$dir/swap-receipt" > "$state/cell-receipt" || exit 1
 echo swapped > "$dir/swapped"
 "#;
+
+const HOLDER: &str = "exec 9< \"$1\" && flock -x -n 9 && echo held && read -r _";
+const LOCKED: &str = "is locked: another run holds it until it ends";
+const NEEDED: &str = "the 1 s of the prefill and the 8 s of the workload's timed sections together";
 
 fn golden(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -280,6 +313,8 @@ impl Drop for Cell {
             "stall.pid",
             "swap.pid",
             "clone.pid",
+            "mute.pid",
+            "litter.pid",
         ] {
             if let Some(id) = recorded(&self.root, mark) {
                 let _ = ended(&self.root, id);
@@ -304,6 +339,7 @@ impl Cell {
         let device = File::create_new(root.join("device.img")).expect("the device is made");
         device.set_len(SPAN).expect("the device is sized");
         crate::stand_in::executable(&root.join("fio"), STAND_IN);
+        fs::write(root.join("release"), "fio-3.32\n").expect("the release is written");
         let output = String::from_utf8(golden("fio.json")).expect("UTF-8");
         let named = "\"filename\" : \"/dev/made\"";
         assert_eq!(output.matches(named).count(), 1);
@@ -405,6 +441,20 @@ impl Cell {
 
     fn started_fio(&self) -> bool {
         self.at("starts").exists()
+    }
+
+    fn version_starts(&self) -> usize {
+        match fs::read_to_string(self.at("asked")) {
+            Ok(marks) => marks.lines().count(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+            Err(error) => panic!("the stand-in's marks do not read: {error}"),
+        }
+    }
+
+    fn device_length_blocks_and_last_write(&self) -> (u64, u64, std::time::SystemTime) {
+        let meta = fs::metadata(self.at("device.img")).expect("the device's status reads");
+        let written = meta.modified().expect("the device's last write reads");
+        (meta.len(), meta.blocks(), written)
     }
 
     fn record(&self) -> Vec<(String, Value)> {
@@ -545,6 +595,128 @@ fn signalled(child: &Child) {
     );
 }
 
+/// `Opens` detects opens of the watched path. Inotify can coalesce identical unread events.
+struct Opens(File);
+
+impl Opens {
+    fn of(path: &Path) -> Opens {
+        // SAFETY: `inotify_init1` takes its flags by value.
+        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        let unmade = io::Error::last_os_error();
+        assert!(queue >= 0, "no watch queue opens: {unmade}");
+        // SAFETY: `queue` is the open descriptor `inotify_init1` returned, and the file alone
+        // owns it.
+        let queue = File::from(unsafe { OwnedFd::from_raw_fd(queue) });
+        let name = CString::new(path.as_os_str().as_bytes()).expect("a path with no NUL");
+        // SAFETY: `name` is a NUL-terminated string this function owns until the call returns.
+        let watch =
+            unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+        let unwatched = io::Error::last_os_error();
+        assert!(watch >= 0, "{path:?} takes no watch: {unwatched}");
+        Opens(queue)
+    }
+
+    /// `seen` drains the queue and returns `true` if it read any events.
+    fn seen(&self) -> bool {
+        let (mut events, mut any) = ([0_u8; 4096], false);
+        loop {
+            match (&self.0).read(&mut events) {
+                Ok(_) => any = true,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return any,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => panic!("the watch's queue does not read: {error}"),
+            }
+        }
+    }
+}
+
+/// `holder` returns a child process that holds the exclusive lock of the cell's state
+/// directory.
+fn holder(cell: &Cell) -> Child {
+    let mut holder = Command::new("sh")
+        .args(["-c", HOLDER, "sh"])
+        .arg(cell.at("state"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the holder starts");
+    let said = holder.stdout.take().expect("the holder's standard output");
+    let mut line = String::new();
+    let read = BufReader::new(said).read_line(&mut line);
+    assert_eq!(
+        (read.ok(), line.as_str()),
+        (Some(5), "held\n"),
+        "the holder takes the lock and says so"
+    );
+    holder
+}
+
+fn unheld(mut holder: Child) {
+    holder.kill().expect("the case ends the holder");
+    let ended = holder.wait().expect("the holder's end reads");
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&ended),
+        Some(libc::SIGKILL),
+        "the holder held the lock until the case ended it: {ended}"
+    );
+}
+
+/// `too_few_seconds` returns `true` if `reasons` names fewer than `NEED_S` seconds left for
+/// fio-run or reports that the admission or one of its calls missed its deadline.
+fn too_few_seconds(reasons: &str) -> bool {
+    let fewer = |head: &str, tail: &str| {
+        reasons.split(head).skip(1).any(|rest| {
+            let seconds = rest.split_once(tail).map(|(seconds, _)| seconds.parse());
+            matches!(seconds, Some(Ok(seconds)) if u64::lt(&seconds, &NEED_S))
+        })
+    };
+    let unstarted = "measure-raw: fio-run is not started: ";
+    fewer(
+        " leaves fio-run ",
+        &format!(" s at the admission's end, below {NEEDED}"),
+    ) || fewer(
+        unstarted,
+        &format!(" s of the limit are left for it at its start, below {NEEDED}"),
+    ) || [
+        &format!("{unstarted}no second of the limit is left for it at its start"),
+        "measure-raw: the admission did not return by the bound the command holds it to",
+        "the command left the call at its bound, ahead of the call's next step",
+    ]
+    .iter()
+    .any(|bound| reasons.contains(*bound))
+}
+
+fn started_under_a_short_limit(
+    made: impl Fn() -> Cell,
+    run: impl Fn(&Cell) -> Output,
+    said: bool,
+) -> (Cell, Output) {
+    let mut margin = 4;
+    loop {
+        let mut cell = made();
+        let limit = RESERVE_S + NEED_S + margin;
+        cell.set("KESTRIKE_CELL_LIMIT_S", &limit.to_string());
+        let begun = Instant::now();
+        let output = run(&cell);
+        if cell.started_fio() {
+            return (cell, output);
+        }
+        let used = begun.elapsed().as_secs() + 1;
+        let reasons = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{reasons}");
+        assert!(
+            !said || too_few_seconds(&reasons),
+            "the run started no fio for another reason than the seconds left: {reasons}"
+        );
+        assert!(
+            margin < MARGIN_MAX_S,
+            "a limit of {limit} s left fio-run too few seconds: the run took {used} s ahead \
+             of it: {reasons}"
+        );
+        margin = (2 * used + 4).max(2 * margin).min(MARGIN_MAX_S);
+    }
+}
+
 #[test]
 fn a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines() {
     let mut cell = Cell::new();
@@ -569,6 +741,16 @@ fn a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines() {
     );
     assert_eq!(read("parent.stdin").trim_end(), "/dev/null");
     assert_eq!(read("cwd").trim_end(), cell.path("state"));
+    assert_eq!(
+        read("asked.cwd").trim_end(),
+        cell.path("state"),
+        "the fio that states its release runs in the state directory, as fio-run's fio does"
+    );
+    assert_eq!(
+        read("asked.lock"),
+        "held\n",
+        "the command holds the state directory's lock while fio states its release"
+    );
     let words = read("parent.words");
     for word in [
         "fio-run",
@@ -775,7 +957,7 @@ fn both_steps_read_the_admitted_copies_whatever_the_given_files_then_hold() {
 #[test]
 fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
     type Change = fn(&mut Cell);
-    let rows: [(&str, Change, i32, &str); 27] = [
+    let rows: [(&str, Change, i32, &str); 28] = [
         (
             "a workload path that names a FIFO",
             |cell| {
@@ -971,10 +1153,18 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
             "KESTRIKE_CELL_LIMIT_S of 365 leaves fio no second",
         ),
         (
-            "a limit that leaves fio no second above the timed sections",
+            "a limit of the reserve and the timed sections alone",
             |cell| cell.set("KESTRIKE_CELL_LIMIT_S", &(RESERVE_S + TIMED_S).to_string()),
             1,
-            "s, and the workload's timed sections alone take 8 s",
+            "KESTRIKE_CELL_LIMIT_S of 373 is not above 374, the sum of 365, the 1 s of the \
+             prefill and the 8 s of the workload's timed sections",
+        ),
+        (
+            "a limit one second below the least value of its bound",
+            |cell| cell.set("KESTRIKE_CELL_LIMIT_S", &(RESERVE_S + NEED_S).to_string()),
+            1,
+            "KESTRIKE_CELL_LIMIT_S of 374 is not above 374, the sum of 365, the 1 s of the \
+             prefill and the 8 s of the workload's timed sections",
         ),
         (
             "a limit with a leading zero that leaves fio no second",
@@ -993,6 +1183,12 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
         assert!(run.stdout.is_empty(), "{row}");
         assert!(stderr(&run).contains(reason), "{row}: {}", stderr(&run));
         assert!(!cell.started_fio(), "{row}: fio started");
+        let asked = usize::from(row.contains(" tools "));
+        assert_eq!(
+            cell.version_starts(),
+            asked,
+            "{row}: the tools binary alone is read behind fio's release"
+        );
         assert_eq!(listed(&cell), before, "{row}");
         if row == "a state directory that holds an entry" {
             let kept = fs::read(cell.at("state/cell-record")).expect("the entry reads");
@@ -1007,23 +1203,380 @@ fn each_refusal_ahead_of_fio_names_its_reason_and_writes_no_file() {
 }
 
 #[test]
-fn a_state_directory_another_run_holds_is_refused_with_no_file() {
+fn a_state_directory_another_run_holds_is_refused_ahead_of_the_device_s_open_and_of_fio() {
     let cell = Cell::new();
-    let holder = File::open(cell.at("state")).expect("the state directory opens");
-    // SAFETY: `holder` keeps the descriptor valid throughout `flock`.
-    let locked = unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    assert_eq!(locked, 0, "the case takes the lock");
+    let device = cell.at("device.img");
+    fs::set_permissions(&device, Permissions::from_mode(0o400)).expect("the mode is set");
+    let before = cell.device_length_blocks_and_last_write();
+    let opens = Opens::of(&device);
+    let holder = holder(&cell);
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(
+        stderr(&run),
+        format!(
+            "measure-raw: the state directory {:?} {LOCKED}\n",
+            cell.path("state")
+        ),
+        "the lock's refusal stands ahead of the refusal of a device that does not open"
+    );
+    assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
+    assert_eq!(
+        cell.version_starts(),
+        0,
+        "fio stated its release for a run the lock refuses"
+    );
+    assert!(
+        !opens.seen(),
+        "the device was opened for a run the lock refuses"
+    );
+    assert_eq!(cell.device_length_blocks_and_last_write(), before);
+    unheld(holder);
+    fs::set_permissions(&device, Permissions::from_mode(0o600)).expect("the mode is set");
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(
+        opens.seen(),
+        "the watch reads the device's open by a run that the lock admits"
+    );
+}
+
+#[test]
+fn a_fio_of_another_release_is_refused_ahead_of_any_write_with_both_releases() {
+    let rows = [
+        ("a later release", "fio-3.36\n", "\"fio-3.36\\n\""),
+        ("the release with no line feed", "fio-3.32", "\"fio-3.32\""),
+        ("no answer", "", "\"\""),
+    ];
+    for (row, release, shown) in rows {
+        let cell = Cell::new();
+        fs::write(cell.at("release"), release).expect("the release is written");
+        let before = cell.device_length_blocks_and_last_write();
+        let run = cell.run(&[]);
+        assert_eq!(run.status.code(), Some(1), "{row}: {}", stderr(&run));
+        assert_eq!(
+            stderr(&run),
+            format!(
+                "measure-raw: KESTRIKE_CELL_FIO {:?} answers --version with {shown}, and the \
+                 judge takes the fio that answers with the one line \"fio-3.32\"\n",
+                cell.path("fio")
+            ),
+            "{row}"
+        );
+        assert!(run.stdout.is_empty() && cell.state().is_empty(), "{row}");
+        assert!(!cell.started_fio(), "{row}: fio started for a run");
+        assert_eq!(cell.version_starts(), 1, "{row}");
+        assert_eq!(cell.device_length_blocks_and_last_write(), before, "{row}");
+        let note = |name: &str| fs::read_to_string(cell.at(name)).expect("the note reads");
+        assert_eq!(note("asked.cwd").trim_end(), cell.path("state"), "{row}");
+        assert_eq!(
+            note("asked.lock"),
+            "held\n",
+            "{row}: fio stated its release under the state directory's lock"
+        );
+        unheld(holder(&cell));
+    }
+}
+
+#[test]
+fn a_fio_whose_release_does_not_read_is_refused_ahead_of_any_write() {
+    let cell = Cell::new();
+    fs::write(cell.at("release-status"), "3\n").expect("the status is written");
+    let before = cell.device_length_blocks_and_last_write();
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(
+        stderr(&run),
+        format!(
+            "measure-raw: KESTRIKE_CELL_FIO {:?}: the fio that states its release ended with \
+             exit status: 3\n",
+            cell.path("fio")
+        )
+    );
+    assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
+    assert_eq!(cell.device_length_blocks_and_last_write(), before);
+
+    let cell = Cell::new();
+    cell.mark("mute");
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(
+        stderr(&run),
+        format!(
+            "measure-raw: KESTRIKE_CELL_FIO {:?}: the fio that states its release passed the \
+             bound the command holds it to; it ended behind SIGTERM\n",
+            cell.path("fio")
+        )
+    );
+    assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
+    assert_eq!(cell.version_starts(), 1);
+    assert!(
+        ended_within(&cell.root, "mute.pid", Duration::from_secs(10)),
+        "the fio that gave no release still runs"
+    );
+}
+
+fn exited(child: &mut Child) -> std::process::ExitStatus {
+    let begun = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("the command's exit reads") {
+            return status;
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(120),
+            "the command still runs"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_command_that_leaves_its_admission_exits_behind_the_end_of_the_fio_that_states_its_release() {
+    let rows: [(&str, Option<u64>, &str); 2] = [
+        (
+            "a signal to the command alone",
+            None,
+            "measure-raw: the admission did not return ahead of a recorded signal; signal 15 \
+             arrived while the fio that states its release ran; it ended behind the command's \
+             SIGKILL\n",
+        ),
+        (
+            "the admission's bound",
+            Some(RESERVE_S + NEED_S + 1),
+            "measure-raw: the admission did not return by the bound the command holds it to, \
+             and the command left the call running; the fio that states its release passed the \
+             bound the command holds it to; it ended behind the command's SIGKILL\n",
+        ),
+    ];
+    for (row, limit, reason) in rows {
+        let mut cell = Cell::new();
+        cell.mark("mute");
+        cell.mark("deaf");
+        if let Some(limit) = limit {
+            cell.set("KESTRIKE_CELL_LIMIT_S", &limit.to_string());
+        }
+        let mut child = cell.started(Stdio::null(), Stdio::piped());
+        cell.waited_for("mute.pid");
+        let id = recorded(&cell.root, "mute.pid").expect("the stand-in recorded its process");
+        if limit.is_none() {
+            signalled(&child);
+        }
+        let status = exited(&mut child);
+        assert_eq!(
+            shown(&cell.root, id).expect("the process's record reads"),
+            Shown::Gone,
+            "{row}: the fio that ignores SIGTERM is reaped ahead of the command's exit"
+        );
+        assert_eq!(status.code(), Some(1), "{row}");
+        let mut said = String::new();
+        let mut errors = child.stderr.take().expect("the command's standard error");
+        errors
+            .read_to_string(&mut said)
+            .expect("the command's standard error reads");
+        assert_eq!(said, reason, "{row}");
+        assert!(cell.state().is_empty() && !cell.started_fio(), "{row}");
+        assert_eq!(cell.version_starts(), 1, "{row}");
+    }
+}
+
+#[test]
+fn a_process_the_fio_that_states_its_release_leaves_is_waited_for_by_a_run_alone() {
+    let cell = Cell::new();
+    fs::write(cell.at("litter"), "4\n").expect("the mark is written");
+    let run = cell.run(&[]);
+    let id = recorded(&cell.root, "litter.pid").expect("the left process recorded itself");
+    assert_eq!(
+        shown(&cell.root, id).expect("the process's record reads"),
+        Shown::Gone,
+        "no process of the run lives at the command's exit 0"
+    );
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let waited = "measure-raw: the command waited for the processes the run left behind its \
+                  steps, 1 in number, and none of them runs\n";
+    assert!(stderr(&run).contains(waited), "{}", stderr(&run));
+
+    let cell = Cell::new();
+    fs::write(cell.at("litter"), "600\n").expect("the mark is written");
+    fs::write(cell.at("release"), "fio-3.36\n").expect("the release is written");
     let run = cell.run(&[]);
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
     assert!(
-        stderr(&run).contains("is locked: another run holds it until it ends"),
+        stderr(&run).contains("answers --version with \"fio-3.36\\n\""),
         "{}",
         stderr(&run)
     );
-    assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
-    drop(holder);
+    cell.waited_for("litter.pid");
+    let id = recorded(&cell.root, "litter.pid").expect("the left process recorded itself");
+    assert_eq!(
+        shown(&cell.root, id).expect("the process's record reads"),
+        Shown::Running,
+        "a refused admission sends the process that fio left no signal"
+    );
+    ended(&cell.root, id).expect("the case ends the process it made");
+}
+
+#[test]
+fn a_device_the_command_s_user_cannot_write_is_refused_ahead_of_fio_with_its_name_and_access() {
+    for mode in [0o400, 0o200] {
+        let cell = Cell::new();
+        fs::set_permissions(cell.at("device.img"), Permissions::from_mode(mode))
+            .expect("the mode is set");
+        let before = cell.device_length_blocks_and_last_write();
+        let run = cell.run(&[]);
+        // SAFETY: `geteuid` takes no argument and always succeeds.
+        if unsafe { libc::geteuid() } == 0 {
+            assert_eq!(run.status.code(), Some(0), "{mode:o}: {}", stderr(&run));
+            continue;
+        }
+        assert_eq!(run.status.code(), Some(1), "{mode:o}: {}", stderr(&run));
+        assert_eq!(
+            stderr(&run),
+            format!(
+                "measure-raw: KESTRIKE_CELL_DEVICE {:?} does not open for reading and writing, \
+                 the access fio's prefill takes: {}\n",
+                cell.path("device.img"),
+                io::Error::from_raw_os_error(libc::EACCES)
+            ),
+            "{mode:o}"
+        );
+        assert!(run.stdout.is_empty() && cell.state().is_empty(), "{mode:o}");
+        assert!(!cell.started_fio(), "{mode:o}: fio started for a run");
+        assert_eq!(cell.version_starts(), 0, "{mode:o}: fio started");
+        assert_eq!(
+            cell.device_length_blocks_and_last_write(),
+            before,
+            "{mode:o}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_device_leaves_the_state_directory_the_command_took_empty_and_unlocked() {
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let refusal = |cell: &Cell| {
+        format!(
+            "measure-raw: KESTRIKE_CELL_DEVICE {:?} does not open for reading and writing, the \
+             access fio's prefill takes: {}\n",
+            cell.path("device.img"),
+            io::Error::from_raw_os_error(libc::EACCES)
+        )
+    };
+    let unwritable = || {
+        let cell = Cell::new();
+        fs::set_permissions(cell.at("device.img"), Permissions::from_mode(0o400))
+            .expect("the mode is set");
+        cell
+    };
+    let cell = unwritable();
+    let taken = Opens::of(&cell.at("state"));
     let run = cell.run(&[]);
-    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(stderr(&run), refusal(&cell));
+    assert!(
+        taken.seen(),
+        "the command opens the state directory ahead of the device's refusal"
+    );
+    assert!(run.stdout.is_empty() && cell.state().is_empty());
+    assert_eq!(cell.version_starts(), 0, "fio stated its release");
+    unheld(holder(&cell));
+
+    let cell = unwritable();
+    fs::write(cell.at("state/kept"), "an earlier run's\n").expect("the entry is written");
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(
+        stderr(&run),
+        format!(
+            "measure-raw: the state directory {:?} holds \"kept\": a raw measure starts in an \
+             empty state directory\n",
+            cell.path("state")
+        ),
+        "the state directory is read ahead of the device"
+    );
+    assert_eq!(cell.state(), ["kept"]);
+    assert_eq!(
+        fs::read(cell.at("state/kept")).expect("the entry reads"),
+        b"an earlier run's\n"
+    );
+    assert_eq!(cell.version_starts(), 0, "fio stated its release");
+}
+
+#[test]
+fn an_entry_the_fio_that_states_its_release_leaves_refuses_the_run_at_the_probe_and_stays() {
+    let cell = Cell::new();
+    fs::write(cell.at("leave"), "a child's\n").expect("the entry's bytes are written");
+    let before = cell.device_length_blocks_and_last_write();
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(
+        stderr(&run),
+        format!(
+            "measure-raw: the state directory {:?} holds \"left\": a raw measure starts in an \
+             empty state directory\n",
+            cell.path("state")
+        ),
+        "the probe reads the state directory behind the fio that states its release"
+    );
+    assert!(run.stdout.is_empty() && !cell.started_fio());
+    assert_eq!(cell.state(), ["left"]);
+    assert_eq!(
+        fs::read(cell.at("state/left")).expect("the entry reads"),
+        b"a child's\n"
+    );
+    assert_eq!(cell.version_starts(), 1);
+    assert_eq!(cell.device_length_blocks_and_last_write(), before);
+}
+
+#[test]
+fn a_limit_below_its_bound_is_refused_by_the_admission_ahead_of_fio_and_of_every_file() {
+    let mut cell = Cell::new();
+    cell.mark("stall");
+    cell.set("KESTRIKE_CELL_LIMIT_S", &(RESERVE_S + NEED_S).to_string());
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(
+        stderr(&run),
+        "measure-raw: KESTRIKE_CELL_LIMIT_S of 374 is not above 374, the sum of 365, the 1 s of \
+         the prefill and the 8 s of the workload's timed sections: fio-run gets the seconds \
+         left of the limit less 365\n"
+    );
+    assert!(run.stdout.is_empty() && cell.state().is_empty() && !cell.started_fio());
+    assert_eq!(cell.version_starts(), 0, "the limit is read ahead of fio");
+}
+
+#[test]
+fn a_limit_at_the_least_value_of_its_bound_passes_the_admission_s_reading_of_the_limit() {
+    let mut cell = Cell::new();
+    cell.set(
+        "KESTRIKE_CELL_LIMIT_S",
+        &(RESERVE_S + NEED_S + 1).to_string(),
+    );
+    let run = cell.run(&[]);
+    let reasons = stderr(&run);
+    assert!(!reasons.contains("is not above"), "{reasons}");
+    assert_eq!(
+        cell.version_starts(),
+        1,
+        "the admission read fio's release behind the limit: {reasons}"
+    );
+    match run.status.code() {
+        Some(0) => {
+            assert_eq!(run.stdout, golden("raw-measures.txt"));
+            assert_eq!(*member(&cell.record(), "exit"), Value::Integer(0));
+        }
+        Some(1) => {
+            assert!(
+                too_few_seconds(&reasons),
+                "a run that took more than the admission's second is refused for the seconds \
+                 left alone: {reasons}"
+            );
+            assert!(run.stdout.is_empty() && !cell.started_fio());
+        }
+        other => panic!("the command ended with {other:?}: {reasons}"),
+    }
 }
 
 #[test]
@@ -1053,6 +1606,12 @@ fn a_run_whose_fio_or_judge_fails_records_exit_1_with_what_it_collected() {
     fs::write(cell.at("report"), &newer).expect("the report is written");
     let run = cell.run(&[]);
     let record = refused(&cell, &run, "measure-raw: the judge ended with exit 1");
+    assert_eq!(
+        cell.version_starts(),
+        1,
+        "the program answered --version with the release the judge takes, and the output it \
+         wrote behind that answer states another"
+    );
     assert!(
         stderr(&run).contains("fio version is \"fio-3.33\""),
         "{}",
@@ -1109,13 +1668,12 @@ fn a_job_file_that_holds_other_bytes_behind_the_run_refuses_the_record_of_exit_0
 
 #[test]
 fn a_fio_that_passes_its_limit_is_stopped_and_leaves_no_process() {
-    let mut cell = Cell::new();
-    cell.mark("stall");
-    cell.set(
-        "KESTRIKE_CELL_LIMIT_S",
-        &(RESERVE_S + TIMED_S + 4).to_string(),
-    );
-    let run = cell.run(&[]);
+    let stalled = || {
+        let cell = Cell::new();
+        cell.mark("stall");
+        cell
+    };
+    let (cell, run) = started_under_a_short_limit(stalled, |cell| cell.run(&[]), true);
     let record = refused(&cell, &run, "measure-raw: fio-run passed its ");
     assert!(
         stderr(&run).contains(" s and was stopped\n"),
@@ -1342,21 +1900,20 @@ fn a_diagnostic_past_the_file_size_limit_is_an_error_of_its_write_and_keeps_the_
 
 #[test]
 fn a_standard_error_that_takes_no_byte_leaves_the_refused_run_its_record_inside_the_limit() {
-    let mut cell = Cell::new();
-    cell.set(
-        "KESTRIKE_CELL_LIMIT_S",
-        &(RESERVE_S + TIMED_S + 4).to_string(),
-    );
-    let (reader, writer) = full_pipe();
-    let child = cell.started_with(Stdio::null(), Stdio::piped(), Stdio::from(writer));
-    let run = crate::restart::bounded_started(child, Duration::from_secs(200));
+    let blocked = |cell: &Cell| {
+        let (reader, writer) = full_pipe();
+        let child = cell.started_with(Stdio::null(), Stdio::piped(), Stdio::from(writer));
+        let run = crate::restart::bounded_started(child, Duration::from_secs(200));
+        drop(reader);
+        run
+    };
+    let (cell, run) = started_under_a_short_limit(Cell::new, blocked, false);
     assert_eq!(run.status.code(), Some(1));
     assert!(run.stdout.is_empty());
     let record = cell.record();
     assert_eq!(*member(&record, "exit"), Value::Integer(1));
     assert_eq!(*member(&record, "measures"), Value::Integer(0));
     assert!(cell.started_fio());
-    drop(reader);
 }
 
 #[test]

@@ -706,7 +706,12 @@ fn the_named_standby_takes_over_the_retained_volume() {
             ]
         };
         assert_eq!(card.log, log, "registered: {registered}");
-        let (session, fenced, (recorded, _), _, _, _) = taken_over.into_parts();
+        let crate::failover::restart::Parts {
+            session,
+            fenced,
+            recorded,
+            ..
+        } = taken_over.into_parts();
         assert_eq!(session.target().owner, c_host());
         assert_eq!(fenced.own(), c_pair());
         assert_eq!(recorded, with_c().recorded_pairs());
@@ -831,20 +836,30 @@ fn a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair() {
         (entry, ended.kind, ended.instance),
         (seq, EventKind::Ended, Some(instance))
     );
-    let (_, _, (recorded, _), _, _, _) = taken_over.into_parts();
+    let recorded = taken_over.into_parts().recorded;
     assert!(recorded.contains(&owner_pair()));
 }
 
 #[test]
 fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own_tenure() {
-    for second in [false, true] {
+    for (second, rebound) in [(false, false), (true, false), (false, true), (true, true)] {
+        let at = format!("second: {second}, rebound: {rebound}");
         let store = restart_tests::store(shard_record(), with_c());
         fence_owner(&store);
+        let (seq, read) = volume_now(&store).deposed(owner_host()).unwrap();
+        let other = instance_of(b_host());
+        assert_ne!(read, other, "{at}");
         let reservation = a_holds_c_registered();
         let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
         let st = store.clone();
         let hook: Box<dyn FnOnce()> = Box::new(move || {
             rewrite_volume(&st, |volume| {
+                if rebound {
+                    let mut entries = volume.events.iter_mut();
+                    let ended = entries.find(|event| event.seq == seq).unwrap();
+                    ended.instance = Some(other);
+                    return;
+                }
                 let unmarked = |event: &crate::failover::records::AttachmentEvent| {
                     !(event.host == owner_host() && event.kind == EventKind::Detach)
                 };
@@ -863,19 +878,24 @@ fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own
         assert_eq!(
             (refused.check.clone(), refused.recovery),
             (Check::Unfenced, Some(own_target())),
-            "second: {second}"
+            "{at}"
         );
         let log = if second {
             FULL.to_vec()
         } else {
             TO_REPORT.to_vec()
         };
-        assert_eq!(card.log, log, "second: {second}");
+        assert_eq!(card.log, log, "{at}");
         assert!(matches!(path.next(&refused), Next::Restart(_)));
-        let unmarked = volume_now(&store);
-        assert_eq!(unmarked.deposed(owner_host()), None, "second: {second}");
-        let (_, ended) = unmarked.latest(owner_host()).unwrap();
-        assert_eq!(ended.kind, EventKind::Ended, "second: {second}");
+        let moved = volume_now(&store);
+        let (_, latest) = moved.latest(owner_host()).unwrap();
+        if rebound {
+            assert_eq!(moved.deposed(owner_host()), Some((seq, other)), "{at}");
+            assert_eq!(latest.kind, EventKind::Detach, "{at}");
+        } else {
+            assert_eq!(moved.deposed(owner_host()), None, "{at}");
+            assert_eq!(latest.kind, EventKind::Ended, "{at}");
+        }
     }
 }
 
@@ -2620,6 +2640,35 @@ fn a_takeover_carries_its_volume_records_layout_to_its_attach() {
     );
 }
 
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "the warm source reads under the carried layout")]
+fn a_capability_whose_carried_layout_differs_from_its_warm_sources_panics_at_the_authority() {
+    use crate::storage::gate_fixture::ZeroClock;
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let stored = with_c().layout;
+    let path = takeover_of(&store, c_host());
+    let mut taken = path
+        .run(
+            &mut client(&store),
+            &stored_c(),
+            &mut Card::new(c_pair(), &a_holds_c_registered()),
+        )
+        .unwrap();
+    assert_eq!(
+        taken.warm().map(|source| *source.layout()),
+        Some(stored),
+        "premise: the source reads under the stored layout"
+    );
+    taken.layout.entries += 1;
+    let _ = crate::storage::ServingAuthority::restarted(
+        path.restart.bounds,
+        Box::new(ZeroClock),
+        taken,
+    );
+}
+
 /// ENDED-GRANTS-NOTHING at the serving poll of a takeover's authority.
 #[test]
 fn a_served_poll_after_a_takeover_withdraws_once_the_own_entry_left_the_record() {
@@ -2667,7 +2716,7 @@ fn a_served_poll_after_a_takeover_withdraws_once_the_own_entry_left_the_record()
             &holder_of(c_host()),
             target,
             c_pair(),
-            Err(NotSole::Unreadable),
+            Err(crate::storage::PolledRefusal::UNREADABLE),
             &reads,
             sent_at
         ),
@@ -4013,6 +4062,51 @@ fn a_page_cap_at_the_empty_page_passes_step_one() {
     assert_eq!(card.log, FULL);
 }
 
+#[test]
+fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap() {
+    use crate::storage::LSN_LIMIT;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    let store = restart_tests::store(shard_record(), with_c());
+    let past = ending_at(shard_record(), LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = restart_tests::writes(&store);
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let (local, reads) = counting(stored_c());
+    let path = takeover_of(&store, c_host());
+    let refused = path
+        .run(&mut client(&store), &local, &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (
+            Check::PastLimit(PastLimit {
+                version: 6,
+                ..restart_tests::past_limit(4)
+            }),
+            None
+        )
+    );
+    assert!(matches!(path.next(&refused), Next::Stop));
+    assert_eq!(reads.get(), 0, "step 1 refuses ahead of step 2's read");
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        restart_tests::writes(&store),
+        unwritten,
+        "no compare-and-swap and no page write is sent"
+    );
+    assert_eq!(shard_now(&store), past, "the record is unchanged");
+
+    plant_chain(&store, &ending_at(shard_record(), LSN_LIMIT + 1));
+    fence_owner(&store);
+    let (local, reads) = counting(stored_c());
+    let taken = takeover_of(&store, c_host())
+        .run(&mut client(&store), &local, &mut card)
+        .expect("a chain that ends at the last LSN's successor passes step 1");
+    assert_eq!(taken.session().target(), own_target());
+    assert_eq!(reads.get(), 1, "step 2 read the host-local record");
+    assert_eq!(card.log, FULL);
+}
+
 /// A takeover over a shard record whose named checkpoint lies at the volume layout's slot count, a slot the layout
 /// does not hold, refuses `Named` at step 1: no read of the host-local record, no compare-and-swap, no device command
 /// and no page write, with no recovery hint, so the takeover's next step is a stop and the predecessor keeps its
@@ -4430,12 +4524,12 @@ fn a_late_register_under_an_ended_key_is_admitted_at_both_takeover_reports() {
             .run(&mut client(&store), &stored_c(), &mut card)
             .unwrap();
         assert_eq!(card.log, FULL, "at Report #1 {at_first}");
-        let (_, fenced, (recorded, ended), _, _, _) = taken_over.into_parts();
-        assert_eq!(ended, 1, "at Report #1 {at_first}");
-        assert_eq!(fenced.own(), c_pair());
+        let parts = taken_over.into_parts();
+        assert_eq!(parts.late, 1, "at Report #1 {at_first}");
+        assert_eq!(parts.fenced.own(), c_pair());
         let mut expected = volume.recorded_pairs();
         expected.push(late);
-        assert_eq!(recorded, expected, "at Report #1 {at_first}");
+        assert_eq!(parts.recorded, expected, "at Report #1 {at_first}");
         assert!(
             reservation
                 .borrow()
@@ -4512,7 +4606,7 @@ fn a_takeover_registers_into_a_full_table_and_its_restart_completes_after_a_fail
         .run(&mut client(&store), &stored_c(), &mut card)
         .unwrap();
     assert_eq!(card.log, registering, "the takeover registers and preempts");
-    assert_eq!(taken_over.into_parts().1.own(), c_pair());
+    assert_eq!(taken_over.into_parts().fenced.own(), c_pair());
     assert_eq!(
         reservation.borrow().entries.len(),
         n_reg,
@@ -5321,7 +5415,12 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
             .unwrap();
         assert_eq!(card.log, FULL, "gone {gone}");
         assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
-        let (_, fenced, (recorded, late), _, _, _) = taken_over.into_parts();
+        let crate::failover::restart::Parts {
+            fenced,
+            recorded,
+            late,
+            ..
+        } = taken_over.into_parts();
         assert_eq!(fenced.own(), c_pair());
         let mut expected = record.recorded_pairs();
         expected.push(b);
@@ -5693,10 +5792,10 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
             run => panic!("{len}: {:?}", run.err()),
         };
         assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
-        let (_, _, (recorded, admitted), _, _, _) = taken_over.into_parts();
+        let parts = taken_over.into_parts();
         let mut expected = record.recorded_pairs();
         expected.push(late);
-        assert_eq!((recorded, admitted), (expected, 1));
+        assert_eq!((parts.recorded, parts.late), (expected, 1));
         let left = vec![registrant(c_pair(), 2, true), registrant(late, 3, false)];
         assert_eq!(
             reservation.borrow().entries,
