@@ -10,15 +10,15 @@ use serde_json::Value;
 use crate::failover::loss::Health;
 use crate::failover::records::Host;
 use crate::failover::report::status::{
-    self, ATTACHES, AttachOutcome, CLASSES, Class, ExceptionRow, RECEIPTS, REFUSED, ReceiptCount,
-    Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
+    self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, RECEIPTS,
+    REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge, HostState,
-    LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery, RecoveryCheck,
-    RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart, Retention,
-    StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
+    Captures, Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge,
+    HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery,
+    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart,
+    Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
 };
 use crate::failover::rollout::{Reason as GateReason, State as GateState};
 use crate::failover::serving::State;
@@ -331,6 +331,22 @@ pub(crate) fn publication_stuck() -> Twin<Option<bool>> {
     }
 }
 
+/// Both twins have one abandoned pass so the capture-side-list alarm test isolates `captures.side_list`.
+pub(crate) fn capture_side_list() -> Twin<Captures> {
+    let clean = Captures {
+        refused: Some(0),
+        abandoned: Some(1),
+        side_list: false,
+    };
+    Twin {
+        fault: Captures {
+            side_list: true,
+            ..clean
+        },
+        clean,
+    }
+}
+
 pub(crate) fn enumeration_unlisted() -> Twin<Enumeration> {
     Twin {
         fault: Enumeration::Unlisted,
@@ -484,6 +500,22 @@ pub(crate) fn attach_failed() -> Twin<[u32; 2]> {
     }
 }
 
+/// Between successive statuses, `fault` records one new `Foreign` step alarm and `clean` records zero.
+pub(crate) fn fence_foreign() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+/// Between successive statuses, `fault` records one new `Fence` step alarm and `clean` records zero.
+pub(crate) fn fence_overdue() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
 /// One self-suspecting host, and none.
 pub(crate) fn self_suspect_zone() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -570,6 +602,14 @@ pub(crate) fn owner_attach_ended() -> Twin<u32> {
 
 /// A tick whose instance listing failed while its other sources read, and one that read all four.
 pub(crate) fn instances_unread() -> Twin<bool> {
+    Twin {
+        fault: false,
+        clean: true,
+    }
+}
+
+/// Both ticks read reports and instances. Only the clean tick reads the volume listing.
+pub(crate) fn volumes_unread() -> Twin<bool> {
     Twin {
         fault: false,
         clean: true,
@@ -752,7 +792,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 72] = [
+    let rows: [(&'static str, Build); 76] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -886,6 +926,9 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |_, e| {
                 e.publication_due = publication_stuck().pick(f)
             })
+        }),
+        ("capture_side_list", |row, f| {
+            entries(span(row), |_, e| e.captures = capture_side_list().pick(f))
         }),
         ("enumeration_unlisted", |row, f| {
             entries(span(row), |_, e| {
@@ -1033,6 +1076,18 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 z.flags.cap_below = true;
             })
         }),
+        ("fence_foreign", |row, f| {
+            let counts = fence_foreign().pick(f);
+            zones(span(row), |at, z| {
+                z.events.alarms[slot(ALARMS, Alarmed::Foreign)] = counts[(at as usize).min(1)]
+            })
+        }),
+        ("fence_overdue", |row, f| {
+            let counts = fence_overdue().pick(f);
+            zones(span(row), |at, z| {
+                z.events.alarms[slot(ALARMS, Alarmed::Fence)] = counts[(at as usize).min(1)]
+            })
+        }),
         ("attach_failed", |row, f| {
             let counts = attach_failed().pick(f);
             zones(span(row), |at, z| {
@@ -1124,6 +1179,13 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |_, z| {
                 (z.flags.reports, z.flags.volumes) = (true, true);
                 z.flags.instances = read;
+            })
+        }),
+        ("volumes_unread", |row, f| {
+            let read = volumes_unread().pick(f);
+            zones(span(row), |_, z| {
+                (z.flags.reports, z.flags.instances) = (true, true);
+                z.flags.volumes = read;
             })
         }),
         ("warm_up_unended", |row, f| {

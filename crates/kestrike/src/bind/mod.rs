@@ -406,7 +406,8 @@ pub use authority::FreshRecords;
 pub(crate) use authority::private_read;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
-    UNCONFIRMED_PREFIX, authority_directory, named_volatile,
+    STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, authority_directory, named_volatile,
+    state_file_cause,
 };
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
@@ -437,7 +438,7 @@ pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use lock::LOCK_NAME;
-pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
+pub(crate) use lock::{DEVICE_LOCKS, OwnerLockShare, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
@@ -450,7 +451,7 @@ pub(crate) use mappings::{
     sweep, sweep_at,
 };
 pub(crate) use mappings::{Unconfirmed, Unsynced};
-pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};

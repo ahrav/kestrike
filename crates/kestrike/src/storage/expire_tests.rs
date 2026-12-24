@@ -759,3 +759,32 @@ fn negative_control_an_omitted_running_minimum_keeps_the_bind_behind_the_cursor(
 fn negative_control_an_omitted_pass_minimum_raises_the_bound_at_the_wrap() {
     bind_behind_the_cursor(Omit::PassMinimum);
 }
+
+#[test]
+fn a_failed_write_mark_on_a_resident_word_stops_the_scan_and_poisons_the_gate() {
+    use super::gate::GateError;
+    use super::word::WRITE_FAILED;
+    for marked in [None, Some(0), Some(2)] {
+        let storage = ready(8);
+        let slots: Vec<usize> = (1..=4).map(|n| publish(&storage, n, 100)).collect();
+        let due = publish(&storage, 5, 10);
+        let live = storage.live_pool().unwrap();
+        if let Some(at) = marked {
+            live.edit_word(slots[at], |word| word | WRITE_FAILED);
+        }
+        ticks(&storage, &[Some(10)]);
+        let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            storage.expire_step(&mut generous()).unwrap()
+        }));
+        match (marked, stepped) {
+            (None, Ok(report)) => {
+                assert_eq!(removed(&report), Some(due), "the unmarked scan removes");
+            }
+            (Some(_), Err(_)) => assert!(
+                matches!(live.try_lock_quiet(), Err(GateError::Poisoned)),
+                "{marked:?}: the stop's panic poisons the gate"
+            ),
+            (_, stepped) => panic!("{marked:?}: the scan ended {:?}", stepped.is_ok()),
+        }
+    }
+}

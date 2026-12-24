@@ -675,7 +675,9 @@ refusal's line and also beside a `bound` or `released` line or the line
 of a release that cleared the record of an earlier boot, and the exit
 status is the bind's or the release's with them or without.
 RB-bind-volume step 3 routes the line of a kept entry, which names the
-step; the line of a failed sweep names no entry and no step.
+step unless its cause is that the mount of the entry or of its directory
+could not be read: that line ends at its cause. The line of a failed
+sweep names no entry and no step.
 
 The first line of a bind or a release that refused or failed names one of
 these codes:

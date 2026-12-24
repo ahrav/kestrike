@@ -71,6 +71,8 @@ mod pointer_standing;
 mod policy;
 #[cfg(target_os = "linux")]
 mod quint_cases;
+#[cfg(target_os = "linux")]
+mod quint_declaration;
 mod ratchet;
 #[cfg(target_os = "linux")]
 mod receipt;
