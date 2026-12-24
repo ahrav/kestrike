@@ -2747,7 +2747,8 @@ fn a_release_refuses_a_record_whose_original_driver_no_bind_writes_and_keeps_the
 /// returned with the field's name: no driver file is written, no
 /// `ip` command runs, the ENI stays on `vfio-pci` and the record keeps its bytes. Each row replaces one text of
 /// the record a bind of the ENI wrote: a next hop's MAC by the same MAC with its group bit set; the ENI's
-/// address by `198.51.100.5`, outside the record's `10.0.1.0/24`; and the ENI's MAC by all zeros, by the group
+/// address by `198.51.100.5`, outside the record's `10.0.1.0/24`, and by `10.0.1.6`, inside it and beside the
+/// record's one saved address; and the ENI's MAC by all zeros, by the group
 /// MAC `01:00:5e:90:10:01` and by broadcast. With the bind's own text back in place the release goes through,
 /// so each row's fixture is one a release restores.
 #[test]
@@ -2764,6 +2765,12 @@ fn a_release_over_a_record_the_read_refuses_returns_the_field_s_name_and_changes
             "an address outside the subnet",
             "eni.ipv4=10.0.1.5\n",
             "eni.ipv4=198.51.100.5\n",
+            "eni.ipv4",
+        ),
+        (
+            "an address the saved addresses lack",
+            "eni.ipv4=10.0.1.5\n",
+            "eni.ipv4=10.0.1.6\n",
             "eni.ipv4",
         ),
         (
@@ -2813,9 +2820,10 @@ fn a_release_over_a_record_the_read_refuses_returns_the_field_s_name_and_changes
 
 /// One text of a client's ENI record of the record fixtures, replaced so that the read refuses the record: (the
 /// row, the text, its replacement, the field the read names). The rows are a next hop's MAC with its group bit
-/// set, the ENI's address at `198.51.100.5`, outside the record's `10.0.1.0/24`, and the ENI's MAC as the
+/// set, the ENI's address at `198.51.100.5`, outside the record's `10.0.1.0/24`, the ENI's address at
+/// `10.0.1.6`, inside that subnet and beside the one saved address `10.0.1.5`, and the ENI's MAC as the
 /// group MAC `01:00:5e:90:10:01`.
-const REFUSED_TEXTS: [(&str, &str, &str, &str); 3] = [
+const REFUSED_TEXTS: [(&str, &str, &str, &str); 4] = [
     (
         "a next hop under a group MAC",
         "@0a:00:00:00:01:00",
@@ -2826,6 +2834,12 @@ const REFUSED_TEXTS: [(&str, &str, &str, &str); 3] = [
         "an address outside the subnet",
         "eni.ipv4=10.0.1.5\n",
         "eni.ipv4=198.51.100.5\n",
+        "eni.ipv4",
+    ),
+    (
+        "an address the saved addresses lack",
+        "eni.ipv4=10.0.1.5\n",
+        "eni.ipv4=10.0.1.6\n",
         "eni.ipv4",
     ),
     (

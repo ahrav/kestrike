@@ -18890,7 +18890,7 @@ fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)>
         ),
     ]);
     // An ENI record whose own address is unspecified, multicast, a loopback address, the limited broadcast
-    // address or outside its recorded subnet, or whose own
+    // address, outside its recorded subnet or none of the addresses it saves, or whose own
     // MAC names no single station, reads whole in the stop's read, which takes both fields by their structure
     // alone. So the stop refuses such a record for its ENI in either format, as it refuses the record of an
     // address inside its subnet and of a MAC that names one station beside them. Each plant replaces the lines
@@ -18920,7 +18920,7 @@ fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)>
             );
         })
     };
-    let fields: [(&str, &str, Lines); 10] = [
+    let fields: [(&str, &str, Lines); 12] = [
         (
             "an ENI record at 0.0.0.0 in 0.0.0.0/24",
             "a format 3 record with an ENI at 0.0.0.0 in 0.0.0.0/24",
@@ -18976,6 +18976,16 @@ fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)>
                 ("eni.ipv4=", "255.255.255.255"),
                 ("eni.cidr=", "255.255.255.0/24"),
             ],
+        ),
+        (
+            "an ENI record at 10.0.1.6 beside its one saved address",
+            "a format 3 record with an ENI at 10.0.1.6 beside its one saved address",
+            &[("eni.ipv4=", "10.0.1.6")],
+        ),
+        (
+            "an ENI record that saves no address",
+            "a format 3 record with an ENI that saves no address",
+            &[("eni.addresses=", "")],
         ),
     ];
     for (four, three, lines) in fields {

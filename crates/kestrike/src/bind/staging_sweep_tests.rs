@@ -88,7 +88,7 @@ enum Swept {
 
 type Plant = fn(&Path);
 
-const ROWS: [(&str, Plant, Swept); 31] = [
+const ROWS: [(&str, Plant, Swept); 32] = [
     ("mappings.tmp", |at| private(at, b""), Swept::Removed),
     (
         "mappings.tmp",
@@ -121,6 +121,15 @@ const ROWS: [(&str, Plant, Swept); 31] = [
         "mappings.tmp",
         |at| {
             let edit = ("eni.ipv4=10.0.1.5\n", "eni.ipv4=10.0.2.5\n");
+            private(at, &eni_bytes(Some(edit)))
+        },
+        Swept::Kept(PROOF),
+    ),
+    // The ENI's address inside its subnet, beside the one saved address, which is another.
+    (
+        "mappings.tmp",
+        |at| {
+            let edit = ("eni.ipv4=10.0.1.5\n", "eni.ipv4=10.0.1.6\n");
             private(at, &eni_bytes(Some(edit)))
         },
         Swept::Kept(PROOF),

@@ -87,7 +87,7 @@ pub(crate) fn replaced_once(text: &str, from: &str, to: &str) -> String {
     text.replace(from, to)
 }
 
-/// Owner and client files round-trip: the controller with the ENI, the ENI alone with no or several next hops, and empty network lists.
+/// Owner and client files round-trip: the controller with the ENI, the ENI alone with no or several next hops, and an empty route list.
 #[test]
 fn owner_and_client_files_round_trip() {
     let dir = scratch("sections");
@@ -102,7 +102,7 @@ fn owner_and_client_files_round_trip() {
     quiet.net = NetState {
         mtu: NonZeroU32::new(1500).unwrap(),
         up: false,
-        addresses: Vec::new(),
+        addresses: vec!["10.0.1.5/24".into()],
         routes: Vec::new(),
     };
     quiet.next_hops.clear();
@@ -381,6 +381,12 @@ fn layouts() -> [(&'static str, Mappings); 2] {
     [("a client's record", client), ("an owner's record", owner)]
 }
 
+/// The line of the one address the record fixture's ENI saves, as the encoder writes it.
+const SAVED: &str = "eni.addresses=10.0.1.5/24 brd 10.0.1.255 metric 1003 noprefixroute\n";
+
+/// The texts a row replaces in a record's text, each with its replacement.
+type Replaced<'a> = &'a [(&'a str, &'a str)];
+
 /// What `Mappings::read` and `OwnerLock::mappings` each make of one file: the encoder's text of `record` with
 /// each line of `edits` replaced by the text beside it. An answer is `as written` for a read equal to
 /// `written`, the field a `Format` refusal names, or what else the read returned.
@@ -413,7 +419,9 @@ fn read_by_both(
 }
 
 /// A record's `eni.ipv4` is an address the ENI can hold in the subnet `eni.cidr` records: one inside that
-/// subnet that is neither the unspecified address nor a multicast one. Each row replaces those two lines alone
+/// subnet that is neither the unspecified address nor a multicast one. Each row replaces those two lines, and
+/// the record's one saved address by the row's own so that the saved addresses hold it and the answer turns on
+/// the address in its subnet alone,
 /// in the encoder's text of a client's and of an owner's record, and the read by the file's path and the read
 /// under the owner lock answer alike over the same bytes. `0.0.0.0` lies in `0.0.0.0/24` and is unspecified,
 /// `233.252.0.1` lies in `233.252.0.0/24` and is multicast, and `198.51.100.5` is neither and lies outside
@@ -441,9 +449,11 @@ fn an_eni_address_that_is_unspecified_multicast_or_outside_its_recorded_subnet_i
     for (layout, record) in layouts() {
         for (ipv4, cidr, admitted) in rows {
             let mut written = record.clone();
-            let eni = &mut written.eni.as_mut().unwrap().eni;
-            eni.ipv4 = admitted.unwrap_or([192, 0, 2, 5]).into();
-            eni.cidr = ([192, 0, 2, 0].into(), 24);
+            let binding = written.eni.as_mut().unwrap();
+            let address = std::net::Ipv4Addr::from(admitted.unwrap_or([192, 0, 2, 5]));
+            binding.eni.ipv4 = address;
+            binding.eni.cidr = ([192, 0, 2, 0].into(), 24);
+            binding.net.addresses = vec![format!("{address}/24")];
             let expected = match admitted {
                 Some(_) => "as written",
                 None => "eni.ipv4",
@@ -451,6 +461,7 @@ fn an_eni_address_that_is_unspecified_multicast_or_outside_its_recorded_subnet_i
             let edits = [
                 ("eni.ipv4=10.0.1.5\n", format!("eni.ipv4={ipv4}\n")),
                 ("eni.cidr=10.0.1.0/24\n", format!("eni.cidr={cidr}\n")),
+                (SAVED, format!("eni.addresses={ipv4}/24\n")),
             ];
             for (reader, answer) in read_by_both(&record, &edits, &written) {
                 if answer != expected {
@@ -462,6 +473,60 @@ fn an_eni_address_that_is_unspecified_multicast_or_outside_its_recorded_subnet_i
     assert!(
         wrong.is_empty(),
         "(the address in its CIDR, the layout, the reader: its answer) {wrong:#?}"
+    );
+}
+
+/// A record's `eni.ipv4` is one of the addresses its `eni.addresses` saves. A bind publishes its record only
+/// where the device's captured addresses hold the ENI's address, so a record whose saved list lacks it, an
+/// empty list among them, is one no bind wrote, and a start would send from an address the record does not
+/// show the ENI to hold. The encoder's text of a client's and of an owner's record holds `10.0.1.5` in
+/// `10.0.1.0/24` and saves that one address. With `eni.ipv4` alone replaced by `10.0.1.6`, inside the subnet
+/// and of no refused class, and with the saved list alone emptied, the read by the file's path and the read
+/// under the owner lock each refuse the record naming `eni.ipv4`. With the address and its saved address both
+/// replaced by `10.0.1.6` the record is read as written, so the address's change alone is no ground of the
+/// refusal. A decode that holds the address to its subnet and its classes alone admits the first two rows.
+#[test]
+fn an_eni_address_that_the_record_s_saved_addresses_lack_is_refused_by_both_reads() {
+    let address = ("eni.ipv4=10.0.1.5\n", "eni.ipv4=10.0.1.6\n");
+    let moved = "eni.addresses=10.0.1.6/24 brd 10.0.1.255 metric 1003 noprefixroute\n";
+    let rows: [(&str, Replaced<'_>, bool); 3] = [
+        (
+            "the address changed beside its saved address",
+            &[address],
+            false,
+        ),
+        (
+            "the saved list emptied",
+            &[(SAVED, "eni.addresses=\n")],
+            false,
+        ),
+        (
+            "the address and its saved address changed together",
+            &[address, (SAVED, moved)],
+            true,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let mut written = record.clone();
+        let binding = written.eni.as_mut().unwrap();
+        binding.eni.ipv4 = [10, 0, 1, 6].into();
+        binding.net.addresses = vec!["10.0.1.6/24 brd 10.0.1.255 metric 1003 noprefixroute".into()];
+        for (row, edits, admitted) in rows {
+            let expected = if admitted { "as written" } else { "eni.ipv4" };
+            let edits: Vec<(&str, String)> = (edits.iter())
+                .map(|(from, to)| (*from, (*to).to_owned()))
+                .collect();
+            for (reader, answer) in read_by_both(&record, &edits, &written) {
+                if answer != expected {
+                    wrong.push(format!("{row}, {layout}, {reader}: {answer}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the row, the layout, the reader: its answer) {wrong:#?}"
     );
 }
 
@@ -1089,9 +1154,10 @@ fn ib_cidr_admission_every_mapping_prefix_reads_under_the_shared_rule() {
     let path = dir.join("mappings");
     let mut mappings = sample(None);
     // `10.0.1.77` lies in `10.0.1.77/p` under every prefix, so the ENI's address stays inside each subnet a
-    // row records and the read's answer turns on the CIDR alone.
+    // row records and the read's answer turns on the CIDR alone. The record saves that address.
     let mut binding = eni(1);
     binding.eni.ipv4 = [10, 0, 1, 77].into();
+    binding.net.addresses = vec!["10.0.1.77/24".into()];
     mappings.eni = Some(binding);
     mappings.write(&path).unwrap();
     let good = fs::read_to_string(&path).unwrap();
@@ -1250,7 +1316,8 @@ fn not_refused_over(
 /// A write of a record whose ENI address the read refuses returns `InvalidInput` and leaves the record that
 /// stood at the path byte for byte, a client's and an owner's alike: the encoder reads each record back
 /// through the read ahead of its install. The standing record holds `192.0.2.5` in `192.0.2.0/24`, which the
-/// writer admits and the read returns as written. Each refused record differs from it in the address and its
+/// writer admits and the read returns as written. Each refused record differs from it in the address, the one
+/// address it saves, which is that address, and its
 /// subnet alone: `0.0.0.0` in `0.0.0.0/24`, `233.252.0.1` in `233.252.0.0/24`, `198.51.100.5` beside
 /// `192.0.2.0/24`, `127.0.0.1` in `127.0.0.0/8`, and `255.255.255.255` in `255.255.255.0/24`.
 #[test]
@@ -1259,9 +1326,10 @@ fn a_write_of_a_record_with_a_refused_eni_address_is_refused_and_the_standing_re
     for (layout, record) in layouts() {
         let addressed = |ipv4: [u8; 4], network: [u8; 4], prefix: u8| {
             let mut mappings = record.clone();
-            let eni = &mut mappings.eni.as_mut().unwrap().eni;
-            eni.ipv4 = ipv4.into();
-            eni.cidr = (network.into(), prefix);
+            let binding = mappings.eni.as_mut().unwrap();
+            binding.eni.ipv4 = ipv4.into();
+            binding.eni.cidr = (network.into(), prefix);
+            binding.net.addresses = vec![format!("{}/{prefix}", binding.eni.ipv4)];
             mappings
         };
         let written = not_refused_over(
@@ -1291,6 +1359,41 @@ fn a_write_of_a_record_with_a_refused_eni_address_is_refused_and_the_standing_re
     assert!(
         wrong.is_empty(),
         "(the layout, (the address in its CIDR, the write's answer, the standing record's bytes as they stood)): {wrong:?}"
+    );
+}
+
+/// A write of a record whose saved addresses lack the ENI's address returns `InvalidInput` and leaves the
+/// record that stood at the path byte for byte, a client's and an owner's alike. The standing record holds
+/// `10.0.1.5` and saves it. One refused record holds `10.0.1.6` beside that saved address; the other holds
+/// `10.0.1.5` and saves no address.
+#[test]
+fn a_write_of_a_record_whose_saved_addresses_lack_the_eni_s_address_is_refused_and_the_standing_record_stays()
+ {
+    let mut wrong = Vec::new();
+    for (layout, record) in layouts() {
+        let changed = |edit: fn(&mut EniBinding)| {
+            let mut mappings = record.clone();
+            edit(mappings.eni.as_mut().unwrap());
+            mappings
+        };
+        let written = not_refused_over(
+            &record,
+            vec![
+                (
+                    "the address changed beside its saved address",
+                    changed(|binding| binding.eni.ipv4 = [10, 0, 1, 6].into()),
+                ),
+                (
+                    "the saved list emptied",
+                    changed(|binding| binding.net.addresses.clear()),
+                ),
+            ],
+        );
+        wrong.extend(written.into_iter().map(|row| (layout, row)));
+    }
+    assert!(
+        wrong.is_empty(),
+        "(the layout, (the row, the write's answer, the standing record's bytes as they stood)): {wrong:?}"
     );
 }
 
