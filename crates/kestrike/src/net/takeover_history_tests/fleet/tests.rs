@@ -2805,9 +2805,14 @@ fn a_neighbour_get_counts_inside_the_window_only_while_it_is_open() {
     let config = Config::six(1);
     let mut fleet = seeded(&config);
     fleet.window = true;
-    fleet.settle(0, (Purpose::Neighbour, None), (true, false, true));
+    let got = Got {
+        served: true,
+        whole: true,
+        ..Got::default()
+    };
+    fleet.settle(0, (Purpose::Neighbour, None), got);
     fleet.window = false;
-    fleet.settle(1, (Purpose::Neighbour, None), (true, false, true));
+    fleet.settle(1, (Purpose::Neighbour, None), got);
     let inside: Vec<bool> = fleet.neighbours.iter().map(|s| s.inside).collect();
     assert_eq!(inside, [true, false]);
 }

@@ -3674,6 +3674,13 @@ pub(super) struct Flight {
     get: GetRecord,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Got {
+    served: bool,
+    missing: bool,
+    whole: bool,
+}
+
 impl Flight {
     fn whole(&self) -> bool {
         self.get.bytes == content(self.get.n, first(self.get.n))
@@ -5040,8 +5047,11 @@ impl<'c> Fleet<'c> {
 
     fn land(&mut self, flight: Flight, ended: GetEnd) {
         let whole = flight.whole();
-        let exact = ended.outcome == Fetched::Complete && whole;
-        let missing = ended.outcome == Fetched::Missing;
+        let got = Got {
+            served: ended.outcome == Fetched::Complete && whole,
+            missing: ended.outcome == Fetched::Missing,
+            whole,
+        };
         let Flight {
             at,
             purpose,
@@ -5052,7 +5062,7 @@ impl<'c> Fleet<'c> {
         if whole {
             self.admit(at, get.tenure, oracles::Admitted::Hit, pages);
         }
-        self.settle(at, (purpose, loss), (exact, missing, whole));
+        self.settle(at, (purpose, loss), got);
     }
 
     /// Fails, with an I/O error, every command the device of a cell under a window of device errors holds and has not
@@ -5213,12 +5223,12 @@ impl<'c> Fleet<'c> {
         })
     }
 
-    fn settle(
-        &mut self,
-        at: usize,
-        (purpose, loss): (Purpose, Option<usize>),
-        (served, missing, whole): (bool, bool, bool),
-    ) {
+    fn settle(&mut self, at: usize, (purpose, loss): (Purpose, Option<usize>), got: Got) {
+        let Got {
+            served,
+            missing,
+            whole,
+        } = got;
         match purpose {
             Purpose::Sweep => {
                 self.swept += u32::from(served);
@@ -5249,7 +5259,7 @@ impl<'c> Fleet<'c> {
     /// allowance and a sweep holds one GET in flight, so pressure is a driver defect and no answer of the shard.
     fn send(&mut self, live: &mut Live<'_>, at: usize, n: u8, purpose: Purpose) {
         if self.refuse_sweep == Some(n) && matches!(purpose, Purpose::Sweep) {
-            return self.settle(at, (purpose, self.watching), (false, false, false));
+            return self.settle(at, (purpose, self.watching), Got::default());
         }
         let pages = self.page_counts(at);
         let serving = live[at].as_mut().expect("a request's shard serves");
@@ -5263,7 +5273,7 @@ impl<'c> Fleet<'c> {
                 get: GetRecord::new(id, (n, &[first(n)]), serving),
             }),
             Err(GetRefused::NoSession | GetRefused::Unrouted) => {
-                self.settle(at, (purpose, self.watching), (false, false, false))
+                self.settle(at, (purpose, self.watching), Got::default())
             }
             Err(pressure) => panic!(
                 "shard {}: the client refused the driver's GET locally: {pressure:?}",

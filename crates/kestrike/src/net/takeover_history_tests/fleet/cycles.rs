@@ -22,7 +22,7 @@ use super::draws::{self, Draws, Refusal, Tag};
 use super::faults::{Action, Episode, Reach, Trigger};
 use super::hosts::{BRIEF_ROUNDS, PAUSE_ROUNDS, Scenario};
 use super::topology::{Placing, Topology};
-use super::{Config, Fleet, Live, Purpose, Report, Stopped, replay, run};
+use super::{Config, Fleet, Got, Live, Purpose, Report, Stopped, replay, run};
 use crate::net::observe::{Lenses, Tables, tables};
 
 pub(crate) const ROUNDS: usize = 16;
@@ -970,7 +970,13 @@ impl Fleet<'_> {
         flight.get.dropped(&mut self.cells[flight.at].world.events);
         match flight.purpose {
             Purpose::Background => self.cycles.work.interrupted += 1,
-            purpose => self.settle(flight.at, (purpose, flight.loss), (false, false, whole)),
+            purpose => {
+                let got = Got {
+                    whole,
+                    ..Got::default()
+                };
+                self.settle(flight.at, (purpose, flight.loss), got);
+            }
         }
         if whole {
             let hit = super::oracles::Admitted::Hit;
