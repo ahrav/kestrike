@@ -313,7 +313,7 @@ pub enum DropReason {
     Body,
     /// A handler exit or the PUT core refused it. The CONFIRM token check and the PROBE queue and shard checks run
     /// before session admission, so they name this reason even when the session table would also refuse the frame;
-    /// a WHO HOLDS meets the same queue and shard checks and takes no session admission. The exits, by kind:
+    /// a WHO HOLDS meets the same queue and shard checks and takes no session admission. Among the exits, by kind:
     /// - HELLO: the session table took it and its peer has no reply slot.
     /// - CONFIRM: no serving token, or one that admits no reply; after session admission, a repeat CONFIRM under
     ///   another tenure, or a peer with no reply slot.
@@ -1747,17 +1747,27 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// The warm load's refusal, when the attach's metadata outcome is `Unloadable`, with what the tenure reports
-    /// beside it: the retention account once the load's stage recorded one, and the attach's completed reads.
-    /// [`Self::report_entry_at`] reads the same three values, so the owner's entry and the final entry of a
-    /// bring-up held on the refusal agree.
+    /// beside it: the cause the load recorded, the class of the clock's reason beside the cause `Clock`, the
+    /// retention account once the load's stage recorded one, and the attach's completed reads. A load refused with
+    /// the cause `Clock` records its reason: the warm load gives that cause only for the verdicts `ClockReason::of`
+    /// names, a malformed pair reading `Saved` and an expired one being left out, so the class stands beside that
+    /// cause. [`Self::report_entry_at`] takes the refusal,
+    /// the cause and the class from this value, so the owner's entry and the final entry of a bring-up held on the
+    /// refusal agree.
     pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {
         let crate::storage::MetadataOutcome::Unloadable(refusal) = self.volume.metadata_outcome()
         else {
             return None;
         };
+        let warm = self.volume.recovery_report().warm;
+        debug_assert!(
+            warm.cause != Some(crate::storage::LoadCause::Clock) || warm.reason.is_some(),
+            "a load refused with the cause `Clock` records its reason"
+        );
         Some(crate::failover::report::RefusedLoad {
             refusal,
-            cause: self.volume.recovery_report().warm.cause,
+            cause: warm.cause,
+            class: warm.reason.map(crate::failover::report::ClockClass::from),
             retention: self.retention(),
             served: self.volume.counters().complete,
         })
@@ -2229,7 +2239,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub fn poll_report(
         &self,
-    ) -> Result<crate::storage::PolledReport, crate::failover::evidence::NotSole> {
+    ) -> Result<crate::storage::PolledReport, crate::storage::PolledRefusal> {
         self.volume.poll_report()
     }
 
@@ -2238,8 +2248,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// ([`Volume::polled_since_fault`](crate::storage::Volume::polled_since_fault)).
     pub fn polled_since_fault(
         &self,
-        polled: Result<crate::storage::PolledReport, crate::failover::evidence::NotSole>,
-    ) -> Result<crate::storage::PolledReport, crate::failover::evidence::NotSole> {
+        polled: Result<crate::storage::PolledReport, crate::storage::PolledRefusal>,
+    ) -> Result<crate::storage::PolledReport, crate::storage::PolledRefusal> {
         self.volume.polled_since_fault(polled)
     }
 
@@ -2255,7 +2265,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub fn owner_poll(
         &mut self,
         holder: &crate::failover::poll::Holder,
-        report: Result<&crate::failover::evidence::Report<'_>, crate::failover::evidence::NotSole>,
+        report: Result<&crate::failover::evidence::Report<'_>, crate::storage::PolledRefusal>,
         reads: &crate::failover::poll::Reads<'_>,
         sent_at: u64,
         now_us: u64,
@@ -2285,7 +2295,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         standby: &crate::failover::reconcile::StandbyGate,
         holder: &crate::failover::poll::Holder,
         verdict: &crate::failover::poll::Verdict,
-        report: Result<&crate::failover::evidence::Report<'_>, crate::failover::evidence::NotSole>,
+        report: Result<&crate::failover::evidence::Report<'_>, crate::storage::PolledRefusal>,
         volume: &crate::failover::records::VolumeRecord,
     ) -> Vec<crate::failover::evidence::Pair> {
         self.observe_unwind();
@@ -2355,13 +2365,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let attach = self.volume.tenure().target();
         let fell_back = (observed.recovery.filter(|_| cold))
             .and_then(|status| status.fallen_back_behind(attach));
-        let (load_refusal, load_cause) = match metadata {
-            crate::storage::MetadataOutcome::Unloadable(refusal) => {
-                (Some(refusal), self.volume.recovery_report().warm.cause)
-            }
-            _ => (
+        // A cold-fallback record names no class: the fallback drops a checkpoint only behind the cause `Saved` or
+        // `Limit` and holds on every other (`decide` in `host::fallback`).
+        let (load_refusal, load_cause, clock_class) = match self.refused_load() {
+            Some(load) => (Some(load.refusal), load.cause, load.class),
+            None => (
                 fell_back.map(|fell_back| fell_back.refusal),
                 fell_back.map(|fell_back| fell_back.cause),
+                None,
             ),
         };
         Some(VolumeEntry {
@@ -2409,6 +2420,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             metadata: Some(Metadata::from(&metadata)),
             load_refusal,
             load_cause,
+            clock_class,
             recovery: observed
                 .recovery
                 .map_or(Recovery::UNAVAILABLE, |status| status.recovery(now_us)),
@@ -2531,10 +2543,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.poisoned || self.armed
     }
 
-    /// Whether this attach lost its device ([`Volume::is_lost`]): the command table lost its admission, on a submit
-    /// the driver refused `DeviceGone`, as it does after a controller event, or on a submit that unwound; or a
-    /// volume tick or close unwound. Admission ends for the rest of the attach, and the call that first observes
-    /// the loss withdraws the storage's readiness attempt.
+    /// Whether this attach lost its device ([`Volume::is_lost`]).
     pub fn lost(&self) -> bool {
         self.volume.is_lost()
     }

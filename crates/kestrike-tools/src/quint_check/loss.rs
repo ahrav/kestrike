@@ -1096,6 +1096,15 @@ fn run_mutants() -> Vec<(&'static str, &'static str, Vec<String>, Mutations)> {
 type Replacements = &'static [(&'static str, &'static str)];
 type Refusals = &'static [(&'static str, &'static str)];
 
+macro_rules! refused_spare {
+    ($named:literal) => {
+        concat!(
+            r#"ev.op == "flip" and ev.pc == "unused" and ev.res == "foreign" "#,
+            $named
+        )
+    };
+}
+
 /// Each guarded search names the statement it keeps, its root, its mutations and the refusals it must reach,
 /// each with the name of the case that reaches it. With the spare naming's judgment out, a typed flip of
 /// shard 2 reads at `unused` a spare whose record names shard 1, shard 1's replacement, or one whose record
@@ -1108,17 +1117,13 @@ const GUARDS: &[(&str, &str, &str, Replacements, Refusals)] = &[(
     &[
         (
             "flip-refuses-foreign-spare-reached",
-            concat!(
-                r#"ev.op == "flip" and ev.pc == "unused" and ev.res == "foreign" "#,
+            refused_spare!(
                 "and volRecs.get(ev.vol).shard != 0 and volRecs.get(ev.vol).shard != ev.shard"
             ),
         ),
         (
             "flip-refuses-unnamed-spare-reached",
-            concat!(
-                r#"ev.op == "flip" and ev.pc == "unused" and ev.res == "foreign" "#,
-                "and volRecs.get(ev.vol).shard == 0"
-            ),
+            refused_spare!("and volRecs.get(ev.vol).shard == 0"),
         ),
     ],
 )];
