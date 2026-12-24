@@ -1035,6 +1035,23 @@ fn holds_fsync(job: &Job) -> bool {
     job.option("fsync").is_some()
 }
 
+struct Checked<'j, 'r> {
+    jobs: &'j [Job],
+    layout: Layout,
+    members: &'r Members,
+    path: String,
+}
+
+impl<'j, 'r> Checked<'j, 'r> {
+    fn job(&self) -> &'j Job {
+        &self.jobs[0]
+    }
+
+    fn side(&self, word: &str) -> Result<(&'r Members, String), Refusal> {
+        child(self.members, word, &self.path)
+    }
+}
+
 fn judged(
     workload: &Workload,
     expected: &[Job],
@@ -1124,26 +1141,26 @@ fn judged(
         {
             return Err(Refusal::Group(job.name.clone(), found, group));
         }
-        checked.push((job.name.as_str(), members, path));
+        checked.push(Checked {
+            jobs,
+            layout: layout(jobs),
+            members,
+            path,
+        });
     }
-    let whole = |job: &str| -> (&Members, &str) {
-        let (_, members, path) = checked
-            .iter()
-            .find(|(name, _, _)| *name == job)
-            .expect("the jobs of the derivation are checked");
-        (*members, path.as_str())
-    };
     let side = |job: &str, word: &str| -> Result<(&Members, String), Refusal> {
-        let (members, path) = whole(job);
-        child(members, word, path)
+        let entry = checked.iter().find(|entry| entry.job().name == job);
+        let entry = entry.expect("the jobs of the derivation are checked");
+        entry.side(word)
     };
     let driven = |job: &Job| match job.option("rw") {
         Some("write") => "write",
         _ => "read",
     };
-    for job in entries.iter().map(|jobs| &jobs[0]) {
+    for entry in &checked {
+        let job = entry.job();
         for word in ["read", "write", "trim"] {
-            let (members, path) = side(&job.name, word)?;
+            let (members, path) = entry.side(word)?;
             for key in ["short_ios", "drop_ios"] {
                 if integer(members, key, &path)? != 0 {
                     return Err(Refusal::Partial(job.name.clone(), word, key));
@@ -1161,7 +1178,7 @@ fn judged(
                 return Err(Refusal::Samples(job.name.clone()));
             }
         }
-        let (sync, path) = side(&job.name, "sync")?;
+        let (sync, path) = entry.side("sync")?;
         let (latency, at) = child(sync, "lat_ns", &path)?;
         let synced = integer(sync, "total_ios", &path)? + integer(latency, "N", &at)?;
         if !holds_fsync(job) && synced != 0 {
@@ -1170,12 +1187,9 @@ fn judged(
     }
     let span = u128::from(workload.volume_gib()) << 30;
     let timed = |job: &Job| job.option("runtime").is_some();
-    for job in entries
-        .iter()
-        .map(|jobs| &jobs[0])
-        .filter(|job| !timed(job))
-    {
-        let (written, path) = side(&job.name, "write")?;
+    for entry in checked.iter().filter(|entry| !timed(entry.job())) {
+        let job = entry.job();
+        let (written, path) = entry.side("write")?;
         let bytes = integer(written, "io_bytes", &path)?;
         if bytes != span {
             return Err(Refusal::Prefill(job.name.clone(), bytes));
@@ -1187,22 +1201,22 @@ fn judged(
     let aligned = sizes.iter().all(|share| share.0 % least == 0);
     let whole_passes = span % least == 0 && aligned;
     let mut table_last = 0;
-    for jobs in &entries {
-        let job = &jobs[0];
-        if let Layout::Drawn | Layout::Grouped = layout(jobs) {
-            let (members, path) = side(&job.name, driven(job))?;
+    for entry in &checked {
+        let job = entry.job();
+        if let Layout::Drawn | Layout::Grouped = entry.layout {
+            let (members, path) = entry.side(driven(job))?;
             let requests = integer(members, "total_ios", &path)?;
             let sum = spread.sum(requests, integer(members, "io_bytes", &path)?);
             table_last = table_last.max(sum.map_or(0, |sum| spread.parts(sum).1));
         }
     }
     let counts = table(&spread.terms, table_last).map_err(Refusal::Table)?;
-    for jobs in &entries {
-        let job = &jobs[0];
+    for entry in &checked {
+        let (jobs, job) = (entry.jobs, entry.job());
         let job_count = jobs.len() as u128;
-        let shape = layout(jobs);
+        let shape = entry.layout;
         let name = || job.name.clone();
-        let (members, path) = side(&job.name, driven(job))?;
+        let (members, path) = entry.side(driven(job))?;
         let requests = integer(members, "total_ios", &path)?;
         let bytes = integer(members, "io_bytes", &path)?;
         let fits = match shape {
@@ -1219,8 +1233,7 @@ fn judged(
         if runtime == 0 {
             return Err(Refusal::Runtime(job.name.clone()));
         }
-        let (entry, at) = whole(&job.name);
-        let total = integer(entry, "job_runtime", at)?;
+        let total = integer(entry.members, "job_runtime", &entry.path)?;
         if total + job_count < job_count * seconds * 1000 {
             return Err(Refusal::Short(job.name.clone()));
         }
@@ -1230,7 +1243,7 @@ fn judged(
             return Err(Refusal::Overrun(job.name.clone()));
         }
         let longest = |word: &'static str| -> Result<u128, Refusal> {
-            let (members, path) = side(&job.name, word)?;
+            let (members, path) = entry.side(word)?;
             let (latency, path) = child(members, "lat_ns", &path)?;
             let max = integer(latency, "max", &path)?;
             let samples = integer(latency, "N", &path)?;
@@ -1252,7 +1265,7 @@ fn judged(
         let mut grace = longest(driven(job))? + percent;
         let mut counted = None;
         if holds_fsync(job) {
-            let (sync, path) = side(&job.name, "sync")?;
+            let (sync, path) = entry.side("sync")?;
             let syncs = integer(sync, "total_ios", &path)?;
             let pass_syncs = match whole_passes {
                 true => 0,
@@ -1277,7 +1290,7 @@ fn judged(
             return Err(Refusal::NoBytes(job.name.clone()));
         }
         if let Some((syncs, most_syncs)) = counted {
-            let (sync, path) = side(&job.name, "sync")?;
+            let (sync, path) = entry.side("sync")?;
             let (latency, path) = child(sync, "lat_ns", &path)?;
             if integer(latency, "N", &path)? != syncs {
                 return Err(Refusal::Samples(job.name.clone()));
@@ -1327,11 +1340,12 @@ fn judged(
     }
     if let Mode::Shape(devices) = mode {
         let (mut lines, mut notes) = (Vec::new(), Vec::new());
-        let sections = expected.chunks(devices.names.len()).skip(1);
-        for (measure, jobs) in SHAPE_MEASURES.into_iter().zip(sections) {
+        let sections = checked.chunks(devices.names.len()).skip(1);
+        for (measure, section) in SHAPE_MEASURES.into_iter().zip(sections) {
             let (mut value, mut low, mut high) = (0, 0, 0);
-            for (job, device) in jobs.iter().zip(&devices.names) {
-                let (members, path) = side(&job.name, driven(job))?;
+            for (entry, device) in section.iter().zip(&devices.names) {
+                let job = entry.job();
+                let (members, path) = entry.side(driven(job))?;
                 let (rate, least, most) = rate(&job.name, members, &path)?;
                 let name = &job.name;
                 notes.push(format!("job {name} on {device:?}: {rate} bytes a second"));

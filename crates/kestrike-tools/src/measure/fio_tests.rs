@@ -480,6 +480,20 @@ fn a_job_whose_options_differ_from_the_derivation_is_refused() {
     assert_eq!(refused(&dropped), Refusal::Options("read".to_owned()));
     let renamed = nth(OUTPUT, "\"iodepth\" : \"2\"", 4, "\"iodepth\" : 2");
     assert_eq!(refused(&renamed), Refusal::Options("write-rate".to_owned()));
+    let mistyped = |output: &str| {
+        let marked = member(output, "prefill", "sync", "total_ios", MARK);
+        marked.replace(&MARK.to_string(), "\"0\"")
+    };
+    assert_eq!(
+        refused(&mistyped(OUTPUT)),
+        Refusal::Shape("output.jobs[0].sync.total_ios".to_owned()),
+        "a sync count of the first entry that is no number"
+    );
+    assert_eq!(
+        refused(&mistyped(&renamed)),
+        Refusal::Options("write-rate".to_owned()),
+        "the options of the last entry are held ahead of any entry's sides"
+    );
 }
 
 #[test]
