@@ -1102,3 +1102,22 @@ fn a_string_that_can_never_start_ends_the_tool_ahead_of_its_removal() {
         assert!(cause.contains(named), "{row}: {cause}");
     }
 }
+
+/// A write that fails is an ending of its own. A directory stands at the name of the write's
+/// new file, `.one-fence.json.new`, in the fences' receipt directory, and the probe is refused.
+/// The tool ends with status 2 and one line that holds `cannot write`, behind both commands;
+/// the directory stands and the receipt is absent. A tool that drops the write's error ends
+/// with status 0 and the line of a recorded refusal, with no receipt.
+#[test]
+fn a_write_that_fails_ends_the_tool_with_no_receipt() {
+    let tree = tree(IDENTITY, REFUSED, EXPECT);
+    let staged = ".one-fence.json.new";
+    fs::create_dir(tree.0.join("chaos/receipts/fences").join(staged))
+        .expect("the directory at the new file's name is made");
+    let ran = probed(&tree.0, FENCE);
+    stopped(&ran, 2, "a directory at the name of the write's new file");
+    let cause = text(&ran.stderr);
+    assert!(cause.contains("cannot write"), "{cause}");
+    assert_eq!(made(&tree.0), [ASKED, STARTED]);
+    assert_eq!(receipts(&tree.0), [staged]);
+}
