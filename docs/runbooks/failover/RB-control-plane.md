@@ -215,7 +215,7 @@
   with the start, the two change times, the resolution of the path and the start, behind the read of `pages`,
   and take no earlier reading of them for it. Where they do not show `{config}` unchanged since the start, or
   a run of `verdict` refused `{config}`, hold `pages` as not read: compare no count with it, name no page
-  bound as a cause and record that `pages` was not read. A first-item probe shows less: it
+  bound as a cause from the counts alone and record that `pages` was not read. A first-item probe shows less: it
   can pass while a later page fails. The
   instance listing needs `--include-all-instances`: the loop lists stopped instances too
   (`crates/kestrike-aws/src/ec2/instances.rs`), and the CLI leaves them out by default.

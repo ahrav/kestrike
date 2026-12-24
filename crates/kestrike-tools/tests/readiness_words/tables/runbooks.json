@@ -171,7 +171,7 @@
    "region": [{"step": "2", "field": "Action"}],
    "in": ["So the value read is the unit's only where `{config}` is shown unchanged since that start",
           "behind the read of `pages`, and take no earlier reading of them for it",
-          "hold `pages` as not read: compare no count with it, name no page bound as a cause and record that `pages` was not read"]},
+          "hold `pages` as not read: compare no count with it, name no page bound as a cause from the counts alone and record that `pages` was not read"]},
   {"case": "a_committed_control_plane_runbook_reads_a_captured_line_of_an_exit_2_or_1_no_further_than_its_label",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "2", "field": "Action"}],
