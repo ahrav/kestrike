@@ -728,3 +728,32 @@ fn a_write_with_no_file_read_reaches_no_exchange_and_takes_the_steps_it_took() {
     );
     assert_eq!(untaken, None, "the write with a file read took the seam");
 }
+
+/// The refusal at a taken displaced name is the one instruction the operator reads, and the move of the entry
+/// is what clears the refusal. Its text puts the record's check ahead of that move: the entry is moved aside
+/// only once the record is shown to hold what its owner last wrote; where that is not shown, both stay and no
+/// owner is started; and the moved entry is kept. A text that tells the move first lets a record another
+/// party wrote stand as the file the next write replaces.
+#[test]
+fn the_refusal_at_a_taken_displaced_name_puts_the_record_s_check_ahead_of_the_entry_s_move() {
+    let dir = scratch("taken-order");
+    let record = dir.join("record");
+    fs::write(&record, READ).unwrap();
+    fs::write(dir.join("record.displaced"), TAKEN).unwrap();
+    let read = fs::File::open(&record).unwrap();
+    let refused = HeldDirectory::containing(&record)
+        .and_then(|(directory, name)| Mappings::write_kept_over(&directory, name, WRITTEN, &read));
+    fs::remove_dir_all(dir).unwrap();
+    let text = refused.map(drop).unwrap_err().to_string();
+    let order = [
+        "compare it with the record, and move it aside,",
+        "only once the record is shown to hold what its owner last wrote;",
+        "where that is not shown, leave both as they stand and start no owner over the directory.",
+        "Keep the moved entry, and remove it only where its own origin shows that nothing else needs it",
+    ];
+    let places = order.map(|part| text.find(part));
+    assert!(
+        places.iter().all(Option::is_some) && places.is_sorted(),
+        "the instruction's parts in their order: {places:?} in {text}"
+    );
+}

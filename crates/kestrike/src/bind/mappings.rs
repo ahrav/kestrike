@@ -1480,9 +1480,10 @@ impl Mappings {
                      that entry stand as they stood. The entry can be an earlier write's own file, the file an \
                      earlier write replaced, a file another party put at the record's name, or a file that stood \
                      under this name before the name was reserved: with no owner started over the directory, \
-                     compare it with the record and move it aside under a name that is no record's, no staging \
-                     name and no displaced name; remove it only once the record is shown to hold what its owner \
-                     last wrote"
+                     compare it with the record, and move it aside, under a name that is no record's, no staging \
+                     name and no displaced name, only once the record is shown to hold what its owner last wrote; \
+                     where that is not shown, leave both as they stand and start no owner over the directory. Keep \
+                     the moved entry, and remove it only where its own origin shows that nothing else needs it"
                 );
                 Err(Precondition::error(text, taken))
             }
