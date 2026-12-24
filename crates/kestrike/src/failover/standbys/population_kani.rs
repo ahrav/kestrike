@@ -770,6 +770,8 @@ mod verification {
             invalidations: Gauge::Unavailable,
             read_defects: None,
             served: None,
+            ended_exit: None,
+            witness: None,
         }
     }
 

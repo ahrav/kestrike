@@ -620,3 +620,51 @@ fn a_retried_older_nomination_leaves_the_newer_witness_queued() {
     link.inbox.drain(|message| drained.push(message));
     assert_eq!(drained, [newer], "the witness with the later expiry stays");
 }
+
+#[test]
+fn a_version_5_status_decodes_the_end_labels_of_schema_6_and_refuses_an_ended_exit() {
+    use crate::failover::report::{
+        ENTRY_5, ENTRY_6, EndedExit, Exit, ExitOperation, ExitStatus, VolumeEntry,
+    };
+    let status = full(Phase::Serving, Some(Ended::Rerun));
+    let entry = status.entry.unwrap();
+    let old = encoded(&Message::Status(Box::new(status)));
+    let later = |entry: &VolumeEntry, ending: u8| {
+        let mut bytes = old[..old.len() - ENTRY_5].to_vec();
+        bytes[..2].copy_from_slice(&5_u16.to_be_bytes());
+        bytes[super::HEADER + 2] = ending;
+        bytes.extend(entry.encode_as::<ENTRY_6>().unwrap());
+        bytes
+    };
+    for (code, label) in [(9, Ended::RoleChanged), (10, Ended::Takeover)] {
+        let expected = Status {
+            ended: Some(label),
+            ..status
+        };
+        let decoded = decode(&later(&entry, code));
+        assert_eq!(
+            decoded,
+            Ok(Message::Status(Box::new(expected))),
+            "{label:?}"
+        );
+        let mut former = old.clone();
+        former[super::HEADER + 2] = code;
+        assert_eq!(decode(&former), Err(LinkError::Field), "{label:?}");
+    }
+    assert_eq!(decode(&later(&entry, 11)), Err(LinkError::Field));
+    let kept = VolumeEntry {
+        ended_exit: Some(EndedExit {
+            exit: Exit {
+                operation: ExitOperation::new([7; 16]).unwrap(),
+                status: ExitStatus::Exited,
+            },
+            tenure: entry.tenure.unwrap_or(status.tenure.unwrap()),
+            withdrawal: None,
+        }),
+        ..entry
+    };
+    let ending = old[super::HEADER + 2];
+    assert_eq!(decode(&later(&kept, ending)), Err(LinkError::Field));
+    let same = Message::Status(Box::new(status));
+    assert_eq!(decode(&later(&entry, ending)), Ok(same));
+}

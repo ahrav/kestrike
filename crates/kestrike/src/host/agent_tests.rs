@@ -5473,3 +5473,82 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
     };
     assert_eq!(built(&unread, Some(load), completed), None);
 }
+
+#[test]
+fn a_status_with_values_past_the_sealed_schema_seals_folded_beside_the_host_s_other_volumes() {
+    use crate::failover::report::{Exit, ExitOperation, ExitStatus, Retention, SCHEMA};
+    assert_eq!(SCHEMA, 5);
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let exit = Exit {
+        operation: ExitOperation::new([7; 16]).unwrap(),
+        status: ExitStatus::Overtaken,
+    };
+    let rows: [(&str, Option<Ended>, VolumeEntry, Option<Ended>); 4] = [
+        (
+            "role-changed",
+            Some(Ended::RoleChanged),
+            reporting_status(2).entry.unwrap(),
+            Some(Ended::Rerun),
+        ),
+        (
+            "takeover",
+            Some(Ended::Takeover),
+            reporting_status(2).entry.unwrap(),
+            Some(Ended::Rerun),
+        ),
+        (
+            "overtaken and a witness",
+            None,
+            VolumeEntry {
+                exit: Some(exit),
+                witness: Some(true),
+                ..reporting_status(2).entry.unwrap()
+            },
+            None,
+        ),
+        (
+            "an expired count and an unknown omitted count",
+            None,
+            VolumeEntry {
+                retention: Some(Retention {
+                    first_damage: None,
+                    installed: Some(5),
+                    omitted: None,
+                    expired: Some(3),
+                    held_units: 0,
+                    failed_units: 0,
+                    unread_units: 0,
+                    suffix_damage: 0,
+                    suffix_tails: 0,
+                    suffix_dropped: 0,
+                    suffix_unread: 0,
+                    slot_superseded: 0,
+                    slot_withheld: 0,
+                }),
+                ..reporting_status(2).entry.unwrap()
+            },
+            None,
+        ),
+    ];
+    for (name, ended, entry, sealed) in rows {
+        let later = Status {
+            entry: Some(entry),
+            ended,
+            ..reporting_status(2)
+        };
+        let mut agent = synced(&records, &[reporting_status(1), later]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        assert_eq!(out.seal_refused, None, "{name}");
+        let report = Reader::default()
+            .accept(out.report.as_ref().expect(name), reader_key)
+            .unwrap();
+        let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
+        assert_eq!(shards, [1, 2], "{name}");
+        let folded = report.entries[1];
+        assert_eq!(folded.ended, sealed, "{name}");
+        let status = folded.exit.map(|exit| exit.status);
+        assert_eq!(status, entry.exit.map(|_| ExitStatus::Exited), "{name}");
+        assert_eq!((folded.witness, folded.ended_exit), (None, None), "{name}");
+        assert_eq!(folded.retention, None, "{name}");
+    }
+}

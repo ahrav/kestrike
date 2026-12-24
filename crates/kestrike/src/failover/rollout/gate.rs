@@ -1011,24 +1011,37 @@ struct Admitted {
     latched: Latched,
 }
 
+/// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
+///   keeps it on every later call.
+/// - Refused: `read` sets it when `refused` holds for the action, over any earlier value but `Taken`, and keeps it
+///   until a later call grades the transfer as `Grade::Unhealthy(Reason::Takeover)`.
+/// - Displaced: `read` sets it over `Shown` and `Refused` when the target's entry reads a lineage recovery beside
+///   the end label `takeover`, or the owner's report reads the action's exit as `overtaken`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Latched {
+    Shown(Shown),
+    Taken { halted: bool },
+    Refused,
+    Displaced { halted: bool },
+}
+
 /// - Handled: a fresh report of the transfer's outgoing owner showed an exit under the action's operation id as
 ///   withdrawn, waiting or exited on an entry of the shard whose withdrawal reads the planned cause. A withdrawal of
 ///   its tenure for another cause can yield the same labels on a pending request and is no such reading.
 /// - Recovered: a tick read the target at the tenure of its own bump by a completed lineage recovery
 ///   ([`graded`]), so the target holds the shard by the transfer and by no takeover.
-/// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
-///   keeps it on every later call.
-/// - Refused: `read` sets it when `refused` holds for the action, over any earlier value but `Taken`, and keeps it
-///   until a later call grades the transfer as `Grade::Unhealthy(Reason::Takeover)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Latched {
-    Neither,
-    Handled,
-    Recovered,
-    Both,
-    Taken,
-    Refused,
-    Displaced { halted: bool },
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Shown {
+    handled: bool,
+    ended: bool,
+    recovered: bool,
+    labeled: bool,
+}
+
+impl Default for Latched {
+    fn default() -> Self {
+        Self::Shown(Shown::default())
+    }
 }
 
 impl Latched {
@@ -1036,20 +1049,38 @@ impl Latched {
     /// only until its fact is set, and the grade's own reading of the record and of the target's entry serves the
     /// other.
     fn read(&mut self, action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
-        let handled = matches!(self, Self::Handled | Self::Both) || handled(action, observation);
         let (grade, lineage) = graded(action, observation, bounds);
         if self.against(action, observation, (grade, lineage)) {
             return grade;
         }
-        let recovered =
-            matches!(self, Self::Recovered | Self::Both) || lineage == Lineage::Transfer;
-        *self = match (handled, recovered) {
-            (false, false) => Self::Neither,
-            (true, false) => Self::Handled,
-            (false, true) => Self::Recovered,
-            (true, true) => Self::Both,
-        };
+        if let Self::Shown(shown) = self {
+            shown.handled = shown.handled || handled(exits(action, observation));
+            shown.ended = shown.ended || handled(ended_exits(action, observation));
+            shown.recovered |= lineage == Lineage::Unlabeled;
+            shown.labeled |= lineage == Lineage::Transfer;
+        }
         grade
+    }
+
+    fn releases(self) -> bool {
+        let Self::Shown(shown) = self else {
+            return false;
+        };
+        (shown.handled && (shown.recovered || shown.labeled)) || (shown.ended && shown.labeled)
+    }
+
+    fn owes(self) -> bool {
+        matches!(
+            self,
+            Self::Taken { halted: false } | Self::Displaced { halted: false }
+        )
+    }
+
+    fn pay(&mut self) {
+        match self {
+            Self::Taken { halted } | Self::Displaced { halted } => *halted = true,
+            Self::Shown(_) | Self::Refused => {}
+        }
     }
 }
 
@@ -1068,15 +1099,19 @@ impl Latched {
         let displaced = || {
             !super::tests::replaces(super::tests::Plant::DisplacedUnread, displaced) && displaced()
         };
-        if *self == Self::Taken || grade == Grade::Unhealthy(Reason::Takeover) {
-            *self = Self::Taken;
+        let halted = matches!(
+            self,
+            Self::Taken { halted: true } | Self::Displaced { halted: true }
+        );
+        if matches!(self, Self::Taken { .. }) || grade == Grade::Unhealthy(Reason::Takeover) {
+            *self = Self::Taken { halted };
         } else if matches!(self, Self::Displaced { .. }) {
         } else if displaced() {
             *self = Self::Displaced { halted: false };
         } else if *self == Self::Refused || refused(action, observation) {
             *self = Self::Refused;
         }
-        matches!(self, Self::Taken | Self::Refused | Self::Displaced { .. })
+        !matches!(self, Self::Shown(_))
     }
 }
 
@@ -1112,7 +1147,7 @@ impl Admitted {
             false => (row.latched).read(&row.action, observation, bounds),
         };
         if let Grade::Healthy { full } = graded
-            && (restart || row.latched == Latched::Both)
+            && (restart || row.latched.releases())
         {
             let kept = row.progress == Progress::Verified { full: true };
             row.progress = Progress::Verified { full: full || kept };
@@ -1362,6 +1397,7 @@ pub struct Gate {
     /// While `halt` stands, this release's id names its descriptor on this gate.
     /// A `Resume` and an installed `Rollback` clear `halt` and this field.
     carried_wave: Option<(Release, Authorization)>,
+    against: Vec<(ExitOperation, Latched)>,
 }
 
 /// What [`Gate::start_head`] reads of a `Start` or a `Rollback`: the decision of a command that installs nothing,
@@ -1508,6 +1544,7 @@ impl Gate {
             superseded: BTreeSet::new(),
             unkept: false,
             carried_wave: None,
+            against: Vec::new(),
         }
     }
 
@@ -1518,9 +1555,18 @@ impl Gate {
         let installed = (earlier.wave.as_ref())
             .map(|started| (started.release.clone(), started.authorization))
             .or_else(|| earlier.carried_wave.clone());
+        let against = |admitted: &Admitted| {
+            let carried = matches!(
+                admitted.latched,
+                Latched::Taken { .. } | Latched::Displaced { .. }
+            );
+            (carried && admitted.progress == Progress::Unverified)
+                .then_some((admitted.action.id, admitted.latched))
+        };
         Self {
             halt: earlier.halt,
             carried_wave: installed.filter(|_| earlier.halt.is_some()),
+            against: earlier.actions.iter().filter_map(against).collect(),
             ..Self::new(bounds)
         }
     }
@@ -1774,7 +1820,7 @@ impl Gate {
                 logged_us,
                 progress,
                 resumed_us: None,
-                latched: Latched::Neither,
+                latched: Latched::default(),
             });
         }
         for (row, mut action) in log.into_iter().enumerate() {
@@ -1813,12 +1859,13 @@ impl Gate {
             }
             self.one_digest(&actions, &action)?;
             index.insert(action.id.bytes(), actions.len());
+            let carried = (self.against.iter()).find(|(id, _)| *id == action.id);
             actions.push(Admitted {
                 action,
                 logged_us,
                 progress: Progress::Unverified,
                 resumed_us: None,
-                latched: Latched::Neither,
+                latched: carried.map_or_else(Latched::default, |(_, latched)| *latched),
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -2426,22 +2473,16 @@ impl Gate {
     fn latch(&mut self, observation: &Observation<'_>) -> Option<Shard> {
         if self.halt == Some(Reason::Takeover) {
             for admitted in &mut self.actions {
-                if admitted.latched == (Latched::Displaced { halted: false }) {
-                    admitted.latched = Latched::Displaced { halted: true };
-                }
+                admitted.latched.pay();
             }
         }
         if self.halt.is_some() || !self.seeded {
             return None;
         }
         let (compared, reason) = match self.engaged() {
-            true => match (self.action_halt(observation), self.displaced()) {
-                (Some(reason), _) => (0, Some(reason)),
-                (None, Some(at)) => {
-                    self.actions[at].latched = Latched::Displaced { halted: true };
-                    (0, Some(Reason::Takeover))
-                }
-                (None, None) => self.halt_input(observation),
+            true => match self.displaced().or_else(|| self.action_halt(observation)) {
+                Some(reason) => (0, Some(reason)),
+                None => self.halt_input(observation),
             },
             false => self.returned(observation),
         };
@@ -2457,24 +2498,30 @@ impl Gate {
             }
         }
         let raised = observation.shards.get(consumed).filter(|_| taken);
-        let raised = raised.map(|fact| fact.shard);
-        for admitted in &mut self.actions {
-            let owes = admitted.latched == Latched::Displaced { halted: false };
-            if owes && Some(admitted.action.shard.0) == raised {
-                admitted.latched = Latched::Displaced { halted: true };
-            }
-        }
-        raised
+        raised.map(|fact| fact.shard)
     }
 
-    fn displaced(&self) -> Option<usize> {
-        (self.actions.iter()).position(|admitted| {
+    fn displaced(&self) -> Option<Reason> {
+        let owes = |admitted: &Admitted| {
+            admitted.progress == Progress::Unverified && admitted.latched.owes()
+        };
+        self.actions.iter().any(owes).then_some(Reason::Takeover)
+    }
+
+    fn reported(
+        &self,
+        shard: Shard,
+        (from, generation, attempts): (Host, ShardGeneration, u32),
+    ) -> bool {
+        (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
-            let moved =
-                (self.owners.get(&action.shard.0)).is_some_and(|&(owner, ..)| owner != action.host);
             admitted.progress == Progress::Unverified
-                && admitted.latched == Latched::Displaced { halted: false }
-                && moved
+                && matches!(
+                    admitted.latched,
+                    Latched::Taken { .. } | Latched::Displaced { .. }
+                )
+                && action.host == from
+                && action.shard == (shard, generation, attempts)
         })
     }
 
@@ -2494,7 +2541,9 @@ impl Gate {
     fn taken(&self, fact: &ShardFact<'_>) -> bool {
         let read = (fact.record).zip(self.owners.get(&fact.shard));
         read.is_some_and(|(record, &before)| {
-            before.0 != record.owner && !self.explains(fact.shard, before, record)
+            before.0 != record.owner
+                && !self.explains(fact.shard, before, record)
+                && !self.reported(fact.shard, before)
         })
     }
 
@@ -2689,10 +2738,7 @@ impl Gate {
         (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
             admitted.progress == Progress::Unverified
-                && !matches!(
-                    admitted.latched,
-                    Latched::Taken | Latched::Refused | Latched::Displaced { .. }
-                )
+                && matches!(admitted.latched, Latched::Shown(_))
                 && self.dispatched.contains(&action.id.bytes())
                 && admitted.resumed_us.is_none()
                 && action.host == from
@@ -3047,7 +3093,8 @@ impl Gate {
     }
 
     fn standing_halt(&self, observation: &Observation<'_>) -> Option<Reason> {
-        self.action_halt(observation)
+        self.displaced()
+            .or_else(|| self.action_halt(observation))
             .or_else(|| self.halt_input(observation).1)
     }
 
@@ -3655,7 +3702,7 @@ impl Gate {
             logged_us: action.admitted_us,
             progress: Progress::Unverified,
             resumed_us: None,
-            latched: Latched::Neither,
+            latched: Latched::default(),
         });
         out.push(action);
     }
@@ -4346,6 +4393,8 @@ impl Passed {
     }
 }
 
+type ShownExit = (Exit, Option<crate::failover::report::Withdrawal>);
+
 fn seen(observation: &Observation<'_>, host: Host) -> Option<([u8; 16], u64)> {
     let report = observation.host(host)?.report?;
     Some((report.writer.boot, report.sequence))
@@ -4353,12 +4402,9 @@ fn seen(observation: &Observation<'_>, host: Host) -> Option<([u8; 16], u64)> {
 
 /// Whether the action host's fresh report holds, on one entry of the action's shard, the action's exit as
 /// withdrawn, waiting or exited and the planned cause as that entry's withdrawal.
-fn handled(action: &Action, observation: &Observation<'_>) -> bool {
+fn handled(mut exits: impl Iterator<Item = ShownExit>) -> bool {
     let planned = Some(crate::failover::report::Withdrawal::Planned);
-    let split = target(action)
-        .and_then(|target| observation.report(target))
-        .is_some_and(|report| report.schema > 5);
-    exits(action, observation, split).any(|(exit, cause)| {
+    exits.any(|(exit, cause)| {
         cause == planned
             && matches!(
                 exit.status,
@@ -4369,29 +4415,41 @@ fn handled(action: &Action, observation: &Observation<'_>) -> bool {
 
 fn refused(action: &Action, observation: &Observation<'_>) -> bool {
     let refused = ExitStatus::Restarting(Restart::TransferRefused);
-    exits(action, observation, true).any(|(exit, _)| exit.status == refused)
+    let mut exits = exits(action, observation).chain(ended_exits(action, observation));
+    exits.any(|(exit, _)| exit.status == refused)
 }
 
 fn overtaken(action: &Action, observation: &Observation<'_>) -> bool {
-    exits(action, observation, true).any(|(exit, _)| exit.status == ExitStatus::Overtaken)
+    let mut exits = exits(action, observation).chain(ended_exits(action, observation));
+    exits.any(|(exit, _)| exit.status == ExitStatus::Overtaken)
 }
 
 fn exits<'a>(
     action: &'a Action,
     observation: &'a Observation<'_>,
-    ended: bool,
-) -> impl Iterator<Item = (Exit, Option<crate::failover::report::Withdrawal>)> + 'a {
-    let entries = (observation.report(action.host).into_iter())
-        .flat_map(|report| report.entries.iter())
-        .filter(|entry| entry.shard == action.shard.0);
-    entries
-        .flat_map(move |entry| {
-            let own = entry.exit.map(|exit| (exit, entry.withdrawal));
-            let kept = ended_exit(entry, action).filter(|_| ended);
-            [own, kept.map(|kept| (kept.exit, kept.withdrawal))]
-        })
-        .flatten()
+) -> impl Iterator<Item = ShownExit> + 'a {
+    (shard_entries(action, observation))
+        .filter_map(|entry| entry.exit.map(|exit| (exit, entry.withdrawal)))
         .filter(|(exit, _)| exit.operation == action.id)
+}
+
+fn ended_exits<'a>(
+    action: &'a Action,
+    observation: &'a Observation<'_>,
+) -> impl Iterator<Item = ShownExit> + 'a {
+    (shard_entries(action, observation))
+        .filter_map(|entry| ended_exit(entry, action))
+        .map(|kept| (kept.exit, kept.withdrawal))
+        .filter(|(exit, _)| exit.operation == action.id)
+}
+
+fn shard_entries<'a>(
+    action: &'a Action,
+    observation: &'a Observation<'_>,
+) -> impl Iterator<Item = &'a VolumeEntry> + 'a {
+    (observation.report(action.host).into_iter())
+        .flat_map(|report| report.entries.iter())
+        .filter(|entry| entry.shard == action.shard.0)
 }
 
 /// Whether the serving host's entry for the action's shard reads the action's exit resumed in place.

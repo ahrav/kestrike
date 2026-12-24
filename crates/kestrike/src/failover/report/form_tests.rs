@@ -260,7 +260,7 @@ fn a_schema_6_account_counts_in_four_bytes_and_reads_the_largest_value_as_unknow
         assert_eq!(bytes[ACCOUNT..ACCOUNT + 26], expected[..], "{values:?}");
         assert_eq!(VolumeEntry::decode_as(&bytes), Ok(entry), "{values:?}");
     }
-    for larger in [u64::from(u32::MAX), u64::MAX] {
+    for larger in [u64::from(u32::MAX), u64::from(u32::MAX) + 6, u64::MAX] {
         let entry = kept(Some(larger), Some(larger), Some(larger));
         let bytes = entry.encode_as::<ENTRY_6>().unwrap();
         let decoded = VolumeEntry::decode_as(&bytes).unwrap();
@@ -346,5 +346,26 @@ fn a_schema_5_account_counts_in_eight_bytes_with_no_expired_count_and_no_witness
         let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
         let sealed = writer.seal(&state(), &[unsealed], 0, 0);
         assert_eq!(sealed, Err(SealError::Field(ReportError::Field)));
+    }
+}
+
+#[test]
+fn the_end_labels_of_schema_6_take_the_codes_9_and_10_in_one_byte_of_the_entry() {
+    let plain = VolumeEntry {
+        ended: Some(Ended::Rerun),
+        ..bare("vol-0", RecordedRole::Owner)
+    };
+    let former = plain.encode_as::<ENTRY_6>().unwrap();
+    for (label, code) in [(Ended::RoleChanged, 9_u8), (Ended::Takeover, 10)] {
+        let labeled = VolumeEntry {
+            ended: Some(label),
+            ..plain
+        };
+        let bytes = labeled.encode_as::<ENTRY_6>().unwrap();
+        let moved: Vec<u8> = (bytes.iter().zip(&former))
+            .filter(|(now, before)| now != before)
+            .map(|(now, _)| *now)
+            .collect();
+        assert_eq!(moved, [code], "{label:?}");
     }
 }

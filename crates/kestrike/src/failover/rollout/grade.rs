@@ -47,6 +47,7 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lineage {
     Unread,
+    Unlabeled,
     Transfer,
     Takeover,
 }
@@ -96,11 +97,11 @@ pub(crate) fn graded(
     let Some(entry) = entry_of(report, record) else {
         return (Grade::Inconclusive, Lineage::Unread);
     };
-    let lineage = match (recovered(action, record, entry), report.schema, entry.ended) {
-        (false, ..) => Lineage::Unread,
-        (true, ..=5, _) | (true, _, Some(Ended::RoleChanged)) => Lineage::Transfer,
-        (true, _, Some(Ended::Takeover)) => Lineage::Takeover,
-        (true, ..) => Lineage::Unread,
+    let lineage = match (report.schema, entry.ended) {
+        (6.., Some(Ended::Takeover)) if completed(action, record, entry) => Lineage::Takeover,
+        (..=5, _) if recovered(action, record, entry) => Lineage::Unlabeled,
+        (6.., Some(Ended::RoleChanged)) if recovered(action, record, entry) => Lineage::Transfer,
+        _ => Lineage::Unread,
     };
     if took_over(action, serving, record, entry) {
         return (Grade::Unhealthy(Reason::Takeover), lineage);
@@ -192,12 +193,18 @@ fn took_over(action: &Action, serving: Host, record: &ShardRecord, entry: &Volum
 /// count says the target's pair held the device one attempt below, an entry without a kind names no sequence, and a
 /// record first read above this count may have passed through a takeover.
 fn recovered(action: &Action, record: &ShardRecord, entry: &VolumeEntry) -> bool {
+    let (_, _, attempts) = action.shard;
+    completed(action, record, entry) && Some(record.attempts) == attempts.checked_add(2)
+}
+
+fn completed(action: &Action, record: &ShardRecord, entry: &VolumeEntry) -> bool {
     let ActionKind::Transfer { target } = action.kind else {
         return false;
     };
     let (_, generation, attempts) = action.shard;
     record.owner == target
-        && (record.generation, Some(record.attempts)) == (generation, attempts.checked_add(2))
+        && record.generation == generation
+        && record.attempts > attempts
         && at_record(entry, record)
         && entry.recovery.kind == Some(RecoveryKind::Lineage)
         && entry.recovery.outcome == Some(RecoveryOutcome::Completed)
