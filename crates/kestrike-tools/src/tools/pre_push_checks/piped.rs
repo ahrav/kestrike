@@ -599,5 +599,18 @@ mod tests {
             kept(at.as_bytes(), bound, 4096).failed(),
             "its output holds no test summary"
         );
+        for step in [1, 7] {
+            let past = kept(unended.as_bytes(), bound, step);
+            assert!(
+                past.refusal.is_some() && past.open_line.is_empty(),
+                "{step}: a line fed in several calls is refused while it is open"
+            );
+            assert_eq!(past.failed(), over, "{step}");
+            assert_eq!(
+                kept(at.as_bytes(), bound, step).failed(),
+                "its output holds no test summary",
+                "{step}"
+            );
+        }
     }
 }

@@ -1830,20 +1830,31 @@ fn a_signal_recorded_while_the_row_s_hold_ends_outranks_the_row_s_result() {
     let line = "pre-push: 0123456789ab: a row: 0 s";
     let failed = || vec!["a failed check".to_owned()];
     let rows = [
-        (vec![], 0, Ok(()), vec![line], Ok(vec![])),
-        (failed(), 0, Ok(()), vec![line], Ok(failed())),
-        (vec![], 0, Err(120), vec![line], Err(120)),
-        (vec![], libc::SIGTERM, Ok(()), vec![], Err(143)),
-        (failed(), libc::SIGTERM, Ok(()), vec![], Err(143)),
+        (vec![], Some(line), 0, Ok(()), vec![line], Ok(vec![])),
+        (failed(), Some(line), 0, Ok(()), vec![line], Ok(failed())),
+        (vec![], Some(line), 0, Err(120), vec![line], Err(120)),
+        (vec![], Some(line), libc::SIGTERM, Ok(()), vec![], Err(143)),
+        (
+            failed(),
+            Some(line),
+            libc::SIGTERM,
+            Ok(()),
+            vec![],
+            Err(143),
+        ),
+        (vec![], None, 0, Err(120), vec![], Ok(vec![])),
+        (failed(), None, 0, Ok(()), vec![], Ok(failed())),
+        (vec![], None, libc::SIGTERM, Ok(()), vec![], Err(143)),
+        (failed(), None, libc::SIGTERM, Ok(()), vec![], Err(143)),
     ];
-    for (failures, signal, write, written, expected) in rows {
+    for (failures, pending, signal, write, written, expected) in rows {
         let lines = RefCell::new(Vec::new());
         let say = |line: &str| {
             lines.borrow_mut().push(line.to_owned());
             write
         };
         let end = || RECORD.store(signal, Ordering::SeqCst);
-        let ran = Ok((failures, Some(line.to_owned())));
+        let ran = Ok((failures, pending.map(str::to_owned)));
         let result = swept(ran, tree, &tip(), say, || (true, None), || Ok(()), &end);
         RECORD.store(0, Ordering::SeqCst);
         let written: Vec<String> = written.into_iter().map(str::to_owned).collect();

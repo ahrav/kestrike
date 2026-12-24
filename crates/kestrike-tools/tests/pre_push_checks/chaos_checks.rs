@@ -518,13 +518,20 @@ fn a_refused_row_counts_each_selecting_path_once_across_two_bases() {
     ]);
     let second = fx.commit(&[("tla/Device.cfg", "b\n")]);
     let tip = fx.commit(&[("tla/Lifecycle.cfg", "b\n")]);
-    let run = fx.push_with(&[(&tip, &first), (&tip, &second)], &[("cargo", 1)]);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
-    let failed = format!(
-        "{TLA_CHECK_RUN}: selected by tla/Device.cfg and 1 more; its output holds no test summary: check the TLC registry, model inputs and recorded answers against the runner and judge"
-    );
-    assert_eq!(run.failures(), [failed], "{}", run.stderr);
+    for (bases, first_path) in [
+        ([&first, &second], "tla/Device.cfg"),
+        ([&second, &first], "tla/Lifecycle.cfg"),
+    ] {
+        fx.clear();
+        let pairs = bases.map(|base| (tip.as_str(), base.as_str()));
+        let run = fx.push_with(&pairs, &[("cargo", 1)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
+        let failed = format!(
+            "{TLA_CHECK_RUN}: selected by {first_path} and 1 more; its output holds no test summary: check the TLC registry, model inputs and recorded answers against the runner and judge"
+        );
+        assert_eq!(run.failures(), [failed], "{}", run.stderr);
+    }
 }
 
 #[cfg(target_os = "linux")]
