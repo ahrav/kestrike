@@ -1049,6 +1049,11 @@ impl<'s> PortBoard<'s> {
         if !self.ended.get() && (!valid || self.asked.get().is_some()) {
             self.write(valid, recoveries, read);
         } else if self.recoveries.get() != Some(recoveries) {
+            // A control's planted defect: the look hands the recoveries on with the seven alone.
+            #[cfg(test)]
+            if planted(Plant::TwoWithTheSevenAlone) {
+                return;
+            }
             self.hand(None, recoveries);
         }
     }
@@ -1377,6 +1382,8 @@ pub(crate) enum Plant {
     OtherBuffer,
     /// The body returns without running its driver's destructor.
     DriverKept,
+    /// The look at the port hands its recoveries to the shell only where it writes the port's seven members.
+    TwoWithTheSevenAlone,
 }
 
 #[cfg(test)]

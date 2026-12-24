@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use super::super::handle::{Counters, Handle, Recoveries, Shell};
-use super::super::runtime::spawn;
+use super::super::runtime::{PLANT, Plant, spawn};
 use super::port_counts::{Recovery, SIX, clock, over_mock_port, over_watched_mock_port};
 use super::{
     Custody, Gate, KEY, PROMPT, Scripted, WORD_ONLY, dark_start, get, link_config, link_heard,
@@ -105,15 +105,17 @@ fn third_turn(resets: bool) -> Counters {
     seen.expect("three turns finished")
 }
 
-/// A recovery of the client's port shows in the snapshot. Over the mock port one run's port announces a reset, which the second turn's service recovers with the link left up, and the other run's port stands throughout. Neither run calls the counters ahead of the look compared, so neither reads the port and both read its seven members absent: a run that had read the port would differ from the recovered one in those seven, whatever else the snapshot carries. The two snapshots differ: a snapshot that reads the same in both hides from a service that its port was reset.
-///
-/// They differ in the port's two counts and in no other member: one recovery begun and one that left the link up, beside none of either. The port's two read zero and not absent in the run that stood, which made no call of the counters ahead of the look and no read of the port: the first look hands them on, and waits for neither.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_port_that_recovered_reads_otherwise_than_one_that_stood() {
+/// The second decision case's check, under `plant` where a control plants a defect in the look: the snapshot behind the third turn of a port that recovered beside the one of a port that stood.
+fn recovered_beside_stood(plant: Option<Plant>) {
+    /// Takes the plant out again when the check ends, by its panic too.
+    struct Planted;
+    impl Drop for Planted {
+        fn drop(&mut self) {
+            PLANT.set(None);
+        }
+    }
+    PLANT.set(plant);
+    let _planted = Planted;
     let (recovered, stood) = (third_turn(true), third_turn(false));
     assert_ne!(
         recovered, stood,
@@ -133,6 +135,29 @@ fn a_port_that_recovered_reads_otherwise_than_one_that_stood() {
         recovered, counted,
         "the two snapshots differ in the port's two alone"
     );
+}
+
+/// A recovery of the client's port shows in the snapshot. Over the mock port one run's port announces a reset, which the second turn's service recovers with the link left up, and the other run's port stands throughout. Neither run calls the counters ahead of the look compared, so neither reads the port and both read its seven members absent: a run that had read the port would differ from the recovered one in those seven, whatever else the snapshot carries. The two snapshots differ: a snapshot that reads the same in both hides from a service that its port was reset.
+///
+/// They differ in the port's two counts and in no other member: one recovery begun and one that left the link up, beside none of either. The port's two read zero and not absent in the run that stood, which made no call of the counters ahead of the look and no read of the port: the first look hands them on, and waits for neither.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_port_that_recovered_reads_otherwise_than_one_that_stood() {
+    recovered_beside_stood(None);
+}
+
+/// The control of `hosted-counters-tell-a-failed-poll-and-a-port-recovery`: a look that hands the port's two on only where it writes the seven fails the same check. No call asked a read of the port that stood and no recovery ended its counts, so no look of it writes the seven, and its two read absent, as a transport with no port reads them.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "a port that stood reads its two zero and not absent")]
+fn negative_control_the_two_handed_on_with_the_seven_alone_read_absent_over_a_port_that_stood() {
+    recovered_beside_stood(Some(Plant::TwoWithTheSevenAlone));
 }
 
 /// A poll that fails twice counts once, and the last failure is the later of the two and the last failed poll's. Over the simulated link the polling thread is stepped one turn at a time, and the transport fails each call of the turns the case names. An idle session's poll fails its receive alone: one failed poll, with the receive's number. A get is then admitted in a turn the transport serves, which leaves both as they stood, and its GET waits for the next poll's sends. That poll's receive fails with one number and its send of the GET with another: the count rises by one for the two failures, and the last failure holds the send's number, the later of the two, in place of the earlier poll's. A poll the transport then serves leaves both as they stood, and so does the stop.
