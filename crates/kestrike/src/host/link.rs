@@ -168,19 +168,6 @@ impl From<&Exit> for Ended {
     }
 }
 
-pub const fn served(phase: Phase) -> bool {
-    match phase {
-        Phase::Serving => true,
-        Phase::Starting
-        | Phase::Recovering
-        | Phase::Held
-        | Phase::Standby
-        | Phase::Withdrawn
-        | Phase::Closing
-        | Phase::Parked => false,
-    }
-}
-
 /// The ordered identity of one run of a volume's owner process. The starter of owner processes assigns each run of
 /// a volume an incarnation greater than every earlier one of that volume in the host's boot ([`Incarnation::next`]),
 /// and every status the run publishes carries it, so the host agent orders a volume's statuses by incarnation
@@ -250,6 +237,20 @@ pub type Run = (u32, Incarnation);
 impl Status {
     pub fn run(&self) -> Run {
         (self.pid, self.incarnation)
+    }
+
+    /// Returns true when the status has the phase `Serving` and names a tenure.
+    pub const fn served(&self) -> bool {
+        match self.phase {
+            Phase::Serving => self.tenure.is_some(),
+            Phase::Starting
+            | Phase::Recovering
+            | Phase::Held
+            | Phase::Standby
+            | Phase::Withdrawn
+            | Phase::Closing
+            | Phase::Parked => false,
+        }
     }
 
     pub fn idle(shard: Shard, volume: VolumeId, (pid, incarnation): Run, phase: Phase) -> Self {

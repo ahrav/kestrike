@@ -338,9 +338,10 @@ fn a_replay_a_returned_row_a_refused_sync_and_a_change_of_volume_or_attempt_leav
     let replays = [
         start(9, Phase::Starting, rerun),
         start(3, Phase::Starting, rerun),
+        status(1, Phase::Serving),
     ];
     turn(&mut agent, 100 * S, None, &replays);
-    assert!(agent.healthy(80 * S + GRACE), "behind two replays");
+    assert!(agent.healthy(80 * S + GRACE), "behind three replays");
     assert!(!agent.healthy(80 * S + GRACE + 1), "a replay renewed");
 
     let unplaced = Inputs {
@@ -369,9 +370,9 @@ fn a_replay_a_returned_row_a_refused_sync_and_a_change_of_volume_or_attempt_leav
         "a start behind a refused sync and a bumped attempt count renewed"
     );
 
-    let moved = [record(1, 11, Some(14))];
-    turn(&mut agent, 150 * S, Some(&moved), &[]);
-    turn(&mut agent, 220 * S, Some(&moved), &[]);
+    let other = VolumeId::new("vol-ee").unwrap();
+    turn(&mut agent, 150 * S, Some(&named_on(other)), &[]);
+    turn(&mut agent, 220 * S, Some(&named_on(other)), &[]);
     turn(&mut agent, 230 * S, Some(&named()), &[]);
     for (at, number) in [(235, 11), (245, 12)] {
         let starting = start(number, Phase::Starting, rerun);
@@ -386,12 +387,7 @@ fn a_replay_a_returned_row_a_refused_sync_and_a_change_of_volume_or_attempt_leav
         "a start behind the dropped row renewed"
     );
 
-    let other = VolumeId::new("vol-ee").unwrap();
-    let replaced = [ShardRecord {
-        active: other,
-        ..record(1, OWN, Some(11))
-    }];
-    turn(&mut agent, 300 * S, Some(&replaced), &[]);
+    turn(&mut agent, 300 * S, Some(&named_on(other)), &[]);
     for (at, number) in [(305, 13), (315, 14)] {
         let starting = Status {
             volume: other,
@@ -534,6 +530,336 @@ fn a_row_left_by_a_final_stop_a_supervisor_that_is_down_or_a_launch_that_fails_r
             "{phase:?}: the row gained more than one grace behind the agent's restart"
         );
     }
+}
+
+fn named_on(volume: VolumeId) -> [ShardRecord; 1] {
+    [ShardRecord {
+        active: volume,
+        ..record(1, OWN, Some(11))
+    }]
+}
+
+#[test]
+fn a_status_of_another_shard_on_the_volume_neither_moves_the_role_s_clock_nor_counts_as_its_start()
+{
+    let rerun = Some(Ended::Rerun);
+    let foreign = |number| Status {
+        shard: status(7, Phase::Starting).shard,
+        ..start(number, Phase::Starting, rerun)
+    };
+
+    let mut newer = after_starts(9);
+    turn(&mut newer, 150 * S, None, &[foreign(10)]);
+    turn(
+        &mut newer,
+        165 * S,
+        None,
+        &[start(11, Phase::Starting, rerun)],
+    );
+    assert!(
+        newer.healthy(80 * S + GRACE),
+        "one grace behind the role's eighth start, at 80 s"
+    );
+    assert!(
+        !newer.healthy(80 * S + GRACE + 1),
+        "the role's start at 165 s took the clock of the other shard's status at 150 s"
+    );
+
+    let mut older = after_starts(9);
+    let other = VolumeId::new("vol-ee").unwrap();
+    turn(&mut older, 150 * S, Some(&named_on(other)), &[]);
+    turn(&mut older, 220 * S, Some(&named_on(other)), &[]);
+    turn(&mut older, 225 * S, None, &[foreign(10)]);
+    turn(&mut older, 230 * S, Some(&named()), &[]);
+    turn(
+        &mut older,
+        300 * S,
+        None,
+        &[start(11, Phase::Starting, rerun)],
+    );
+    assert!(
+        older.healthy(230 * S + GRACE),
+        "one grace behind the sync at 230 s that names the role again"
+    );
+    assert!(
+        !older.healthy(230 * S + GRACE + 1),
+        "the role's start at 300 s renewed the clock"
+    );
+
+    let mut standing = agent();
+    turn(&mut standing, 0, Some(&[record(1, 12, Some(OWN))]), &[]);
+    turn(&mut standing, 10 * S, None, &[foreign(1)]);
+    turn(&mut standing, 20 * S, Some(&named()), &[]);
+    for number in 2..=10_u64 {
+        let starting = start(number, Phase::Starting, rerun);
+        turn(&mut standing, (number + 1) * 10 * S, None, &[starting]);
+    }
+    assert!(
+        standing.healthy(100 * S + GRACE),
+        "start 9, at 100 s, is the role's eighth start"
+    );
+    assert!(
+        !standing.healthy(100 * S + GRACE + 1),
+        "start 10, at 110 s, is the ninth"
+    );
+}
+
+#[test]
+fn a_serving_status_of_a_volume_the_record_no_longer_names_active_leaves_a_spent_count_spent() {
+    let rerun = Some(Ended::Rerun);
+    let other = VolumeId::new("vol-ee").unwrap();
+    let on_other = |number, phase| Status {
+        volume: other,
+        ..start(number, phase, rerun)
+    };
+    let mut agent = after_starts(9);
+    turn(&mut agent, 100 * S, Some(&named_on(other)), &[]);
+    turn(&mut agent, 105 * S, None, &[on_other(20, Phase::Starting)]);
+    turn(
+        &mut agent,
+        110 * S,
+        None,
+        &[start(9, Phase::Serving, rerun)],
+    );
+    turn(&mut agent, 120 * S, None, &[on_other(21, Phase::Starting)]);
+    assert!(
+        agent.healthy(100 * S + GRACE),
+        "one grace behind the sync at 100 s that names the other volume"
+    );
+    assert!(
+        !agent.healthy(100 * S + GRACE + 1),
+        "a Serving status of the displaced volume set the count back"
+    );
+
+    turn(&mut agent, 130 * S, None, &[on_other(21, Phase::Serving)]);
+    for number in 22..=30_u64 {
+        let starting = on_other(number, Phase::Starting);
+        turn(&mut agent, (number - 8) * 10 * S, None, &[starting]);
+    }
+    assert!(
+        agent.healthy(210 * S + GRACE),
+        "start 29, at 210 s, is the eighth behind the active volume's Serving status"
+    );
+    assert!(
+        !agent.healthy(210 * S + GRACE + 1),
+        "start 30, at 220 s, is the ninth"
+    );
+}
+
+#[test]
+fn a_serving_status_that_names_no_tenure_leaves_the_start_count_as_it_stands() {
+    let fault = Some(Ended::Fault);
+    let mut agent = agent();
+    turn(&mut agent, 0, Some(&named()), &[]);
+    for number in 1..=9_u64 {
+        let at = number * 10 * S;
+        turn(
+            &mut agent,
+            at,
+            None,
+            &[start(number, Phase::Starting, fault)],
+        );
+        let untenured = Status {
+            tenure: None,
+            ..start(number, Phase::Serving, fault)
+        };
+        turn(&mut agent, at + 5 * S, None, &[untenured]);
+    }
+    assert!(
+        agent.healthy(85 * S + GRACE),
+        "the eighth start's last status, at 85 s, renews the clock"
+    );
+    assert!(
+        !agent.healthy(85 * S + GRACE + 1),
+        "a Serving status that names no tenure set the count back"
+    );
+
+    turn(&mut agent, 100 * S, None, &[start(9, Phase::Serving, None)]);
+    for number in 10..=18_u64 {
+        let starting = start(number, Phase::Starting, fault);
+        turn(&mut agent, (number + 1) * 10 * S, None, &[starting]);
+    }
+    assert!(
+        agent.healthy(180 * S + GRACE),
+        "start 17, at 180 s, is the eighth behind the Serving status that names a tenure"
+    );
+    assert!(
+        !agent.healthy(180 * S + GRACE + 1),
+        "start 18, at 190 s, is the ninth"
+    );
+}
+
+#[test]
+fn the_count_ends_when_a_sync_no_longer_names_this_host_owner_and_the_takeover_keeps_one_grace() {
+    let mut agent = after_starts(9);
+    turn(&mut agent, 100 * S, Some(&[record(1, 12, Some(OWN))]), &[]);
+    for second in (105..=200_u64).step_by(5) {
+        let waiting = start(9, Phase::Standby, None);
+        turn(&mut agent, second * S, None, &[waiting]);
+    }
+    turn(&mut agent, 201 * S, Some(&named()), &[]);
+    assert!(
+        agent.healthy(200 * S + GRACE),
+        "one grace behind the wait's last status, at 200 s"
+    );
+    assert!(!agent.healthy(200 * S + GRACE + 1));
+    for number in 10..=17_u64 {
+        let starting = start(number, Phase::Starting, Some(Ended::Rerun));
+        turn(&mut agent, (number + 11) * 10 * S, None, &[starting]);
+    }
+    assert!(
+        agent.healthy(270 * S + GRACE),
+        "start 16, at 270 s, is the eighth: the standing one and seven behind it"
+    );
+    assert!(
+        !agent.healthy(270 * S + GRACE + 1),
+        "start 17, at 280 s, is the ninth"
+    );
+}
+
+#[test]
+fn a_start_on_a_replacement_volume_counts_at_a_number_at_or_below_the_old_volume_s_last() {
+    let rerun = Some(Ended::Rerun);
+    let other = VolumeId::new("vol-ee").unwrap();
+    let on_other = |number| Status {
+        volume: other,
+        ..start(number, Phase::Starting, rerun)
+    };
+    for back in [0, 5] {
+        let mut first = after_starts(8);
+        turn(&mut first, 100 * S, Some(&named_on(other)), &[]);
+        turn(&mut first, 110 * S, None, &[on_other(8 - back)]);
+        assert!(
+            first.healthy(100 * S + GRACE),
+            "number {}: one grace behind the sync at 100 s",
+            8 - back
+        );
+        assert!(
+            !first.healthy(100 * S + GRACE + 1),
+            "number {}: the shard's ninth start, at 110 s, renewed the clock",
+            8 - back
+        );
+
+        let mut standing = after_starts(7);
+        turn(&mut standing, 80 * S, None, &[on_other(7 - back)]);
+        turn(&mut standing, 90 * S, Some(&named_on(other)), &[]);
+        turn(&mut standing, 100 * S, None, &[on_other(20)]);
+        assert!(
+            standing.healthy(80 * S + GRACE),
+            "number {}: one grace behind the standing start's status, at 80 s",
+            7 - back
+        );
+        assert!(
+            !standing.healthy(80 * S + GRACE + 1),
+            "number {}: the sync at 90 s counted no start, so the ninth, at 100 s, renewed the clock",
+            7 - back
+        );
+    }
+}
+
+#[test]
+fn one_shard_s_count_and_its_reset_leave_another_shard_s_as_they_stand() {
+    let rerun = Some(Ended::Rerun);
+    let both = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let serving = [status(1, Phase::Serving), status(2, Phase::Serving)];
+    let mut agent = agent();
+    turn(&mut agent, 0, Some(&both), &serving);
+    for number in 1..=9_u64 {
+        let starting = start(number, Phase::Starting, rerun);
+        turn(&mut agent, number * 10 * S, None, &[starting, serving[1]]);
+    }
+    for second in 91..=140_u64 {
+        turn(&mut agent, second * S, None, &[serving[1]]);
+    }
+    assert!(
+        agent.healthy(80 * S + GRACE),
+        "one grace behind shard 1's eighth start, at 80 s"
+    );
+    assert!(
+        !agent.healthy(80 * S + GRACE + 1),
+        "shard 2's Serving statuses set shard 1's count back"
+    );
+
+    let second = |number: u64| Status {
+        incarnation: Incarnation::new(serving[1].incarnation.get() + number).unwrap(),
+        ended: rerun,
+        ..status(2, Phase::Starting)
+    };
+    let mut agent = self::agent();
+    turn(&mut agent, 0, Some(&both), &[]);
+    for number in 1..=5_u64 {
+        let starting = [start(number, Phase::Starting, rerun), second(number)];
+        turn(&mut agent, number * 10 * S, None, &starting);
+    }
+    assert!(
+        agent.healthy(50 * S + GRACE),
+        "each shard's fifth start, at 50 s, renews its clock"
+    );
+    assert!(!agent.healthy(50 * S + GRACE + 1));
+}
+
+#[test]
+fn a_start_counts_at_the_first_status_the_agent_takes_of_it_whatever_its_phase() {
+    let phases = [Phase::Recovering, Phase::Closing, Phase::Parked];
+    let mut agent = agent();
+    turn(&mut agent, 0, Some(&named()), &[status(1, Phase::Serving)]);
+    for number in 1..=9_u64 {
+        let phase = phases[(number % 3) as usize];
+        let first = start(number, phase, Some(Ended::Rerun));
+        turn(&mut agent, number * 10 * S, None, &[first]);
+    }
+    assert!(
+        agent.healthy(80 * S + GRACE),
+        "the eighth start's status, at 80 s, renews the clock"
+    );
+    assert!(
+        !agent.healthy(80 * S + GRACE + 1),
+        "the ninth start's status, at 90 s, counted as no start"
+    );
+}
+
+#[test]
+fn a_living_park_behind_a_spent_count_reads_unhealthy_for_the_last_0_7_s_of_a_3_7_s_gap() {
+    let (gap, first) = (3_700_000, 200 * S);
+    let parked = start(9, Phase::Parked, Some(Ended::Refused));
+    let mut agent = after_starts(9);
+    turn(&mut agent, first, None, &[parked]);
+    for step in 1..=40_u64 {
+        let (last, next) = (first + (step - 1) * gap, first + step * gap);
+        assert!(
+            agent.healthy(last + STALE_US),
+            "the row stands aside for 3 s behind its receipt"
+        );
+        assert!(
+            !agent.healthy(last + STALE_US + 1),
+            "the grace behind the eighth start's receipt, at 80 s, ended at 140 s"
+        );
+        assert!(!agent.healthy(next - 1), "0.7 s later");
+        turn(&mut agent, next, None, &[parked]);
+        assert!(agent.healthy(next), "at the next publication");
+    }
+
+    let mut falls = 0;
+    for window in [S, 2 * S, 3 * S] {
+        for offset in (0..window).step_by(100_000) {
+            let mut agent = after_starts(9);
+            let (mut receipt, mut beat, mut last) = (first, first + offset, true);
+            while beat < first + 100 * S {
+                while receipt <= beat {
+                    turn(&mut agent, receipt, None, &[parked]);
+                    receipt += gap;
+                }
+                let bit = agent.healthy(beat);
+                assert!(
+                    last || bit,
+                    "two heartbeats in a row, {window} us apart, carry a false bit at {beat} us"
+                );
+                falls += u32::from(!bit);
+                (last, beat) = (bit, beat + window);
+            }
+        }
+    }
+    assert!(falls > 0, "some heartbeat falls in the 0.7 s");
 }
 
 const NINTH: &str = "a start past the eighth renewed the silence clock";

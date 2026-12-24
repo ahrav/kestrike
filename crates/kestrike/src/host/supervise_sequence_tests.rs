@@ -76,10 +76,13 @@ impl Model {
                 self.stop = Stop::Done;
                 Some(Output::Exit)
             }
-            Event::Status { incarnation, phase } => {
+            Event::Status {
+                incarnation,
+                served: serves,
+            } => {
                 if let Some((running, _, served)) = &mut self.child
                     && *running == incarnation
-                    && phase == Phase::Serving
+                    && serves
                 {
                     *served = true;
                 }
@@ -209,7 +212,7 @@ impl Model {
             0..16 => tick(*now_us),
             16..22 => Event::Status {
                 incarnation: named(rng, running),
-                phase: PHASES[rng.below(PHASES.len() as u64) as usize],
+                served: PHASES[rng.below(PHASES.len() as u64) as usize] == Phase::Serving,
             },
             22..30 => {
                 let label = LABELS[rng.below(LABELS.len() as u64) as usize];
@@ -433,7 +436,7 @@ fn an_end_sent_again_behind_the_next_start_leaves_the_running_incarnation_runnin
         }
         let serving = Event::Status {
             incarnation: inc(5 * S),
-            phase: Phase::Serving,
+            served: true,
         };
         assert_eq!(run.step(serving), Ok(None));
         assert_eq!(

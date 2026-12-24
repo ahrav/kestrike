@@ -613,6 +613,7 @@ fn a_planted_body_that_unwinds_leaves_no_plant_armed_on_the_thread() {
         "unordered",
         "kept-order",
         "early-credit",
+        "unbounded",
     ] {
         let seen = Cell::new(false);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -4953,7 +4954,10 @@ fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_or
             Some((run(8), Phase::Starting)),
             "{received}"
         );
-        assert_eq!(agent.newest, [(volume, incarnation(8))], "{received}");
+        let newest: Vec<_> = (agent.newest.iter())
+            .map(|kept| (kept.volume, kept.incarnation))
+            .collect();
+        assert_eq!(newest, [(volume, incarnation(8))], "{received}");
         assert!(agent.latched.is_empty(), "{received}");
         assert!(agent.healthy(REPORT_US), "{received}");
     }
