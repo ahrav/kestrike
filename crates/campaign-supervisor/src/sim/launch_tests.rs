@@ -7,6 +7,7 @@ use super::launch::{End, Interruptions, Launched, launch};
 use crate::sys;
 
 const ALONE: Duration = Duration::from_secs(60);
+const EARLY: Duration = Duration::from_secs(5);
 
 fn worker() -> sys::Passed {
     sys::Passed::new("/bin/true")
@@ -201,7 +202,9 @@ fn a_drain_and_a_pipe_collection_whose_pause_is_refused_end_with_the_worker_reta
     });
     let watchdog = Duration::from_millis(100);
     let worker = shell("while :; do :; done");
+    let began = Instant::now();
     let launched = launch(worker, Path::new("/"), watchdog, &mut interruptions);
+    let spent = began.elapsed();
     FAULTY.store(false, Ordering::SeqCst);
     let kept = crate::sys::tests::retained();
     for worker in &kept {
@@ -216,6 +219,7 @@ fn a_drain_and_a_pipe_collection_whose_pause_is_refused_end_with_the_worker_reta
         "{launched:?}"
     );
     assert_eq!(kept.len(), 1, "the worker of the refused drain is retained");
+    assert!(spent < EARLY, "a refused pause ends no loop: {spent:?}");
 }
 
 #[test]
@@ -239,13 +243,16 @@ fn a_member_that_stays_unreaped_at_a_refused_pause_leaves_the_launch_undrained()
     });
     let watchdog = Duration::from_secs(30);
     let worker = shell(WITH_A_STOPPED_MEMBER);
+    let began = Instant::now();
     let launched = launch(worker, Path::new("/"), watchdog, &mut interruptions);
+    let spent = began.elapsed();
     assert!(matches!(launched.end, End::Escaped), "{launched:?}");
     assert!(!launched.drained, "{launched:?}");
     assert!(
         launched.status.is_some(),
         "the leader is reaped: {launched:?}"
     );
+    assert!(spent < EARLY, "a refused pause ends no loop: {spent:?}");
 }
 
 #[test]
