@@ -341,7 +341,7 @@ fn a_judging_child_refuses_a_receipt_of_no_receipt_s_shape_ahead_of_every_judge(
     let (refusals, calls) = judge(shaped);
     assert_eq!(
         refusals.unwrap(),
-        r#"[{"code": "unbound-input", "record": null, "reason": "the receipt differs from the receipt derived from the evidence"}]"#
+        r#"[{"code": "unbound-input", "record": null, "reason": "the receipt differs from the receipt derived from the evidence", "more": 0}]"#
     );
     assert_eq!(
         calls,

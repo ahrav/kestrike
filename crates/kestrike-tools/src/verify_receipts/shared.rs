@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
-use crate::text::{is_space, text};
+use crate::text::{is_space, no_memory, text};
 use crate::{paths, python};
 
 pub const READ_LIMIT: u64 = 1 << 30;
@@ -22,6 +22,87 @@ pub const READ_LIMIT: u64 = 1 << 30;
 /// The nesting bound of [`read_json`]: the most arrays and objects open at once in the file's
 /// text, a value that a repeated name replaces included.
 pub const READ_DEPTH: usize = 256;
+
+pub const QUOTED: usize = 2000;
+
+/// `cut` returns the first `most` code points of `text` and the count of the code points
+/// behind them, or `None` for a text of at most `most` code points.
+pub fn cut(text: &Text, most: usize) -> Option<(Text, usize)> {
+    let more = text.code_points().skip(most).count();
+    (more > 0).then(|| (text.try_prefix(most).unwrap_or_else(no_memory), more))
+}
+
+pub fn cut_note(more: usize) -> String {
+    format!(" (cut behind {QUOTED} characters, {more} more)")
+}
+
+/// [`text_pieces`] escapes at most `PIECE` code points of a text at a time.
+#[cfg(any(test, target_os = "linux"))]
+const PIECE: usize = 1024;
+
+/// The pieces of `text_pieces`, joined, are the quoted text [`json::line`] writes for `text`.
+#[cfg(any(test, target_os = "linux"))]
+fn text_pieces(text: &Text, piece: &mut dyn FnMut(&str)) {
+    piece("\"");
+    let mut codes = text.code_points().peekable();
+    while codes.peek().is_some() {
+        let part =
+            Text::from_code_points(codes.by_ref().take(PIECE)).expect("the code points of a text");
+        let line = json::line(&Value::String(part));
+        piece(&line[1..line.len() - 1]);
+    }
+    piece("\"");
+}
+
+/// The pieces of `line_pieces`, joined, are the line [`json::line`] writes for `value`.
+#[cfg(any(test, target_os = "linux"))]
+fn line_pieces(value: &Value, piece: &mut dyn FnMut(&str)) {
+    match value {
+        Value::Array(items) => {
+            piece("[");
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    piece(", ");
+                }
+                line_pieces(item, piece);
+            }
+            piece("]");
+        }
+        Value::Object(members) => {
+            piece("{");
+            for (at, (name, member)) in members.iter().enumerate() {
+                if at > 0 {
+                    piece(", ");
+                }
+                text_pieces(name, piece);
+                piece(": ");
+                line_pieces(member, piece);
+            }
+            piece("}");
+        }
+        Value::String(text) => text_pieces(text, piece),
+        scalar => piece(&json::line(scalar)),
+    }
+}
+
+/// `line_cut` returns the first `most` code points of the line [`json::line`] writes for
+/// `value` and the count of the code points behind them, or `None` for a line of at most `most`
+/// code points.
+#[cfg(any(test, target_os = "linux"))]
+pub(super) fn line_cut(value: &Value, most: usize) -> Option<(Text, usize)> {
+    let mut first = String::new();
+    let (mut room, mut more) = (most, 0_usize);
+    line_pieces(value, &mut |piece| {
+        let kept = piece
+            .char_indices()
+            .nth(room)
+            .map_or(piece.len(), |(at, _)| at);
+        first.push_str(&piece[..kept]);
+        room = room.saturating_sub(piece[..kept].chars().count());
+        more = more.saturating_add(piece[kept..].chars().count());
+    });
+    (more > 0).then(|| (Text::from(first), more))
+}
 
 /// `pin_lines` accepts inputs of at most `PINS_LINES` lines.
 pub const PINS_LINES: usize = 4096;

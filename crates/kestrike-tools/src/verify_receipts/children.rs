@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use super::aggregate::Children;
 use super::barrier::callers_gaps;
 use super::contained::{child_document, child_value, ran_past, returned_more};
-use super::credit::Refused;
+use super::credit::reply_rows;
 use super::evidence::named;
 use super::fault::Fault;
 use super::ingest::{Reading, ingest};
@@ -196,12 +196,8 @@ fn bound_address_space() -> io::Result<()> {
     Ok(())
 }
 
-fn rows(refusals: &[Refused]) -> Value {
-    Value::Array(refusals.iter().map(Refused::row).collect())
-}
-
 /// `judged` is the result of the child that `words` name: the artifact's document for
-/// [`READ`], and the lane's refusals as a list of rows for [`JUDGE`].
+/// [`READ`], and the rows of [`reply_rows`] over the lane's refusals for [`JUDGE`].
 ///
 /// # Errors
 ///
@@ -259,7 +255,7 @@ fn judged(
         run: &texts[3],
         attempt: &texts[4],
     };
-    Ok(rows(&recredit(judges, &expected, &saved, evidence)?))
+    Ok(reply_rows(&recredit(judges, &expected, &saved, evidence)?))
 }
 
 /// `is_child` holds where the first of `words` is [`READ`] or [`JUDGE`], the words of the

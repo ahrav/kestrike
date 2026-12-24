@@ -6,7 +6,7 @@
 //! its tool provenance, counts executions, and holds an `ok` outcome for each test and control
 //! of each record.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -21,7 +21,7 @@ use super::envelope::{
 use super::evidence::{opened, read_once};
 use super::fault::Fault;
 use super::peak::peak_gap;
-use super::shared::{PINS_LINES, READ_LIMIT, pin_lines};
+use super::shared::{PINS_LINES, QUOTED, READ_LIMIT, cut, cut_note, line_cut, pin_lines};
 use super::values::{items, key, member, members, said};
 use super::workspace::{contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
@@ -112,6 +112,47 @@ impl Refused {
         row.insert("reason", self.reason.clone());
         Value::Object(row)
     }
+}
+
+/// `quoted` returns `value` where it is a text of at most [`QUOTED`] code points or its line by
+/// [`crate::json::line`] holds at most that many. Otherwise it returns the first [`QUOTED`] code
+/// points of the text or of the line, as a text that ends in [`cut_note`].
+fn quoted(value: &Value) -> Value {
+    let part = match value {
+        Value::String(text) => cut(text, QUOTED),
+        other => line_cut(other, QUOTED),
+    };
+    match part {
+        Some((first, more)) => Value::String(text!(first, cut_note(more))),
+        None => value.clone(),
+    }
+}
+
+/// `reply_rows` returns one row for each distinct code of `refusals`, in the order of the
+/// codes' first refusals. A row holds the `code` and, of the code's first refusal, the `record`
+/// and the `reason`. `reply_rows` applies [`quoted`] to both, and `more` counts the later
+/// refusals of the code.
+pub(super) fn reply_rows(refusals: &[Refused]) -> Value {
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    let mut firsts: Vec<(&Refused, usize)> = Vec::new();
+    for refused in refusals {
+        match places.get(refused.code) {
+            Some(&place) => firsts[place].1 += 1,
+            None => {
+                places.insert(refused.code, firsts.len());
+                firsts.push((refused, 0));
+            }
+        }
+    }
+    let row = |(first, more): (&Refused, usize)| {
+        let mut row = Object::new();
+        row.insert("code", Value::String(Text::from(first.code)));
+        row.insert("record", quoted(&first.record));
+        row.insert("reason", quoted(&first.reason));
+        row.insert("more", Value::Integer(Integer::from(more)));
+        Value::Object(row)
+    };
+    Value::Array(firsts.into_iter().map(row).collect())
 }
 
 #[derive(Default)]

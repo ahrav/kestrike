@@ -935,3 +935,67 @@ fn credit_keys_by_a_module_the_jobs_whose_judge_names_one() {
         .collect();
     assert_eq!(held, BTreeSet::from(KEYED));
 }
+
+#[test]
+fn a_reply_holds_one_row_for_each_code_with_its_first_refusal_and_the_count_of_the_others() {
+    use super::credit::{Refused, reply_rows};
+    let refused = |code: &'static str, record: &str, reason: &str| Refused {
+        code,
+        record: parsed(record),
+        reason: parsed(reason),
+    };
+    assert_eq!(json::line(&reply_rows(&[])), "[]");
+    let refusals = [
+        refused("missing-result", r#""R1""#, r#""a::one has no ok outcome""#),
+        refused("unbound-input", "null", r#""run.txt changed""#),
+        refused("missing-result", r#""R2""#, r#""a::two has no ok outcome""#),
+        refused("selection-refused", "null", r#"{"why": [1, 2.5, null]}"#),
+        refused(
+            "missing-result",
+            r#""R1""#,
+            r#""control a::three has no ok outcome""#,
+        ),
+    ];
+    assert_eq!(
+        json::line(&reply_rows(&refusals)),
+        concat!(
+            r#"[{"code": "missing-result", "record": "R1", "#,
+            r#""reason": "a::one has no ok outcome", "more": 2}, "#,
+            r#"{"code": "unbound-input", "record": null, "reason": "run.txt changed", "#,
+            r#""more": 0}, {"code": "selection-refused", "record": null, "#,
+            r#""reason": {"why": [1, 2.5, null]}, "more": 0}]"#
+        )
+    );
+
+    let quoted = |value: &str| {
+        let rows = reply_rows(&[refused("unqualified", value, value)]);
+        let Value::Array(rows) = rows else {
+            panic!("the rows are a list");
+        };
+        let [Value::Object(row)] = rows.as_slice() else {
+            panic!("one refusal gives one row");
+        };
+        let (record, reason) = (row.get("record").unwrap(), row.get("reason").unwrap());
+        assert_eq!(record, reason);
+        json::line(reason)
+    };
+    let text = |count: usize| format!(r#""{}""#, "\u{e9}".repeat(count));
+    let cut = |more: usize| {
+        let first = "\\u00e9".repeat(2000);
+        format!(r#""{first} (cut behind 2000 characters, {more} more)""#)
+    };
+    assert_eq!(
+        quoted(&text(2000)),
+        format!(r#""{}""#, "\\u00e9".repeat(2000))
+    );
+    assert_eq!(quoted(&text(2001)), cut(1));
+    assert_eq!(quoted(&text(70 << 20)), cut((70 << 20) - 2000));
+    // A list of 666 zeros is a line of 1,998 characters, and one of 668 a line of 2,004.
+    let zeros = |count: usize| format!("[{}]", vec!["0"; count].join(", "));
+    assert_eq!(quoted(&zeros(666)), zeros(666));
+    let first: String = zeros(668).chars().take(2000).collect();
+    assert_eq!(
+        quoted(&zeros(668)),
+        format!(r#""{first} (cut behind 2000 characters, 4 more)""#)
+    );
+}

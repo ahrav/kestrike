@@ -262,6 +262,48 @@ fn the_second_judgment_refuses_a_record_whose_id_passes_256_characters_ahead_of_
     );
 }
 
+/// The reply lists the fuzz lane's refusal codes in the asserted order, each code once.
+#[test]
+fn a_lane_whose_refusals_pass_the_reply_s_bound_is_refused_by_its_own_codes() {
+    use crate::verify_receipts::starts::REJUDGE;
+    use crate::verify_receipts::test_support::{listed_bytes, replied};
+    let bound = usize::try_from(REJUDGE.bytes()).expect("the bound is a length");
+    let long: Vec<String> = (0..70)
+        .map(|at| format!(r#""t{at}::{}""#, "n".repeat(1 << 20)))
+        .collect();
+    let many: Vec<String> = (0..250_000).map(|at| format!(r#""t::t{at}""#)).collect();
+    let records = [
+        (record("R1", "fuzz", &format!("[{}]", long.join(", "))), 70),
+        (
+            record(&"r".repeat(256), "fuzz", &format!("[{}]", many.join(", "))),
+            250_000,
+        ),
+    ];
+    for (record, tests) in records {
+        let refusals = again(&format!("[{record}]"));
+        let missing = refusals
+            .iter()
+            .filter(|refused| refused.code == "missing-result")
+            .count();
+        assert_eq!(missing, tests);
+        let listed = listed_bytes(&refusals);
+        assert!(listed > bound, "{listed} bytes of rows");
+        let (reply, codes) = replied(&refusals);
+        assert!(reply < 4096, "a reply of {reply} bytes");
+        let codes = codes.expect("the reply is a list of rows");
+        assert_eq!(
+            codes,
+            [
+                "unbound-input",
+                "skipped",
+                "missing-provenance",
+                "zero-executions",
+                "missing-result"
+            ]
+        );
+    }
+}
+
 /// The judges read the checkout at their first judgment and keep that read: a checkout that
 /// reads answers from its catalog, and a top that holds no checkout answers each judgment with
 /// the fault of its one read.

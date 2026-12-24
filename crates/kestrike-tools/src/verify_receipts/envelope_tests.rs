@@ -1447,6 +1447,55 @@ fn a_console_of_namespace_reports_gives_a_mismatch_gap_inside_the_child_s_reply(
     assert!(mismatch.ends_with("'] and 68 more"));
 }
 
+/// The guest reports alone push their refusal's row over `REJUDGE.bytes()`, and so do the
+/// expected witnesses.
+#[test]
+fn a_guest_record_of_long_reports_and_witnesses_is_unqualified_inside_the_child_s_reply() {
+    use super::credit::Refused;
+    use super::test_support::{listed_bytes, replied};
+    let bound = usize::try_from(REJUDGE.bytes()).expect("the bound is a length");
+    let long = "\u{1f600}".repeat(65_000);
+    let reports: Vec<String> = (0..100)
+        .map(|at| format!(r#""report {at} {long}""#))
+        .collect();
+    let cases: Vec<String> = (0..100)
+        .map(|at| format!(r#"{{"id": "ns::{at}::{long}", "deadline_seconds": 30}}"#))
+        .collect();
+    let listed = |items: &[String]| format!("[{}]", items.join(", "));
+    let receipt = planted(QEMU, &[("guest.reports", &listed(&reports))]);
+    let inventory = planted(INVENTORY, &[("qemu.namespace_cases", &listed(&cases))]);
+    let top = top("envelope-reply");
+    let gaps = qualification_gaps(Domain::Qemu, &receipt, &inventory, &top.0)
+        .expect("the receipt is judged");
+    for opening in [
+        "the guest reports ['report 0 ",
+        "namespace witnesses differ: expected ['namespace tools ready', 'namespace ns::0::",
+    ] {
+        let sentence = gaps
+            .iter()
+            .find(|(_, gap)| gap.to_string().starts_with(opening))
+            .unwrap_or_else(|| panic!("no gap opens with {opening}"));
+        let refused = Refused {
+            code: sentence.0,
+            record: Value::Null,
+            reason: Value::String(sentence.1.clone()),
+        };
+        let listed = listed_bytes(&[refused]);
+        assert!(listed > bound, "{opening}: a row of {listed} bytes");
+    }
+    let refusals: Vec<Refused> = gaps
+        .into_iter()
+        .map(|(code, reason)| Refused {
+            code,
+            record: Value::Null,
+            reason: Value::String(reason),
+        })
+        .collect();
+    let (reply, codes) = replied(&refusals);
+    assert!(reply < 1 << 15, "a reply of {reply} bytes");
+    assert_eq!(codes, Some(vec!["unqualified".to_owned()]));
+}
+
 #[test]
 fn an_undecoded_console_and_a_member_of_another_kind_are_faults() {
     let undecoded = evidence_text(Path::new("evidence"), "run.txt", vec![0xff, b'\n']).unwrap_err();

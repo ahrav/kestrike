@@ -472,3 +472,96 @@ fn pin_lines_lists_a_text_at_its_bound_and_counts_a_longer_one_ahead_of_any_copy
         "a text past the bound is counted with no line copied"
     );
 }
+
+#[test]
+fn a_cut_keeps_the_first_code_points_and_counts_the_ones_behind_them() {
+    use super::shared::{QUOTED, cut, cut_note};
+    let parts = |text: &str, most: usize| {
+        cut(&Text::from(text), most).map(|(first, more)| (first.to_string(), more))
+    };
+    assert_eq!(parts("", 0), None);
+    assert_eq!(parts("abc", 3), None);
+    assert_eq!(parts("abc", 2), Some(("ab".to_owned(), 1)));
+    assert_eq!(parts("abc", 0), Some((String::new(), 3)));
+    assert_eq!(
+        parts("\u{e9}\u{20ac}\u{1f600}z", 3),
+        Some(("\u{e9}\u{20ac}\u{1f600}".to_owned(), 1))
+    );
+    assert_eq!(
+        parts("\u{e9}\u{20ac}\u{1f600}z", 1),
+        Some(("\u{e9}".to_owned(), 3))
+    );
+    let lone = json::parse(r#""a\ud800b""#).expect("a text with a lone surrogate");
+    let Value::String(lone) = lone else {
+        panic!("the case's text");
+    };
+    let (first, more) = cut(&lone, 2).expect("the text holds three code points");
+    assert_eq!(
+        (json::line(&Value::String(first)).as_str(), more),
+        (r#""a\ud800""#, 1)
+    );
+    assert_eq!(QUOTED, 2000);
+    assert_eq!(cut_note(7), " (cut behind 2000 characters, 7 more)");
+}
+
+fn line_parts(value: &Value, most: usize) -> Option<(String, usize)> {
+    let line: Vec<char> = json::line(value).chars().collect();
+    (line.len() > most).then(|| (line[..most].iter().collect(), line.len() - most))
+}
+
+#[test]
+fn a_line_is_cut_where_the_line_json_writes_for_the_value_is() {
+    use super::shared::line_cut;
+    let long = format!(
+        r#"{{"k\"\u00e9": ["{}\n\\\u0001", "{}"]}}"#,
+        "\u{e9}\\\"".repeat(700),
+        "\u{1f600}".repeat(1500)
+    );
+    let texts = [
+        "null",
+        "true",
+        "-12",
+        "1.5",
+        "1e300",
+        r#""""#,
+        r#""a\ud800b""#,
+        "[]",
+        "{}",
+        "[[], {}, [[]]]",
+        r#"[1, "two", null, {"three": [3.25, false]}, ""]"#,
+        r#"{"a": {"b": {"c": ["d", {"e": "f"}]}}, "g": "h"}"#,
+        long.as_str(),
+    ];
+    let mut values: Vec<Value> = texts
+        .iter()
+        .map(|text| json::parse(text).expect("the case's JSON"))
+        .collect();
+    values.extend(recorded_rows("same_json").into_iter().cloned());
+    assert!(
+        values.len() > texts.len(),
+        "the recorded rows join the cases"
+    );
+    for value in &values {
+        let length = json::line(value).chars().count();
+        for most in [0, 1, 2, 7, 256, 1023, 1024, 1025, 2000, length, length + 1] {
+            let most = most.min(length + 1);
+            for most in [most.saturating_sub(1), most] {
+                let cut = line_cut(value, most).map(|(first, more)| (first.to_string(), more));
+                assert_eq!(cut, line_parts(value, most), "{most} of {length}");
+            }
+        }
+    }
+}
+
+/// During `line_cut`, the allocator rejects each request above 64 KiB on the calling thread.
+#[test]
+fn a_line_is_cut_under_a_limit_below_the_line_s_length() {
+    use super::shared::line_cut;
+    let value = Value::Array(vec![Value::String(Text::from("\u{e9}".repeat(2 << 20)))]);
+    let wanted = Some((
+        format!("[\"{}", "\\u00e9".repeat(42)),
+        6 * (2 << 20) + 4 - 254,
+    ));
+    let cut = crate::heap::limited(1 << 16, || line_cut(&value, 254));
+    assert_eq!(cut.map(|(first, more)| (first.to_string(), more)), wanted);
+}
