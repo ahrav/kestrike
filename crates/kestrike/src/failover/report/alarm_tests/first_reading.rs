@@ -13,7 +13,7 @@
 use serde_json::Value;
 
 use super::controls::{self, Step};
-use super::{Deltas, Input, accepted, at, catalog, evaluate, row};
+use super::{Deltas, Input, accepted, at, catalog, evaluate, retime, row};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Recovery, VolumeEntry};
 use crate::failover::serving::State;
@@ -72,6 +72,9 @@ fn firings(row: &Value, inputs: &[Input]) -> Vec<u64> {
 /// host can hold; or a parked entry that names no tenure, which is no entry of T; or no entry behind a report that
 /// held T's entry with a null count, which is no reading and stands two sequences ahead. The reset-blind evaluator
 /// stays silent on each history: it reads no first reading as a rise, and 3 behind 5 as a fall.
+/// A reading that counts from zero starts no firing of its own while the row fires for its host, shard and
+/// volume, which is the row's series: the earlier tenure at 0 and then 1 fires on the 1, and T's first reading of 3
+/// at the next sequence and its 4 keep that firing, so the row fires once, on the 1.
 #[test]
 fn a_first_reading_above_zero_behind_a_report_with_no_entry_of_its_tenure_fires_read_defect_once() {
     let row = read_defect();
@@ -108,6 +111,11 @@ fn a_first_reading_above_zero_behind_a_report_with_no_entry_of_its_tenure_fires_
         assert_eq!(firings(&row, &inputs), [at(&inputs[reading])], "{what}");
         assert_eq!(evaluate(&row, &inputs, Deltas::ResetBlind), [], "{what}");
     }
+    let standing = [(EARLIER, 0), (EARLIER, 1), (T, 3), (T, 4)]
+        .map(|(epoch, count)| holding(&[entry(epoch, Some(count))]));
+    let inputs = accepted("a firing that stands", &standing);
+    let fired = firings(&row, &inputs);
+    assert_eq!(fired, [at(&inputs[1])], "a firing that stands");
 }
 
 /// The residual: where the monitor does not hold the report one sequence below the reading, the reading stays the
@@ -115,6 +123,10 @@ fn a_first_reading_above_zero_behind_a_report_with_no_entry_of_its_tenure_fires_
 /// fire nothing. Of two reports with no entry and then two that read 3, a monitor that never received the second
 /// meets a sequence gap, one that started with the third holds nothing ahead of it, and one that received the
 /// third ahead of the second drops the second as late: each stays silent.
+/// A report dropped as late takes no held report's place. Of reports sealed as empty, T at 3, empty and T at 3 and
+/// delivered in the order 1, 3, 2, 4 with rising receive times, the monitor drops the second and still holds the
+/// third as the report one sequence below the fourth; the third holds no entry of T and the monitor holds no
+/// reading of T, so the fourth's 3 counts from zero and the row fires once, on the fourth.
 #[test]
 fn a_first_reading_stays_the_baseline_where_the_monitor_does_not_hold_the_preceding_report() {
     let row = read_defect();
@@ -130,6 +142,13 @@ fn a_first_reading_stays_the_baseline_where_the_monitor_does_not_hold_the_preced
     let mut late = inputs[..3].to_vec();
     late.swap(1, 2);
     assert_eq!(firings(&row, &late), SILENT, "a report out of order");
+    let sealed = accepted("a late report", &[none(), three(), none(), three()]);
+    let mut dropped: Vec<Input> = [0, 2, 1, 3].map(|at| sealed[at].clone()).to_vec();
+    for (input, time) in dropped.iter_mut().zip(sealed.iter().map(at)) {
+        retime(input, time);
+    }
+    let fired = firings(&row, &dropped);
+    assert_eq!(fired, [at(&dropped[3])], "a late report dropped");
 }
 
 /// Clause (c): an entry of the tenure in the report ahead keeps the baseline, whatever that entry reads. Behind a
@@ -138,6 +157,9 @@ fn a_first_reading_stays_the_baseline_where_the_monitor_does_not_hold_the_preced
 /// count; the next report reads 3 and the one behind it 4.
 /// The 3 is the series' baseline, since the report ahead of it holds an entry of T, and the row fires once, on the
 /// rise to 4.
+/// A held restart's entry is an entry of the tenure it names alone. Behind it, an entry at the tenure of the next
+/// attempt, which a rerun that serves acknowledges, first reads 3: the report ahead holds no entry of that tenure,
+/// so the 3 counts from zero and the row fires on its report.
 #[test]
 fn an_entry_of_the_tenure_in_the_preceding_report_keeps_the_baseline_whatever_it_reads() {
     let row = read_defect();
@@ -159,6 +181,16 @@ fn an_entry_of_the_tenure_in_the_preceding_report_keeps_the_baseline_whatever_it
         ..entry(T, None)
     };
     let of_t = |count| entry(T, Some(count));
+    let (generation, epoch) = held.tenure.expect("the held restart's tenure");
+    let next = ActivatedEpoch::new(epoch.get() + 2).expect("the next attempt's epoch");
+    let rerun = VolumeEntry {
+        tenure: Some((generation, next)),
+        ..of_held(3)
+    };
+    let steps = [&[][..], &[held], &[rerun]].map(holding);
+    let inputs = accepted("a held restart's rerun", &steps);
+    let fired = firings(&row, &inputs);
+    assert_eq!(fired, [at(&inputs[2])], "a held restart's rerun");
     let elsewhere = on_second_volume(entry(T, None));
     let cases = [
         ("a null count", entry(T, None), of_t(3), of_t(4)),
