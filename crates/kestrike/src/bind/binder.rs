@@ -32,7 +32,7 @@ use super::checkpoint;
 use super::count::recount;
 use super::eni::{
     ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IpShows, Listings,
-    NetState, Sighting, held_as, link_index, parse_mac, replay_order,
+    NetState, Sighting, held_as, link_index, one_station, parse_mac, replay_order,
 };
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
@@ -81,6 +81,9 @@ const NETDEV_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Clone, Copy)]
 pub struct EniRequest<'r> {
     pub id: &'r str,
+    /// The peers, 1 to [`MAX_PEERS`] of them, each the address of one
+    /// station ([`one_station`]) inside the ENI's subnet or outside it. A
+    /// bind refuses any other list with [`BindError::Request`].
     pub peers: &'r [Ipv4Addr],
     pub metadata: &'r dyn Metadata,
 }
@@ -190,7 +193,9 @@ pub enum BindError {
         state_dir: PathBuf,
         requested_volume: Option<String>,
     },
-    /// The request names no device, or an ENI with no peers or more than [`MAX_PEERS`].
+    /// The request names no device, or an ENI with no peers, with more than
+    /// [`MAX_PEERS`], or with a peer that names no single station
+    /// ([`one_station`]).
     Request,
     /// The write-combining kernel or modules failed their check; nothing moved after it.
     Wc(WcError),
@@ -997,6 +1002,9 @@ impl<K: Kernel> Binder<K> {
     /// and `AlreadyBound` with the state directory and the requested volume
     /// where that entry is anything else than a symbolic link, each ahead
     /// of the request's own check and of every check of a device.
+    /// `Request`, ahead of every check of a device, where the request names
+    /// no device, or an ENI with no peer, with more than [`MAX_PEERS`], or
+    /// with a peer that names no single station ([`one_station`]).
     /// `Lock` also when another holder has a requested device's lock,
     /// `OtherOwner` when one of `request.others` records a requested device,
     /// `RecordChanged` with the directory when a lookup of another owner's
@@ -1104,9 +1112,11 @@ impl<K: Kernel> Binder<K> {
                 Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),
             }
             if (request.device.is_none() && request.eni.is_none())
-                || request
-                    .eni
-                    .is_some_and(|eni| eni.peers.is_empty() || eni.peers.len() > MAX_PEERS)
+                || request.eni.is_some_and(|eni| {
+                    eni.peers.is_empty()
+                        || eni.peers.len() > MAX_PEERS
+                        || !eni.peers.iter().copied().all(one_station)
+                })
             {
                 return Err(BindError::Request);
             }

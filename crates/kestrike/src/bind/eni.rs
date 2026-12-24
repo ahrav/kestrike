@@ -692,18 +692,23 @@ fn in_subnet(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
     u32::from(ip) & mask == u32::from(cidr.0)
 }
 
+/// Whether `ip` names one station. It is not the unspecified address or a loopback one, which name no host on
+/// the network, nor a multicast one or the limited broadcast address `255.255.255.255`, which name a group of
+/// them. The ENI resolver and the mappings reader hold the ENI's own address to this function, beside its
+/// subnet's membership, and a bind request holds each of its peers to it.
+pub fn one_station(ip: Ipv4Addr) -> bool {
+    !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast())
+}
+
 /// Whether `ip` is an address the dedicated ENI can hold in subnet `cidr`: one inside the subnet that names
-/// one station. It is not the unspecified address or a loopback one, which name no host on the network, nor a
-/// multicast one or the limited broadcast address `255.255.255.255`, which name a group of them.
+/// one station ([`one_station`]).
 /// The ENI resolver and the mappings reader both hold the ENI's address to this function. It does not refuse
 /// an address for being its subnet's network or broadcast address: the limited broadcast address is refused
 /// as itself and not as a subnet's last address. It compares `ip` with no address the
 /// ENI's device carries. `cidr` is a subnet [`parse_cidr`] admits, whose prefix keeps the subnet test's shift
 /// below 32: both callers pass that function's result.
 pub(super) fn valid_eni_ipv4(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
-    let one_station =
-        !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast());
-    in_subnet(cidr, ip) && one_station
+    in_subnet(cidr, ip) && one_station(ip)
 }
 
 /// The address `ip` is reached through from subnet `cidr`: itself inside the subnet, the subnet's router outside it.

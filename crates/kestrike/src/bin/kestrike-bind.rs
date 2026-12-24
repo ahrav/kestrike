@@ -12,6 +12,7 @@
 //!
 #![doc = include_str!("../../help/kestrike-bind.md")]
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io;
 use std::net::Ipv4Addr;
@@ -24,7 +25,8 @@ use kestrike::bind::{
     EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault,
     ManifestStep, MappingsError, ModuleLine, PathFault, Released, StateDirFault, StateDirRefusal,
     SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest, identities, is_cache_volume,
-    is_eni_id, is_serial, is_volume_id, mappings_path, prepare_state_dir, serial_of, shell_word,
+    is_eni_id, is_serial, is_volume_id, mappings_path, one_station, prepare_state_dir, serial_of,
+    shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
@@ -656,6 +658,33 @@ fn class_text(label: &str, class: &EniClass) -> String {
     format!("{label}: {text}")
 }
 
+/// The slip of a request that holds a `--peer` address of no single station: each such address once, in the
+/// order of its first place in the command, the first [`LISTED`] of them with the count of the rest. `None`
+/// where every peer names one station.
+fn stationless_slip(peers: &[Ipv4Addr]) -> Option<Slip> {
+    let mut seen = BTreeSet::new();
+    let refused: Vec<Ipv4Addr> = (peers.iter().copied())
+        .filter(|&peer| !one_station(peer) && seen.insert(peer))
+        .collect();
+    if refused.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = (refused.iter().take(LISTED))
+        .map(Ipv4Addr::to_string)
+        .collect();
+    let mut named = shown.join(", ");
+    if refused.len() > LISTED {
+        named += &format!(", and {} more", refused.len() - LISTED);
+    }
+    Slip::of(
+        format!(
+            "the --peer addresses {named} name no single station: each is the unspecified \
+             address, a loopback address, a multicast address or the limited broadcast address"
+        ),
+        "give each --peer the IPv4 address of one peer's interface",
+    )
+}
+
 fn classes_slip(condition: &str, classes: &EniClasses) -> Option<Slip> {
     let each = [&classes.defaults, &classes.tables, &classes.rules];
     let remedy = match each
@@ -856,6 +885,7 @@ fn bind_slip(
             ),
             format!("give at most {MAX_PEERS} --peer addresses"),
         ),
+        BindError::Request => stationless_slip(&arguments.peers),
         BindError::Mappings(MappingsError::Io(read)) if read.kind() == io::ErrorKind::NotFound => {
             match (release, others_given) {
                 (true, false) => Slip::of(
@@ -902,7 +932,6 @@ fn bind_slip(
             | WcError::Mapping
             | WcError::Unverifiable,
         )
-        | BindError::Request
         | BindError::Mappings(_)
         | BindError::Lock(_)
         | BindError::OtherOwner { .. }

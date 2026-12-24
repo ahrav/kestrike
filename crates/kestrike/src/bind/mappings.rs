@@ -507,7 +507,9 @@ pub struct EniBinding {
     /// addresses, and a peer of the subnet under a MAC of its own. One peer of the subnet is held with the
     /// routed peers: a peer at the router's address, the subnet's network address plus one, shares their hop,
     /// so the read refuses it beside a peer behind the router under another MAC and admits it alone or under
-    /// the same MAC.
+    /// the same MAC. The read holds a peer's address to no class: a bind refuses a peer that names no single
+    /// station at its request (`one_station` of `bind/eni.rs`), and the read admits one that a record holds,
+    /// so the release of such a record still returns the ENI.
     pub next_hops: Vec<(Ipv4Addr, [u8; 6])>,
 }
 

@@ -28,7 +28,14 @@ The options stand in any order. A bind names a volume, an ENI with one
 `--peer` or more, or both; each `--peer` and each `--other-state-dir`
 takes one value and stands once for each. An ENI bind takes 1 to 65,535
 `--peer` options, repeats included, and the bind refuses more with
-`Request`.
+`Request`. It refuses with `Request` as well a `--peer` that names no
+single station: the unspecified address `0.0.0.0`, a loopback address
+(127.0.0.0/8), a multicast address (224.0.0.0/4) or the limited
+broadcast address `255.255.255.255`. Either refusal stands ahead of the
+bind's checks of its devices: the bind then publishes no record, writes
+no driver file, changes no neighbor entry and moves no device. A peer
+outside the ENI's subnet is none of those: the bind admits it, with the
+subnet's router as its next hop.
 
 `--help` or `-h`, read where an option's name stands, prints this text on
 standard output and exits 0 ahead of the privilege check, the PID-namespace
@@ -672,7 +679,8 @@ prints `Manifest("file")` alone; a module file that is absent or unreadable, own
 another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
 `Request` for more
-than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
+than 65535 peers and for a peer that names no single station;
+`AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
 no directory (`Mappings(Format("state directory"))`); a record of another
 format than this build writes (`Mappings(Version)`), at a release and,
@@ -770,7 +778,11 @@ these codes:
   `--other-state-dir`'s record found an entry, and its read found none.
 - `AlreadyBound: a mappings record exists in "<state-dir>"; the requested bind of volume "<volume>" was not performed`,
   with no words on a volume where the bind names an ENI alone.
-- `Request`: an ENI bind names more than 65,535 peers. A bind that names
+- `Request`: an ENI bind names more than 65,535 peers, or a peer that
+  names no single station, as stated above for `--peer`. The cause names
+  the count where the peers number more than 65,535, and otherwise each
+  such peer once, in the order of its first place in the command, at
+  most eight of them with the count of the rest. A bind that names
   no device, or an ENI with no peer, is refused first, by the usage line
   `choose one action`.
 - `Wc(Kernel)`, `Wc(Interface("<symbol>"))`, `Wc(Module("<name>"))` and
