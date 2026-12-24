@@ -239,7 +239,7 @@ fn scene_with(
     scene_sized(seed, key_function, published, SIZES, body);
 }
 
-/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the client's request slots, which are its one peer's share of its request table and admit no more requests at once than the owner's session slot cap, and which a scene that names none takes from that cap, the entries of the driver's table, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, the most body bytes the owner's store takes, and the owner's configuration, whose widths the scene's two ends are built for.
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the client's request slots, which are its one peer's share of its request table and admit no more requests at once than the owner's session slot cap, and which a scene that names none takes from that cap, the entries of the driver's table, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, the driver's session policy, the most body bytes the owner's store takes, and the owner's configuration, whose widths the scene's two ends are built for.
 #[derive(Debug, Clone, Copy)]
 struct Sizes {
     batch: u32,
@@ -248,11 +248,12 @@ struct Sizes {
     bootstrap_attempts: u32,
     uploader: bool,
     limits: Limits,
+    policy: SessionPolicy,
     store_body: usize,
     owner: super::OwnerConfig,
 }
 
-/// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`OWNER`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, and an owner under [`OWNER`], the fixtures' one PUT a peer.
+/// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`OWNER`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, [`POLICY`] for the driver's session policy, and an owner under [`OWNER`], the fixtures' one PUT a peer.
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
     request_slots: None,
@@ -260,6 +261,7 @@ const SIZES: Sizes = Sizes {
     bootstrap_attempts: 4,
     uploader: false,
     limits: LIMITS,
+    policy: POLICY,
     store_body: LIMITS.body_cap as usize,
     owner: OWNER,
 };
@@ -400,7 +402,7 @@ fn scene_of(
         limits: sizes.limits,
         slots: &ONE_SLOT[..],
         key_function,
-        ..config()
+        policy: sizes.policy,
     };
     let keys = &entries()[..1];
     let driver = Driver::new(config, memory, end, keys, 1, &mut budget, fixed(0xC0))
