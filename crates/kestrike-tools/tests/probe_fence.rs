@@ -519,8 +519,8 @@ fn a_fences_directory_that_is_a_link_or_absent_ends_the_tool_ahead_of_both_comma
 /// the ledger it is given is that checkout's own `chaos/ledger.json`. Two tops hold the same
 /// valid row and the same stand-ins. With the first as the tool's top and the second as its
 /// working directory, the ledger's relative name leads to the second top's file, and the tool
-/// ends with status 2 and one line ahead of its removal and of both commands: the first top's
-/// earlier receipt holds its bytes, and neither stand-in made its file there. A tool that reads
+/// ends with status 2 and one line ahead of its removal and of both commands: each top's earlier
+/// receipt holds its bytes, and neither stand-in made its file in either top. A tool that reads
 /// the ledger where its argument leads starts that row in the first top and replaces the receipt
 /// there. Started in its own top, the same name leads to that top's ledger, and the tool starts
 /// the probe and records its refusal.
@@ -529,12 +529,12 @@ fn a_ledger_of_another_checkout_ends_the_tool_ahead_of_both_commands() {
     let own = tree(IDENTITY, REFUSED, EXPECT);
     let other = tree(IDENTITY, REFUSED, EXPECT);
     earlier(&own.0);
+    earlier(&other.0);
     let name = "the ledger of another top";
     stopped(&probed_from(&own.0, &other.0), 2, name);
-    let kept = fs::read_to_string(own.0.join(PLACE)).ok();
-    assert_eq!(kept.as_deref(), Some("{}\n"), "{name}");
-    for made in [ASKED, STARTED] {
-        assert!(!own.0.join(made).exists(), "{name}: {made}");
+    for top in [&own.0, &other.0] {
+        assert_eq!(kept(top, PLACE).as_deref(), Some("{}\n"), "{name}");
+        assert_eq!(made(top), NONE, "{name}");
     }
     assert_eq!(probed_from(&own.0, &own.0).status.code(), Some(0));
     assert!(own.0.join(STARTED).exists(), "the top's own ledger");
@@ -827,50 +827,71 @@ fn a_fences_directory_put_behind_a_link_while_the_probe_runs_takes_no_receipt() 
     assert_eq!(listing_top(&outside.0), NONE);
 }
 
-/// A ledger of two fences gives each fence its own row. Asked for either, the tool starts that
-/// fence's two stand-ins and no stand-in of the other, ends with status 0, and writes that
-/// fence's receipt alone: the receipt holds the fence's id, its row's two strings and its
-/// probe's exit status, and a receipt of an earlier attempt at the other fence holds its bytes.
-/// A guard that refuses every ledger of more than one row ends each run with status 2, and a
-/// tool that takes the list's first row records the first fence under the second one's name.
+/// `recorded` runs the tool for `fence` in `top`, whose ledger holds two fences, and holds the
+/// run to status 0, to the start of the stand-ins that made `started` and of no other, and to a
+/// receipt at `place` with the fence's id, the two `strings` of its row and its probe's
+/// `status`. It removes the files of `started` and returns the receipt's text.
+fn recorded(
+    top: &Path,
+    (fence, place): (&str, &str),
+    strings: [&str; 2],
+    status: u8,
+    started: [&str; 2],
+) -> String {
+    let ran = probed(top, fence);
+    assert_eq!(
+        (ran.status.code(), text(&ran.stderr).as_str()),
+        (Some(0), ""),
+        "{fence}"
+    );
+    assert_eq!(made(top), started, "{fence}");
+    for file in started {
+        fs::remove_file(top.join(file)).expect("a stand-in's file is removed");
+    }
+    let written = kept(top, place).expect("the fence's receipt reads");
+    let [identity, command] = strings;
+    let members = [
+        format!(r#""fence": "{fence}""#),
+        format!(r#""command": "{identity}""#),
+        format!(r#""command": "{command}""#),
+        format!(r#""exit_status": {status}"#),
+    ];
+    for member in members {
+        assert!(written.contains(&member), "{fence}: {member}: {written}");
+    }
+    written
+}
+
+/// A ledger of two fences gives each fence its own row. In one tree the tool is asked for one
+/// fence and then for the other, in either order. Each run starts the asked fence's two
+/// stand-ins and neither of the other's, ends with status 0 and writes that fence's receipt
+/// alone, with the fence's id, its row's two strings and its probe's exit status: behind the
+/// first run a receipt of an earlier attempt at the other fence holds its bytes, and behind the
+/// second run the first fence's receipt holds the bytes the first run wrote. A guard that
+/// refuses every ledger of more than one row ends each run with status 2, and a tool that takes
+/// the list's first row records the first fence under the second one's name.
 #[test]
 fn each_fence_of_a_ledger_of_two_is_recorded_from_its_own_row() {
-    let fences = [
-        (
-            (FENCE, PLACE, OTHER_PLACE),
-            (IDENTITY, REFUSED, 3),
-            [ASKED, STARTED],
-        ),
-        (
-            (OTHER, OTHER_PLACE, PLACE),
-            (OTHER_IDENTITY, OTHER_REFUSED, 5),
-            [OTHER_ASKED, OTHER_STARTED],
-        ),
-    ];
-    for ((fence, own, beside), (identity, command, status), started) in fences {
+    let one = ((FENCE, PLACE), [IDENTITY, REFUSED], 3, [ASKED, STARTED]);
+    let two = (
+        (OTHER, OTHER_PLACE),
+        [OTHER_IDENTITY, OTHER_REFUSED],
+        5,
+        [OTHER_ASKED, OTHER_STARTED],
+    );
+    for [first, second] in [[one, two], [two, one]] {
         let tree = tree(IDENTITY, REFUSED, EXPECT);
-        let two = listed(&[row(IDENTITY, REFUSED, EXPECT), other_row()]);
-        fs::write(tree.0.join("chaos/ledger.json"), two).expect("the ledger is written");
-        seeded(&tree.0, own);
-        seeded(&tree.0, beside);
-        let ran = probed(&tree.0, fence);
-        assert_eq!(
-            (ran.status.code(), text(&ran.stderr).as_str()),
-            (Some(0), ""),
-            "{fence}"
-        );
-        assert_eq!(made(&tree.0), started, "{fence}");
-        assert_eq!(kept(&tree.0, beside).as_deref(), Some("{}\n"), "{fence}");
-        let written = kept(&tree.0, own).expect("the fence's receipt reads");
-        let members = [
-            format!(r#""fence": "{fence}""#),
-            format!(r#""command": "{identity}""#),
-            format!(r#""command": "{command}""#),
-            format!(r#""exit_status": {status}"#),
-        ];
-        for member in members {
-            assert!(written.contains(&member), "{fence}: {member}: {written}");
-        }
+        let both = listed(&[row(IDENTITY, REFUSED, EXPECT), other_row()]);
+        fs::write(tree.0.join("chaos/ledger.json"), both).expect("the ledger is written");
+        seeded(&tree.0, PLACE);
+        seeded(&tree.0, OTHER_PLACE);
+        let (asked, strings, status, started) = first;
+        let before = recorded(&tree.0, asked, strings, status, started);
+        let (beside, strings, status, started) = second;
+        let order = format!("{} ahead of {}", asked.0, beside.0);
+        assert_eq!(kept(&tree.0, beside.1).as_deref(), Some("{}\n"), "{order}");
+        recorded(&tree.0, beside, strings, status, started);
+        assert_eq!(kept(&tree.0, asked.1), Some(before), "{order}");
     }
 }
 
@@ -901,19 +922,22 @@ fn an_id_held_twice_is_refused_and_a_fence_held_once_beside_it_is_recorded() {
 /// trees and a checkout nested under the first hold the same valid row and the same stand-ins.
 /// With the first tree as the tool's top, the second tree's ledger and the nested checkout's,
 /// each named by its whole path, end the tool with status 2 and one line ahead of its removal
-/// and of both commands: the first tree's earlier receipt holds its bytes, and no stand-in made
-/// its file in any of the three. A tool that reads the ledger where a whole path leads starts
-/// that row in the first tree, and so does, for the nested checkout, a guard that asks only
-/// whether the ledger's path starts with the top's. Started with the nested checkout as its top,
-/// the tool starts the probe there and records its refusal there, and the first tree's earlier
-/// receipt holds its bytes.
+/// and of both commands: the earlier receipt of each of the three holds its bytes, and no
+/// stand-in made its file in any of them. A tool that reads the ledger where a whole path leads
+/// starts that row in the first tree, and so does, for the nested checkout, a guard that asks
+/// only whether the ledger's path starts with the top's. Started with the nested checkout as its
+/// top, the tool starts the probe there and records its refusal there, and the earlier receipts
+/// of the two trees hold their bytes.
 #[test]
 fn a_ledger_named_by_its_whole_path_in_another_tree_or_a_nested_checkout_ends_the_tool() {
     let own = tree(IDENTITY, REFUSED, EXPECT);
     let other = tree(IDENTITY, REFUSED, EXPECT);
     let nested = own.0.join("nested");
     filled(&nested, IDENTITY, REFUSED, EXPECT);
-    earlier(&own.0);
+    let tops = [&own.0, &other.0, &nested];
+    for top in tops {
+        earlier(top);
+    }
     let holders = [
         ("the ledger of another tree", &other.0),
         ("the ledger of a nested checkout", &nested),
@@ -921,14 +945,18 @@ fn a_ledger_named_by_its_whole_path_in_another_tree_or_a_nested_checkout_ends_th
     for (name, holder) in holders {
         let ran = probed_at(&own.0, &holder.join("chaos/ledger.json"), FENCE);
         stopped(&ran, 2, name);
-        assert_eq!(kept(&own.0, PLACE).as_deref(), Some("{}\n"), "{name}");
-        for top in [&own.0, &other.0, &nested] {
-            assert_eq!(made(top), NONE, "{name}: {}", top.display());
+        for top in tops {
+            let shown = top.display();
+            assert_eq!(kept(top, PLACE).as_deref(), Some("{}\n"), "{name}: {shown}");
+            assert_eq!(made(top), NONE, "{name}: {shown}");
         }
     }
     assert_eq!(probed(&nested, FENCE).status.code(), Some(0));
     assert_eq!(made(&nested), [ASKED, STARTED]);
     assert_eq!(receipts(&nested), ["one-fence.json"]);
-    assert_eq!(made(&own.0), NONE);
-    assert_eq!(kept(&own.0, PLACE).as_deref(), Some("{}\n"));
+    assert_ne!(kept(&nested, PLACE).as_deref(), Some("{}\n"));
+    for top in [&own.0, &other.0] {
+        assert_eq!(kept(top, PLACE).as_deref(), Some("{}\n"));
+        assert_eq!(made(top), NONE);
+    }
 }
