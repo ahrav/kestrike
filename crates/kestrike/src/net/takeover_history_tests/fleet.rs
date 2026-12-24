@@ -210,7 +210,7 @@ const FIRST_KEY_EPOCH: u64 = 16;
 const FIRST_HOST_ID: u8 = 0x40;
 pub(crate) const SHARE_BYTES: u64 = 1 << 22;
 /// The host share of [`Config::limited`], under which a takeover's recovery load meets its limiter.
-pub(crate) const LIMITED_SHARE_BYTES: u64 = 32_768;
+pub(crate) const LIMITED_SHARE_BYTES: u64 = 40_960;
 const SHARE_INTERVAL_US: u64 = 10 * ROUND_US;
 /// The tenure slots each host holds beyond its seeded roles when reconcilers run, for loads of shards it was
 /// designated for during the run.
@@ -1325,11 +1325,6 @@ impl Config {
         }
     }
 
-    /// [`Config::host_loss`] under a host share of 32 KiB a share interval, [`LIMITED_SHARE_BYTES`] in place of
-    /// [`SHARE_BYTES`]'s 4 MiB. H3, which takes s0 and s1 over and owns s3, divides it over its three roles, so each
-    /// owner's part is 10,922 bytes an interval, and a takeover's recovery reads more than that. A share whose part
-    /// falls below a recovery's largest bulk charge plus the reserve refuses the attach
-    /// (`AttachError::RecoveryLimits`): 24 KiB over H0's four roles does, and the run never acknowledges its boot.
     pub(crate) fn limited(root: u64) -> Self {
         let mut config = Self::host_loss(root);
         config.shape.share_bytes = LIMITED_SHARE_BYTES;
@@ -1535,7 +1530,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v109-a-successor-of-a-hold-carries-the-held-label-and-a-drawn-stall-charges-a-takeover-of-each-shard-its-host-holds";
+    b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
