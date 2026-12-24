@@ -128,19 +128,20 @@ fn a_successor_follows_a_restored_member_ahead_of_its_color_s_install() {
     taken_by(&mut world, 5, 2);
     world.omitted.clone_from(&extra);
     let (over, _) = run(&mut gate, &mut world, Vec::new(), 1);
-    assert_eq!(over, [HELD]);
+    assert_eq!(over, [TAKEOVER]);
     assert_eq!(owing(&gate, 5), Some((host(2), false)));
     world.omitted = vec![shard(5)];
     world.later(20);
-    let installed = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
-    assert_eq!(installed.decisions, [Decision::Accepted]);
+    let commands = vec![Command::Resume, start(A, release(1, NEW))];
+    let installed = tick(&mut gate, &mut world, commands);
+    assert_eq!(installed.decisions, [Decision::Accepted; 2]);
     let (reads, _) = run(&mut gate, &mut world, installed.admitted, 14);
     assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");
     assert_eq!(reads.last(), Some(&HELD));
     assert_eq!(owing(&gate, 5), Some((host(2), false)));
 }
 
-/// The first gate hands on shard 5 as a member under host 2 and as a kept baseline under host 1. The view omits
+/// The successor takes shard 5 as a member under host 2 and as a kept baseline under host 1. The view omits
 /// the shard on the successor, whose install records host 2, the restored member's host.
 #[test]
 fn a_successor_s_install_takes_a_restored_member_s_host_over_its_baseline_s() {
@@ -149,12 +150,21 @@ fn a_successor_s_install_takes_a_restored_member_s_host_over_its_baseline_s() {
     world.omitted.clone_from(&extra);
     run(&mut earlier, &mut world, Vec::new(), 1);
     world.omitted = vec![shard(5)];
+    world.later(20);
+    tick(&mut earlier, &mut world, vec![Command::Resume]);
     run(&mut earlier, &mut world, pending, 1);
-    let kept = earlier.kept().find(|kept| kept.shard == shard(5));
-    let baseline = kept.map(|kept| (kept.owner, kept.marked));
-    assert_eq!(baseline, Some((host(1), true)));
     assert_eq!(owing(&earlier, 5), Some((host(2), false)));
-    let mut gate = successor(&earlier, &world);
+    let kept = earlier.kept().map(|kept| match kept.shard == shard(5) {
+        true => Kept {
+            owner: host(1),
+            ..kept
+        },
+        false => kept,
+    });
+    let mut gate = Gate::new(bounds());
+    let log = earlier.unreleased().copied();
+    gate.rebuild(log, [], kept, earlier.members(), world.now_us)
+        .unwrap();
     world.later(20);
     let installed = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(installed.decisions, [Decision::Accepted]);
@@ -175,8 +185,11 @@ fn a_successor_takes_a_complete_member_and_owes_it_again_once_another_host_takes
     taken_by(&mut world, 5, 2);
     world.omitted.clone_from(&extra);
     let (over, _) = run(&mut gate, &mut world, Vec::new(), 1);
-    assert_eq!(over, [HELD]);
+    assert_eq!(over, [TAKEOVER]);
     world.omitted = vec![shard(5)];
+    world.later(20);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
     let (reads, _) = run(&mut gate, &mut world, pending, 6);
     assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");
     assert_eq!(reads.last(), Some(&HELD));

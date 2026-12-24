@@ -384,9 +384,8 @@ pub(super) fn owing(gate: &Gate, at: u32) -> Option<(Host, bool)> {
 }
 
 /// Shard 5 is a member of color A's wave and holds its restart on host 1 when host 2, of the same color, takes it
-/// over. A refused tick is the only tick that lists the shard under host 2, and the view omits the shard behind
-/// it. The refused tick followed the member to host 2, so the restart on host 1 completes it no more: the wave
-/// holds, and the gate's record names the shard under host 2, short of complete.
+/// over. The gate halts on the takeover. The `Resume` tick omits shard 5, so the refused tick is the gate's only
+/// view of shard 5 on host 2.
 #[test]
 fn a_refused_tick_follows_a_member_to_the_host_of_its_color_that_took_it_over() {
     let (mut gate, mut world, pending, extra) = color_a_admitting((2, 2));
@@ -394,8 +393,12 @@ fn a_refused_tick_follows_a_member_to_the_host_of_its_color_that_took_it_over() 
     taken_by(&mut world, 5, 2);
     world.omitted.clone_from(&extra);
     let (over, _) = run(&mut gate, &mut world, Vec::new(), 1);
-    assert_eq!(over, [HELD]);
+    assert_eq!(over, [TAKEOVER]);
     world.omitted = vec![shard(5)];
+    world.later(20);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(gate.halt(), None);
     let (reads, admitted) = run(&mut gate, &mut world, pending, 4);
     assert_eq!(admitted, []);
     assert!(reads.iter().all(|read| read.0 != State::Done), "{reads:?}");
@@ -471,4 +474,69 @@ fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
         "the refused tick answers the carried copy and installs no renewed rollback"
     );
     assert_eq!(reopened.halt(), Some(Reason::StoreRegression));
+}
+
+#[test]
+fn a_refused_tick_keeps_a_restart_s_resume_on_a_view_without_the_shard_s_record() {
+    for unread in [false, true] {
+        let (mut gate, mut world, mut extra) = crowded();
+        let canary = gate.unreleased().next().copied().unwrap();
+        world.later(1);
+        world.entry(1).exit = exit(canary.id, resumed());
+        match unread {
+            true => world.unread.push(shard(1)),
+            false => extra.push(shard(1)),
+        }
+        world.omitted.clone_from(&extra);
+        let over = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&over), HELD, "unread {unread}");
+        world.entry(1).exit = None;
+        world.omitted.clear();
+        world.unread.clear();
+        world.later(20_000);
+        let fitting = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), None, "unread {unread}: {fitting:?}");
+        let retries: Vec<u8> = fitting.admitted.iter().map(|action| action.retry).collect();
+        assert_eq!(retries, [1], "unread {unread}: the resumed restart's retry");
+    }
+}
+
+#[test]
+fn a_refused_tick_halts_on_an_owner_change_that_its_view_alone_shows() {
+    for back in [true, false] {
+        let (mut gate, mut world, extra) = crowded();
+        taken_by(&mut world, 3, 4);
+        world.omitted.clone_from(&extra);
+        world.later(1);
+        let over = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&over), TAKEOVER, "back {back}");
+        world.omitted.clear();
+        match back {
+            true => taken_by(&mut world, 3, 3),
+            false => world.omitted.push(shard(3)),
+        }
+        world.later(1);
+        let fitting = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&fitting), TAKEOVER, "back {back}");
+        world.omitted.clear();
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(resumed.decisions, [Decision::Accepted]);
+        assert_eq!(gate.halt(), None, "back {back}: one halt for one change");
+    }
+}
+
+#[test]
+fn a_refused_tick_latches_an_owner_change_ahead_of_the_store_alarm_as_a_fitting_tick_does() {
+    for refused in [true, false] {
+        let (mut gate, mut world, extra) = crowded();
+        taken_by(&mut world, 3, 4);
+        world.inputs.store_alarm = true;
+        if refused {
+            world.omitted.clone_from(&extra);
+        }
+        world.later(1);
+        let shown = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&shown), TAKEOVER, "refused {refused}");
+    }
 }

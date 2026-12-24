@@ -75,13 +75,15 @@
 //!   [`MAX_SLOTS`] shards with baselines, or its records would take the gate past [`MAX_KEPT`] baselines, the gate
 //!   refuses the tick and reports [`State::Held`] with [`Reason::Inventory`], or the latched halt, or the rebuild
 //!   wait. A refused tick verifies, releases and admits no action, delivers no request ([`Gate::deliverable`]),
-//!   and records no listed owner. It keeps each reading against what the gate holds: it marks each baseline the
+//!   and records a listed owner only for the shard whose owner change it latches ([`Gate::refuse`]).
+//!   It keeps each reading against the gate's baselines, members, names, moves and rows: it marks each baseline the
 //!   view omits as kept, follows each member to the host of the wave's color that the view lists it under
 //!   (COMPLETE), reads the tick's names (NAMED, SUPERSEDED), lapses a standing move on a reading against
 //!   it and stamps none (OUTSIDE), keeps a resume in place and a transfer's refusal or takeover that the
 //!   tick's reports show ([`Latched::against`]), and latches the first halt its view shows ([`Gate::passing`])
 //!   by one rule: a refused tick latches every unhealthy grade of a watched action, a takeover's grade included.
-//!   A fitting tick alone compares each record's owner and reads the progress bound and a second resume.
+//!   A refused tick compares each record's owner in the order of a fitting tick's scan ([`Gate::passing`]) and
+//!   latches [`Reason::Takeover`] on a change outside the gate's transfers.
 //!   The refused tick decides a `Removed` as any tick does and answers a copy of a
 //!   command as any tick does ([`Gate::replayed`]): a `Handoff` under an id the gate holds, the installed `Start`
 //!   or `Rollback` and one of an earlier color of the installed release, a standing `HostMove`, an ended
@@ -152,8 +154,9 @@
 //!   A seeded gate can latch a halt reason before the rebuild completes.
 //!   A fitting tick of a seeded gate's rebuild wait reads each recorded owner as a fitting tick of a rebuilt gate
 //!   does (KEPT): it compares the owner with the listed record, latches [`Reason::Takeover`] on a change outside
-//!   the gate's transfers, and records the listed owner. A refused tick of the wait leaves that comparison to
-//!   the next fitting tick. After a successful rebuild, the gate checks unreleased actions for a second resume
+//!   the gate's transfers, and records the listed owner. A refused tick of the wait compares each recorded owner
+//!   as a refused tick of a rebuilt gate does. After a successful rebuild, the gate checks unreleased
+//!   actions for a second resume
 //!   or an age past the progress bound without a resume ([`Gate::action_halt`]).
 //! - REMOVED: a [`Command::Removed`] ends the record of a shard that left the zone for good. It names the shard
 //!   and the directory revision its author read. The gate accepts it when the tick's view carries that revision
@@ -2179,7 +2182,17 @@ impl Gate {
             }
         }
         if self.seeded && self.halt.is_none() {
-            self.halt = self.passing(observation);
+            let (compared, reason) = self.passing(observation);
+            self.halt = reason;
+            let raised = compared
+                .checked_sub(1)
+                .and_then(|at| observation.shards.get(at));
+            let taken = raised.filter(|_| reason == Some(Reason::Takeover));
+            if let Some((fact, record)) = taken.and_then(|fact| Some((fact, fact.record?))) {
+                self.consume(fact.shard);
+                let tenure = (record.owner, record.generation, record.attempts);
+                self.owners.insert(fact.shard, tenure);
+            }
         }
         let (state, reason) = match (self.halt, self.rebuilt) {
             (Some(reason), _) => (State::Halted, Some(reason)),
@@ -2577,25 +2590,20 @@ impl Gate {
         (compared, self.host_halt(observation))
     }
 
-    /// The first halt a refused tick latches (KEPT), on an engaged gate ([`Gate::engaged`]): an unhealthy grade
-    /// of a watched action, a shard's held replacement or refused restart, the store client's alarm, a withdrawal
-    /// or a build the release refuses. The unhealthy grades include a takeover that the serving host's report
-    /// shows while the record names the same owner. The owner comparison, the progress bound and the second
-    /// resume stay with the fitting tick.
-    fn passing(&self, observation: &Observation<'_>) -> Option<Reason> {
+    /// The count measures shard records compared, as in [`Gate::halt_input`].
+    fn passing(&self, observation: &Observation<'_>) -> (usize, Option<Reason>) {
         if !self.engaged() {
-            return None;
+            return self.returned(observation);
         }
         let unhealthy =
             |admitted: &Admitted| match grade(&admitted.action, observation, &self.bounds) {
                 Grade::Unhealthy(reason) => Some(reason),
                 _ => None,
             };
-        let acted = |shard: Shard| self.acted(observation, shard);
-        let mut shards = observation.shards.iter();
-        (self.watched(observation).find_map(unhealthy))
-            .or_else(|| shards.find_map(|fact| shard_halt(fact, &acted)))
-            .or_else(|| self.host_halt(observation))
+        match self.watched(observation).find_map(unhealthy) {
+            Some(reason) => (0, Some(reason)),
+            None => self.halt_input(observation),
+        }
     }
 
     fn host_halt(&self, observation: &Observation<'_>) -> Option<Reason> {
@@ -4354,7 +4362,9 @@ fn resumed(action: &Action, observation: &Observation<'_>) -> bool {
             .filter(|entry| record.is_none_or(|record| entry.volume == record.active))
             .any(reads),
         (None, Some(record)) => entry_of(report, record).is_some_and(reads),
-        (None, None) => false,
+        (None, None) => admitted_entries(report, action)
+            .filter(|entry| entry.volume == action.volume)
+            .any(reads),
     }
 }
 

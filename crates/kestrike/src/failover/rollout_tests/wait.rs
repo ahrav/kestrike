@@ -76,8 +76,7 @@ fn a_seeded_gate_in_its_rebuild_wait_compares_each_recorded_owner_and_records_th
 /// The successor takes the canary alone, on basic evidence, so the canary is its one engagement. Host 4 takes
 /// shard 2 over inside the rebuild wait, and the canary's checkpoint is written inside the wait behind it. A tick
 /// of the wait that fits compares shard 2's recorded owner and latches the takeover. A tick refused at the bound
-/// compares no owner (KEPT), so the takeover it reads is latched by the next tick that fits, the one whose
-/// grading gives the canary full evidence. The halt stands behind the rebuild that succeeds.
+/// compares shard 2's recorded owner and latches the takeover. The gate reads halted after the rebuild succeeds.
 #[test]
 fn a_seeded_gate_in_its_rebuild_wait_latches_a_takeover_ahead_of_its_canary_s_full_evidence() {
     for refused in [false, true] {
@@ -96,9 +95,9 @@ fn a_seeded_gate_in_its_rebuild_wait_latches_a_takeover_ahead_of_its_canary_s_fu
         }
         world.later(20);
         let taken = tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(read(&taken), WAITING, "refused {refused}");
-        let compared = (!refused).then_some(Reason::Takeover);
-        assert_eq!(gate.halt(), compared, "refused {refused}");
+        let shown = if refused { TAKEOVER } else { WAITING };
+        assert_eq!(read(&taken), shown, "refused {refused}");
+        assert_eq!(gate.halt(), Some(Reason::Takeover), "refused {refused}");
         world.omitted.clear();
         checkpoint_shard_1(&mut world);
         world.later(20);
