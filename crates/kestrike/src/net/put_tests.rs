@@ -4458,7 +4458,7 @@ fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
     let (peers, slots) = (2u16, base.puts);
     let writes = u64::from(peers);
     let fits = |put: PutConfig, (data_cap, write_cap): (u32, u64)| {
-        put.fits((peers, slots), (data_cap, write_cap, segment_len))
+        put.fits((peers, slots), (data_cap, write_cap, segment_len, false))
     };
     let data_cap = base.puts * base.window;
     assert!(
@@ -4527,6 +4527,56 @@ fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
         ),
     ] {
         assert_eq!(fits(put, caps), expected, "{what}");
+    }
+    let putless = PutConfig {
+        puts: 0,
+        peer_puts: 0,
+        ..base
+    };
+    for (commands, joins, expected) in [
+        (0, false, true),
+        (0, true, false),
+        (1, false, true),
+        (1, true, true),
+    ] {
+        let put = PutConfig {
+            commands,
+            ..putless
+        };
+        assert_eq!(
+            put.fits((peers, slots), (data_cap, writes, segment_len, joins)),
+            expected,
+            "no PUT, {commands} write commands a turn, a volume that joins: {joins}"
+        );
+    }
+    assert!(
+        base.fits((peers, slots), (data_cap, writes, segment_len, true)),
+        "the base fits a volume that joins"
+    );
+}
+
+#[test]
+fn a_write_allowance_of_zero_refuses_start_on_a_volume_that_joins() {
+    let unit = crate::storage::IO_UNIT as u32;
+    let none = OwnerConfig {
+        put: PutConfig {
+            commands: 0,
+            ..PUTLESS.put
+        },
+        ..PUTLESS
+    };
+    for (join, config, expected) in [
+        (0, none, Ok(())),
+        (2 * unit, none, Err(OwnerError::Puts)),
+        (2 * unit, PUTLESS, Ok(())),
+    ] {
+        let storage = crate::storage::owner_fixture::storage_joining(join);
+        assert_eq!(
+            start_or_retry(&storage, config),
+            expected,
+            "write_join {join}, {} write commands a turn",
+            config.put.commands
+        );
     }
 }
 
@@ -7322,6 +7372,8 @@ struct Bound {
     copy: Option<u64>,
     maintain: Option<u64>,
     wake: Option<u64>,
+    /// `joined` records the first turn in which a write command carried multiple members.
+    joined: Option<u64>,
 }
 
 /// One owner turn, then its per-turn spending against `limits`, recording in `bound` the first turn each allowance bound; a failure names the turn.
@@ -7367,6 +7419,7 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
     first(&mut bound.commands, commands == limits.commands);
     first(&mut bound.copy, copied == limits.copy_bytes);
     first(&mut bound.maintain, stopped);
+    first(&mut bound.joined, members > submits as u64);
     // The wake allowance binds in a turn that began with more GETs parked than it visits.
     first(&mut bound.wake, woke == limits.wake && parked > limits.wake);
 }
@@ -7381,7 +7434,8 @@ fn allowances_over_a_burst(
     storage: Storage<TestPlatform>,
     commands: usize,
     lower: impl FnOnce(Allowances) -> Allowances,
-) {
+) -> Bound {
+    let mut bound = Bound::default();
     let minimum = storage.maintain_minimum();
     let config = OwnerConfig {
         put: PutConfig {
@@ -7407,7 +7461,7 @@ fn allowances_over_a_burst(
     let limits = lower(configured);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
         take_refused_walks();
-        let mut bound = Bound::default();
+        let bound = &mut bound;
         for name in 5..13u8 {
             let object = payload(6 * FRAGMENT_LEN as usize, u64::from(name));
             // Maintenance evicts until the placeable units pass the low watermark; the PUT starts once a slot is free, no retired unit holds the allowance the promise checks, and the placeable units pass that watermark.
@@ -7427,14 +7481,14 @@ fn allowances_over_a_burst(
                 {
                     break;
                 }
-                checked_turn(&mut scene, limits, &mut bound);
+                checked_turn(&mut scene, limits, bound);
             }
             let at = request(1, u64::from(name));
             let begin = scene.frame(1, Kind::PutBegin, at, name, |_| {});
             scene.inject(1, &begin);
             let mut serial = None;
             for _ in 0..8 {
-                checked_turn(&mut scene, limits, &mut bound);
+                checked_turn(&mut scene, limits, bound);
                 serial = scene
                     .replies(1)
                     .iter()
@@ -7457,7 +7511,7 @@ fn allowances_over_a_burst(
             let count = FragmentGeometry::fragments(object.len() as u64) as u32;
             let (mut granted, mut sent, mut published) = (0, 0, false);
             for _ in 0..200 {
-                checked_turn(&mut scene, limits, &mut bound);
+                checked_turn(&mut scene, limits, bound);
                 for reply in scene.replies(1) {
                     match reply.kind {
                         Kind::PutReady | Kind::PutAck => granted = granted.max(reply.grant),
@@ -7515,7 +7569,7 @@ fn allowances_over_a_burst(
         let retired = scene.storage.domain_report().unwrap().retired_units;
         assert!(retired > 0, "the invalidations retired the burst's units");
         for _ in 0..16 {
-            checked_turn(&mut scene, limits, &mut bound);
+            checked_turn(&mut scene, limits, bound);
         }
         assert_eq!(
             scene.storage.domain_report().unwrap().retired_units,
@@ -7534,7 +7588,73 @@ fn allowances_over_a_burst(
             0,
             "no flush of the burst saved a refusal, so no turn walked the live PUTs for one"
         );
+        pair_behind_the_burst(&mut scene, limits, bound);
     });
+    bound
+}
+
+/// Queueing both peers' fragments before the same turn gives the owner an opportunity to join their writes in one command.
+fn pair_behind_the_burst(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound) {
+    const UPLOADS: [(usize, u8); 2] = [(0, 13), (1, 14)];
+    let at = request(2, 1);
+    let objects = [41, 42].map(|seed| payload(1000, seed));
+    for (peer, name) in UPLOADS {
+        let begin = scene.frame(peer, Kind::PutBegin, at, name, |_| {});
+        scene.inject(peer, &begin);
+    }
+    let mut serials = [None; 2];
+    for _ in 0..8 {
+        checked_turn(scene, limits, bound);
+        for (peer, _) in UPLOADS {
+            serials[peer] = (scene.replies(peer).iter())
+                .find(|reply| reply.kind == Kind::PutAuthority)
+                .map(|reply| reply.allocation)
+                .or(serials[peer]);
+        }
+        if serials.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    let serials = serials.map(|serial| serial.expect("the owner granted authority"));
+    for (peer, name) in UPLOADS {
+        let len = objects[peer].len() as u32;
+        let ready = scene.frame(
+            peer,
+            Kind::PutPrepare,
+            at,
+            name,
+            prepare(serials[peer], len, 60_000),
+        );
+        scene.inject(peer, &ready);
+    }
+    let mut granted = [false; 2];
+    for _ in 0..8 {
+        checked_turn(scene, limits, bound);
+        for (peer, _) in UPLOADS {
+            granted[peer] |= (scene.replies(peer).iter())
+                .any(|reply| reply.kind == Kind::PutReady && reply.grant > 0);
+        }
+        if granted == [true; 2] {
+            break;
+        }
+    }
+    assert_eq!(granted, [true; 2], "each upload of the pair is granted");
+    for (peer, name) in UPLOADS {
+        let (data, body) = scene.fragment_from(peer, at, serials[peer], name, &objects[peer], 0);
+        scene.inject_edited(peer, &data, &body, |_| {});
+    }
+    let mut published = [false; 2];
+    for _ in 0..200 {
+        checked_turn(scene, limits, bound);
+        for (peer, _) in UPLOADS {
+            published[peer] |=
+                (scene.replies(peer).iter()).any(|reply| reply.kind == Kind::PutResult);
+        }
+        if published == [true; 2] {
+            break;
+        }
+    }
+    assert_eq!(published, [true; 2], "each upload of the pair published");
 }
 
 #[test]
@@ -7555,7 +7675,12 @@ fn owner_turns_stay_within_their_allowances_at_each_join_size_and_write_allowanc
         for commands in [1, 2] {
             eprintln!("write_join {join}, {commands} write commands a turn");
             let storage = crate::storage::owner_fixture::storage_joining(join);
-            allowances_over_a_burst(storage, commands, |configured| configured);
+            let bound = allowances_over_a_burst(storage, commands, |configured| configured);
+            assert_eq!(
+                bound.joined.is_some(),
+                join > 0 && commands > 1,
+                "a turn submits two members in one command where the volume joins and the turn charges two: {bound:?}"
+            );
         }
     }
 }

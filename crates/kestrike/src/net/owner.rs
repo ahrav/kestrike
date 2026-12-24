@@ -232,6 +232,7 @@ pub enum OwnerError {
     /// - `put.puts` exceeds the request slots;
     /// - `put.puts` times `put.window` exceeds the receive pool's data cap;
     /// - `put.publish_tries` or `put.publish_work` is zero, at any `put.puts`;
+    /// - `put.commands` is zero and the volume's `write_join` is nonzero;
     /// - with `put.puts` positive, `put.commands` is zero, `put.get_backlog` is zero, the volume's write share (its queue depth less the read, metadata and reservation shares) numbers fewer than the peers, `put.command_bytes` is below one segment, `put.copy_bytes` is below two maximum datagrams, or `put.window` lies outside `1..=MAX_WINDOW`.
     Puts,
     /// `put.puts` is positive and `put.run_waiters` lies outside `1..=put.puts`.
@@ -1419,10 +1420,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let write_cap = u64::from(bundle.volume.write_share());
         let segment_len = bundle.volume.segment_len();
-        if !config
-            .put
-            .fits((peers, slots), (receive.data_cap(), write_cap, segment_len))
-        {
+        let joins = bundle.volume.joins_writes();
+        if !config.put.fits(
+            (peers, slots),
+            (receive.data_cap(), write_cap, segment_len, joins),
+        ) {
             return refuse(OwnerError::Puts, bundle, transport);
         }
         let (puts, run_waiters) = (config.put.puts, config.put.run_waiters);
@@ -4281,7 +4283,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// `receive_fill` returns `ReceiveError::Revoked` before consuming input when the installed fencing's `Fencing::admits` returns `false` for `fill`. At a nonzero `write_join` it returns `ReceiveError::TableFull` before consuming input while a remote PUT below its peer's share found no write command in the last turn: each run a local fill opens reserves a command of the next turn's allowance, so the waiting PUT takes that turn's command first. Otherwise, it follows [`WritableFill::receive`].
+    /// `receive_fill` returns `ReceiveError::Revoked` before consuming input when the installed fencing's `Fencing::admits` returns `false` for `fill`. At a nonzero `write_join` it returns `ReceiveError::TableFull` before consuming input after a turn in which a remote PUT below its peer's share recorded a wait for a write command or for room in the turn: each run a local fill opens reserves a command of the next turn's allowance, so the waiting PUT takes that turn's command first. A remote PUT's wait for a receive-write buffer refuses no call. Otherwise, it follows [`WritableFill::receive`].
     pub fn receive_fill(
         &mut self,
         fill: &mut WritableFill<'s, 'a, P>,
