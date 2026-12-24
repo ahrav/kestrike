@@ -23,11 +23,9 @@ pub(crate) struct Case {
     pub(crate) observe: u64,
     pub(crate) silent: bool,
     pub(crate) armed: Option<u64>,
-    pub(crate) event: Option<u64>,
     pub(crate) done: Option<u64>,
     pub(crate) removed: Vec<(usize, bool)>,
     pub(crate) target: Option<(VolumeId, Host)>,
-    pub(crate) flips: Vec<usize>,
     pub(crate) tables: Vec<String>,
     pub(crate) trace: Vec<String>,
     pub(crate) last: String,
@@ -136,7 +134,6 @@ impl Fleet<'_> {
                     case.trace
                         .push(format!("round {round}: host 0 lost, removed {removed:?}"));
                     case.removed = removed;
-                    case.event = Some(round);
                     case.done = Some(round + case.observe);
                 });
             }
@@ -150,7 +147,7 @@ impl Fleet<'_> {
                 let of = self.topology.members[member];
                 let zone = self.zone_of(at);
                 let double = self.double(zone).expect("the case's zone double");
-                let reply = double.detached(volume, of.instance);
+                double.detach(volume, of.instance);
                 let held = ended.and_then(|form| release(&self.cells[at], &[pair], form));
                 let table = table_of(&self.cells[at], members);
                 let serving = live[at].as_ref().filter(|serving| serving.own == pair);
@@ -160,11 +157,10 @@ impl Fleet<'_> {
                 }
                 with(|case| {
                     case.trace.push(format!(
-                        "round {round}: detached, reply {reply:?}, removed {held:?}, table {table}, device gone {gone}"
+                        "round {round}: detached, removed {held:?}, table {table}, device gone {gone}"
                     ));
                     case.removed = held.map(|held| (at, held)).into_iter().collect();
                     case.target = Some((volume, of.host));
-                    case.event = Some(round);
                     case.done = Some(round + case.observe);
                 });
             }
@@ -182,7 +178,7 @@ impl Fleet<'_> {
             }
             with(|case| case.armed = Some(round));
         }
-        if with(|case| case.event.is_none()) == Some(true) {
+        if with(|case| case.done.is_none()) == Some(true) {
             self.ended_event(live, round);
         }
         let members = self.topology.members.len();
@@ -193,7 +189,7 @@ impl Fleet<'_> {
                 Up::Down => 'd',
             })
             .collect();
-        let (mut parts, mut tables, mut flips) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut parts, mut tables) = (Vec::new(), Vec::new());
         for (cell, serving) in live.iter().enumerate().take(self.cells.len()) {
             let record = self.record_now(cell);
             let serving = serving.as_ref();
@@ -216,13 +212,11 @@ impl Fleet<'_> {
                 record.standby.map(Host::get),
             ));
             tables.push(table);
-            flips.push(requests);
         }
         let line = format!("hosts {ups} | {}", parts.join(" "));
         with(|case| {
-            if case.event.is_some() && case.done.is_some_and(|done| round < done) {
+            if case.done.is_some_and(|done| round < done) {
                 case.tables = tables;
-                case.flips = flips;
             }
             if case.last != line {
                 case.trace.push(format!("round {round}: {line}"));

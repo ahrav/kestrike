@@ -84,11 +84,17 @@ fn judge(row: &Row, taken: &[Taken<'_>], parked: &[(u32, u64)], alarms: &[&str])
     let (case, report) = (&row.case, &row.report);
     assert_eq!(takeovers(report), taken, "{:?}", case.trace);
     assert_eq!(unheld_parks(row), parked, "{:?}", case.trace);
-    assert!(case.flips.iter().all(|&flips| flips == 0));
+    assert_eq!(report.evidence.volumes.flip_requests, 0, "{:?}", case.trace);
     assert!(report.hosts.parked_published.is_empty());
     assert_eq!(fired(report), rows_of(alarms), "{:?}", case.trace);
-    for verdict in [&report.verdicts.one_owner, &report.verdicts.keeps_volume] {
-        assert!(!matches!(verdict, Verdict::Fail(..)), "{verdict:?}");
+    assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{:?}", case.trace);
+    let keeps = match case.detach {
+        None => Verdict::Pass,
+        Some(_) => Verdict::Unrun(oracles::NO_CRASH),
+    };
+    assert_eq!(report.verdicts.keeps_volume, keeps, "{:?}", case.trace);
+    if case.detach.is_some() {
+        assert_eq!(report.recon.unordered, 0, "{:?}", report.recon.breaks);
     }
 }
 
@@ -187,5 +193,5 @@ fn control_an_unheld_park_that_publishes_nothing_fails_the_host_rule_and_fires_n
     assert_eq!(hosts::expected(&row.report), Verdict::Fail(rule, at));
     let standing = armed(&Config::reenroll(1), case_of(Some(Ended::Removed), None));
     let judged = hosts::expected(&standing.report);
-    assert!(!matches!(judged, Verdict::Fail(..)), "{judged:?}");
+    assert_eq!(judged, Verdict::Unrun(hosts::TAKEOVERS));
 }
