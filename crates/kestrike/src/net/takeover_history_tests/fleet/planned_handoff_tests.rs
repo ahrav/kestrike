@@ -810,9 +810,9 @@ fn a_record_that_names_another_rule_for_durable_or_leaves_a_clause_with_no_text_
 }
 
 /// Shard 3's transfer names H5 as owner while H5's attach entry is ended. H5 parks on `Local(Ended)`, the loop
-/// designates H0 for the fresh need because the planner ranks a host with a live attach first, and H0 takes the shard
-/// over warm. The gate halts with `Takeover`. The run replays its tape to an equal report, and the checks count that
-/// replay.
+/// designates H0 for the fresh need because the planner ranks a host with a live attach first, and H0's takeover is
+/// refused `Holder` one attempt above the transfer's; H0's same-host restart then serves the shard warm. The gate
+/// halts with `Takeover`. The run replays its tape to an equal report, and the checks count that replay.
 #[test]
 fn a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm()
  {
@@ -949,9 +949,9 @@ fn control_a_planned_handoff_to_an_ended_target_under_the_production_grace_leave
 /// otherwise runs exactly one same-host restart and never resumes. A crash at a boundary before the transfer commits
 /// ends in H0's one same-host restart, and one after it in H5's restart through the lineage arm. When the target dies
 /// before its device steps, its crash's loss draws no GET for shard 3, whose owner withdrew, the loop designates H0
-/// by the fresh-host path and H0 takes the shard over warm; every surviving host then keeps live hosts in two
-/// partitions other than H5's, the detector's premise. The cell's run replays its tape to an equal report, and the
-/// check counts that replay.
+/// by the fresh-host path, H0's takeover is refused `Holder` one attempt above the transfer's and H0's same-host
+/// restart serves the shard warm; every surviving host then keeps live hosts in two partitions other than H5's, the
+/// detector's premise. The cell's run replays its tape to an equal report, and the check counts that replay.
 ///
 /// In the unread takeover H0's transfer write is refused and H0 restarts the shard once in place; from the round
 /// after the loop read H0's exit withdrawn its store requests fail, so no tick reads the record at the restart's
