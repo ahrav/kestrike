@@ -923,10 +923,14 @@ fn expiring_nine() -> (Filled, Option<NamedCheckpoint>, SuffixRecord) {
     (filled, Some(named), expiry_of(&entry))
 }
 
-/// The installed, omitted and superseded counts of `stage`'s warm load.
-fn load_counts(stage: &Stage<'_>) -> (u64, u64, u64) {
+fn load_counts(stage: &Stage<'_>) -> (u64, u64, u64, u64) {
     let warm = stage.owner.as_ref().unwrap().recovery_report().warm;
-    (warm.installed, warm.omitted, warm.slot_superseded)
+    (
+        warm.installed,
+        warm.omitted,
+        warm.expired,
+        warm.slot_superseded,
+    )
 }
 
 fn slot_resident(storage: &Storage<TestPlatform>, slot: usize) -> bool {
@@ -938,7 +942,7 @@ fn slot_resident(storage: &Storage<TestPlatform>, slot: usize) -> bool {
 /// Tenure A's load under [`LATER`] omits W's entry of object 9, of slot `slot` over the run `run` with the
 /// stored pair `pair`: `Recovery::deadline` and `Recovery::retained` answer `Expired`, the slot is not
 /// resident, no slot holds the run and one free run holds it, the four objects of the fixture's cut are resident, and
-/// the load installed four entries and omitted one.
+/// the warm load counts object 9's entry as `expired` under [`LATER`].
 fn omitted_at_a(stage: &Stage<'_>, (slot, run, pair): (usize, (u64, u32), (u64, u32))) {
     let storage = stage.storage;
     let expired = Err(Withheld::Expired);
@@ -962,7 +966,7 @@ fn omitted_at_a(stage: &Stage<'_>, (slot, run, pair): (usize, (u64, u32), (u64, 
         "{holders:?}"
     );
     assert_eq!(residents(storage), 4);
-    assert_eq!(load_counts(stage), (4, 1, 0));
+    assert_eq!(load_counts(stage), (4, 0, 1, 0));
 }
 
 /// `Recovery::retained` treats the pair's expiration deadline as inclusive.
@@ -1047,7 +1051,7 @@ fn a_fill_over_an_expired_omitted_entry_s_units_supersedes_it_at_a_load_that_alo
         let storage = stage.storage;
         let verdicts = pair_verdicts(storage, (&WIDER, SAMPLE), pair);
         assert_eq!(verdicts, [Err(Withheld::Expired), Ok(0)]);
-        assert_eq!(load_counts(&stage), (5, 0, 1));
+        assert_eq!(load_counts(&stage), (5, 0, 0, 1));
         assert!(
             !slot_resident(storage, nine),
             "object 9's slot before the GETs"
@@ -1280,7 +1284,7 @@ fn an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_
         let storage = stage.storage;
         let verdicts = pair_verdicts(storage, (&WIDER, SAMPLE), pair);
         assert_eq!(verdicts, [Err(Withheld::Expired), Ok(0)]);
-        assert_eq!(load_counts(&stage), (5, 0, 0));
+        assert_eq!(load_counts(&stage), (5, 0, 0, 0));
         assert!(
             slot_resident(storage, nine),
             "object 9's slot before the GETs"
