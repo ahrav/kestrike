@@ -231,6 +231,12 @@ with nothing attached, the owner file kept and cell-owner-scope kept where it st
 file, and the measure command zeroes
 ahead of its serve stretch and its refill. No command here zeroes: such a file stands, and each later start is
 refused the same way, until the operator empties the state directory.
+The owner's open gives its warm load one limit, counted from a reading of the owner's clock ahead of the open.
+Each turn of the load's wait starts with a reading of that clock, and the load is polled in that turn while the
+reading stands under that end. At a reading at or past it with the load still running, the open shuts the warm
+volume and attaches cold as the fallback with the reason Bootstrapping. Where a reading in that wait fails, or
+the reading ahead of the open gave no end, the open shuts the warm volume and reads refused with the reason
+warm-wait, and the owner file stands.
 A clean stop also publishes, ahead of cell-owner-scope, the device's authorization of its warm open: one line in
 the device directory /var/lib/kestrike-cell, outside every state directory, under the hex SHA-256 of the volume's
 serial, holding the serial and the SHA-256 of the owner line. An open loads an owner file only where that line

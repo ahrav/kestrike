@@ -319,17 +319,17 @@ fn synced_behind(marks: &[Mark], unlink: Option<usize>) -> usize {
 
 /// [`Tight`] records these events in call order. `Poll.loading` reflects the volume's readiness after the rig's step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Seen {
+pub(crate) enum Seen {
     Poll { loading: bool },
     Latch,
     Records,
 }
 
-struct Tight<'a, const POLLS: usize> {
-    sim: Sim<'a>,
-    steps: usize,
+pub(crate) struct Tight<'a, const POLLS: usize> {
+    pub(crate) sim: Sim<'a>,
+    pub(crate) steps: usize,
     fail_at: Option<usize>,
-    seen: std::cell::RefCell<Vec<Seen>>,
+    pub(crate) seen: std::cell::RefCell<Vec<Seen>>,
     /// `step` calls `ahead` with the attached device's control before the simulated rig's step.
     ahead: Option<Ahead>,
 }
@@ -337,7 +337,7 @@ struct Tight<'a, const POLLS: usize> {
 type Ahead = Box<dyn FnMut(&SimControl)>;
 
 impl<'a, const POLLS: usize> Tight<'a, POLLS> {
-    fn over(sim: Sim<'a>) -> Self {
+    pub(crate) fn over(sim: Sim<'a>) -> Self {
         Self {
             sim,
             steps: 0,
@@ -2440,9 +2440,12 @@ fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
     );
 }
 
-const WARM_STEPS: usize = 11;
+pub(crate) const WARM_STEPS: usize = 11;
 
-fn stopped_clean<'a>(arena: &'a BufferArena<TestPlatform>, dir: &std::path::Path) -> Sim<'a> {
+pub(crate) fn stopped_clean<'a>(
+    arena: &'a BufferArena<TestPlatform>,
+    dir: &std::path::Path,
+) -> Sim<'a> {
     let mut sim = Sim::new(arena, shape().bytes);
     let storages = Storages::default();
     let (_, mut tenure) = opened(&mut sim, dir, &storages);

@@ -472,6 +472,17 @@ pub(crate) enum Turn {
     Cut(Cut),
 }
 
+impl Turn {
+    /// The wait polls only when the caller's clock reading at the start of the turn precedes the exclusive `until_us` deadline.
+    pub(crate) fn within(reading: Option<u64>, until_us: u64) -> Self {
+        match reading {
+            None => Self::Cut(Cut::new("clock")),
+            Some(at) if at < until_us => Self::Taken,
+            Some(_) => Self::Over,
+        }
+    }
+}
+
 impl<F: FnMut() -> Result<(), Cut>> Attach for F {
     fn admit(&mut self) -> Result<(), Cut> {
         self()

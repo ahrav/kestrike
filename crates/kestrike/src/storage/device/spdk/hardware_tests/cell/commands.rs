@@ -37,7 +37,8 @@ use super::measure::{
     released_then, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{
-    FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable, warm_reads_peak,
+    Attach, Cut, FORM, OpenRecord, Opened, Refused, Shape, Storages, Turn, cpus, open, startable,
+    warm_reads_peak,
 };
 use super::pattern::Pattern;
 #[cfg(test)]
@@ -1613,6 +1614,32 @@ pub(crate) fn owned(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) ->
     }
 }
 
+/// `Windowed::of` computes the deadline before `open` begins.
+pub(crate) struct Windowed<'c> {
+    clock: &'c mut dyn FnMut() -> Option<u64>,
+    until_us: Option<u64>,
+}
+
+impl<'c> Windowed<'c> {
+    pub(crate) fn of(clock: &'c mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Self {
+        let until_us = window(clock, limit_s);
+        Self { clock, until_us }
+    }
+}
+
+impl Attach for Windowed<'_> {
+    fn admit(&mut self) -> Result<(), Cut> {
+        Ok(())
+    }
+
+    fn turn(&mut self) -> Turn {
+        match self.until_us {
+            Some(until_us) => Turn::within((self.clock)(), until_us),
+            None => Turn::Cut(Cut::new("clock")),
+        }
+    }
+}
+
 fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
@@ -1701,7 +1728,9 @@ fn tenure(
         limits: None,
     };
     let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
+    let mut clock = clock_us;
+    let mut windowed = Windowed::of(&mut clock, base.limit_s);
+    let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut windowed);
     reported(&mut rig.started);
     let row = record.row(warm_reads_peak(&record, tenure.as_ref()));
     let noted = announced_row(base, ordinal, row, workload_sha256);
