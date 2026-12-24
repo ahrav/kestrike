@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::temp_dir::make_temp_dir;
-use kestrike_tools::tools::lane_supervise::{GRACE, REAP, TIMED_OUT, UNREAD, USAGE};
+use kestrike_tools::tools::lane_supervise::{GRACE, LAUNCH, PROBE, REAP, TIMED_OUT, UNREAD, USAGE};
 
 use crate::process_support::{Pinned, Stat};
 use crate::restart::own_proc;
@@ -28,6 +28,20 @@ const HANG: Duration = Duration::from_secs(60);
 /// The bound on one run of the tool to its end: the tool's grace and reap, and [`HANG`] for the
 /// command's limit and the tool's lines.
 const RUN: Duration = Duration::from_secs(GRACE.as_secs() + REAP.as_secs() + HANG.as_secs());
+
+/// The bound of [`Case::awaited_beside`], above every bound that the tool sets itself on a run
+/// whose command has a limit of 600 seconds, the longest limit that a case of that wait passes:
+/// the two probe waits (10 s each), the launch (60 s), the command's limit (600 s), and the grace
+/// (30 s) and the reap (10 s) of the stop or the drain behind it, 720 seconds in all, with
+/// [`HANG`] (60 s) as the margin, 780 seconds. A tool that keeps its bounds ends first.
+const OUTLASTED: Duration = Duration::from_secs(
+    2 * PROBE.as_secs()
+        + LAUNCH.as_secs()
+        + 600
+        + GRACE.as_secs()
+        + REAP.as_secs()
+        + HANG.as_secs(),
+);
 
 const LOOK: Duration = Duration::from_millis(10);
 
@@ -162,14 +176,15 @@ impl Case {
     }
 
     /// `awaited_beside` reads the tool's state and the file `name` in turn, until a reading finds
-    /// a line feed at the file's end.
+    /// a line feed at the file's end. It has no cutoff inside the tool's own bounds: where the
+    /// command's setup never completes, the tool ends at one of them and the wait fails there.
     ///
     /// # Panics
     ///
     /// `awaited_beside` panics where the tool ended ahead of such a reading, with the tool's status
-    /// and the text of the case's log, and where [`HANG`] passes with the tool running and no such
-    /// reading, with the text of that log: a tool that stalls ahead of its command's start neither
-    /// ends nor has the file written.
+    /// and the text of the case's log, and where [`OUTLASTED`] passes with the tool running and no
+    /// such reading, with the text of that log: a tool that passes its own bounds neither ends nor
+    /// has the file written.
     fn awaited_beside(&self, tool: &mut Tool, name: &str) -> String {
         let began = Instant::now();
         loop {
@@ -181,8 +196,8 @@ impl Case {
                     self.text("err")
                 ),
                 _ => assert!(
-                    began.elapsed() < HANG,
-                    "{name} was not written while the tool ran on {HANG:?}: {:?}",
+                    began.elapsed() < OUTLASTED,
+                    "{name} was not written while the tool ran on {OUTLASTED:?}: {:?}",
                     self.text("err")
                 ),
             }
