@@ -26,10 +26,11 @@
 //!   of `Live` ended with, and a volume record that names another shard while the shard record still names this
 //!   host owner and that volume active, since a known local refusal is no silence on the host's detector. Where
 //!   the role read returned such a pair, and a retired role behind it ([`Unbegun::foreign`]), the park
-//!   publishes from its start. Behind every other end ahead of a tenure, which can meet a name that
+//!   publishes from its start. Behind every other end ahead of a tenure that parks with no status, which can meet a name that
 //!   landed behind its role read, the park judges one of its own role reads, which stand behind the caller's
 //!   stop (STOP-BEFORE-WAIT): its first, whether that read returns the two records or fails on a usable client.
-//!   Where that read returns such a pair the
+//!   Once a park publishes for such a pair, its first successful role read whose volume record names its own shard or none clears the parked status and ends the park with [`Rerun::RoleChanged`].
+//!   Where the judged read returns such a pair the
 //!   park publishes from it on, and the status stays its status for the park's life. Where the name then
 //!   leaves the volume's record, the park's next role read that returns the two records ends the park
 //!   with [`Rerun::RoleChanged`], whatever role that read returns: the process's restart is its
@@ -1298,6 +1299,7 @@ pub struct Ending<S, L, Z, T> {
     /// its start, another end's from the judged role read of its park, where that read returned the name) has no
     /// final status to build on: its parked status is built
     /// on the `Starting` status, with the exit's label and no entry, and is handed back the same way.
+    /// When a park clears its parked status on a `Rerun::RoleChanged` exit, it returns `None` for the parked status and preserves `unpublished`.
     pub unpublished: Option<Box<Status>>,
     /// What became of the custody the incarnation left.
     pub stopped: Stopped<Z, T>,
@@ -2077,6 +2079,7 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// it [`Rerun::Unwound`].
 /// A park that stored `named` as its status ends with [`Rerun::RoleChanged`] at its first later read that returns
 /// `volume` and `record` for which `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, regardless of the returned role.
+/// If a park begins with both `status` and `named`, the first successful role read with `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)` clears the parked status and ends the park with [`Rerun::RoleChanged`].
 ///
 /// A park that begins with no parked status judges one of its role reads for another shard's name on the volume
 /// this host still owns as active ([`named_elsewhere`]), where its caller gave it `named`: its first, whether
