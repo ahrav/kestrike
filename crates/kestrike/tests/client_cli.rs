@@ -1428,7 +1428,7 @@ fn foreign_mappings(path: &Path) {
     let net = NetState {
         mtu: std::num::NonZeroU32::new(9001).unwrap(),
         up: true,
-        addresses: Vec::new(),
+        addresses: vec!["10.0.1.5/24".into()],
         routes: Vec::new(),
     };
     let mappings = Mappings {

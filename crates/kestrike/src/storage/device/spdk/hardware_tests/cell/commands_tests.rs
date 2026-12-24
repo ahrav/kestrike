@@ -9294,7 +9294,7 @@ impl Call for &mut Mem {
         let (key, version) = (request.key, request.version);
         let replied = match request.op {
             _ if self.asked > self.granted => Replied::Refused,
-            Op::Fill => {
+            Op::Fill | Op::Replace => {
                 self.held.insert(key, version);
                 Replied::Acked
             }
@@ -18760,6 +18760,9 @@ type Plant = Box<dyn Fn(&Path)>;
 
 type Edit = Box<dyn Fn(&str) -> String>;
 
+/// The lines a plant replaces in a record's text, each a key with its `=` and the value it takes.
+type Lines = &'static [(&'static str, &'static str)];
+
 fn identified_as(base: &super::inputs::Base, serial: &'static str) -> Plant {
     let base = base.clone();
     Box::new(move |state| {
@@ -18788,11 +18791,11 @@ fn set(key: &'static str, value: Option<&'static str>) -> Edit {
     Box::new(move |text| lined(text, key, value))
 }
 
-fn formatted_as(base: &super::inputs::Base, four: bool, record: Record, edit: Edit) -> Plant {
+/// The plant of `record`'s mappings alone, in format 4 where `four` holds and in format 3 else, with `edit`
+/// applied to the text. It plants no identity record.
+fn mapped_as(four: bool, record: Record, edit: Edit) -> Plant {
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let another = identified_as(base, "vol0123456789abcdef9");
     Box::new(move |state| {
-        another(state);
         match four == head {
             true => record.write(state),
             false => record.write_in_the_other_format(state),
@@ -18802,6 +18805,15 @@ fn formatted_as(base: &super::inputs::Base, four: bool, record: Record, edit: Ed
         let version = if four { "format=4\n" } else { "format=3\n" };
         assert!(text.starts_with(version), "{text}");
         std::fs::write(&path, edit(&text)).unwrap();
+    })
+}
+
+fn formatted_as(base: &super::inputs::Base, four: bool, record: Record, edit: Edit) -> Plant {
+    let another = identified_as(base, "vol0123456789abcdef9");
+    let mapped = mapped_as(four, record, edit);
+    Box::new(move |state| {
+        another(state);
+        mapped(state);
     })
 }
 
@@ -18996,6 +19008,125 @@ fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)>
             true,
         ),
     ]);
+    // An ENI record whose own address is unspecified, multicast, a loopback address, the limited broadcast
+    // address, outside its recorded subnet or none of the addresses it saves, or whose own
+    // MAC names no single station, reads whole in the stop's read, which takes both fields by their structure
+    // alone. So the stop refuses such a record for its ENI in either format, as it refuses the record of an
+    // address inside its subnet and of a MAC that names one station beside them. Each plant replaces the lines
+    // it names in a record the writer admits and holds the stop's own read to the ENI's refusal, which is
+    // neither a refusal for the field nor the answer of a record that does not read. An address or a MAC that
+    // does not parse leaves a record that does not read: the stop's read is no record, and the stop goes on.
+    // No plant writes an identity record, so the stop's one ground for a refusal is its read of the mappings
+    // file.
+    let recorded = |four: bool, lines: Lines, refused: bool| -> Plant {
+        let edit: Edit = Box::new(move |text| {
+            let relined =
+                |text: String, (key, value): &(&str, &str)| lined(&text, key, Some(value));
+            lines.iter().fold(text.to_owned(), relined)
+        });
+        let plant = mapped_as(four, Record::sample().with_eni(), edit);
+        Box::new(move |state| {
+            plant(state);
+            let read = super::binding::stop_serial(state);
+            let expected = match refused {
+                true => Err("the mappings file records an ENI".to_owned()),
+                false => Ok(None),
+            };
+            let format = if four { 4 } else { 3 };
+            assert_eq!(
+                read, expected,
+                "the stop's read of format {format} with {lines:?}"
+            );
+        })
+    };
+    let fields: [(&str, &str, Lines); 12] = [
+        (
+            "an ENI record at 0.0.0.0 in 0.0.0.0/24",
+            "a format 3 record with an ENI at 0.0.0.0 in 0.0.0.0/24",
+            &[("eni.ipv4=", "0.0.0.0"), ("eni.cidr=", "0.0.0.0/24")],
+        ),
+        (
+            "an ENI record at 233.252.0.1 in 233.252.0.0/24",
+            "a format 3 record with an ENI at 233.252.0.1 in 233.252.0.0/24",
+            &[
+                ("eni.ipv4=", "233.252.0.1"),
+                ("eni.cidr=", "233.252.0.0/24"),
+            ],
+        ),
+        (
+            "an ENI record at 198.51.100.5 beside 192.0.2.0/24",
+            "a format 3 record with an ENI at 198.51.100.5 beside 192.0.2.0/24",
+            &[("eni.ipv4=", "198.51.100.5"), ("eni.cidr=", "192.0.2.0/24")],
+        ),
+        (
+            "an ENI record at 192.0.2.5 in 192.0.2.0/24",
+            "a format 3 record with an ENI at 192.0.2.5 in 192.0.2.0/24",
+            &[("eni.ipv4=", "192.0.2.5"), ("eni.cidr=", "192.0.2.0/24")],
+        ),
+        (
+            "an ENI record under the all-zero MAC",
+            "a format 3 record with an ENI under the all-zero MAC",
+            &[("eni.mac=", "00:00:00:00:00:00")],
+        ),
+        (
+            "an ENI record under the group MAC 01:00:5e:90:10:01",
+            "a format 3 record with an ENI under the group MAC 01:00:5e:90:10:01",
+            &[("eni.mac=", "01:00:5e:90:10:01")],
+        ),
+        (
+            "an ENI record under the broadcast MAC",
+            "a format 3 record with an ENI under the broadcast MAC",
+            &[("eni.mac=", "ff:ff:ff:ff:ff:ff")],
+        ),
+        (
+            "an ENI record under the MAC 00:00:5e:00:53:01",
+            "a format 3 record with an ENI under the MAC 00:00:5e:00:53:01",
+            &[("eni.mac=", "00:00:5e:00:53:01")],
+        ),
+        (
+            "an ENI record at 127.0.0.1 in 127.0.0.0/8",
+            "a format 3 record with an ENI at 127.0.0.1 in 127.0.0.0/8",
+            &[("eni.ipv4=", "127.0.0.1"), ("eni.cidr=", "127.0.0.0/8")],
+        ),
+        (
+            "an ENI record at 255.255.255.255 in 255.255.255.0/24",
+            "a format 3 record with an ENI at 255.255.255.255 in 255.255.255.0/24",
+            &[
+                ("eni.ipv4=", "255.255.255.255"),
+                ("eni.cidr=", "255.255.255.0/24"),
+            ],
+        ),
+        (
+            "an ENI record at 10.0.1.6 beside its one saved address",
+            "a format 3 record with an ENI at 10.0.1.6 beside its one saved address",
+            &[("eni.ipv4=", "10.0.1.6")],
+        ),
+        (
+            "an ENI record that saves no address",
+            "a format 3 record with an ENI that saves no address",
+            &[("eni.addresses=", "")],
+        ),
+    ];
+    for (four, three, lines) in fields {
+        rows.push((four, recorded(true, lines, true), true));
+        rows.push((three, recorded(false, lines, true), true));
+    }
+    let unread: [(&str, &str, Lines); 2] = [
+        (
+            "an ENI record with an address of three octets",
+            "a format 3 record with an ENI and an address of three octets",
+            &[("eni.ipv4=", "10.0.1")],
+        ),
+        (
+            "an ENI record with a MAC of two octets",
+            "a format 3 record with an ENI and a MAC of two octets",
+            &[("eni.mac=", "0a:11")],
+        ),
+    ];
+    for (four, three, lines) in unread {
+        rows.push((four, recorded(true, lines, false), false));
+        rows.push((three, recorded(false, lines, false), false));
+    }
     rows
 }
 

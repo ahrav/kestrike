@@ -1,11 +1,13 @@
 //! The records of a measured run: the identity line, the mappings file's step, and the run's end with `RECORD`.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use super::inputs::{Base, Inputs};
-use super::ops::{Drained, Written};
+use super::ops::{Drained, Op, Outcome, Written};
 use super::owner::{Cpus, Cut, FORM};
-use super::phases::{Busy, PHASES, Ran};
+use super::phases::{Busy, Composed, PHASES, Phased, Ran};
 
 pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
@@ -267,9 +269,56 @@ fn ended_with(
         "coverage": "harness",
         "exit": exit,
     });
+    let mut record = record;
+    if let Some(composed) = ran.and_then(|ran| ran.composition.as_ref()) {
+        record["composition"] = composition(composed);
+    }
     Ended {
         exit,
         measures,
         record,
     }
+}
+
+fn composition(composed: &Composed) -> Value {
+    let phase = |phased: &Phased| {
+        let tally = &phased.tally;
+        let counted = |counts: &[u64], words: &[&'static str]| -> BTreeMap<&'static str, u64> {
+            let stated = words.iter().copied().zip(counts.iter().copied());
+            stated.filter(|&(_, count)| count > 0).collect()
+        };
+        let ops = Op::ALL.map(Op::word);
+        let ended = |op: &Op| {
+            counted(
+                &phased.outcomes[op.index()],
+                &Outcome::ALL.map(Outcome::word),
+            )
+        };
+        let outcomes: BTreeMap<&str, BTreeMap<&str, u64>> = (Op::ALL.iter())
+            .map(|op| (op.word(), ended(op)))
+            .filter(|(_, ended)| !ended.is_empty())
+            .collect();
+        json!({
+            "open": phased.open,
+            "issued": counted(&tally.issued, &ops),
+            "outcomes": outcomes,
+            "refused": tally.refused,
+            "history": tally.history,
+            "absent": tally.absent,
+            "evicted": tally.evicted,
+            "maintained": tally.maintained,
+            "maintain_us": phased.maintain_us,
+            "elapsed_us": phased.elapsed_us,
+        })
+    };
+    let phases: serde_json::Map<String, Value> = (composed.phases.iter())
+        .map(|(name, phased)| ((*name).to_owned(), phase(phased)))
+        .collect();
+    json!({
+        "retired_units": composed.retired_units,
+        "reserve_units": composed.reserve_units,
+        "low_units": composed.low_units,
+        "attach_budget_bytes": composed.attach_budget,
+        "phases": phases,
+    })
 }
