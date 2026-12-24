@@ -1249,7 +1249,7 @@ fn group_of(process: u32) -> io::Result<Option<libc::pid_t>> {
         return Ok(None);
     };
     // SAFETY: `getpgid` takes its argument by value.
-    let group = unsafe { libc::getpgid(process) };
+    let group = fresh(|| unsafe { libc::getpgid(process) });
     if group >= 0 {
         return Ok(Some(group));
     }
@@ -1284,7 +1284,8 @@ pub(crate) fn reap_member(group: u32, member: u32) -> io::Result<bool> {
     let mut status = 0;
     // SAFETY: `status` is a writable integer that outlives the call.
     // `group_of` returned a group for `member`, so `member` fits `pid_t`.
-    let reaped = unsafe { libc::waitpid(member.cast_signed(), &raw mut status, libc::WNOHANG) };
+    let reaped =
+        fresh(|| unsafe { libc::waitpid(member.cast_signed(), &raw mut status, libc::WNOHANG) });
     if reaped >= 0 {
         return Ok(reaped > 0);
     }
@@ -5408,6 +5409,28 @@ pub(crate) mod tests {
         proc_root_open_is_refused();
         let refused = super::group_members(own, 0).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+    }
+
+    #[test]
+    fn a_group_reading_answered_with_a_value_an_int_holds_as_minus_one_reads_no_earlier_errno() {
+        const ID: &str = "sys::tests::\
+            a_group_reading_answered_with_a_value_an_int_holds_as_minus_one_reads_no_earlier_errno";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let own = std::process::id();
+        let read = super::group_of(own).expect("premise: `getpgid` reads this process");
+        assert!(read.is_some(), "premise: this process has a group");
+        answered(libc::SYS_getpgid, |_| Some(0xFFFF_FFFF));
+        stale(libc::ESRCH);
+        let forged = super::group_of(own).map_err(|error| (error.kind(), error.raw_os_error()));
+        assert_eq!(
+            forged,
+            Err((io::ErrorKind::InvalidData, None)),
+            "`group_of` answered with 4294967295 while errno holds ESRCH, which it reads as a \
+             process that is gone"
+        );
     }
 
     #[test]
