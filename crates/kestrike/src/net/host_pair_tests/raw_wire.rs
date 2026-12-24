@@ -358,7 +358,7 @@ use crate::native::{Dataplane, PacketMempool, stations};
 use crate::net::REQUEST_AT;
 use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use crate::net::ena_hardware_tests::{
-    BATCH, CLIENT_PORT, OWNER_PORT, OwnerTerm, PoolRule, Unexpected, mappings, peer, served_under,
+    BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PoolRule, Unexpected, mappings, peer, served_under,
 };
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::packet::{PacketLease, PacketPool};
@@ -2337,7 +2337,7 @@ fn closing(
 #[test]
 #[ignore = "needs a cell: root, the owner host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, and KESTRIKE_PEER"]
 fn the_owner_answers_prepared_datagrams() {
-    let _term = OwnerTerm::ignored();
+    let _term = IgnoredTerm::outside_serving();
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(3600, |text| text.parse().unwrap());
     let (mappings, lock) = mappings();

@@ -61,7 +61,7 @@
 //! stop, and the runner shows nothing of that stop.
 //!
 //! An owner case, which the hardware lane asks to close by SIGTERM, takes
-//! [`OwnerTerm`] ahead of its start: outside its serving loop the signal is
+//! [`IgnoredTerm`] ahead of its start: outside its serving loop the signal is
 //! ignored, so the lane's request ends no owner that drains, tears down,
 //! reads its function's stop or holds.
 
@@ -811,12 +811,12 @@ where
 ///
 /// A client case takes none: its manifest entry declares no close by
 /// SIGTERM, and there the signal is an operator's act.
-pub(super) struct OwnerTerm {
+pub(super) struct IgnoredTerm {
     /// The action the value replaced, in the storage `sigaction` filled.
     found: MaybeUninit<libc::sigaction>,
 }
 
-impl OwnerTerm {
+impl IgnoredTerm {
     /// Sets SIGTERM's action to ignore, under the serving module's claim,
     /// which no serving guard holds ahead of the case's start.
     ///
@@ -824,7 +824,7 @@ impl OwnerTerm {
     ///
     /// Where a serving guard or another claim holds SIGTERM, and where the
     /// kernel refuses the action.
-    pub(super) fn ignored() -> Self {
+    pub(super) fn outside_serving() -> Self {
         let _claim = Serving::claimed().expect("no serving loop runs ahead of the owner's start");
         let mut found = MaybeUninit::<libc::sigaction>::zeroed();
         // SAFETY: `action` is a zeroed `sigaction` whose handler and mask are set before the call, and `found` is writable storage for the one `sigaction` the call replaces.
@@ -839,7 +839,7 @@ impl OwnerTerm {
     }
 }
 
-impl Drop for OwnerTerm {
+impl Drop for IgnoredTerm {
     /// Puts back the action the value found, under the serving module's
     /// claim. Where a serving guard still holds the signal, the action is
     /// that guard's to put back, and nothing is written.
@@ -864,12 +864,12 @@ fn sigterm_handler() -> libc::sighandler_t {
     }
 }
 
-const OWNER_TERM: &str = concat!(
+const IGNORED_TERM: &str = concat!(
     "net::ena_hardware_tests::",
     "an_owner_s_sigterm_ends_nothing_outside_its_serving_loop",
 );
 
-/// An owner case that holds [`OwnerTerm`] from ahead of its start has
+/// An owner case that holds [`IgnoredTerm`] from ahead of its start has
 /// SIGTERM ignored on both sides of its serving loop and the close handler
 /// inside it: the action reads ignore ahead of the loop; inside the loop a
 /// raised SIGTERM sets the close request; behind the serving guard's drop
@@ -884,11 +884,11 @@ const OWNER_TERM: &str = concat!(
 /// owner that drains, tears down or holds its function.
 #[test]
 fn an_owner_s_sigterm_ends_nothing_outside_its_serving_loop() {
-    crate::exact_child::run(OWNER_TERM, Duration::from_secs(30), || {
+    crate::exact_child::run(IGNORED_TERM, Duration::from_secs(30), || {
         // SAFETY: `SIG_DFL` selects the kernel's default action for SIGTERM alone.
         let planted = unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
         assert_ne!(planted, libc::SIG_ERR, "SIGTERM accepts the default action");
-        let owner = OwnerTerm::ignored();
+        let owner = IgnoredTerm::outside_serving();
         assert_eq!(sigterm_handler(), libc::SIG_IGN, "ahead of the loop");
         let mut serving = Serving::start(Duration::from_secs(600));
         let inside = sigterm_handler();
@@ -1824,7 +1824,7 @@ fn the_outstanding_stop_schedule_holds_sources_over_the_mock_port() {
 #[test]
 #[ignore = "needs the host pair's dataplane ENIs bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn the_owner_serves() {
-    let _term = OwnerTerm::ignored();
+    let _term = IgnoredTerm::outside_serving();
     let (mappings, lock) = mappings();
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(300, |text| text.parse().unwrap());
