@@ -199,24 +199,29 @@ invalidated earlier), the device's behaviour across a power cut, and any
 earlier run on the volume. The read-back and the drain share one patience
 from the read-back's first read: a read still live at its end fails the
 run `Stalled`, and a record with no read in flight there fails it
-`Inconclusive`. A withdrawal of the run's authority that the close learns
-of ahead of the volume's close fails a run that served and recorded no other
-failure `Withdrawn`.
+`Inconclusive`. A read whose completion stands at the one poll behind the
+patience counts as whole, since its bytes are checked: the patience ends
+the wait for a read that does not come, and the read-back submits no read
+behind it. A withdrawal of the run's authority that the close learns
+of, up to the end of the volume's close, fails a run that served and recorded
+no other failure `Withdrawn`. Beside a failed receipt line the withdrawal
+joins that failure, and the run's act then keeps the volume.
 
 The soak run opens the receipt after it acquires the state directory's owner
 lock and before it accesses a device. The open refuses a block device, a
 FIFO with no reader, a regular file that another run holds as its receipt,
 and a path of 4,096 bytes or more; a refusal names its cause. Behind its
-checks the open asks for room for one block of 4,096 bytes. For a receipt
-that stood it reserves that block behind the file's end and reads the file
-size limit: it writes no byte of the file and leaves its length. For a new
+checks the open asks for room for one block of 4,096 bytes. For a regular
+receipt that stood it reserves that block behind the file's end and reads
+the file size limit: it writes no byte of the file and leaves its length. For a new
 receipt it writes the block to the file while that file has no name yet,
 and cuts it back. Where the file system, a quota or the file size limit
 refuses the block, the run ends with `<path> has no room for a first line:
 <error>` at exit status 2, ahead of the soak store's bump: a receipt that
 stood keeps its bytes, and a new receipt gets no name. On a file system
 with no call that reserves a block, a receipt that stood opens with its
-room unread, and a first write that then fails is a failed receipt write.
+room unread, and so does a pipe, a terminal or another character device;
+a first write that then fails is a failed receipt write.
 The bound of a receipt line does not cover the open or this check. The open
 refuses a receipt that names or links a record of the state directory or an
 entry of its `soak-store`, and a new receipt at such a record's name in any

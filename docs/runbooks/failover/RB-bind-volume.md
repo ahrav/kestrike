@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 44 |
+| Revision | 45 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -203,10 +203,12 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   line with no `concluded` line is a park, a kill, a power cut or a receipt line that failed, and no pass;
   `passed` goes with exit 0, `failed` with exit 1 and `error` with exit 2. A receipt that refuses the
   `concluded` line turns a run with no failure into exit 1. At its open the run asks for room for one block of
-  4,096 bytes: it reserves the block behind a standing receipt's end, with no byte written and the length kept,
+  4,096 bytes: it reserves the block behind a standing regular receipt's end, with no byte written and the
+  length kept,
   and reads the file size limit; where the file system has no room for it, the run exits 2 with
   `has no room for a first line`, ahead of the soak store's attempt, and an earlier receipt keeps its bytes.
-  A file system with no call that reserves a block opens a standing receipt with its room unread.
+  A file system with no call that reserves a block opens a standing receipt with its room unread, and so
+  does a pipe, a terminal or another character device that stands as the receipt.
   The receipt grows by one cut line a window with no cap and no rotation: a test build over the simulated
   device wrote about 22 kB a second (79 MB an hour), and no run on a device has measured the rate there.
 - A failed run prints three lines on standard error: the failure, `kestrike-soak: cause:` with the sentence
@@ -226,10 +228,15 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   recorded no failure, that every record the soak held at its close read back whole, and that the teardown
   ended. It shows nothing of a record that was evicted, expired or invalidated earlier, of a power cut, or of
   an earlier run on the volume. A run that served and recorded no other failure, and whose authority withdrew
-  ahead of the volume's close, fails `Withdrawn`, whether the withdrawal came ahead of the read-back, inside
-  it, or in the cut or the drain behind it; a run whose record window closed ahead of the read-back's end fails
+  by the end of the volume's close, fails `Withdrawn`, whether the withdrawal came ahead of the read-back, inside
+  it, in the cut or the drain behind it, or in the volume's close; beside a failed receipt line the withdrawal
+  joins that failure, and the run's act then keeps the volume. A run whose record window closed ahead of the
+  read-back's end fails
   `Unrenewed`. The read-back and the drain share one patience from the read-back's first read: a read still
   live at its end fails the run `Stalled`, and a record with no read in flight there fails it `Inconclusive`.
+  A read whose completion stands at the one poll behind the patience counts as whole, since its bytes are
+  checked: the patience ends the wait for a read that does not come, and the read-back submits no read behind
+  it.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
   checks refuse a tmpfs or a ramfs state directory by the file system type `fstatfs` reports, the path's
   check ahead of the owner lock and the held directory's ahead of the mappings read and the soak store's
@@ -301,8 +308,10 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   The receipt's lifecycle line is written ahead of the controller's
   stop, the unregistration and the detach. Where these succeed, a drained stop exits 1 with `Interrupted`, its
   receipt's soak line reading `lifecycle: drained`; where one fails, the run exits 2 behind the same receipt
-  line, and it takes the rule of an abrupt end. Where the soak writes its `concluded` line behind the teardown,
-  the receipt's last line reads `concluded: failed`; a build that writes none ends its receipt at the lifecycle
+  line, and it takes the rule of an abrupt end. Where the teardown succeeds, the receipt's last line reads
+  `concluded: failed` and the run exits 1; where the stop, the unregistration or the detach is refused, the last
+  line, where the receipt takes it, reads `concluded: error` and the run exits 2; a build that writes no
+  `concluded` line ends its receipt at the lifecycle
   line. SIGINT and SIGHUP end a run where it stands. The run's `soak:` notices and its line
   `owner serving until` have one second each on standard error; a notice whose bound passes can be lost, and
   the receipt's lifecycle and `concluded` lines then name the close. A parked soak, whose stop the device did not prove, holds
