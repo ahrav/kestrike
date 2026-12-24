@@ -828,9 +828,8 @@ The reads that show the state: read the shard record, `shard#<shard>`, and the r
 `owner:` line names the parked process's host and the volume record's `shard:` line names a shard other than
 the one read. A volume record whose `shard:` line reads `none`, or names the shard read, is outside this
 branch. The two are separate reads of two items. They show the records as each was read, and neither what the
-park took at its own reads nor what the agent holds. This branch needs no further read: the host report that
-would show the agent's row reads `TBD - BLOCKS EXECUTION`
-([reading a host report](README.md#reading-a-host-report)).
+park took at its own reads nor what the agent holds. A parked status with no entry seals no entry in a host
+report, so a report shows neither. This branch needs no further read.
 
 The act: escalate to `{escalation_owner}` with both readings, each with its `ver:` line, and write neither
 record by hand. The reads show that the two records disagree, and not which of them a write would correct.
