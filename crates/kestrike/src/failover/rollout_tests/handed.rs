@@ -371,6 +371,8 @@ fn a_gate_retains_no_spare_capacity_in_its_restored_members() {
     assert_eq!(gate.spare(), 0);
     assert_eq!(gate.members(), Some(owed(A, &[(7, 1), (8, 1)])));
     world.later(20);
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(20);
     let command = removal(&world, 8);
     let removed = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(removed.decisions, [Decision::Accepted]);
@@ -439,6 +441,8 @@ fn a_successor_refuses_the_restored_release_under_another_target_than_its_record
     ] {
         let mut world = world.clone();
         let mut gate = successor(&earlier, &world);
+        world.later(20);
+        tick(&mut gate, &mut world, Vec::new());
         world.later(20);
         let commands = vec![removal(&world, 5), command.clone()];
         let decided = tick(&mut gate, &mut world, commands);

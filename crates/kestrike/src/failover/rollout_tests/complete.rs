@@ -457,7 +457,11 @@ fn a_kept_name_refuses_a_removal_after_its_entries_leave_the_reports() {
     anew.rebuild([], [], gate.kept(), gate.members(), world.now_us)
         .unwrap();
     let command = removal(&world, 5);
-    let unnamed = tick(&mut anew, &mut world.clone(), vec![command]);
+    let mut later = world.clone();
+    let first = tick(&mut anew, &mut later, vec![command.clone()]);
+    assert_eq!(first.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    later.later(20);
+    let unnamed = tick(&mut anew, &mut later, vec![command]);
     assert_eq!(unnamed.decisions, [Decision::Accepted]);
     world.unreported.clear();
     world.entry(5).volume_state = Some(VolumeState::Retired);
@@ -466,6 +470,29 @@ fn a_kept_name_refuses_a_removal_after_its_entries_leave_the_reports() {
     let ended = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(ended.decisions, [Decision::Accepted]);
     assert_eq!(read(&ended), DONE);
+}
+
+#[test]
+fn a_removal_queued_ahead_of_a_reopen_is_refused_on_the_new_gate_s_first_tick() {
+    let (mut gate, mut world, _) = held_by_shard_5();
+    world.unreported.push(shard(5));
+    world.unlisted.push(shard(5));
+    world.later(20);
+    let command = removal(&world, 5);
+    let named = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(named.decisions, [Decision::Refused(Reason::Inventory)]);
+    let mut reopened = Gate::succeeding(bounds(), &gate);
+    let log = gate.unreleased().copied();
+    let rebuilt = reopened.rebuild(log, [], gate.kept(), gate.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    world.later(20);
+    let carried = tick(&mut reopened, &mut world, vec![command.clone()]);
+    assert_eq!(carried.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    assert_eq!(kept_shards(&reopened), [5]);
+    world.later(20);
+    let behind = tick(&mut reopened, &mut world, vec![command]);
+    assert_eq!(behind.decisions, [Decision::Accepted]);
+    assert_eq!(kept_shards(&reopened), [] as [u32; 0]);
 }
 
 /// Host 4's report names volumes under a shard that no record holds. At `MAX_HOSTS` names the gate keeps each and

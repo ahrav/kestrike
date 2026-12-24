@@ -1333,6 +1333,7 @@ pub struct Gate {
     rebuilt: bool,
     seeded: bool,
     refused: bool,
+    surveyed: bool,
     wave: Option<Started>,
     actions: Vec<Admitted>,
     halt: Option<Reason>,
@@ -1571,6 +1572,7 @@ impl Gate {
             rebuilt: false,
             seeded: false,
             refused: false,
+            surveyed: false,
             wave: None,
             actions: Vec::new(),
             halt: None,
@@ -2060,7 +2062,9 @@ impl Gate {
         self.read_moves(observation);
         self.begin(observation);
         if self.refused {
-            return self.refuse(observation, commands);
+            let outcome = self.refuse(observation, commands);
+            self.surveyed = self.rebuilt;
+            return outcome;
         }
         let mut admitted = Vec::new();
         self.grade_all(observation);
@@ -2079,6 +2083,7 @@ impl Gate {
             self.consume(shard);
         }
         self.remember(observation);
+        self.surveyed = self.rebuilt;
         let hold_alarm = self.alarm(state, observation.now_us);
         TickOutcome {
             decisions,
@@ -2913,7 +2918,7 @@ impl Gate {
     }
 
     fn removed(&mut self, shard: Shard, directory: u64, observation: &Observation<'_>) -> Decision {
-        if !self.rebuilt {
+        if !self.rebuilt || !self.surveyed {
             return Decision::Refused(Reason::Rebuilding);
         }
         if observation.directory != directory || observation.shard(shard).is_some() {

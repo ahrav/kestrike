@@ -1048,13 +1048,22 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
     assert_eq!(zone.fixture.zone.kept().unwrap().next(), Some(baseline));
     let taken = zone.fixture.zone.handover();
     assert_eq!(taken, Some(Handover::from(Some(owed))));
-    for directory in [version - 1, version] {
-        let shard = record.shard;
-        let command = Command::Removed { shard, directory };
-        zone.fixture.zone.command(command).unwrap();
-    }
-    zone.step();
-    let answered = zone.fixture.zone.deployed().unwrap().clone();
+    let removals = |zone: &mut Zone| {
+        for directory in [version - 1, version] {
+            let shard = record.shard;
+            let command = Command::Removed { shard, directory };
+            zone.fixture.zone.command(command).unwrap();
+        }
+        zone.step();
+        zone.fixture.zone.deployed().unwrap().clone()
+    };
+    let carried = removals(&mut zone);
+    let rebuilding = Decision::Refused(Reason::Rebuilding);
+    assert_eq!(
+        carried.decisions, [rebuilding; 2],
+        "the new gate's first phase behind its rebuild"
+    );
+    let answered = removals(&mut zone);
     let unknown = Decision::Refused(Reason::Unknown);
     let listed = Decision::Refused(Reason::Inventory);
     assert_eq!(answered.decisions, [unknown, listed]);
