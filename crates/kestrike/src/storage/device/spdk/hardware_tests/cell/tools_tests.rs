@@ -1854,6 +1854,115 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
     assert_eq!(child.calls, ["try_wait"]);
 }
 
+struct Unended {
+    calls: Vec<&'static str>,
+    pauses: Vec<Duration>,
+    exits_at: Option<usize>,
+    lost_at: Option<usize>,
+}
+
+impl Unended {
+    fn new(exits_at: Option<usize>, lost_at: Option<usize>) -> Self {
+        Self {
+            calls: Vec::new(),
+            pauses: Vec::new(),
+            exits_at,
+            lost_at,
+        }
+    }
+}
+
+impl Watched for Unended {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.calls.push("try_wait");
+        let reading = self
+            .calls
+            .iter()
+            .filter(|call| **call == "try_wait")
+            .count();
+        let most = 4 * usize::try_from(super::tools::REAP_POLLS).unwrap();
+        assert!(
+            reading <= most,
+            "the wait behind the kill made {reading} readings"
+        );
+        if self.lost_at == Some(reading) {
+            return Err(io::Error::from_raw_os_error(libc::ECHILD));
+        }
+        let exited = self.exits_at.is_some_and(|at| reading >= at);
+        Ok(exited.then(|| ExitStatus::from_raw(libc::SIGKILL)))
+    }
+
+    fn pause(&mut self, most: Duration) {
+        self.calls.push("pause");
+        self.pauses.push(most);
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        self.calls.push("kill");
+        Ok(())
+    }
+}
+
+#[test]
+fn a_child_that_an_accepted_kill_does_not_end_is_named_unreaped_behind_a_fixed_count_of_readings() {
+    use super::tools::{REAP_POLLS, stopped};
+    use super::units::reaped;
+    let late = "cell-out: unfinished at the limit";
+    let polls = usize::try_from(REAP_POLLS).unwrap();
+    let grace = POLL * REAP_POLLS;
+    assert_eq!(grace, Duration::from_secs(5));
+    let unreaped = format!("{late}; unreaped behind the kill: it still ran {grace:?} later");
+
+    let mut child = Unended::new(None, None);
+    assert_eq!(stopped(late.to_owned(), &mut child), unreaped);
+    let mut order = vec!["kill"];
+    order.extend((0..polls).flat_map(|_| ["try_wait", "pause"]));
+    order.push("try_wait");
+    assert_eq!(
+        child.calls, order,
+        "a kill, then each reading with its pause, then a last reading"
+    );
+    assert_eq!(child.pauses, vec![POLL; polls]);
+
+    let mut child = Unended::new(Some(3), None);
+    assert_eq!(stopped(late.to_owned(), &mut child), late);
+    let reaped_at_the_third = ["kill", "try_wait", "pause", "try_wait", "pause", "try_wait"];
+    assert_eq!(child.calls, reaped_at_the_third);
+
+    let mut child = Unended::new(Some(polls + 1), None);
+    assert_eq!(
+        stopped(late.to_owned(), &mut child),
+        late,
+        "an exit at the last reading"
+    );
+    assert_eq!(child.calls, order);
+
+    let mut child = Unended::new(None, Some(2));
+    let lost = io::Error::from_raw_os_error(libc::ECHILD).kind();
+    let failed = format!("{late}; its wait behind the kill: {lost:?}");
+    assert_eq!(stopped(late.to_owned(), &mut child), failed);
+    assert_eq!(child.calls, ["kill", "try_wait", "pause", "try_wait"]);
+
+    let mut child = Unended::new(None, None);
+    let mut clock = || Some(10_u64);
+    let ended = reaped(&mut child, "cell-out", (&mut clock, 10), &mut || Ok(()));
+    assert_eq!(ended, Err(Ran::Unknown(unreaped)), "the unit runner's reap");
+    let mut behind_the_limit = vec!["try_wait"];
+    behind_the_limit.extend(order);
+    assert_eq!(child.calls, behind_the_limit);
+
+    let source = include_str!("tools.rs");
+    let own = &source[source.find("\nimpl Watched for Child {").unwrap()..];
+    let own = &own[..own.find("\n}\n").unwrap()];
+    assert_eq!(
+        own.matches("fn wait(").count(),
+        0,
+        "a child takes the trait's wait: {own}"
+    );
+    assert_eq!(source.matches("Child::wait(").count(), 0);
+    assert_eq!(include_str!("units.rs").matches(".wait()").count(), 0);
+}
+
 /// A turn that stages the last bytes of a pipe whose writers have all closed has read neither the pipe's end nor an open writer. Behind the child's exit at the limit, its text says that the end stayed unread and says nothing of a writer.
 #[test]
 fn a_late_turn_behind_the_last_staged_block_names_the_output_s_end_as_unread() {
