@@ -45,7 +45,10 @@ pub(crate) fn spawned(
     spawned_noting(command, || ())
 }
 
-/// [`spawned`], calling `waiting` once ahead of its first wait, for another spawn's end or a held scratch directory.
+/// [`spawned`], calling `waiting` once ahead of its first wait: for `SPAWNING`, which another spawn or a
+/// `Counted::new` in progress holds, or for a held scratch directory. `waiting` runs with `SPAWNING` free ahead of
+/// the first and held ahead of the second, so it returns at once: it takes no [`Counted`], starts no spawn and
+/// waits for no thread that does.
 fn spawned_noting(
     command: &mut std::process::Command,
     waiting: impl FnOnce(),
