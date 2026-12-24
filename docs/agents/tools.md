@@ -2348,8 +2348,8 @@ and closes on one line, and it refuses:
   where the line stands outside a table, holds no quote mark or holds each of its quote marks
   at the place of the same mark of the line that opens that text, counted from the first, and
   opens its text with a character other than
-  `>` and `#`, with no list mark ahead of white space and with no line of `=`, `-`, `*` or `_`
-  among blanks and tabs; a line that opens with `#` behind such marks also ends the text of
+  `>` and `#`, with no list mark ahead of white space or at the line's end and with no line of
+  `=`, `-`, `*` or `_` among blanks and tabs; a line that opens with `#` behind such marks also ends the text of
   its own `[`. Every other line opens a text of its own, and the reader holds the lines below
   it to that line's quote marks. Behind a line with a quote mark whose text, behind its list
   marks and the quote marks among them, is empty, opens with `#` or is such a line of `=`, `-`,
@@ -2359,8 +2359,8 @@ and closes on one line, and it refuses:
   the line below a heading does, so a quote behind a list mark there keeps its link. Inside a link's parentheses it also
   refuses a backtick, `<`, `$`, `![` and an unescaped `[`, which a page that shows the
   parentheses reads as the opener of a link behind them. It refuses a `](` whose `]` closes a
-  `[` ahead of a closed link where a later `[` of the paragraph stands behind that link, since a
-  page can read the pair as a link around the closed one. It refuses a link whose parentheses
+  `[` ahead of a closed link where a later `[` of the paragraph stands behind that link and no
+  link closes behind that `[`, since a page can read the pair as a link around the closed one. It refuses a link whose parentheses
   nest more than 32 pairs of parentheses, the deepest at which `cmark-gfm` reads a link, since a
   page then reads the `](` as text and can close a `[` ahead of it as a link. A `](` that closes
   no link is text, which the rules of this list read as any other;

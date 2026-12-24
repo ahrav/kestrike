@@ -347,6 +347,36 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             CARRIED,
         ),
         (
+            "nested-quote.md",
+            "- See [the\n    > step](needle) bad needle ok\n",
+            2,
+            CARRIED,
+        ),
+        (
+            "deep-quotes.md",
+            "    > See [the\n    > end](needle) bad needle ok\n",
+            2,
+            CARRIED,
+        ),
+        (
+            "ruled-quote-item.md",
+            "> =\n> 2. > See [the\n>    > end](needle) bad needle ok\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "ruled-item.md",
+            "=\n2. > See [the\n   > end](needle) bad needle ok\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "arrow.md",
+            "-> See [the\n > end](needle) bad needle ok\n",
+            2,
+            CARRIED,
+        ),
+        (
             "bare-quote.md",
             "> - >\nSee [the\n> end](needle) bad needle ok\n",
             3,
@@ -967,6 +997,13 @@ fn a_mark_in_parentheses_that_close_no_link_holds_its_place() {
         "level.md",
         tree.row(&row_on("level.md", "[]", &within("y"))),
         &[&format!("key in \"y\": {VEILED}")],
+    );
+    let escaped = format!("See [a](x{}the-gate-holds).\n", "\\(".repeat(33));
+    tree.write("escaped-deep.md", escaped.as_bytes());
+    failed_on(
+        "escaped-deep.md",
+        tree.row(&row_on("escaped-deep.md", "[]", &within(ANCHORED))),
+        &[&format!("key in {ANCHORED:?}: {VEILED}")],
     );
     let text = "See ](the-gate-holds). See \\[name](the-gate-holds). See [a](the-gate-holds).\n";
     tree.write("three.md", text.as_bytes());
