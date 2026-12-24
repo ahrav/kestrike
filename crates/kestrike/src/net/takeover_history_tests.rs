@@ -6818,16 +6818,9 @@ fn each_strategy_reads_as_declared() {
     }
 }
 
-/// C serves, D takes the volume over, and C runs 50 idle rounds. At the end of C's first deposed turn C's Report
-/// table equals the shared reservation under both strategies. Under `Honest` the Report pending at D's fence is
-/// answered from that table in the same turn, shows D holding, and C is `Withdrawn` by the end of the turn with a
-/// cause the `Withdrawal` label groups as a Report; the exact cause and flip request are printed. Under `Frozen` C's
-/// Report count stays fixed after D's fence and C remains `Serving`. C's send count stays fixed after the fence under
-/// both strategies, and the history judgment accepts both with one account.
 #[test]
 fn an_idle_deposed_tenure_withdraws_on_its_report_only_when_its_clock_moves() {
-    use crate::failover::report::Withdrawal;
-    use crate::failover::serving::State;
+    use crate::failover::serving::{Cause, State};
     for strategy in [honest(0), Strategy::Frozen] {
         let mut world = World::new(4, false);
         world.set_moving_clock(strategy);
@@ -6878,11 +6871,10 @@ fn an_idle_deposed_tenure_withdraws_on_its_report_only_when_its_clock_moves() {
                 assert_eq!(authority.state, State::Withdrawn);
                 let (cause, flip) = (authority.withdrawal, authority.flip);
                 assert_eq!(
-                    cause.map(Withdrawal::from),
-                    Some(Withdrawal::Report),
-                    "a Report withdrew C: {cause:?}"
+                    (cause, flip),
+                    (Some(Cause::Unverified), None),
+                    "a Report withdrew C with no flip request"
                 );
-                println!("{strategy:?}: C withdrew with {cause:?} and flip request {flip:?}");
             }
         });
         let accounts = world

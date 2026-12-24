@@ -927,8 +927,7 @@ fn a_bring_up_driven_turn_by_turn_ends_where_bring_up_ends() {
         );
         let expected = match case {
             Case::Warm | Case::Fresh => Rising::Live,
-            Case::Damaged => Rising::Short(Exit::Held { recovery: target }),
-            Case::Unrecorded => Rising::Short(Exit::Retire(target)),
+            Case::Damaged | Case::Unrecorded => Rising::Short(Exit::Held { recovery: target }),
         };
         assert_eq!(turns.0, expected, "{case:?}");
         assert_eq!(
@@ -1452,10 +1451,6 @@ fn a_damaged_suffix_holds_at_the_tenure_and_returns_the_owner() {
     assert_eq!(control.accepted(Operation::Write), 0);
 }
 
-/// The holder the bring-up's first Report finds decides its exit: an unrecorded holder that took the reservation
-/// after the restart's Report #2 withdraws the authority with a flip request, which parks as `Retire` at the tenure's
-/// `(g, owner, E)`; C's recorded pair holding, and a deposing status on that Report, withdraw it with no flip, which
-/// holds there (HOST-LOSS-KEEPS-VOLUME). Each returns the owner, and no medium command follows the withdrawal.
 #[test]
 fn the_holder_at_the_first_bring_up_report_decides_retire_or_hold() {
     use crate::failover::takeover::tests::c_pair;
@@ -1499,12 +1494,28 @@ fn the_holder_at_the_first_bring_up_report_decides_retire_or_hold() {
             (OWNER, DEPTH),
             (&control, turns(&control)),
         );
-        let expected = if retires {
-            Exit::Retire(target)
-        } else {
-            Exit::Held { recovery: target }
+        let held = Exit::Held { recovery: target };
+        assert_eq!((exit, custody), (held, "owner"), "{row}");
+        assert_eq!(registry.borrow().medium, medium, "{row}: no medium command");
+        let (arena, clock) = (arena_with(16, 9), Ticking::default());
+        let own = crate::host::recover_tests::role_pair(Role::Restart, &store);
+        let (disk, _next) = host_over(&registry, &media, own);
+        let mut attempts = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+        let serving = Box::new(crate::storage::gate_fixture::ZeroClock);
+        let next = crate::host::recover_tests::recovered_on(
+            Role::Restart,
+            &store,
+            disk,
+            &arena,
+            &clock,
+            serving,
+            (&mut attempts, 0),
+        );
+        let retired = match next {
+            crate::host::Recovery::Ended(ended) => ended.exit == Exit::Retire(target),
+            _ => false,
         };
-        assert_eq!((exit, custody), (expected, "owner"), "{row}");
+        assert_eq!(retired, retires, "{row}: the next incarnation's restart");
         assert_eq!(registry.borrow().medium, medium, "{row}: no medium command");
     }
 }

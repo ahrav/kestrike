@@ -406,13 +406,16 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
             panic!("the bring-up reached Live under another holder");
         };
         let target = Target::of(read.value());
-        assert_eq!(unbrought.exit, Exit::Retire(target));
+        assert_eq!(unbrought.exit, Exit::Held { recovery: target });
         assert!(matches!(unbrought.custody, Custody::Owner(_)));
         let at = requests(&store);
         let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
         });
-        assert_eq!((fallen, requests(&store)), (Fallback::Kept, at));
+        assert_eq!(
+            (fallen, requests(&store)),
+            (Fallback::Held(Held::Outcome), at)
+        );
     });
     assert_eq!(shard_now(&store), bumped(before));
 

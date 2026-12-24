@@ -1408,6 +1408,7 @@ fn a_foreign_holder_withdraws_and_an_unrecorded_registrant_waits_for_the_poll() 
         let arena = arena();
         let storage = super::gate_fixture::storage();
         let mut authority = super::ServingAuthority::fixture();
+        authority.polled_volume = recorded.is_some();
         authority.recorded = recorded.map(|recorded| {
             if recorded {
                 Box::new([foreign()]) as Box<[_]>
@@ -2960,6 +2961,7 @@ fn a_lapsed_deferral_withdraws_each_serving_hold_unverified_with_no_flip() {
                 Box::new(super::gate_fixture::ZeroClock),
                 session,
             );
+            authority.polled_volume = true;
             authority.recorded = Some(Box::new([own(), foreign()]));
             let target = authority.session().target();
             let arena = arena();
@@ -3112,6 +3114,7 @@ fn a_lapsed_deferral_keeps_the_immediate_flip_of_a_foreign_holder_and_a_duplicat
                 Box::new(super::gate_fixture::ZeroClock),
                 session,
             );
+            authority.polled_volume = true;
             authority.recorded = Some(Box::new([own()]));
             let target = authority.session().target();
             let arena = arena();
@@ -4205,6 +4208,7 @@ fn a_deposing_status_withdraws_without_a_flip_and_the_report_decides_hold_or_ret
         let arena = arena();
         let storage = super::gate_fixture::storage();
         let mut authority = super::ServingAuthority::fixture();
+        authority.polled_volume = true;
         authority.recorded = Some(if recorded {
             Box::new([foreign()]) as Box<[_]>
         } else {
@@ -4383,6 +4387,7 @@ fn a_post_status_report_without_an_observation_keeps_the_rejudge() {
     let arena = arena();
     let storage = super::gate_fixture::storage();
     let mut authority = super::ServingAuthority::fixture();
+    authority.polled_volume = true;
     authority.recorded = Some(Box::new([]));
     let target = authority.session().target();
     let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
@@ -4470,6 +4475,7 @@ fn a_deposing_status_with_no_judging_report_outstanding_takes_one_more_report() 
         let arena = arena();
         let storage = super::gate_fixture::storage();
         let mut authority = super::ServingAuthority::fixture();
+        authority.polled_volume = true;
         authority.recorded = Some(if recorded {
             Box::new([foreign()]) as Box<[_]>
         } else {
@@ -4578,6 +4584,7 @@ fn a_late_driver_terminal_after_a_successor_observation_requests_no_flip() {
         let arena = arena();
         let storage = super::gate_fixture::storage();
         let mut authority = super::ServingAuthority::fixture();
+        authority.polled_volume = true;
         authority.recorded = Some(Box::new([]));
         let target = authority.session().target();
         let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
@@ -6136,6 +6143,7 @@ fn a_recorded_close_holds_back_a_serving_tenure_s_report_and_passes_a_withdrawn_
         let arena = arena();
         let storage = super::gate_fixture::storage();
         let mut authority = super::ServingAuthority::fixture();
+        authority.polled_volume = true;
         authority.recorded = Some(if deposed == Some(Holder::Recorded) {
             Box::new([foreign()]) as Box<[_]>
         } else {
@@ -8036,4 +8044,108 @@ fn an_unverified_owner_poll_takes_reports_inside_their_window_and_verifies_on_fu
         (false, true),
         "a shard read naming the tenure beside a volume record that admits the pair verifies"
     );
+}
+
+#[test]
+fn an_unpolled_authority_holds_a_holder_outside_its_recorded_pairs_unverified_and_a_polled_one_flips()
+ {
+    use super::gate_fixture::{arena, attach_reserving, foreign, own};
+    use crate::failover::evidence::{NotSole, Pair, Registrant};
+    use crate::failover::serving::ReportTrigger;
+    let alias = Pair {
+        key: crate::failover::identity::Key::decode((2 << 32) | 11).unwrap(),
+        ..own()
+    };
+    let flips = |refusal| ReportTrigger::new(refusal).map(Cause::Report);
+    let rows = [
+        (
+            "unpolled, in no set",
+            vec![],
+            0,
+            false,
+            false,
+            Some(Cause::Unverified),
+            false,
+        ),
+        (
+            "polled, in no set",
+            vec![],
+            0,
+            true,
+            false,
+            flips(NotSole::ForeignHolder),
+            true,
+        ),
+        (
+            "unpolled, recorded",
+            vec![foreign()],
+            0,
+            false,
+            false,
+            Some(Cause::RecordedHolder),
+            false,
+        ),
+        (
+            "unpolled, under an ended key",
+            vec![foreign()],
+            1,
+            false,
+            false,
+            flips(NotSole::ForeignHolder),
+            true,
+        ),
+        (
+            "unpolled, beside a second own record",
+            vec![],
+            0,
+            false,
+            true,
+            flips(NotSole::DuplicateOwnRecord),
+            true,
+        ),
+    ];
+    for (row, recorded, ended, polled, aliased, cause, flip) in rows {
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let mut authority = super::ServingAuthority::fixture();
+        authority.recorded = Some(recorded.into_boxed_slice());
+        authority.ended_admitted = ended;
+        authority.polled_volume = polled;
+        let target = authority.session().target();
+        let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        super::gate_fixture::ticks(&mut volume, &control, 64);
+        assert!(
+            matches!(volume.authority_state(), State::Recovering | State::Serving),
+            "{row}: the gate passed"
+        );
+        {
+            let mut registry = registry.borrow_mut();
+            for entry in &mut registry.entries {
+                entry.holder = false;
+            }
+            registry.entries.push(Registrant {
+                cntlid: 20,
+                holder: true,
+                pair: foreign(),
+            });
+            if aliased {
+                registry.entries.push(Registrant {
+                    cntlid: 22,
+                    holder: false,
+                    pair: alias,
+                });
+            }
+        }
+        time.set(1_000);
+        super::gate_fixture::ticks(&mut volume, &control, 8);
+        let report = volume.authority_report();
+        assert_eq!(report.state, State::Withdrawn, "{row}");
+        assert_eq!(
+            (report.withdrawal, report.flip),
+            (cause, flip.then_some(target)),
+            "{row}"
+        );
+    }
 }

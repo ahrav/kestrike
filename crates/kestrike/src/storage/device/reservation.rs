@@ -452,6 +452,17 @@ pub(crate) fn held_by_recorded<'r>(
     LineagePreempt::resolve_counted(report, census, holders, own, bounds).is_ok()
 }
 
+pub(crate) fn held_by_unrecorded<'r>(
+    report: &Report<'_>,
+    census: &Census,
+    holders: impl IntoIterator<Item = &'r Pair>,
+    own: Pair,
+    bounds: &Bounds,
+) -> bool {
+    let resolved = LineagePreempt::resolve_counted(report, census, holders, own, bounds);
+    resolved == Err(HolderRefusal::Unrecorded) && own_record(census).is_ok() && !census.unknown
+}
+
 /// NO-HOLDER-HOLD's test: nobody holds the reservation, at most one record carries the own host ID, under the own key,
 /// and every registrant is `own` or admitted by `census`, the census of `report` for `own`. The restart admits the
 /// pairs of its reread volume record. The owner poll admits the pairs of its volume record, or every pair when that
