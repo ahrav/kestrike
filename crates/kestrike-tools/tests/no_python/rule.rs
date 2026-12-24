@@ -2,7 +2,7 @@
 
 use kestrike_tools::tools::no_python::{
     self, Finding, Held, LEFT, LEFT_PATH, Spent, faults_within, launches, matched, scanned, spread,
-    starts,
+    starts, valued,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
@@ -2064,12 +2064,14 @@ fn a_source_whose_pieces_pass_the_limit_has_no_list_of_lines() {
     // A source that asks for each list once: a constant that holds the interpreter's name, a
     // `use` that renames it and a start by the new name. Its 30 pieces fit the first request,
     // and beside the offsets and the lines it asks for 32 constants of three words each, 32
-    // renamed pairs of four and 32 names of two. The limit holds the six requests to the byte:
+    // renamed pairs of four and 32 names of two, and for the search of the constant's value
+    // 32 entries of one word and 32 more for the braces that wait for the one that opens
+    // them. The limit holds the eight requests to the byte:
     // a reader that charges one of its lists to nothing gives the line with one byte less.
     let renamed =
         b"const P: &str = \"python3\";\nuse m::P as T;\nfn run() {\n    Command::new(T);\n}\n";
     let start: &[u8] = b"    Command::new(T);";
-    let all = first + lists + 32 * (3 + 4 + 2) * size_of::<usize>();
+    let all = first + lists + 32 * (3 + 4 + 2 + 1 + 1) * size_of::<usize>();
     assert_eq!(launches(renamed, all), Some(vec![start]));
     assert_eq!(launches(renamed, all - 1), None);
 }
@@ -2126,6 +2128,60 @@ fn the_matching_of_brackets_asks_for_each_piece_a_bounded_number_of_times() {
     let (ends, calls) = matching(&starts);
     assert_eq!(ends, [[0, 0]; 96]);
     assert!(calls <= 5 * 96, "{calls} calls for 96 pieces");
+}
+
+/// The search for a constant's value is recorded for every piece in one reading of the
+/// pieces: the index of the first `=`, `;` or `{` outside square brackets from there, and
+/// the count of the pieces where none follows. The three lists are worked by hand. In the
+/// first a `;` inside square brackets ends the search from inside them and none from ahead
+/// of them, and a `]` that closes nothing is passed. In the second a `{` behind a word and a
+/// `!` is passed with its group, and a `{` behind a word alone ends the search. In the third
+/// the outer `[` never closes, so the search from it and from ahead of it meets nothing.
+///
+/// The fourth list is 32 declarations whose square bracket never closes, each two words, a
+/// `:` and a `[`: 128 pieces and no end of a search. `valued` asks for a piece once, and for
+/// the two pieces ahead of a `{`: three times the pieces at the most, 384 calls here. A
+/// reader that walks the search anew from each piece asks for the 128 pieces behind the
+/// first, the 127 behind the second and so on, more than 8,000 calls.
+#[test]
+fn the_search_for_a_constant_s_value_asks_for_each_piece_a_bounded_number_of_times() {
+    let valuing = |kinds: &[u8]| {
+        let mut calls = 0;
+        let kind = |index: usize| {
+            calls += 1;
+            kinds[index]
+        };
+        let stops = valued(kinds.len(), kind, &mut { usize::MAX }).expect("the room holds it");
+        (stops, calls)
+    };
+    let (stops, _) = valuing(b"a:[a;a]=\0;");
+    assert_eq!(stops, [7, 7, 7, 4, 4, 7, 7, 7, 9, 9]);
+    let (stops, _) = valuing(b"a:a!{=}=\0;a{=}");
+    assert_eq!(stops, [7, 7, 7, 7, 7, 5, 7, 7, 9, 9, 11, 11, 12, 14]);
+    let (stops, _) = valuing(b"[a[=]");
+    assert_eq!(stops, [5, 5, 5, 3, 5]);
+    let declared = b"aa:[".repeat(32);
+    let (stops, calls) = valuing(&declared);
+    assert_eq!(stops, [128; 128]);
+    assert!(calls <= 3 * 128, "{calls} calls for 128 pieces");
+}
+
+/// A source of declarations whose square bracket never closes has its verdict. The source
+/// here is a comment that spells the interpreter's path, so that the reader cuts the source
+/// into its pieces, 1,000 such declarations, a `=` and the interpreter's absolute path behind
+/// them, and a start on a line of its own. The `=` stands inside the brackets, so no
+/// declaration has a value, and the start draws the one line, written by hand. A reader that
+/// takes a bracket which never closes for one that hides nothing gives the last declaration
+/// the path as its value and draws that line as well. With 120,000 such declarations the
+/// search that walks on from each of them ran for longer than the tool waits for a reply.
+#[test]
+fn a_source_of_declarations_whose_bracket_never_closes_has_its_verdict() {
+    let start = "Command::new(\"python3\");";
+    let source = format!(
+        "// \"/python3\"\n{}= \"/usr/bin/python3\";\n{start}\n",
+        "const A: [ ".repeat(1_000)
+    );
+    assert_eq!(launched(&source), [start]);
 }
 
 /// The matching is charged to the room of the source's lists. This source has 22 pieces, so
@@ -2185,7 +2241,9 @@ fn the_names_spread_along_a_chain_of_renames_with_a_bounded_number_of_reads() {
 /// fourth request for pieces, 246 slots of four words. The constant takes 32 slots of three
 /// words, the 32 renames 32 pairs of four, and the finding 32 offsets of one word and 32
 /// lines of two. The names are the constant's and 32 entries of the new name, 33 in all, which
-/// pass the 32 slots of two words of the first request and take as many again. The limit
+/// pass the 32 slots of two words of the first request and take as many again. The search
+/// for the constant's value takes one word for each piece, 256 slots in four requests, and
+/// 32 slots of one word for the braces that wait for the one that opens them. The limit
 /// holds the requests to the byte: a reader that holds each name once gives the line with
 /// the room of the second request less.
 #[test]
@@ -2194,7 +2252,7 @@ fn a_source_whose_names_pass_the_limit_has_no_list_of_lines() {
     let source =
         format!("const P: &str = \"python3\";\n{renames}fn run() {{\n    Command::new(T);\n}}\n");
     let line: &[u8] = b"    Command::new(T);";
-    let all = (246 * 4 + 32 * (3 + 4 + 1 + 2) + 64 * 2) * size_of::<usize>();
+    let all = (246 * 4 + 32 * (3 + 4 + 1 + 2) + 64 * 2 + 256 + 32) * size_of::<usize>();
     assert_eq!(launches(source.as_bytes(), all), Some(vec![line]));
     assert_eq!(launches(source.as_bytes(), all - 1), None);
 }

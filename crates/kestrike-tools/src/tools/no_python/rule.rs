@@ -371,6 +371,60 @@ pub fn matched(
     Some(ends)
 }
 
+/// `valued` records, for each of `count` pieces of Rust source, where the search for a
+/// constant's value ends that begins at the piece: the index of the first `=`, `;` or `{`
+/// outside square brackets, and `count` where it meets none. `kind` gives the byte of the
+/// piece at an index where that piece is a mark, `a` for a word and 0 for a literal. A `[`
+/// opens a group that ends at the `]` which brings the count of `[` and `]` behind it to
+/// nothing: the search goes on behind that group, finds nothing where the group never
+/// closes, and passes a `]` that closes none. A `{` directly behind a word and a `!` opens
+/// the group of a macro's call and ends no search: it is passed as a `[` is, to the `}`
+/// that brings the count of `{` and `}` behind it to nothing.
+///
+/// The pieces are read once, from the last to the first, and a piece that opens a group
+/// takes the entry of the piece behind its group, so no group is walked for a second
+/// constant. `kind` is called once for each piece and, for a `{`, for the two pieces ahead
+/// of it as well: three times the count of the pieces at the most. The list, and the `]`
+/// and `}` marks that wait for the piece that opens their group, are charged to `room`
+/// through [`kept`]: a spent room or a refused reserve gives `None`.
+pub fn valued(
+    count: usize,
+    mut kind: impl FnMut(usize) -> u8,
+    room: &mut usize,
+) -> Option<Vec<usize>> {
+    let mut stops = Vec::new();
+    for _ in 0..count {
+        kept(&mut stops, count, room)?;
+    }
+    let (mut squares, mut braces) = (Vec::new(), Vec::new());
+    for index in (0..count).rev() {
+        let from = |stops: &[usize], at: usize| stops.get(at).copied().unwrap_or(count);
+        stops[index] = match kind(index) {
+            b'=' | b';' => index,
+            b']' => {
+                kept(&mut squares, index, room)?;
+                from(&stops, index + 1)
+            }
+            b'[' => squares.pop().map_or(count, |close| from(&stops, close + 1)),
+            b'}' => {
+                kept(&mut braces, index, room)?;
+                from(&stops, index + 1)
+            }
+            b'{' => {
+                let close = braces.pop();
+                let called = index >= 2 && kind(index - 1) == b'!' && kind(index - 2) == b'a';
+                match (called, close) {
+                    (false, _) => index,
+                    (true, Some(close)) => from(&stops, close + 1),
+                    (true, None) => count,
+                }
+            }
+            _ => from(&stops, index + 1),
+        };
+    }
+    Some(stops)
+}
+
 /// `spread` puts behind `names`, which hold names under which a start names the interpreter,
 /// each name that a rename of `renamed` brings one of them under, a name that it puts there
 /// among them. A rename holds the name that a `use` brings and the name it brings it under. A
@@ -667,6 +721,9 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // asks where a group ends: a source with no generic list behind a word of a start, no `<`
     // at the head of a part of an argument's path and no `$(` in a `use` asks for none.
     let mut groups: Option<Vec<[usize; 2]>> = None;
+    // Where the search for a constant's value ends from each piece, which `valued` records
+    // at the first declaration: a source that declares no constant asks for none.
+    let mut stops: Option<Vec<usize>> = None;
     // The index behind the group that the piece at `index` opens, a `<` by the count of `<`
     // and `>` alone or, as `whole`, a `<` or a bracket with the brackets and the arrow read:
     // `Some(None)` where the group never closes.
@@ -834,34 +891,20 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // where no `;` and no `{` comes first. A `{` directly behind a word and a `!`
                 // opens the group of a macro's call, which spells a type as any other does: the
                 // search goes on behind the `}` that closes the group, and finds no value
-                // where none closes it.
+                // where none closes it. `valued` records where the search ends from each
+                // piece, once for every constant of the source.
                 if !mark(name + 1, b':') {
                     continue;
                 }
-                let (mut depth, mut end) = (0_usize, name);
-                let equals = loop {
-                    let called = depth == 0
-                        && mark(end - 1, b'!')
-                        && matches!(at(end - 2), Some(Piece::Word(_)));
-                    match at(end) {
-                        None => break None,
-                        Some(Piece::Mark(b'[')) => depth += 1,
-                        Some(Piece::Mark(b']')) => depth = depth.saturating_sub(1),
-                        Some(Piece::Mark(b'{')) if called => {
-                            let Some(behind) = group(&mut groups, &mut room, end, true)? else {
-                                break None;
-                            };
-                            end = behind;
-                            continue;
-                        }
-                        Some(Piece::Mark(b'=' | b';' | b'{')) if depth == 0 => break Some(end),
-                        _ => {}
-                    }
-                    end += 1;
-                };
-                let Some(equals) = equals else {
-                    continue;
-                };
+                if stops.is_none() {
+                    let kind = |index: usize| match at(index) {
+                        Some(Piece::Mark(byte)) => byte,
+                        Some(Piece::Word(_)) => b'a',
+                        _ => 0,
+                    };
+                    stops = Some(valued(pieces.len(), kind, &mut room)?);
+                }
+                let equals = stops.as_ref()?[name];
                 let value = equals + 1;
                 if !mark(equals, b'=') {
                     continue;

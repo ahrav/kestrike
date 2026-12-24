@@ -33,7 +33,7 @@ pub use left::LEFT;
 pub use range::{chain, gained, ranged};
 pub use rule::{
     ENDINGS, Finding, Spent, bounded, faults, faults_within, findings, launches, listed, matched,
-    scanned, source, spread, starts,
+    scanned, source, spread, starts, valued,
 };
 use rule::{LISTED, SCRATCH, taken};
 pub use tree::{
