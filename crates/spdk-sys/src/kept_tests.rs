@@ -5,7 +5,8 @@ use std::process::Command;
 use std::string::String;
 use std::vec::Vec;
 
-const WRAPPED: [&str; 5] = [
+const WRAPPED: [&str; 6] = [
+    "calloc",
     "spdk_free",
     "spdk_get_ticks",
     "spdk_get_ticks_hz",
@@ -14,9 +15,23 @@ const WRAPPED: [&str; 5] = [
 ];
 
 const PROBE: &str = r#"
-enum script { SILENT, UNSTOPPED, DISABLED, LATE, UNREADY, AHEAD, QUEUE, REFAILED, REFAILED_SYNC };
+enum script {
+	SILENT,
+	UNSTOPPED,
+	DISABLED,
+	LATE,
+	UNREADY,
+	AHEAD,
+	QUEUE,
+	REFAILED,
+	REFAILED_SYNC,
+	DIRECT,
+	RESET,
+	EARLY
+};
 
 #define RESET_FAILS (script == REFAILED || script == REFAILED_SYNC)
+#define QUEUES (script == QUEUE || script == DIRECT || script == RESET || script == EARLY)
 
 #define EARLIER 0x5a5a5000
 
@@ -25,9 +40,11 @@ static uint64_t now, cleared;
 static int refail, held;
 static void *given[3];
 static int ring_frees, frees_enabled, unmaps, detaches;
+static int creates, queue_frees, queue_frees_enabled, failing;
 
 uint64_t spdk_nvme_kept_ctrlr_count(void) __attribute__((weak));
 void __real_spdk_free(void *buffer);
+void *__real_calloc(size_t count, size_t size);
 int32_t __real_spdk_nvme_qpair_process_completions(struct spdk_nvme_qpair *qpair, uint32_t max);
 
 static int unmap_counted(struct spdk_pci_device *dev, uint32_t index, void *address)
@@ -82,9 +99,12 @@ static void answer(const struct spdk_nvme_cmd *cmd)
 		}
 		break;
 	case SPDK_NVME_OPC_CREATE_IO_CQ:
+		creates++;
 		given[2] = (void *)(uintptr_t)cmd->dptr.prp.prp1;
 		break;
 	case SPDK_NVME_OPC_CREATE_IO_SQ:
+		failed = script != EARLY;
+		break;
 	case SPDK_NVME_OPC_DELETE_IO_SQ:
 	case SPDK_NVME_OPC_DELETE_IO_CQ:
 		failed = 1;
@@ -116,9 +136,11 @@ static void step(void)
 		if (cleared == 0 && given[0] != NULL) {
 			cleared = now;
 		}
-		if (script == DISABLED || script == QUEUE || (RESET_FAILS && !held) ||
+		if (script == DISABLED || QUEUES || (RESET_FAILS && !held) ||
 		    (script == LATE && cleared != 0 && now - cleared >= 15000)) {
 			regs->csts.raw = 0;
+			regs->doorbell[0].sq_tdbl = 0;
+			regs->doorbell[0].cq_hdbl = 0;
 			sq_head = cq_tail = 0;
 			phase = 1;
 		}
@@ -155,13 +177,27 @@ void __wrap_spdk_free(void *buffer)
 {
 	unsigned int index;
 
-	for (index = 0; buffer != NULL && index < 3; index++) {
+	for (index = 0; buffer != NULL && index < 2; index++) {
 		if (buffer == given[index]) {
 			ring_frees++;
 			frees_enabled += enabled_or_ready();
 		}
 	}
+	if (buffer != NULL && buffer == given[2]) {
+		queue_frees++;
+		queue_frees_enabled += enabled_or_ready();
+	}
 	__real_spdk_free(buffer);
+}
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+	if (failing) {
+		failing = 0;
+		errno = ENOMEM;
+		return NULL;
+	}
+	return __real_calloc(count, size);
 }
 
 uint64_t __wrap_spdk_get_ticks(void)
@@ -195,6 +231,21 @@ static void attach(void *ctx, const struct spdk_nvme_transport_id *trid,
 	attached = ctrlr;
 }
 
+static void early(void)
+{
+	int at_refusal, connected;
+
+	failing = 1;
+	if (spdk_nvme_ctrlr_alloc_io_qpair(attached, NULL, 0) != NULL || failing) {
+		stop("the refusal of its queue pair ahead of its Create");
+	}
+	at_refusal = creates;
+	connected = spdk_nvme_ctrlr_alloc_io_qpair(attached, NULL, 0) != NULL;
+	printf("queue pair refused ahead of its Create: %d Create I/O CQ commands at the refusal, the "
+	       "retry %s, %d in all\n",
+	       at_refusal, connected ? "connected" : "refused", creates);
+}
+
 static void queue(void)
 {
 	int at_refusal, round;
@@ -202,22 +253,31 @@ static void queue(void)
 	if (attached == NULL) {
 		stop("the attach");
 	}
+	if (script == EARLY) {
+		early();
+		return;
+	}
 	if (spdk_nvme_ctrlr_alloc_io_qpair(attached, NULL, 0) != NULL || given[2] == NULL) {
 		stop("the refusal of its queue pair");
 	}
-	at_refusal = ring_frees;
-	if (spdk_nvme_ctrlr_disconnect(attached) != 0) {
-		stop("the disconnect");
+	at_refusal = queue_frees;
+	if (script == RESET && spdk_nvme_ctrlr_reset(attached) != 0) {
+		stop("the reset");
 	}
-	for (round = 0; round < ROUNDS && enabled_or_ready(); round++) {
-		spdk_nvme_ctrlr_process_admin_completions(attached);
+	if (script == QUEUE) {
+		if (spdk_nvme_ctrlr_disconnect(attached) != 0) {
+			stop("the disconnect");
+		}
+		for (round = 0; round < ROUNDS && enabled_or_ready(); round++) {
+			spdk_nvme_ctrlr_process_admin_completions(attached);
+		}
 	}
-	if (enabled_or_ready() || spdk_nvme_detach(attached) != 0) {
-		stop("the disable and the detach");
+	if (enabled_or_ready() != (script != QUEUE) || spdk_nvme_detach(attached) != 0) {
+		stop("the registers ahead of the detach, or the detach");
 	}
-	printf("queue pair refused: %d ring frees at the refusal, %d behind the detach, %d while enabled "
-	       "or ready\n",
-	       at_refusal, ring_frees, frees_enabled);
+	printf("queue pair refused: %d Create I/O CQ commands, %d frees of its completion ring at the "
+	       "refusal, %d behind the detach, %d while enabled or ready\n",
+	       creates, at_refusal, queue_frees, queue_frees_enabled);
 }
 
 static void refailed(void)
@@ -256,7 +316,7 @@ int main(int argc, char **argv)
 {
 	static const char *const NAMES[] = {"silent", "unstopped", "disabled", "late",
 					    "unready", "ahead", "queue", "refailed",
-					    "refailed-sync"};
+					    "refailed-sync", "direct", "reset", "early"};
 	struct spdk_env_opts env = {.opts_size = sizeof(env)};
 	struct spdk_nvme_transport_id trid = {};
 	struct spdk_nvme_ctrlr_opts opts;
@@ -267,9 +327,9 @@ int main(int argc, char **argv)
 	union spdk_nvme_vs_register vs = {.raw = 0};
 	int rc = -EAGAIN, round;
 
-	for (round = 0; round < 9 && (argc != 2 || strcmp(argv[1], NAMES[round]) != 0); round++) {
+	for (round = 0; round < 12 && (argc != 2 || strcmp(argv[1], NAMES[round]) != 0); round++) {
 	}
-	if (round == 9) {
+	if (round == 12) {
 		stop("its argument");
 	}
 	script = round;
@@ -312,6 +372,9 @@ int main(int argc, char **argv)
 	spdk_nvme_ctrlr_get_default_ctrlr_opts(&opts, sizeof(opts));
 	memcpy(opts.extended_host_id, HOST, sizeof(HOST));
 	opts.admin_timeout_ms = 1000;
+	if (script == EARLY) {
+		opts.num_io_queues = 1;
+	}
 	probe = spdk_nvme_connect_async(&trid, &opts, attach);
 	if (probe == NULL) {
 		stop("the connect");
@@ -327,7 +390,7 @@ int main(int argc, char **argv)
 		refailed();
 		return 0;
 	}
-	if (script == QUEUE) {
+	if (QUEUES) {
 		queue();
 		return 0;
 	}
@@ -433,7 +496,29 @@ fn a_detach_behind_a_failed_reset_keeps_the_controller_and_returns_ebusy() {
 fn a_queue_pair_whose_submission_queue_creation_fails_keeps_its_rings_until_the_detach() {
     assert_eq!(
         ran("queue"),
-        "queue pair refused: 0 ring frees at the refusal, 3 behind the detach, 0 while enabled or \
-         ready\n"
+        "queue pair refused: 1 Create I/O CQ commands, 0 frees of its completion ring at the \
+         refusal, 1 behind the detach, 0 while enabled or ready\n"
+    );
+}
+
+const UNFREED: &str = "queue pair refused: 1 Create I/O CQ commands, 0 frees of its completion ring \
+                       at the refusal, 0 behind the detach, 0 while enabled or ready\n";
+
+#[test]
+fn a_detach_of_an_enabled_controller_frees_no_ring_of_a_queue_pair_whose_connect_failed() {
+    assert_eq!(ran("direct"), UNFREED);
+}
+
+#[test]
+fn a_reset_sends_no_create_for_a_queue_pair_whose_connect_failed() {
+    assert_eq!(ran("reset"), UNFREED);
+}
+
+#[test]
+fn a_connect_that_fails_ahead_of_its_create_returns_the_queue_id_to_a_retry() {
+    assert_eq!(
+        ran("early"),
+        "queue pair refused ahead of its Create: 0 Create I/O CQ commands at the refusal, the \
+         retry connected, 1 in all\n"
     );
 }
