@@ -4005,17 +4005,11 @@ fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_
     );
 }
 
-/// A patch of the checkout defines the mark the build reads the ENA driver's archive for: over
-/// every patch of `native/patches`, one added line opens with the definition of a constant of
-/// the mark's name, behind the header of the driver's file. The case reads the patches' text: it
-/// compiles no C and applies no hunk. A name in the build that no patch defines would read every
-/// install as one without the mark, an install built from this tree among them.
-#[test]
-fn one_patch_of_the_checkout_defines_the_statistics_mark_in_the_ena_driver_s_file() {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/patches");
-    let definition = std::format!("+const char {}[] = ", crate::metadata::ENA_STATISTICS_MARK);
+/// The files of the driver's tree in which a patch of `directory` adds a line that opens with
+/// `definition`, one entry for each such line: the path behind the last `+++ b/` header above it.
+fn defining(directory: &Path, definition: &str) -> Vec<String> {
     let mut defined = Vec::new();
-    for entry in std::fs::read_dir(&directory).unwrap() {
+    for entry in std::fs::read_dir(directory).unwrap() {
         let file = entry.unwrap().path();
         if file.extension() != Some(OsStr::new("patch")) {
             continue;
@@ -4025,12 +4019,51 @@ fn one_patch_of_the_checkout_defines_the_statistics_mark_in_the_ena_driver_s_fil
         for line in patch.lines() {
             if let Some(path) = line.strip_prefix("+++ b/") {
                 changed = path;
-            } else if line.starts_with(&definition) {
+            } else if line.starts_with(definition) {
                 defined.push(changed.to_string());
             }
         }
     }
-    assert_eq!(defined, ["dpdk/drivers/net/ena/ena_ethdev.c"]);
+    defined
+}
+
+/// A patch of the checkout defines the mark the build reads the ENA driver's archive for: over
+/// every patch of `native/patches`, one added line opens with the definition of a constant of
+/// the mark's name, behind the header of the driver's file. The case reads the patches' text: it
+/// compiles no C and applies no hunk. A name in the build that no patch defines would read every
+/// install as one without the mark, an install built from this tree among them.
+#[test]
+fn one_patch_of_the_checkout_defines_the_statistics_mark_in_the_ena_driver_s_file() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/patches");
+    let definition = std::format!("+const char {}[] = ", crate::metadata::ENA_STATISTICS_MARK);
+    assert_eq!(
+        defining(&directory, &definition),
+        ["dpdk/drivers/net/ena/ena_ethdev.c"]
+    );
+}
+
+/// The scan of the case above counts the patches the install applies and no other entry. Beside
+/// one patch that defines a name stand a copy of it under a name that opens with a dot, a copy
+/// whose name ends otherwise than in `.patch`, and a patch of another file that holds bytes that
+/// are no UTF-8: the scan reads the one definition. A scan that took each entry of the extension
+/// `patch` would count the hidden copy as a second definition, and one that read text would stop
+/// at the bytes that are none.
+#[test]
+fn the_scan_for_a_mark_s_definition_reads_the_patches_the_install_applies_as_bytes() {
+    let tree = Tree::new("mark-scan");
+    let patch = "+++ b/dpdk/driver.c\n+const char the_mark[] = \"1\";\n";
+    std::fs::write(tree.0.join("0001-mark.patch"), patch).unwrap();
+    std::fs::write(tree.0.join(".0001-mark.patch"), patch).unwrap();
+    std::fs::write(tree.0.join("0001-mark.patch.orig"), patch).unwrap();
+    std::fs::write(
+        tree.0.join("0002-other.patch"),
+        b"+++ b/other.c\n+\xff\xfe\n",
+    )
+    .unwrap();
+    assert_eq!(
+        defining(&tree.0, "+const char the_mark[] = "),
+        ["dpdk/driver.c"]
+    );
 }
 
 /// `json_strings` returns a scalar string as a singleton vector and preserves array order when reading a
