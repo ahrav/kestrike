@@ -2058,7 +2058,7 @@ fn unguarded(
 
     fn staging_holds(store: &LocalStore, name: &str) -> bool {
         name.strip_suffix(STAGING_SUFFIX) == Some("watermark")
-            && std::fs::symlink_metadata(store.dir.at(name)).map_or(true, |entry| entry.len() > 0)
+            && (store.held.link_metadata(OsStr::new(name))).map_or(true, |entry| entry.len() > 0)
     }
 
     /// The staging name of the store record `record`, where the store directory holds an entry under it that
