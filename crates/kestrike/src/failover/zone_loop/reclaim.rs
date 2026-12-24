@@ -443,7 +443,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             let ended = (self.deposed(gate, tick, &record, &peers)).and_then(|witness| {
                 let ended = (self.reconciler).end_deposed(gate, &witness, lookup, &peers, newest);
-                ended.map_err(|error| self.failed(error))
+                ended.map_err(|error| match error {
+                    ReconcileError::RowUnlisted => {
+                        self.telemetry.events.failed(error);
+                        Verdict::Alarm(Reason::Binding)
+                    }
+                    error => self.failed(error),
+                })
             });
             return match ended {
                 Ok(()) => {

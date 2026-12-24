@@ -1138,6 +1138,95 @@ fn other_volume() -> VolumeId {
     VolumeId::new("vol-0d").unwrap()
 }
 
+/// BIND-LISTED at the deposed end. A's entry binds no instance, and A's lookup row names the instance that an
+/// unpinned gone entry binds. While the listing shows that instance and the gone entry is D's, the instance is
+/// attached for D: the end refuses `RowUnlisted` and writes nothing, so A's entry stays live and gives no detach
+/// witness. The same lookup binds where the listing omits the instance, and where the gone entry is A's own.
+/// An entry of A that already binds the instance ends with it, listed or not.
+#[test]
+fn a_fenced_end_binds_no_relisted_instance_of_another_host_s_gone_entry() {
+    let owner = shard_record().owner;
+    let cases = [
+        ("D's gone entry, relisted", d_host(), false, true, false),
+        ("D's gone entry, omitted", d_host(), false, false, true),
+        ("A's own gone entry, relisted", owner, false, true, true),
+        (
+            "D's gone entry, relisted, A bound",
+            d_host(),
+            true,
+            true,
+            true,
+        ),
+    ];
+    for (case, gone_host, bound, relisted, ends) in cases {
+        let store = world();
+        let instance = instance_of(d_host());
+        rewrite_volume(&store, |volume| {
+            let live = volume.live(owner).unwrap();
+            if gone_host == owner {
+                let again = volume.push(EventKind::Attach, owner, ERA).unwrap();
+                let pairs = volume.pairs.iter_mut();
+                pairs
+                    .filter(|pair| pair.host == owner)
+                    .for_each(|pair| pair.attach = again);
+            } else {
+                volume.push(EventKind::Attach, gone_host, ERA).unwrap();
+            }
+            for entry in &mut volume.events {
+                let gone = match gone_host == owner {
+                    true => entry.seq == live,
+                    false => entry.host == gone_host,
+                };
+                if gone {
+                    (entry.kind, entry.instance) = (EventKind::Gone, Some(instance));
+                } else if bound && entry.host == owner {
+                    entry.instance = Some(instance);
+                }
+            }
+        });
+        let before = volume_now(&store);
+        let (seq, entry) = before.latest(owner).unwrap();
+        assert_eq!(
+            (
+                entry.kind,
+                entry.instance,
+                before.pinned(owner, seq).is_some()
+            ),
+            (EventKind::Attach, bound.then_some(instance), true),
+            "{case}"
+        );
+        let mut steps = steps(&store);
+        let read = witness(&mut steps, &store).unwrap();
+        let rows = [row(owner, instance)];
+        let mut listing = shown().to_vec();
+        if relisted {
+            listing.push(instance.as_str().to_owned());
+        }
+        let gate = StandbyGate::qualified();
+        let ended = steps.end_deposed(&gate, &read, Some(instance), &rows, &listing);
+        let after = volume_now(&store);
+        let detach = steps.detachable(&shard_now(&store), before.volume, owner, &rows);
+        if ends {
+            let entry = after.event(seq).unwrap();
+            assert_eq!(
+                (ended, entry.kind, entry.instance),
+                (Ok(()), EventKind::Ended, Some(instance)),
+                "{case}"
+            );
+        } else {
+            assert_eq!(
+                (ended, &after, detach.err()),
+                (
+                    Err(ReconcileError::RowUnlisted),
+                    &before,
+                    Some(ReconcileError::Conflict)
+                ),
+                "{case}"
+            );
+        }
+    }
+}
+
 fn event(kind: EventKind, host: Host, instance: Option<InstanceId>) -> AttachmentEvent {
     AttachmentEvent {
         seq: 0,
@@ -2046,32 +2135,5 @@ fn a_standby_s_two_agreeing_rows_name_its_instance_and_two_that_differ_name_none
             assert_eq!(ended, expected, "{rows:?}");
             assert_eq!(commits(&store) != written, ends, "{rows:?}");
         }
-    }
-}
-
-#[test]
-fn an_unbound_owner_s_row_that_names_another_host_s_relisted_gone_instance_ends_nothing() {
-    let owner = shard_record().owner;
-    let own = instance_of(owner);
-    let gate = StandbyGate::qualified();
-    for (case, listed, refused) in [
-        ("relisted", vec![instance_of(c_host()), own], true),
-        ("unlisted", vec![instance_of(c_host())], false),
-    ] {
-        let (store, mut steps, read) = first_witness();
-        rewrite_volume(&store, |volume| {
-            let seq = volume.push(EventKind::Gone, d_host(), ERA).unwrap();
-            let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
-            entry.unwrap().instance = Some(own);
-        });
-        let written = commits(&store);
-        let rows = [row(owner, own), row(c_host(), instance_of(c_host()))];
-        let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &rows_of(&listed));
-        let expected = match refused {
-            true => Err(ReconcileError::Conflict),
-            false => Ok(()),
-        };
-        assert_eq!(ended, expected, "{case}");
-        assert_eq!(commits(&store) == written, refused, "{case}");
     }
 }
