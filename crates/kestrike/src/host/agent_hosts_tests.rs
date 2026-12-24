@@ -541,3 +541,221 @@ fn no_detector_dates_a_peer_read_later_than_every_other_hosts_last_read() {
         "a read dated by the last sent heartbeat is late in no history"
     );
 }
+
+const OWNER: usize = 0;
+const STANDBY: usize = 1;
+const CUT_AT: u64 = 10 * H;
+const STANDBY_TURNS_BEHIND_OWNER: u64 = Q / 6;
+
+fn six() -> Hosts {
+    Hosts::new(6, vec![record(1, 1, Some(2))])
+}
+
+fn witnesses_of(hosts: &Hosts, owner: usize) -> impl Iterator<Item = u64> + '_ {
+    let owner = hosts.nodes[owner].host;
+    (hosts.witnesses.iter())
+        .filter(move |witness| witness.owner == owner)
+        .map(|witness| witness.at)
+}
+
+fn minted_once_the_standby_took_a_heartbeat_sent_from(
+    hosts: &Hosts,
+    (owner, standby): (usize, usize),
+    from: u64,
+) -> Vec<u64> {
+    let heard = (hosts.first_deliveries.iter())
+        .find(|taken| (taken.to, taken.from) == (standby, owner) && taken.sent >= from)
+        .map(|taken| taken.turn);
+    witnesses_of(hosts, owner)
+        .filter(|at| heard.is_some_and(|heard| *at >= heard))
+        .collect()
+}
+
+fn cut(start_quarters: u64, quarters: u64) -> Vec<u64> {
+    let mut hosts = six();
+    let start = CUT_AT + start_quarters * Q;
+    let end = start + quarters * Q;
+    hosts.cut_from_every_peer.push((OWNER, start..end));
+    hosts.run_until(end + 12 * H);
+    minted_once_the_standby_took_a_heartbeat_sent_from(&hosts, (OWNER, STANDBY), end)
+}
+
+#[test]
+fn no_witness_is_minted_once_the_standby_took_a_heartbeat_of_an_owner_cut_for_two_to_four_windows()
+{
+    let rows = || (9..=15).flat_map(|quarters| (0..4).map(move |start| (start, quarters)));
+    let minted = || rows().filter(|&(start, quarters)| !cut(start, quarters).is_empty());
+    assert_eq!(
+        minted().collect::<Vec<_>>(),
+        [],
+        "(start, length) in quarter windows"
+    );
+    let without = planted("returning-reads-dead", || minted().count());
+    assert!(
+        without > 0,
+        "no row mints a witness behind the return without the rule"
+    );
+}
+
+fn stopped(start_quarters: u64) -> Option<u64> {
+    let mut hosts = six();
+    let stop = CUT_AT + start_quarters * Q;
+    hosts.run_until(stop);
+    hosts.nodes[OWNER].stopped = true;
+    hosts.run_until(stop + 12 * H);
+    witnesses_of(&hosts, OWNER).min()
+}
+
+#[test]
+fn a_stopped_owner_s_first_witness_comes_at_the_same_turn_with_the_rule_and_without_it() {
+    for start in 0..4 {
+        let last_heartbeat = CUT_AT - H * u64::from(start == 0);
+        let taken = last_heartbeat + STANDBY_TURNS_BEHIND_OWNER;
+        let third_empty_close = taken + 4 * H;
+        let first = Some(third_empty_close + H);
+        assert_eq!(stopped(start), first, "{start}");
+        let without = planted("returning-reads-dead", || stopped(start));
+        assert_eq!(without, first, "{start} without the rule");
+    }
+}
+
+fn three_owners() -> Vec<u64> {
+    let records = vec![
+        record(1, 1, Some(4)),
+        record(2, 2, Some(5)),
+        record(3, 3, Some(6)),
+    ];
+    let mut hosts = Hosts::new(6, records);
+    let end = CUT_AT + 7 * H;
+    for (owner, windows) in [(0, 7), (1, 5), (2, 2)] {
+        let span = end - windows * H..end;
+        hosts.cut_from_every_peer.push((owner, span));
+    }
+    hosts.run_until(end + 12 * H);
+    let behind = |owner: usize| {
+        minted_once_the_standby_took_a_heartbeat_sent_from(&hosts, (owner, owner + 3), end)
+    };
+    (0..3).flat_map(behind).collect()
+}
+
+#[test]
+fn three_owners_cut_in_turn_and_returned_together_take_no_witness_behind_their_return() {
+    assert_eq!(three_owners(), [0u64; 0]);
+    let without = planted("returning-reads-dead", three_owners);
+    assert!(
+        !without.is_empty(),
+        "the rows mint no witness without the rule"
+    );
+}
+
+#[test]
+fn a_returned_owner_that_stops_again_takes_its_next_witness_behind_its_second_empty_window() {
+    let back = CUT_AT + 6 * H;
+    let mut hosts = six();
+    hosts.cut_from_every_peer.push((OWNER, CUT_AT + Q..back));
+    hosts.run_until(back + Q);
+    hosts.nodes[OWNER].stopped = true;
+    hosts.run_until(back + 10 * H);
+    let taken = back + STANDBY_TURNS_BEHIND_OWNER;
+    assert!(
+        witnesses_of(&hosts, OWNER).any(|at| at < taken),
+        "a witness ahead of the return"
+    );
+    let second_empty_close = taken + 3 * H;
+    assert_eq!(
+        witnesses_of(&hosts, OWNER).find(|at| *at >= taken),
+        Some(second_empty_close + Q),
+        "the probers answer the request of that close a quarter window later"
+    );
+}
+
+fn heard_in_one_window_of(every: u64) -> Vec<u64> {
+    let mut hosts = six();
+    let from = CUT_AT + 5 * H;
+    hosts.cut_from_every_peer.push((OWNER, CUT_AT + Q..from));
+    hosts.delivery_delays = Box::new(move |sender, _, sent| {
+        let dropped = sender == OWNER && sent >= from && (sent / H) % every != 0;
+        match dropped {
+            true => vec![],
+            false => vec![0],
+        }
+    });
+    hosts.run_until(from + 60 * H);
+    let taken: Vec<u64> = (hosts.first_deliveries.iter())
+        .filter(|taken| (taken.to, taken.from) == (STANDBY, OWNER) && taken.sent >= from)
+        .map(|taken| taken.turn)
+        .collect();
+    let since_last_taken = |at: u64| {
+        let last = taken.iter().rev().find(|turn| **turn <= at)?;
+        Some(at - last)
+    };
+    witnesses_of(&hosts, OWNER)
+        .filter_map(since_last_taken)
+        .collect()
+}
+
+#[test]
+fn an_owner_heard_in_one_window_of_two_or_three_takes_no_witness_for_sixty_windows() {
+    for every in [2, 3] {
+        assert_eq!(heard_in_one_window_of(every), [0u64; 0], "{every}");
+        let without = planted("returning-reads-dead", || heard_in_one_window_of(every));
+        assert!(!without.is_empty(), "{every} without the rule");
+    }
+}
+
+#[test]
+fn an_owner_heard_in_one_window_of_four_takes_each_witness_behind_two_empty_windows() {
+    let behind = heard_in_one_window_of(4);
+    assert!(!behind.is_empty());
+    assert!(behind.iter().all(|since| *since >= 3 * H), "{behind:?}");
+}
+
+#[test]
+fn no_witness_names_an_owner_whose_heartbeat_the_standby_took_within_the_last_window() {
+    let heard = |seed: u64| {
+        let (hosts, _) = history(seed, Stop::Never);
+        let heard = |witness: &&Witness| witness.owner_heard_in_last_window;
+        hosts.witnesses.iter().filter(heard).count()
+    };
+    assert_eq!((0..HISTORIES).map(heard).sum::<usize>(), 0);
+    let without = planted("returning-reads-dead", || {
+        (0..HISTORIES).map(heard).sum::<usize>()
+    });
+    assert!(without > 0, "no such witness without the rule");
+}
+
+fn first_witness_behind_the_stop(seed: u64, stop: Stop) -> Option<u64> {
+    let (hosts, stopped_at) = history(seed, stop);
+    witnesses_of(&hosts, OWNER).find(|at| Some(*at) >= stopped_at)
+}
+
+#[test]
+fn a_stopped_owner_heard_in_order_until_its_stop_takes_its_first_witness_at_the_same_turn() {
+    let mut nominated = 0;
+    for seed in 0..HISTORIES {
+        let first = || first_witness_behind_the_stop(seed, Stop::HeardInOrder);
+        let with = first();
+        assert_eq!(
+            with,
+            planted("returning-reads-dead", first),
+            "history {seed}"
+        );
+        nominated += u64::from(with.is_some());
+    }
+    assert!(
+        nominated > HISTORIES / 2,
+        "{nominated} stopped owners took a witness"
+    );
+}
+
+#[test]
+fn a_stopped_owner_that_takes_a_witness_without_the_rule_takes_one_with_it() {
+    for seed in 0..HISTORIES {
+        let first = || first_witness_behind_the_stop(seed, Stop::Disturbed);
+        let (with, without) = (first(), planted("returning-reads-dead", first));
+        assert!(
+            with.is_some() || without.is_none(),
+            "history {seed}: {without:?}"
+        );
+    }
+}

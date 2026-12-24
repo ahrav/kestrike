@@ -473,6 +473,26 @@ fn deposed(
 }
 
 impl Fleet<'_> {
+    pub(super) fn outage_holds(
+        &self,
+        member: usize,
+        shard: crate::net::ownership::Shard,
+    ) -> Option<u64> {
+        use super::hosts::{TAKEN, TAKER, Up};
+        let old = &self.hosts[0];
+        let returned = old.boot > 1 && old.up == Up::Running;
+        let named = (member, shard) == (TAKER, self.cells[TAKEN].placement.shard);
+        if self.successive() != Some(Cell::Returning) || !named || !returned {
+            return None;
+        }
+        let &(fired, false) = self.faults.fired.get(1)?.as_ref()? else {
+            return None;
+        };
+        let heals = fired + RETURN_OUTAGE_ROUNDS;
+        let since = self.round - self.host_start;
+        heals.checked_sub(since).filter(|rounds| *rounds > 0)
+    }
+
     /// Whether the `DoubleWinner` plant of a successive cell has yet to commit its competing write. The host loop's
     /// settle waits for it, so a run whose last GET ends with the winner's sweep still takes the round the plant
     /// needs. In a stopped-successor cell the plant commits nothing ([`Fleet::successive_round`]), so the settle

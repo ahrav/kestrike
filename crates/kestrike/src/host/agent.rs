@@ -575,6 +575,7 @@ impl Agent {
         let degraded = !healthy || self.suspecting;
         let reading = match reading(liveness) {
             Reading::Dead(_) if degraded => Reading::Unknown,
+            Reading::Dead(_) if self.watch.returning(request.suspect) => Reading::Unknown,
             Reading::Alive if !self.watch.hears(request.suspect, now) => Reading::Unknown,
             reading => reading,
         };

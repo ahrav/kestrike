@@ -1008,6 +1008,18 @@ impl Watch {
         }
     }
 
+    fn heard_again(&self, p: &Watched) -> bool {
+        let peer = peer_of(&self.detector, p.slot);
+        let silent = matches!(self.evidence(p), Liveness::Dead(s) if s.failure == Failure::Silent);
+        let heard = p
+            .heard
+            .is_some_and(|(generation, _)| generation == peer.generation());
+        let returning = silent && heard && peer.empty() < 2;
+        #[cfg(test)]
+        let returning = returning && !super::tests::plant("returning-reads-dead");
+        returning
+    }
+
     fn declares(&self, p: &Watched) -> bool {
         peer_of(&self.detector, p.slot).declares()
     }
@@ -1038,6 +1050,9 @@ impl Watch {
         let Liveness::Dead(mut suspicion) = self.evidence(p) else {
             return Err(Decline::StaleSuspicion);
         };
+        if self.heard_again(p) {
+            return Err(Decline::StaleSuspicion);
+        }
         let brake = |failure: Failure| match failure {
             Failure::Declared if braked => Failure::Gray,
             failure => failure,
@@ -1254,6 +1269,11 @@ impl Watch {
             .iter()
             .find(|p| p.host == host)
             .map(|p| self.evidence(p))
+    }
+
+    pub fn returning(&self, host: Host) -> bool {
+        let tracked = self.peers.iter().find(|p| p.host == host);
+        tracked.is_some_and(|p| self.heard_again(p))
     }
 
     /// Whether an ALIVE reading of `host` rests on a recent healthy heartbeat at `now`: the newest heartbeat the

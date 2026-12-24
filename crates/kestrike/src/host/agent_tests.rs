@@ -2750,6 +2750,21 @@ fn a_prober_that_paused_or_received_the_last_heartbeat_later_answers_unknown() {
 }
 
 #[test]
+fn a_prober_answers_unknown_once_it_hears_a_silent_suspect_again() {
+    let mut prober = late_prober(0, bounds());
+    for t in [10, 20, 30] {
+        at(&mut prober, t, &[]);
+    }
+    assert_eq!(answered(&mut prober, 31, &[]).0, SILENT);
+    let back = vec![sealed(&header(11, 1, 1), &[], 50)];
+    assert_eq!(
+        answered(&mut prober, 35, &back),
+        (Reading::Unknown, vec![]),
+        "the suspect's healthy heartbeat arrived at 35"
+    );
+}
+
+#[test]
 fn a_prober_whose_windows_trail_the_observers_answers_unknown_until_its_own_suspicion() {
     let mut observer = probing_agent(OWN);
     // The prober syncs at 5, so each of its windows closes 5 after the observer's.

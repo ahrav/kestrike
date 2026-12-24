@@ -4161,6 +4161,8 @@ struct Fleet<'c> {
         ),
         u64,
     )>,
+    /// If the period holding `held_witness` reads its clock before stalling, `held_read` stores that reading.
+    held_read: Option<u64>,
     /// The runnable-actor decisions [`Fleet::runnable`] recorded. A decision the replay refused is not among them.
     actor_turns: u64,
     /// Whether [`Fleet::runnable`] records the round's runnable actors: true in every run but the replay control's
@@ -4382,6 +4384,7 @@ impl<'c> Fleet<'c> {
             kept_owner: false,
             park_unpublished: false,
             held_witness: None,
+            held_read: None,
             actor_turns: 0,
             record_actors: true,
             parks: Vec::new(),
