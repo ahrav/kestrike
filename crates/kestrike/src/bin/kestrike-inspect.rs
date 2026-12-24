@@ -669,17 +669,18 @@ mod formats {
     //!
     //! Exit status: 0 where `listed` printed its file, where `compare` printed `equal` for each build of a
     //! printed file that holds one or more, and where `compatible` printed `compatible` twice; 1 for another
-    //! verdict; 2 for a refused command line, a file that cannot be read as text of at most [`LIMIT`] bytes, a
-    //! file its reader refuses and a report that cannot be written, at the process's file size limit too, where
-    //! no signal ends the run. Each word opens the files it is given for
+    //! verdict; 2 for a refused command line, a file that is no regular file, a file that cannot be read as
+    //! text of at most [`LIMIT`] bytes, a file its reader refuses and a report that cannot be written, at the
+    //! process's file size limit too, where no signal ends the run. Each word opens the files it is given for
     //! reading and writes to its two standard streams alone. A word reads its files whole and refuses them
     //! ahead of its first write, and then writes each entry or verdict as it decides it, so it holds no report:
     //! a report that cannot be written can end 2 behind the lines that were.
 
     use std::ffi::{OsStr, OsString};
-    use std::fs::File;
+    use std::fs::{File, OpenOptions};
     use std::io::{self, BufWriter, Read, Write};
     use std::os::fd::AsFd;
+    use std::os::unix::fs::OpenOptionsExt;
     use std::path::Path;
     use std::process::ExitCode;
 
@@ -702,11 +703,23 @@ mod formats {
     /// A word's report, or the sentence that refuses the run with status 2.
     type Verdict = Result<Report, String>;
 
-    /// The text of the file at `path`. `Debug` escapes the bytes a path holds that are not UTF-8, so a refusal
-    /// names the path exactly.
+    /// The text of the file at `path`, a regular file. The open waits for no other process (`O_NONBLOCK`), so
+    /// the open of a pipe with no writer returns at once, and a file that is no regular file is refused by
+    /// the kind of the opened descriptor, ahead of the read: a read of a pipe would wait for a writer. The
+    /// flag stays set, since a read of a regular file waits for no process with it or without it. `Debug`
+    /// escapes the bytes a path holds that are not UTF-8, so a refusal names the path exactly.
     fn file(path: &Path) -> Result<String, String> {
         let mut text = String::new();
-        let read = File::open(path).and_then(|file| file.take(LIMIT + 1).read_to_string(&mut text));
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        let read = opened.and_then(|file| {
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other("not a regular file"));
+            }
+            file.take(LIMIT + 1).read_to_string(&mut text)
+        });
         match read {
             Ok(_) if text.len() as u64 > LIMIT => Err(format!(
                 "reading {path:?}: the file holds more than {LIMIT} bytes"

@@ -1026,7 +1026,7 @@ mod clock_probe {
     }
 
     /// Makes a FIFO at `path`, which no process opens for writing.
-    fn fifo(path: &Path) {
+    pub(super) fn fifo(path: &Path) {
         let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
         // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
         let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
@@ -1052,7 +1052,7 @@ mod clock_probe {
     /// killed and the case fails, so an open that waits for a pipe's writer fails its case and does not hold the
     /// suite. The run is not held to the directory's listing, which reads each entry's bytes and would wait at a
     /// pipe itself. The error is that of a child that did not start.
-    fn ended(mut command: Command) -> std::io::Result<Output> {
+    pub(super) fn ended(mut command: Command) -> std::io::Result<Output> {
         use std::process::Stdio;
         use std::time::{Duration, Instant};
 
@@ -1065,7 +1065,7 @@ mod clock_probe {
             if Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("the probe waited at a pipe: {command:?}");
+                panic!("the run waited at a pipe: {command:?}");
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -1463,7 +1463,7 @@ mod formats {
     use std::path::PathBuf;
     use std::process::{Command, Output, Stdio};
 
-    use super::clock_probe::listing;
+    use super::clock_probe::{ended, fifo, listing};
     use super::{scratch, status, the_limit_s_signal_ends_a_write_to};
 
     /// The most bytes of a file the words read, written out: 4,097 prints of 2 KiB each, one for each of the
@@ -2102,12 +2102,12 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
 
     /// A command line that names no word of the three, or gives a word another count of files, ends 2 with
     /// the usage and no verdict, and so does a file that cannot be read as text within the word's bound: an
-    /// absent file, a directory, bytes that are no UTF-8 and a file one byte above the bound. A file that its
-    /// user may read and not write, in a directory that user may not write, is no such file: each word reads
-    /// it and gives its report, where a word that opened its file for writing as well would end 2. Where the
-    /// case's user opens such a file for writing all the same, as the superuser does, that last part judges
-    /// nothing of the access, and the case fails where `KESTRIKE_REQUIRE_BODY` is set, as a case whose body
-    /// cannot run does.
+    /// absent file, a directory, which is no regular file, bytes that are no UTF-8 and a file one byte above
+    /// the bound. A file that its user may read and not write, in a directory that user may not write, is no
+    /// such file: each word reads it and gives its report, where a word that opened its file for writing as
+    /// well would end 2. Where the case's user opens such a file for writing all the same, as the superuser
+    /// does, that last part judges nothing of the access, and the case fails where `KESTRIKE_REQUIRE_BODY` is
+    /// set, as a case whose body cannot run does.
     #[test]
     fn a_refused_command_line_and_an_unreadable_file_end_2() {
         let files = Files::new("usage");
@@ -2133,7 +2133,7 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
         fs::write(files.0.join("bound"), vec![b'\n'; BOUND]).unwrap();
         for (name, cause) in [
             ("absent", "No such file or directory (os error 2)"),
-            (".", "Is a directory (os error 21)"),
+            (".", "not a regular file"),
             ("binary", "stream did not contain valid UTF-8"),
             ("long", "the file holds more than 8390656 bytes"),
         ] {
@@ -2191,6 +2191,41 @@ family=AttachmentEra reads=2-4294967295 writes=2-2
                 "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
             );
             eprintln!("not run: {reason}");
+        }
+    }
+
+    /// A pipe with no writer as a word's file is refused at once: each word, with the pipe in each place of a
+    /// file, ends 2 with the reader's line for a file that is no regular file and no report, inside the ten
+    /// seconds of [`ended`]. A word that opened its file as a regular file is opened would wait there for
+    /// the pipe's writer, be killed at that limit and fail the case. The runs are not held to the directory's
+    /// listing, which reads each entry's bytes and would wait at the pipe itself.
+    #[test]
+    fn a_pipe_with_no_writer_as_a_file_ends_2_and_waits_for_no_writer() {
+        let files = Files::new("pipe");
+        files.write("whole", &print(BUILD_A, ROWS));
+        fifo(&files.0.join("pipe"));
+        let lines: [&[&str]; 5] = [
+            &["listed", "pipe"],
+            &["compare", "pipe", "whole"],
+            &["compare", "whole", "pipe"],
+            &["compatible", "pipe", "whole"],
+            &["compatible", "whole", "pipe"],
+        ];
+        for words in lines {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+            command
+                .env_clear()
+                .current_dir(&files.0)
+                .arg("formats")
+                .args(words)
+                .stdin(Stdio::null());
+            let output = ended(command).unwrap();
+            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+            assert_eq!(
+                (status(&output), text(&output.stdout), text(&output.stderr)),
+                refused("reading \"pipe\": not a regular file"),
+                "{words:?}"
+            );
         }
     }
 

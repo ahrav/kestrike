@@ -1052,6 +1052,7 @@
         "formats::compatible_prints_the_gate_s_rule_in_both_directions_with_each_refusal_s_family",
         "formats::compatible_ends_2_for_a_file_that_is_no_whole_set",
         "formats::a_refused_command_line_and_an_unreadable_file_end_2",
+        "formats::a_pipe_with_no_writer_as_a_file_ends_2_and_waits_for_no_writer",
         "formats::a_report_that_cannot_be_written_ends_2",
         "failover::rollout::tests::print::a_print_is_the_build_line_and_one_row_for_each_family_in_the_set_s_order",
         "failover::rollout::tests::print::a_print_reads_back_as_its_digest_and_its_set",
