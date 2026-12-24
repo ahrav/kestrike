@@ -295,9 +295,11 @@ Exit status, each with what stands behind it:
      known to stand whole on standard output.
 
 A stop that stays unproven keeps the process parked with its mappings and
-outstanding commands held, so the run returns no exit status. Ahead of the
-park's notice the run prints the failure it recorded with its cause, or
-that it recorded none, and then the park's own act. While the process is
+outstanding commands held, so the run returns no exit status. Where the
+volume's stop stays unproven or the quiesced volume keeps its driver, the
+run prints, ahead of the park's notice, the failure it recorded with its
+cause, or that it recorded none, and then the park's own act. Every other
+park prints its notice alone. While the process is
 parked, send it no signal and start no release, bind, zeroing or run on
 the host: the park holds the
 custody of commands the device still owns.
