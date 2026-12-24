@@ -171,6 +171,20 @@ fn blank(rest: &[u8]) -> usize {
     }
 }
 
+/// `quoted` returns how many bytes the body of a raw literal holds, the bytes between its
+/// quotes: the offset of the first quote that `marks` marks `#` follow directly, in the
+/// `length` bytes behind the literal's opening quote, and `length` where no quote closes the
+/// literal. `byte` gives the byte at an offset of those bytes. It is asked once for each
+/// offset up to the end and, behind a quote, for the marks that follow it and for the first
+/// byte that is none, where the count of the marks stops: twice for one byte at the most.
+pub fn quoted(length: usize, marks: usize, mut byte: impl FnMut(usize) -> u8) -> usize {
+    let closes = |quote: &usize| {
+        let behind = (quote + 1..length).take(marks);
+        byte(*quote) == b'"' && behind.take_while(|&at| byte(at) == b'#').count() == marks
+    };
+    (0..length).find(closes).unwrap_or(length)
+}
+
 /// `pieces` cuts Rust source into its pieces, each with the offset of its first byte. A line
 /// comment, a block comment with the comments nested in it and a char literal hold no piece. A
 /// string literal is one piece, its prefix `b` or `c` and, where it is raw, its `r` and `#` marks
@@ -251,11 +265,7 @@ fn pieces(held: &[u8], most: usize) -> Option<Vec<(usize, Piece<'_>)>> {
             } else if matches!(name, b"r" | b"br" | b"cr") && behind.get(marks) == Some(&b'"') {
                 // A raw literal ends at the first quote that as many `#` marks follow as open it.
                 let body = &behind[marks + 1..];
-                let closes = |quote: &usize| {
-                    let behind = body[quote + 1..].iter().take(marks);
-                    body[*quote] == b'"' && behind.filter(|&&byte| byte == b'#').count() == marks
-                };
-                let end = (0..body.len()).find(closes).unwrap_or(body.len());
+                let end = quoted(body.len(), marks, |at| body[at]);
                 found.push((at, Piece::Text(&body[..end], false)));
                 at += length + 2 * marks + end + 2;
             } else if name == b"r" && marks == 1 && run(&behind[1..]) > 0 {

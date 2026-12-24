@@ -1,8 +1,8 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    self, Finding, Held, LEFT, LEFT_PATH, Spent, faults_within, launches, matched, scanned, spread,
-    starts, valued,
+    self, Finding, Held, LEFT, LEFT_PATH, Spent, faults_within, launches, matched, quoted, scanned,
+    spread, starts, valued,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
@@ -2181,6 +2181,51 @@ fn a_source_of_declarations_whose_bracket_never_closes_has_its_verdict() {
         "// \"/python3\"\n{}= \"/usr/bin/python3\";\n{start}\n",
         "const A: [ ".repeat(1_000)
     );
+    assert_eq!(launched(&source), [start]);
+}
+
+/// A raw literal ends at the first quote that as many marks follow as open it, and the count
+/// of the marks behind a quote stops at the first byte that is none. The four bodies are
+/// worked by hand: a literal with no mark ends at its first quote; one with two marks passes
+/// a quote that one mark follows and ends at the next; a body that ends one mark short never
+/// closes; and a quote behind a quote is passed. The fifth body is 100 quotes behind 100
+/// marks, which never closes: `quoted` asks for each byte once and once more behind the
+/// quote ahead of it, 200 calls at the most. A reader that counts the literal's marks behind
+/// every quote asks for the 99 bytes behind the first, the 98 behind the second and so on,
+/// 5,050 calls with the quotes themselves.
+#[test]
+fn the_end_of_a_raw_literal_asks_for_each_byte_twice_at_the_most() {
+    let ending = |body: &[u8], marks: usize| {
+        let mut calls = 0;
+        let byte = |at: usize| {
+            calls += 1;
+            body[at]
+        };
+        (quoted(body.len(), marks, byte), calls)
+    };
+    assert_eq!(ending(b"ab\"cd", 0).0, 2);
+    assert_eq!(ending(b"a\"#b\"##c", 2).0, 4);
+    assert_eq!(ending(b"a\"#", 2).0, 3);
+    assert_eq!(ending(b"\"\"#", 1).0, 1);
+    let (end, calls) = ending(&[b'"'; 100], 100);
+    assert_eq!(end, 100);
+    assert!(calls <= 2 * 100, "{calls} calls for 100 bytes");
+}
+
+/// A source whose raw literal opens with many marks and holds many quotes has its verdict.
+/// The literal here opens with 1,000 marks and holds 1,001 quotes ahead of the quote that
+/// closes it, behind a comment that spells the interpreter's path, so that the reader cuts
+/// the source into its pieces. The start behind the literal draws its line, written by
+/// hand. A reader that ends the literal at a quote with fewer marks behind it reads the
+/// start as the text of another literal and draws no line. With 150,000 marks and as many
+/// quotes, the count of every mark behind every quote ran for longer than the tool waits
+/// for a reply.
+#[test]
+fn a_source_of_a_raw_literal_of_many_marks_and_quotes_has_its_verdict() {
+    let start = "Command::new(\"python3\");";
+    let marks = "#".repeat(1_000);
+    let quotes = "\"".repeat(1_002);
+    let source = format!("// \"/python3\"\nr{marks}\"{quotes}{marks};\n{start}\n");
     assert_eq!(launched(&source), [start]);
 }
 
