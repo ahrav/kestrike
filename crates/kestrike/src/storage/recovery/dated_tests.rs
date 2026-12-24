@@ -1767,3 +1767,56 @@ fn rows_of_one_entry_that_part_around_a_failed_unit_and_differ_in_a_zero_deadlin
         }
     }
 }
+
+#[test]
+fn a_stamp_takes_the_one_block_of_a_suffix_that_opens_at_the_last_lsn() {
+    use super::durable::{LSN_LIMIT, LSN_SHIFT};
+    use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 2,
+        uncertified: 1 << 20,
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + 8,
+        ..no_suffix()
+    };
+    let last = Suffix {
+        session: SESSION,
+        start: LSN_LIMIT,
+        certified: LSN_LIMIT,
+        end: LSN_LIMIT,
+    };
+    let stamp = stamped(SESSION);
+    let insert = Record::Insert(live_entry(700, SESSION, LIVE));
+    for write in BOTH {
+        for stamps in [true, false] {
+            let case = format!("{write:?}, a stamp: {stamps}");
+            let mut log = SuffixLog::default();
+            log.seals(write);
+            let identity = (Crc32c::detect(), shard());
+            assert!(
+                log.open(identity, (limits, &layout), last, LSN_LIMIT),
+                "{case}"
+            );
+            assert_eq!(log.bound(), LSN_LIMIT + 1, "premise: {case}");
+            let held = stamps.then_some(&stamp);
+            assert!(
+                log.extend_from((LSN_LIMIT, LSN_LIMIT + 1), held, || Some(7)),
+                "{case}"
+            );
+            let behind = log.append(8, &insert).map(|at| at >> LSN_SHIFT);
+            let expected = match stamps {
+                true => Err(SuffixRefusal::Exhausted),
+                false => Ok(LSN_LIMIT),
+            };
+            assert_eq!(behind, expected, "{case}: the record at the last LSN");
+            assert_eq!(
+                (log.head(), log.queued().0),
+                (LSN_LIMIT + u64::from(stamps), 1),
+                "{case}: the stamp's block is sealed, and a record with no stamp stands in the open block"
+            );
+        }
+    }
+}

@@ -6133,6 +6133,7 @@
             "storage::recovery::dated_tests::rows_of_one_entry_that_part_around_a_failed_unit_and_differ_in_a_zero_deadline_load_the_slot_cold",
             "storage::recovery::dated_tests::a_slot_whose_units_name_forms_0_and_2_loads_cold",
             "storage::recovery::dated_tests::a_stamp_takes_the_first_block_of_its_start_also_where_that_block_is_the_last_below_the_tenure_s_bound",
+            "storage::recovery::dated_tests::a_stamp_takes_the_one_block_of_a_suffix_that_opens_at_the_last_lsn",
             "storage::recovery::dated_tests::the_encoders_write_form_2_with_its_stamp_and_the_kinds_1_to_6",
             "storage::recovery::dated_tests::the_block_of_a_stamp_at_the_start_alone_makes_no_handoff_due",
             "storage::recovery::delta_replay_tests::a_bar_starting_before_an_earlier_extent_supersedes_it_and_its_neighbour_stays",
