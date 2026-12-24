@@ -113,7 +113,10 @@ copy, whole, into an absent `soak-store`. Make and restore a copy with no
 run, bind or owner at work on the state directory.
 
 SIGTERM asks a run to stop in order once the run has printed `owner serving
-until`; ahead of that line it can end the process where it stands. A drained
+until`; ahead of that line it can end the process where it stands. That
+order holds until the write of the receipt's `concluded` line has returned,
+and the run's last lines on standard error follow it under the signal's
+inherited action. A drained
 stop exits 1 with `Interrupted` behind a teardown that succeeds, and the
 soak line of its receipt reads `lifecycle: drained` and its last line
 `"concluded": "failed"`. SIGINT and SIGHUP end a
@@ -163,11 +166,14 @@ with status 2.
 
 The receipt grows by one cut line a window and is neither capped nor
 rotated. In a test build over the simulated device, three runs of 10
-seconds wrote 21.8 to 21.9 kB a second (764 to 767 lines of 280 to 308
-bytes with the line feed): 79 MB an hour and 1.9 GB a day at that rate. A
-line grows with the digits of its window number and of the identities it
+seconds wrote 21.8 to 21.9 kB a second (764 to 767 lines a run, of 280 to
+308 bytes with the line feed): 79 MB an hour and 1.9 GB a day at that rate.
+A line grows with the digits of its window number and of the identities it
 lists. No run on a device has measured the rate there. Give the receipt's
-file system room for the run's windows times a line's length.
+file system room for the run's windows times a line's length. From the
+first line of a new run on, the earlier receipt at that path is gone, and a
+run that is cut leaves a receipt with no `concluded` line. Keep a receipt
+by giving the next run another path.
 
 The close reads back, once, each record the soak holds, ahead of its last
 cut, and judges each read as every read of the run. A pass therefore states
@@ -175,7 +181,11 @@ that the run recorded no failure, that every record the soak held at its
 close read back whole, and that the teardown ended. A pass leaves unshown
 what the soak did not hold at its close (a record evicted, expired or
 invalidated earlier), the device's behaviour across a power cut, and any
-earlier run on the volume.
+earlier run on the volume. The read-back and the drain share one patience
+from the read-back's first read: a read still live at its end fails the
+run `Stalled`, and a record with no read in flight there fails it
+`Inconclusive`. A withdrawal of the run's authority that the close learns
+of ahead of the volume's close fails the run `Withdrawn`.
 
 The soak run opens the receipt after it acquires the state directory's owner
 lock and before it accesses a device. The open refuses a block device, a
@@ -243,7 +253,8 @@ Exit status, each with what stands behind it:
      `kestrike-soak: cause:` with the sentence that states why the run
      failed, and `kestrike-soak: remedy:` with the one act the failure
      asks for. The act is one of three: the run proves nothing and runs
-     again; a named step comes first; or the receipt and the volume stay
+     again, once this process has exited and with a receipt path of its
+     own; a named step comes first; or the receipt and the volume stay
      as they stand until someone has read them. A receipt that refuses the
      run's last line turns a run with no failure into this status. The
      receipt holds the lines the run wrote, and a
@@ -285,9 +296,10 @@ Exit status, each with what stands behind it:
 
 A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status. Ahead of the
-park's notice the run prints the failure it recorded, with its cause and
-its act, or that it recorded none. While the process is parked, send it no
-signal and start no release, bind or run on the host: the park holds the
+park's notice the run prints the failure it recorded with its cause, or
+that it recorded none, and then the park's own act. While the process is
+parked, send it no signal and start no release, bind, zeroing or run on
+the host: the park holds the
 custody of commands the device still owns.
 
 The program writes each `kestrike-soak:` line to standard error within a

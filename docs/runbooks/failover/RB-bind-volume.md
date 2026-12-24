@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -199,14 +199,18 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   parked run writes no `concluded` line. Read a receipt by its last line and the exit status together: a run
   line with no `concluded` line is a park, a kill or a power cut, which concluded nothing; `passed` goes with
   exit 0, `failed` with exit 1 and `error` with exit 2. A receipt that refuses the `concluded` line turns a
-  run with no failure into exit 1. At its open the run writes one block of 4,096 bytes behind a regular
-  receipt's end and takes it back: where the file system has no room for it, the run exits 2 with
+  run with no failure into exit 1. At its open the run asks for room for one block of 4,096 bytes: it reserves
+  the block behind a standing receipt's end, with no byte written and the length kept, and reads the file size
+  limit; where the file system has no room for it, the run exits 2 with
   `has no room for a first line`, ahead of the soak store's attempt, and an earlier receipt keeps its bytes.
+  A file system with no call that reserves a block opens a standing receipt with its room unread.
   The receipt grows by one cut line a window with no cap and no rotation: a test build over the simulated
   device wrote about 22 kB a second (79 MB an hour), and no run on a device has measured the rate there.
 - A failed run prints three lines on standard error: the failure, `kestrike-soak: cause:` with the sentence
   that states why the run failed, and `kestrike-soak: remedy:` with the one act the failure asks for. The act
-  is one of three. The run proves nothing and runs again (`Inconclusive`, `Interrupted`, `NeverServing`). A
+  is one of three. The run proves nothing and runs again (`Inconclusive`, `Interrupted`, `NeverServing`),
+  once this process has exited and with a receipt path of its own, since a run at the same receipt path
+  replaces this receipt at its first write. A
   named step comes first: a format mismatch, a blank device under a committed label, a stale session, whose
   act is to restore the `soak-store` of the state directory that last attached the volume or to bind a
   replacement, and a failed receipt line, whose act is to give the receipt's file system room or make it
@@ -218,8 +222,11 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   judges each read as every read of the run. Exit 0 with `concluded: passed` therefore states that the run
   recorded no failure, that every record the soak held at its close read back whole, and that the teardown
   ended. It shows nothing of a record that was evicted, expired or invalidated earlier, of a power cut, or of
-  an earlier run on the volume. A run whose authority withdrew, or whose record window closed, ahead of the
-  read-back's end fails `Withdrawn` or `Unrenewed`.
+  an earlier run on the volume. A run whose authority withdrew ahead of the volume's close fails `Withdrawn`,
+  whether the withdrawal came ahead of the read-back, inside it, or in the cut or the drain behind it; a run
+  whose record window closed ahead of the read-back's end fails `Unrenewed`. The read-back and the drain
+  share one patience from the read-back's first read: a read still live at its end fails the run `Stalled`,
+  and a record with no read in flight there fails it `Inconclusive`.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
   checks refuse a tmpfs or a ramfs state directory by the file system type `fstatfs` reports, the path's
   check ahead of the owner lock and the held directory's ahead of the mappings read and the soak store's
@@ -274,8 +281,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   `the mount of the file <name> or of its directory could not be read` is a placement refusal. The soak opens
   a record and the watermark only on the mount of the store directory it holds: the first text names a file
   that a mount covers at that name, as a bind mount of another file there does, and the third also names the
-  state directory or the store directory where its path led to another directory than the one the run holds. A
-  store directory that is itself a mount point is admitted. On a placement refusal keep each file at that
+  state directory or the store directory where its path led to another directory than the one the run holds.
+  On a placement refusal keep each file at that
   name and beneath a mount on it as it stands, restore nothing and start no further run, and escalate to
   `{escalation_owner}` with the line, the kernel release (`uname -r`) and what `findmnt` prints for that name.
 - One host and one state directory serve a volume, as the crate's registrant table models it; no run on a
@@ -286,7 +293,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   ground for a release or a new bind. A cleanup at a clean end repairs no registration that earlier runs or
   crashes left. The unregistration the soak's teardown names is the DMA arena's.
 - The stop: SIGTERM asks a run to stop in order once the run has printed `owner serving until`; ahead of that
-  line it can end the process where it stands. The receipt's lifecycle line is written ahead of the controller's
+  line it can end the process where it stands. That order holds until the write of the receipt's `concluded`
+  line has returned; the run's last lines on standard error follow it under the signal's inherited action.
+  The receipt's lifecycle line is written ahead of the controller's
   stop, the unregistration and the detach. Where these succeed, a drained stop exits 1 with `Interrupted`, its
   receipt's soak line reading `lifecycle: drained`; where one fails, the run exits 2 behind the same receipt
   line, and it takes the rule of an abrupt end. Where the soak writes its `concluded` line behind the teardown,
@@ -294,8 +303,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   line. SIGINT and SIGHUP end a run where it stands. The run's `soak:` notices and its line
   `owner serving until` have one second each on standard error; a notice whose bound passes can be lost, and
   the receipt's lifecycle and `concluded` lines then name the close. A parked soak, whose stop the device did not prove, holds
-  its mappings and commands and ignores SIGTERM; ahead of the park's notice it prints the failure it recorded,
-  with its cause and its act, or that it recorded none. A kill, a closed session or a unit's stop timeout ends its
+  its mappings and commands and ignores SIGTERM; ahead of the park's notice it prints the failure it recorded
+  with its cause, or that it recorded none, and then the park's own act: send the process no signal, start no
+  run, release, bind or zeroing on the host, and escalate with the lines. A kill, a closed session or a unit's stop timeout ends its
   custody, so no timeout fences a park. A next run's pass behind a stop is shown on the simulated device alone.
   An abrupt end takes step 3's rule for a killed owner: no release, no new bind, and an escalation to
   `{escalation_owner}`.
