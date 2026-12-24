@@ -1084,15 +1084,18 @@ impl Coverage {
             + size_of::<bool>() * self.saturated.capacity()
     }
 
-    /// `successor_bytes` returns the larger of [`heap_bytes`](Self::heap_bytes) and the heap bytes of a table
-    /// with room for `max(committed, full)` entries across the same pages, using `reserve`'s rebuild sizing for
-    /// nonzero entry counts.
-    pub(crate) fn successor_bytes(&self, committed: usize) -> usize {
+    /// `successor_bytes` returns the heap bytes of a table with room for `max(committed, full)` entries across
+    /// the same pages, using `reserve`'s rebuild sizing for nonzero entry counts. With `held`, it returns the
+    /// larger of that figure and [`heap_bytes`](Self::heap_bytes).
+    pub(crate) fn successor_bytes(&self, committed: usize, held: bool) -> usize {
         let entries = committed.max(self.full);
         let groups = if entries == 0 { 0 } else { groups_for(entries) };
         let table = groups * (size_of::<u64>() + 8 * size_of::<Entry>());
         let pages = self.on_page.len() * (size_of::<usize>() + size_of::<bool>());
-        self.heap_bytes().max(table + pages)
+        match held {
+            true => self.heap_bytes().max(table + pages),
+            false => table + pages,
+        }
     }
 
     /// The slot of an entry of `key`, whose hash is `hash`, with an interval that `matches`.
@@ -1752,7 +1755,12 @@ impl Fencing {
 
     /// `successor_bytes` uses `self.pairs` as the committed entry count when coverage is complete and active.
     pub(crate) fn successor_bytes(&self) -> Option<usize> {
-        Some(self.coverage()?.successor_bytes(self.pairs))
+        let held = self.growth().held_saturated_pages > 0;
+        Some(self.coverage()?.successor_bytes(self.pairs, held))
+    }
+
+    pub(crate) fn interval_bound(&self) -> usize {
+        self.coverage.limits.intervals.max(1)
     }
 
     /// Page `page`'s known value, present once the tenure fenced it.
@@ -1851,7 +1859,7 @@ impl Fencing {
             .map(entry_key)
             .collect();
         keys.sort_unstable();
-        let bound = self.coverage.limits.intervals.max(1);
+        let bound = self.interval_bound();
         // A saturated page excludes every version of every key on it and holds no entry. A page that reads saturated
         // beside entries is damaged, so its flag is no evidence for the versions it would exclude.
         if !entries_on(&read.value().entries, page, self.coverage.pages)

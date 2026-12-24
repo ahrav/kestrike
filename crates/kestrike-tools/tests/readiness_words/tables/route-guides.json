@@ -3015,7 +3015,7 @@
   {"case": "the_committed_guides_give_a_volume_of_a_single_reach_shard_no_retire_act",
    "document": "crates/kestrike/src/storage/cache/coverage.rs",
    "region": [{"flat": true}],
-   "in": ["let bound = self.coverage.limits.intervals.max(1);"]},
+   "in": ["self.coverage.limits.intervals.max(1)", "let bound = self.interval_bound();"]},
   {"case": "the_committed_guides_give_a_volume_of_a_single_reach_shard_no_retire_act",
    "document": "crates/kestrike/src/failover/loss.rs",
    "region": [{"flat": true}, {"after": "pub fn single_reach("}, {"before": "pub enum CreateError"}],

@@ -929,7 +929,7 @@ fn successor_bytes_is_at_least_the_heap_of_a_coverage_built_afresh_from_the_same
         live.heap_bytes() < fresh.heap_bytes(),
         "fourteen single adds"
     );
-    assert_eq!(live.successor_bytes(14), fresh.heap_bytes());
+    assert_eq!(live.successor_bytes(14, false), fresh.heap_bytes());
 
     let mut grown = fresh.clone();
     grown.saturate(0);
@@ -942,5 +942,6 @@ fn successor_bytes_is_at_least_the_heap_of_a_coverage_built_afresh_from_the_same
         refenced.heap_bytes() < grown.heap_bytes(),
         "a saturated page"
     );
-    assert_eq!(grown.successor_bytes(0), grown.heap_bytes());
+    assert_eq!(grown.successor_bytes(0, true), grown.heap_bytes());
+    assert_eq!(grown.successor_bytes(0, false), refenced.heap_bytes());
 }
