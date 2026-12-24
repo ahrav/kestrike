@@ -59,7 +59,11 @@
 //! inline module around it: the module map resolves such a path by its
 //! text, and the directory that the `..` leaves can be a link that the
 //! reader, which holds the directories of the key alone, never examines,
-//! while under `src` that resolution stands as it is; and at
+//! while under `src` that resolution stands as it is; at a declaration
+//! whose key outside `src` holds a control character, since the parse
+//! gives a raw literal as it is written and the compiler reads a line
+//! break written as CR LF inside it as LF alone, so the key would name
+//! another file than the build compiles; and at
 //! a declaration of a file under `src`
 //! whose keys outside it differ with how that file is loaded, which the
 //! reader does not know.
@@ -245,7 +249,8 @@ fn named_under(sources: &[&(String, String)]) -> Vec<Named> {
 /// declares; where a declaration's keys outside `src` differ between
 /// the two lookup modes; and, where the corpus filter omits the file,
 /// where a declaration names a key outside `src`. For either, where a declaration whose keys stand
-/// outside `src` writes a `..` behind a name.
+/// outside `src` writes a `..` behind a name, and where such a key holds
+/// a control character.
 fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
     let parsed = index::parse(source, text);
     if by_path.is_some() {
@@ -300,6 +305,12 @@ fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
         assert!(
             keys.is_empty() || !behind.any(|part| part == ".."),
             "{site}: a module path out of the source root holds a `..` behind a name"
+        );
+        // The compiler reads a line break written as CR LF inside a literal as
+        // LF alone, where the parse gives a raw literal as it is written.
+        assert!(
+            !keys.iter().any(|key| key.contains(char::is_control)),
+            "{site}: a module path out of the source root holds a control character"
         );
         (!keys.is_empty()).then(|| Named {
             site,

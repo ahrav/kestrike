@@ -195,7 +195,10 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// file beside it; a plain declaration outside every `test` gate whose
 /// file the corpus filter omits by its name; a declaration whose key
 /// stands outside the root in a file under the root that the filter
-/// omits, which the scan would pass unread with the file it names; a link at a file or at a
+/// omits, which the scan would pass unread with the file it names; a path
+/// out of the root whose raw literal holds a line break written as CR LF,
+/// under a feature's gate, where a file stands at that name and at the
+/// name with LF alone, which the compiler reads; a link at a file or at a
 /// directory on the way, and at the package's directory, which a key that
 /// leaves the package does not name; and a file that is no text. A reader
 /// that passed any of them by would return a corpus. The scan judges that
@@ -238,6 +241,9 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     // holds out of a build, takes a file outside the root.
     let leaving = "#[path = \"../../benches/x.rs\"]\nmod x;\n";
     let taken = raises("x");
+    let broken =
+        "#[cfg(feature = \"measure\")]\n#[path = r\"../../benches/ca\r\nse.rs\"]\nmod case;\n";
+    let case = raises("case");
     let raw = format!("{}mod r#mod;\n", raises("entry"));
     let flat = format!("{}mod leaf;\n", raises("flat"));
     let leaf = raises("leaf");
@@ -251,7 +257,7 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     );
     let macros =
         "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module";
-    let rows: [(&[(&str, &str)], &str); 17] = [
+    let rows: [(&[(&str, &str)], &str); 18] = [
         (
             &[(ENTRY, &ghost)],
             "../benches/tool/entry.rs:2:5: module ghost names no file outside the source root",
@@ -333,6 +339,14 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
                 ("crates/app/benches/x.rs", &taken),
             ],
             "a/tests.rs:2:5: a file that the corpus filter omits names a module outside the source root",
+        ),
+        (
+            &[
+                ("crates/app/src/bin/tool.rs", broken),
+                ("crates/app/benches/ca\r\nse.rs", &case),
+                ("crates/app/benches/ca\nse.rs", &case),
+            ],
+            "bin/tool.rs:4:5: a module path out of the source root holds a control character",
         ),
     ];
     let ended = rows.map(|(files, _)| {
