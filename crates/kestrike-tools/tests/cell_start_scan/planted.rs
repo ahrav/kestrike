@@ -33,7 +33,7 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         ),
         (
             "fn case() {\n    let _ = spawn_quiet();\n    command.spawn();\n}\n",
-            &[(3, ".spawn()", false)],
+            &[(2, "let _ = spawn_quiet", false), (3, ".spawn()", false)],
         ),
         (
             "fn case() {\n    use super::binding::spawn_quiet;\n    command.spawn();\n}\n",

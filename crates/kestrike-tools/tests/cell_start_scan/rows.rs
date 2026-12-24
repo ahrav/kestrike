@@ -903,8 +903,9 @@ pub const KINDS: [(&str, &str); 133] = [
             "fn swapped(quiet: &mut Quiet) {\n    quiet._spawn_guard = OTHER.lock().unwrap();\n}\n",
             "fn forged() -> Quiet {\n    let _spawn_guard = OTHER.lock().unwrap();\n    Quiet { _spawn_guard }\n}\n",
             "fn opened(Quiet { _spawn_guard: held }: Quiet) {\n    m!(r#_spawn_guard);\n}\n",
+            "fn discarded() {\n    let _ = spawn_quiet();\n    let _: Quiet = super::binding::spawn_quiet();\n    let _quiet = spawn_quiet();\n    let _ = quiet();\n}\n",
         ),
-        "1|spawn_quiet, 3|_spawn_guard, 7|.spawn(), 10|_spawn_guard, 13|_spawn_guard, 14|_spawn_guard, 16|_spawn_guard, 17|_spawn_guard",
+        "1|spawn_quiet, 3|_spawn_guard, 7|.spawn(), 10|_spawn_guard, 13|_spawn_guard, 14|_spawn_guard, 16|_spawn_guard, 17|_spawn_guard, 20|let _ = spawn_quiet, 21|let _ = spawn_quiet",
     ),
 ];
 

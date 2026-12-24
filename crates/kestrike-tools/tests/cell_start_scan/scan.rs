@@ -432,6 +432,22 @@ fn held(local: &Local) -> Option<String> {
     (plain && helper(&init.expr, &[HELPER], false)).then(|| name(&bound.ident))
 }
 
+fn discarded(local: &Local) -> Option<&Ident> {
+    let init = local.init.as_ref()?;
+    let bound = match &local.pat {
+        Pat::Type(typed) => &*typed.pat,
+        bound => bound,
+    };
+    let (Pat::Wild(_), Expr::Call(call)) = (bound, &*init.expr) else {
+        return None;
+    };
+    let Expr::Path(called) = &*call.func else {
+        return None;
+    };
+    let named = called.path.segments.last().map(|step| &step.ident)?;
+    (name(named) == HELPER).then_some(named)
+}
+
 /// `dropped` reads a statement `PATH(NAME);` with `PATH` ending in `drop` as the drop of `NAME`.
 /// The semicolon discards the call's value, and a block's tail call yields it, so the tail rule of
 /// [`Guards`] reads a tail `PATH(NAME)` as a tail that names the guard `NAME`.
@@ -832,6 +848,11 @@ impl<'ast> Visit<'ast> for Scan {
                 outer
             });
             self.visit_stmt(stmt);
+            if let Stmt::Local(local) = stmt
+                && let Some(named) = discarded(local)
+            {
+                self.credit(named, format!("let _ = {HELPER}"), None);
+            }
             if let (Some(outer), Some(body)) = (outer, self.bodies.last_mut()) {
                 body.2 = outer;
             }
