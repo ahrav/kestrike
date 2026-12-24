@@ -832,7 +832,8 @@ statements, and what does not:
   parameter or writes the manifest. Each such output shows a state the tool refuses ahead of every driver write, but
   for a mount under `/sys/bus`, `/sys/class` or `/sys/module` over no path the tool reads and a second sysfs mount
   at `/sys`, which step 2's read refuses, and but for the block's lines on the manifest's path: the tool judges the
-  owner and mode of the manifest it opens, and neither the names on the way to it nor a file system type. The tool
+  owner and mode of the manifest it opens and the type of the file system it stands on, and neither the names on
+  the way to it nor the types of theirs. The tool
   prints the refusal of its first check that meets the state, its
   kernel check, then its module check, then its posture check:
   - the mount table unreadable, a posture state of its own: `Wc(Kernel)`, whose cause names the mount table;

@@ -1715,7 +1715,7 @@
    "region": [{"step": "1", "field": "Deviation"}, {"after": "The second block:"}],
    "in": ["any other output than its Expected invariant: stop ahead of step 2, make no bind, and escalate to `{escalation_owner}` with the block's output.",
          "no line of this runbook loads a module, sets the parameter or writes the manifest.",
-         "but for a mount under `/sys/bus`, `/sys/class` or `/sys/module` over no path the tool reads and a second sysfs mount at `/sys`, which step 2's read refuses, and but for the block's lines on the manifest's path: the tool judges the owner and mode of the manifest it opens, and neither the names on the way to it nor a file system type.",
+         "but for a mount under `/sys/bus`, `/sys/class` or `/sys/module` over no path the tool reads and a second sysfs mount at `/sys`, which step 2's read refuses, and but for the block's lines on the manifest's path: the tool judges the owner and mode of the manifest it opens and the type of the file system it stands on, and neither the names on the way to it nor the types of theirs.",
          "The tool prints the refusal of its first check that meets the state, its kernel check, then its module check, then its posture check:",
          "the mount table unreadable, a posture state of its own: `Wc(Kernel)`, whose cause names the mount table;",
          "`/sys/class/iommu` with another error than `No such file or directory`, or under a mount: `Wc(Interface(\"iommu\"))`;",
