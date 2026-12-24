@@ -270,7 +270,7 @@
         {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn is_lost(&self) -> bool", "digest": "9ee39bef0724f7474579b3a01a5b62eee7a6878b6113944e59dc6807fc7192c5"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn with_arm<V, R>(mut volume: V, call: impl FnOnce(&mut V) -> R) -> R", "digest": "73a9c40e5d30344eef57276ca235824171fde15b9a00317a259d1c8cb3244d8b"},
         {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn service_disk(&mut self)", "digest": "39f9a81bc6cfcad120e8fbe9ab418111a5120d3e9544b25e4508abc449b6e730"},
-        {"path": "crates/kestrike/src/storage/volume/authority.rs", "quote": "pub fn owner_reclaim(", "digest": "c0d65a94befa354d605b4479c337eb512eb20099ae3735f7d9a3bd3afa9ed6fa"}
+        {"path": "crates/kestrike/src/storage/volume/authority.rs", "quote": "pub fn owner_reclaim(", "digest": "b56896cdd1a3fac03ddfcdbe582b88af9456d39eae9a40ee692e80e422660642"}
       ],
       "note": "`Volume::is_lost` reports the volume lost while its own flag holds a loss, while its arm is set, or once the command table reports one: the table's admission is `Lost` or its record holds a loss, which the table sets when a submit is refused `DeviceGone` or unwinds, when its driver reports a loss behind an accepted submit, a pick or ahead of its stop request, and when a pick, the read of its drained answer, one of those loss queries or a Report's identity check unwinds, a record a proven stop keeps; or the table is open and its driver reports device loss. `Volume::with_arm` leaves the arm set where a call it runs unwinds: the volume's own loss query, `close`'s loss query and its call of `CommandTable::quiesce`, `service_disk`'s housekeeping and loss query, the loss query of a flush of joined runs, and the preempt send's outcome and its loss query in `owner_reclaim`; a tick leaves it set the same way. `lose` latches the same state when a read submit is refused for the device's loss. A later receive returns `ReceiveError::Lost`, which `receive_status` records as a loss and maps to `OwnerUnavailable`, and publication refuses `Lost`. The model loses the volume only while a write of the fill is outstanding."
     },
@@ -783,10 +783,11 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Draw",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_pending(", "digest": "9337c6ef9974455ecd185e2bc5f1484366159c50fb99d483d9553f36d912762b"},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_pending(", "digest": "1185b03ad046fee46437371f7ddb638926bccb0a7a4b3cfbded5dbb6bf44cbdf"},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "fn labels(read: &ShardRecord, shard: Shard, target: Target) -> bool", "digest": "1c659f273d146ef20bec379e4c0dc16ed176f27d63e8aefc05fea09506b90cf4"},
         {"path": "crates/kestrike/src/storage/recovery/root.rs", "quote": "pub(crate) fn decide_under(a: &Probed, b: &Probed, session: &Session, label: Labeled) -> Decision", "digest": "d01132ca59cf0a703d7053cb4e8a5c4ec781cddaf8df615d2870c5032f256f18"}
       ],
-      "note": "`decide_under` returns the format decision for two invalid roots under no label or a pending one, and `label_pending` computes the record that holds the freshly drawn ID pending for the tenure's shard and `(g, owner, E)`, which `Client::label_pending` writes at the exact version of the witness of the tenure's last acknowledged write of the shard record. The model draws IDs in order from a finite pool; the code draws 16 random bytes."
+      "note": "`decide_under` returns the format decision for two invalid roots under no label or a pending one, and `label_pending` computes the record that holds the freshly drawn ID pending for the tenure's shard and `(g, owner, E)`, which `Client::label_pending` writes at the exact version of the witness of the tenure's last acknowledged write of the shard record. `labels` holds the admission both label writers share: the record is the tenure's shard at its `(g, owner, E)`, with `E > 0` and a reach other than Shared; `label_pending` itself refuses a committed label. The model draws IDs in order from a finite pool; the code draws 16 random bytes."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Resume",
@@ -803,9 +804,10 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Commit",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_committed(", "digest": "400c13d7886e68c3ad82bfce1f9d11b8edccd554d2a9adb1ea866c7dd342af6a"}
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn label_committed(", "digest": "dc675ff6821f024ff31e79a30ebac50b8a376230bfe159e854b6a03fe451c473"},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "fn labels(read: &ShardRecord, shard: Shard, target: Target) -> bool", "digest": "1c659f273d146ef20bec379e4c0dc16ed176f27d63e8aefc05fea09506b90cf4"}
       ],
-      "note": "`label_committed` computes the record whose label is committed under the pending ID for the tenure's shard and `(g, owner, E)`, and refuses any other label state; `Client::label_commit` writes it at the exact version of the witness the tenure holds (`Renewal::write_label` writes through its `enrolled` witness), after both RESET roots persist. A bring-up that wrote the pending label commits at the witness that write returned. A restart over a stored pending label, the model's `Resume` with no `Draw`, commits at the restarted tenure's own acknowledged witness."
+      "note": "`label_committed` computes the record whose label is committed under the pending ID for the tenure's shard and `(g, owner, E)`, and refuses any other label state; `Client::label_commit` writes it at the exact version of the witness the tenure holds (`Renewal::write_label` writes through its `enrolled` witness), after both RESET roots persist. A bring-up that wrote the pending label commits at the witness that write returned. A restart over a stored pending label, the model's `Resume` with no `Draw`, commits at the restarted tenure's own acknowledged witness. `labels` holds the admission the commit shares with `label_pending`, and `label_committed` itself requires a pending label of the same ID."
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Admit",
