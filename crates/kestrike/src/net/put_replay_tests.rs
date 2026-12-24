@@ -1195,6 +1195,17 @@ fn negative_control_a_first_state_other_than_init_fails_at_its_field() {
         }),
         Err(r##"credit {"#map":[[0,0],[0,0]]} at 0"##.into())
     );
+    assert_eq!(
+        first(&|state| {
+            let rows = state[STATE]["credit"]["#map"].as_array_mut().unwrap();
+            rows.push(rows[0].clone());
+        }),
+        Err(r##"credit {"#map":[[0,0],[1,0],[0,0]]} at 0"##.into())
+    );
+    assert_eq!(
+        first(&|state| state[STATE]["credit"]["extra"] = false.into()),
+        Err(r##"credit {"#map":[[0,0],[1,0]],"extra":false} at 0"##.into())
+    );
 }
 
 #[test]
