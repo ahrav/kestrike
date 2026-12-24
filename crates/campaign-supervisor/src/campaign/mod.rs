@@ -26,6 +26,7 @@ mod sweep;
 mod targeted;
 mod threads;
 pub mod triage;
+mod usage;
 
 #[cfg(test)]
 mod show_tests;
@@ -53,6 +54,7 @@ pub use report::report;
 pub use show::show;
 pub use status::status;
 pub use storage::{Root, Storage};
+pub use usage::COMMANDS;
 
 pub(crate) fn name(value: &str) -> Name {
     Name::new(value).expect("campaign record names are valid components")
