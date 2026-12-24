@@ -2042,14 +2042,9 @@ fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
     );
 }
 
-/// The control of the declared hold with the production statuses: on the stall scenario H3's restart ends `Exit::Held`,
-/// and H3 publishes the `Held` status built from that incarnation's `host::recover::Ended::refusal`, so its host agent
-/// declares itself unhealthy. H0, s3's named standby, publishes `Standby` from its own wait, with the target that
-/// wait's role read returned, and its agent addresses the witness to that status; the stall test checks that H0's
-/// takeover then moves s3 once and serves it warm after the stall. Under plant `WaitUnpublished` (code 55) H0's wait
-/// leaves its `Standby` status for s3 unpublished, so H0 receives zero witnesses and s3 stays on H3. H3 stays
-/// unhealthy, the loop reserves a successor for each of H3's two standby roles, and the credit fails by the
-/// fixpoint rule.
+/// Under `WaitUnpublished` (code 55), H0's wait leaves H0's `Standby` status for s3 unpublished.
+/// H0 then receives zero witnesses, and s3 stays on H3.
+/// H3 stays unhealthy, and the loop reserves a successor for each of H3's two standby roles.
 #[test]
 fn a_standby_whose_wait_publishes_no_status_takes_no_held_shard_over() {
     use crate::failover::zone_loop::plan::Step;
@@ -2067,11 +2062,11 @@ fn a_standby_whose_wait_publishes_no_status_takes_no_held_shard_over() {
         .map(|stepped| stepped.step.shard().get())
         .collect();
     assert_eq!(reserved, [1, 2], "the shards H3 stands by for");
-    let fixpoint = "a settled zone's loop made a store write or a mutating call";
-    assert_eq!(fixpoint, hosts::FIXPOINT);
+    let missing = "witness takeovers-of-stalled-shard missing";
+    assert_eq!(missing, hosts::STALLED_TAKEOVER);
     assert_eq!(
         unpublished.credit(),
-        Verdict::Fail(fixpoint, "2 writes, 0 calls".to_owned()),
+        Verdict::Unrun(missing),
         "{}",
         unpublished.summary()
     );

@@ -1413,11 +1413,7 @@ impl<'a> Zone<'a> {
         })
     }
 
-    fn assess(
-        &self,
-        records: &'a ShardRecords,
-        ends: &[Host],
-    ) -> (ShardPlan, Work<'a>, Option<Host>) {
+    fn assess(&self, records: &'a ShardRecords, ends: &[Host]) -> (ShardPlan, Work<'a>, bool) {
         let record = &records.record;
         let shard = record.shard;
         let target = self.census.slot(shard).map(|slot| slot.target);
@@ -1432,7 +1428,7 @@ impl<'a> Zone<'a> {
                 closed: None,
                 unit: Unit::Absent,
             };
-            (plan, Work::Idle, None)
+            (plan, Work::Idle, false)
         };
         let owner = Self::owner_entry(records);
         if owner.is_some_and(|entry| requests_retirement(entry, record.reach)) {
@@ -1531,7 +1527,7 @@ impl<'a> Zone<'a> {
             closed,
             unit: Unit::Absent,
         };
-        (plan, work, silent)
+        (plan, work, silent.is_some())
     }
 
     /// SLOT-HOST: the one host the shard's start may reserve, `None` when any candidate may take it. The census
@@ -3047,7 +3043,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 }
                 let withheld = holds.operator || holds.zone_host;
                 let crowded = zone.crowded(records, &plan, &ends, withheld);
-                if let Some(standby) = silent {
+                if let Some(standby) = zone.silent(records).filter(|_| silent) {
                     zone.name_silent(&mut plan, standby);
                 }
                 let shard = records.record.shard;
