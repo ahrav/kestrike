@@ -27,7 +27,8 @@
 //!   admitted change of the host's report key end the run; any other duplicate leaves it standing.
 //! - ANSWERED-SILENCE: an unanswered report read, a report that marks a recorded earlier boot as returning, and a
 //!   tick that ends at the directory restart the silent window a loss from silence needs ([`tick_evidence`]).
-//!   A call more than `LISTING_GAP_TICKS` tick periods of loop time after the previous call marks every zone host's
+//!   A call more than `LISTING_GAP_TICKS` tick periods of loop time after the previous call restarts every zone
+//!   host's window. A call that also exceeds the REPORT-GAP bound marks every zone host's
 //!   read unanswered. `admit` forgets the report stamps of each host `Directory::rekeyed` names, which restarts that
 //!   host's window, and the tag of its last accepted report and its refused digests.
 //! - DIRECTORY-SUCCESSION: a loop admits its first snapshot of the bounds' zone, then a snapshot that repeats the
@@ -69,7 +70,7 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ViewRun, VolumeCondition, VolumeJudgement,
-    VolumeMemory, answers_no_probe, loss_run, tick_evidence,
+    VolumeMemory, answers_no_probe, gap_origin, loss_run, tick_evidence,
 };
 use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
@@ -127,6 +128,8 @@ pub struct HostView {
     pub down: bool,
     pub held_us: u64,
     pub gap_us: Option<u64>,
+    /// `over_us` records the tick overrun from the advance that recorded `gap_us`.
+    pub over_us: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -481,10 +484,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.counted_us = Some(now_us);
         }
         let tick = self.ticks;
+        let tick_us = self.bounds.config().tick_us;
+        let gap_us = tick_us.saturating_mul(LISTING_GAP_TICKS);
+        let ended_us = self.ended_us.take().filter(|&ended_us| ended_us <= now_us);
+        let read_us = self.observed_us.replace(now_us);
+        let origin_us =
+            read_us.map(|read_us| gap_origin(read_us, ended_us.unwrap_or(read_us), tick_us));
+        let past = |from_us: Option<u64>| {
+            from_us.is_some_and(|from_us| now_us.saturating_sub(from_us) > gap_us)
+        };
+        let (gapped, stood) = (past(read_us), past(origin_us));
+        let over_us = (origin_us.zip(read_us))
+            .map_or(0, |(origin_us, read_us)| origin_us.saturating_sub(read_us));
         let directory = match self.admit(directory) {
             Ok(directory) => directory,
             Err(source) => {
-                self.observed_us = Some(now_us);
                 if let Some(held) = &self.directory {
                     for entry in held.zone_hosts() {
                         self.reports.unanswered(entry.host, now_us);
@@ -511,15 +525,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // listings that ends a fence or releases an ended entry starts behind the shard's return.
         self.fences.retain(|shard, _| named.contains(shard));
         self.clean.retain(|_, kept| named.contains(&kept.shard));
-        let gap_us = (self.bounds.config().tick_us).saturating_mul(LISTING_GAP_TICKS);
-        let gapped = (self.observed_us)
-            .is_some_and(|observed_us| now_us.saturating_sub(observed_us) > gap_us);
-        self.observed_us = Some(now_us);
         let zone = directory.zone();
         self.reports.track(&directory, now_us);
-        if gapped {
-            for entry in directory.zone_hosts() {
-                self.reports.unanswered(entry.host, now_us);
+        self.reports.ran_over(over_us);
+        for entry in directory.zone_hosts().filter(|_| gapped) {
+            match stood {
+                true => self.reports.unanswered(entry.host, now_us),
+                false => self.reports.restart(entry.host, now_us),
             }
         }
         let (unanswered, dropped) = self.intake(&directory, sources, now_us);
@@ -617,6 +629,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub fn ended(&mut self, tick: u64, ended_us: u64) {
         self.instances.ended(tick, ended_us);
         self.volumes.ended(tick, ended_us);
+        if tick == self.ticks && self.ended_us.is_none() {
+            self.ended_us = Some(ended_us);
+        }
     }
 
     fn admit(
@@ -726,6 +741,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 down: answers_no_probe(&rule, silence, answered_us, instance),
                 held_us: silence.silent_us,
                 gap_us: self.reports.gap_us(host),
+                over_us: self.reports.over_us(host),
             }
         };
         directory.zone_hosts().map(view).collect()

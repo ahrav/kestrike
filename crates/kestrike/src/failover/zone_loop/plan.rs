@@ -735,9 +735,13 @@ pub(super) fn nominated(
 ) -> bool {
     let config = bounds.config();
     let period_us = config.report_period_us.saturating_add(config.tick_us);
-    if view.gap_us.is_none_or(|gap_us| gap_us > period_us) {
+    let measured = |gap_us: &u64| *gap_us <= period_us.saturating_add(view.over_us);
+    let Some(gap_us) = view.gap_us.filter(measured) else {
         return false;
-    }
+    };
+    let Some(elapsed_us) = elapsed_us.checked_add(gap_us.saturating_sub(period_us)) else {
+        return false;
+    };
     let bound_us = bounds.silent_us().saturating_sub(view.held_us);
     let report = view.report.as_ref();
     let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
