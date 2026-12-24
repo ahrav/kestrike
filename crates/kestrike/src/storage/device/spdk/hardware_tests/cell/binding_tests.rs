@@ -13820,10 +13820,10 @@ fn writer_within(path: &std::path::Path, bound: std::time::Duration) -> std::fs:
     }
 }
 
-fn replaced(path: &std::path::Path, text: &str) {
+fn replaced(path: &std::path::Path, text: &str) -> io::Result<()> {
     let staged = path.with_file_name("replaced.staged");
-    super::owner_tests::put(&staged, text.as_bytes()).unwrap();
-    std::fs::rename(&staged, path).unwrap();
+    super::owner_tests::put(&staged, text.as_bytes())?;
+    std::fs::rename(&staged, path)
 }
 
 #[test]
@@ -14169,26 +14169,12 @@ fn waited_in<'r>(refusal: &'r str, head: &str) -> (u128, &'r str) {
     (ms.parse().unwrap_or_else(|_| panic!("{refusal}")), rest)
 }
 
-/// After its own bind, the guard retains the `nvme` override if the admitted volume stays unread through the caller's deadline, a retry's confirming read returns at or after the window's end, a read answers for a different PCI address, or the driver link leaves `nvme` during or between reads.
+/// After its own bind, the guard retains the `nvme` override if the admitted volume stays unread through the caller's deadline, a read answers for a different PCI address, or the driver link leaves `nvme` between reads.
 #[test]
 fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_another_address_and_a_link_off_the_kernel_driver()
  {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use self::{UNSHOWN as unshown, guard_refused as refused, unshown_within as within};
     use std::time::Duration;
-    fn refused<K: Kernel>(moved: &Bound, guard: &Restoring<'_, K>) -> String {
-        let refused = guard.written(&moved.restored, RESTORED).unwrap_err();
-        let why = refused.to_string();
-        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{why}");
-        assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED), "{why}");
-        why
-    }
-    let unshown = "the recorded address does not show the admitted volume";
-    let within = |ms: u64| {
-        format!(
-            "{unshown} inside the {ms} ms its caller had left behind the release's own bind, in "
-        )
-    };
     let missed = "the last read answered no controller of the admitted serial";
 
     let missing: [(Left<'static>, u64, u32); 3] = [
@@ -14217,37 +14203,6 @@ fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_anot
         assert_eq!(why, format!("{}0 ms of waiting: {geometry}", within(0)));
         assert_eq!(counted.settles.get(), 0, "{attribute}: {why}");
     }
-
-    let read_us = AtomicU64::new(0);
-    let moved = Bound::on("vfio-pci");
-    let serial = moved.host.sys().join("class/nvme/nvme1/serial");
-    stated(&moved.host, "nvme1", THIRD_SERIAL);
-    let (planted_fifo, plant) = std::sync::mpsc::channel();
-    let settled = |settle: u32| {
-        if settle == 1 {
-            std::fs::remove_file(&serial).unwrap();
-            fifo(&serial);
-            planted_fifo.send(()).unwrap();
-        }
-    };
-    let counted = Settled::new(&settled, &read_us);
-    let guard = bound_by(&moved, &counted, BRIEF);
-    let (file, spent) = (&serial, &read_us);
-    let why = std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let planted = plant.recv_timeout(Duration::from_secs(10));
-            assert_eq!(planted, Ok(()), "a first read that misses");
-            let mut writer = writer_of(file);
-            spent.store(100_000, Ordering::SeqCst);
-            let shown = format!("{SERIAL:<20}\n");
-            replaced(file, &shown);
-            writer.write_all(shown.as_bytes()).unwrap();
-        });
-        refused(&moved, &guard)
-    });
-    let late = "the read that showed the admitted volume returned at or past the window's end";
-    assert_eq!(why, format!("{}150 ms of waiting: {late}", within(100)));
-    assert_eq!(counted.settles.get(), 1, "{why}");
 
     let moved = Bound::on("vfio-pci");
     let guard = bound_by(&moved, SysfsKernel, AMPLE);
@@ -14293,33 +14248,95 @@ fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_anot
         assert_eq!(refused(&moved, &guard), unlinked, "{serial}");
         assert_eq!(counted.settles.get(), 1, "{serial}: the second read");
     }
+}
 
-    for serial in [SERIAL, THIRD_SERIAL] {
-        let counted = Settled::new(&|_| {}, &UNREAD);
+fn guard_refused<K: Kernel>(moved: &Bound, guard: &Restoring<'_, K>) -> String {
+    let refused = guard.written(&moved.restored, RESTORED).unwrap_err();
+    let why = refused.to_string();
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{why}");
+    assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED), "{why}");
+    why
+}
+
+const UNSHOWN: &str = "the recorded address does not show the admitted volume";
+
+fn unshown_within(ms: u64) -> String {
+    format!("{UNSHOWN} inside the {ms} ms its caller had left behind the release's own bind, in ")
+}
+
+/// After its own bind, the guard retains the `nvme` override if a retry's confirming read returns at or after the window's end or the driver link leaves `nvme` during a read.
+#[test]
+fn behind_its_own_bind_the_guard_refuses_a_show_at_the_window_s_end_and_a_link_lost_inside_a_read()
+{
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::binding_tests::",
+        "behind_its_own_bind_the_guard_refuses_a_show_at_the_window_s_end_and_a_link_lost_inside_a_read",
+    );
+    super::tools_tests::in_a_child_this_process_reaps(ID, || {
+        use self::{guard_refused as refused, unshown_within as within};
+        let unlinked = "the driver link of the recorded address shows no kernel driver behind the identity's read";
+        let read_us = AtomicU64::new(0);
         let moved = Bound::on("vfio-pci");
-        let guard = bound_by(&moved, &counted, AMPLE);
-        let link = moved.restored.with_file_name("driver");
-        let file = moved.host.sys().join("class/nvme/nvme1/serial");
-        std::fs::remove_file(&file).unwrap();
-        fifo(&file);
+        let serial = moved.host.sys().join("class/nvme/nvme1/serial");
+        stated(&moved.host, "nvme1", THIRD_SERIAL);
+        let (planted_fifo, plant) = std::sync::mpsc::channel();
+        let settled = |settle: u32| {
+            if settle == 1 {
+                std::fs::remove_file(&serial).unwrap();
+                fifo(&serial);
+                planted_fifo.send(()).unwrap();
+            }
+        };
+        let counted = Settled::new(&settled, &read_us);
+        let guard = bound_by(&moved, &counted, BRIEF);
+        let (file, spent) = (&serial, &read_us);
         let why = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let mut writer = writer_of(&file);
-                let unlinked = std::fs::remove_file(&link);
-                let read = format!("{serial:<20}\n");
-                replaced(&file, &read);
-                writer.write_all(read.as_bytes()).unwrap();
-                unlinked.unwrap();
+            scope.spawn(move || {
+                let planted = plant.recv_timeout(Duration::from_secs(10));
+                assert_eq!(planted, Ok(()), "a first read that misses");
+                let mut writer = writer_of(file);
+                spent.store(100_000, Ordering::SeqCst);
+                let shown = format!("{SERIAL:<20}\n");
+                let staged = replaced(file, &shown);
+                writer.write_all(shown.as_bytes()).unwrap();
+                staged.unwrap();
             });
             refused(&moved, &guard)
         });
-        assert_eq!(why, unlinked, "{serial}");
-        assert_eq!(
-            counted.settles.get(),
-            0,
-            "{serial}: the read that lost the link"
-        );
-    }
+        let late = "the read that showed the admitted volume returned at or past the window's end";
+        assert_eq!(why, format!("{}150 ms of waiting: {late}", within(100)));
+        assert_eq!(counted.settles.get(), 1, "{why}");
+
+        for serial in [SERIAL, THIRD_SERIAL] {
+            let counted = Settled::new(&|_| {}, &UNREAD);
+            let moved = Bound::on("vfio-pci");
+            let guard = bound_by(&moved, &counted, AMPLE);
+            let link = moved.restored.with_file_name("driver");
+            let file = moved.host.sys().join("class/nvme/nvme1/serial");
+            std::fs::remove_file(&file).unwrap();
+            fifo(&file);
+            let why = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let mut writer = writer_of(&file);
+                    let unlinked = std::fs::remove_file(&link);
+                    let read = format!("{serial:<20}\n");
+                    let staged = replaced(&file, &read);
+                    writer.write_all(read.as_bytes()).unwrap();
+                    unlinked.and(staged).unwrap();
+                });
+                refused(&moved, &guard)
+            });
+            assert_eq!(why, unlinked, "{serial}");
+            assert_eq!(
+                counted.settles.get(),
+                0,
+                "{serial}: the read that lost the link"
+            );
+        }
+    });
 }
 
 #[test]
