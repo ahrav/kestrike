@@ -327,10 +327,30 @@ static int start_read(int count, char **given, struct start *start)
 }
 
 /*
+ * The file systems THE RULE OF OWNER reads an owner and a mode on: tmpfs, the
+ * ext family, XFS, Btrfs, F2FS, bcachefs and overlayfs, the hosted program's
+ * list. A network or a user-space file system takes each entry's owner and
+ * mode from its server or its daemon, so what is read there shows nothing.
+ */
+#ifndef BCACHEFS_SUPER_MAGIC
+#define BCACHEFS_SUPER_MAGIC 0xca451a4e
+#endif
+static const long LOCAL[7] = {
+	TMPFS_MAGIC,
+	EXT4_SUPER_MAGIC,
+	XFS_SUPER_MAGIC,
+	BTRFS_SUPER_MAGIC,
+	F2FS_SUPER_MAGIC,
+	BCACHEFS_SUPER_MAGIC,
+	OVERLAYFS_SUPER_MAGIC,
+};
+
+/*
  * Why THE RULE OF OWNER refuses the open `entry`, or NULL where it admits it:
  * an entry of `kind` that root or the calling user owns, with no mode bit of
  * `closed`, on no proc file system, whose entries name another file to another
- * process. An owner that reads as `overflow`, the ID the kernel shows for
+ * process, and on a file system of LOCAL, judged ahead of the owner and the
+ * mode. An owner that reads as `overflow`, the ID the kernel shows for
  * every user the caller's namespace leaves unmapped, is trusted for nothing,
  * root and the calling user among them.
  */
@@ -338,11 +358,16 @@ static const char *refused(int entry, uid_t overflow, mode_t kind, mode_t closed
 {
 	struct stat held;
 	struct statfs placed;
+	int at = 0;
 
 	if (fstat(entry, &held) != 0 || fstatfs(entry, &placed) != 0)
 		return "an entry of its path cannot be read";
 	if (placed.f_type == PROC_SUPER_MAGIC)
 		return "its path reads a proc file system";
+	while (at < 7 && (long)placed.f_type != LOCAL[at])
+		at++;
+	if (at == 7)
+		return "its path reads a file system that shows no owner of the kernel's own";
 	if ((held.st_mode & S_IFMT) != kind)
 		return "an entry of its path is of another kind";
 	if (held.st_uid == overflow || (held.st_uid != 0 && held.st_uid != geteuid()))

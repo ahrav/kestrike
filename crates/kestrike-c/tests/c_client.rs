@@ -13,10 +13,11 @@
 //! run against a started runtime alone, on the lab's host pair.
 //!
 //! The cases need `cc`, `readelf`, `/bin/sh` with `flock` and `sleep` on its
-//! default path, and the native install, and a target directory on a local
-//! file system that no other user can write, with the directories above
-//! it, under a mask that makes a directory so, and with no link in its
-//! path: the programs hold a key file and a state directory to that rule.
+//! default path, and the native install, and a target directory on a file
+//! system of the rule of owner's list that no other user can write, with
+//! the directories above it, under a mask that makes a directory so, and
+//! with no link in its path: the programs hold a key file and a state
+//! directory to that rule.
 //! They have no skip. The start's answer also needs a CPU below the native
 //! environment's limit on a core's number for the polling thread, as the
 //! `header` target's first program does, and the `stop` case a host whose
@@ -149,6 +150,11 @@ fn keyed(path: &Path, text: &str, mode: u32) {
     fs::set_permissions(path, mode).expect("the key file's mode is set");
 }
 
+/// The reason of THE RULE OF OWNER for a path that reads a file system
+/// outside its list, as a directory of the kernel's `sysfs` does, which
+/// root owns and nobody else can write.
+const OTHER: &str = "its path reads a file system that shows no owner of the kernel's own";
+
 /// `line` with `value` in the place of the value of its word `word`.
 fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
     let mut line = line.to_vec();
@@ -177,6 +183,14 @@ native/hosted.rs :: const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US; :: c_words.h 
 net/driver/mod.rs :: pub(crate) const INVALIDATED_INBOX: u32 = 64; :: c_words.h :: #define INVALIDATED_INBOX 64
 host/keys.rs :: pub const EPOCH: u32 = 1; :: c_words.h :: #define EPOCH 1
 host/config.rs :: pub const FILE_BYTES: u64 = 64 << 10; :: c_words.h :: #define FILE_BYTES (64 << 10)
+bind/local_fs.rs :: const LOCAL: [Magic; 7] = [ :: c_words.h :: static const long LOCAL[7] = {
+bind/local_fs.rs :: libc::TMPFS_MAGIC, :: c_words.h :: TMPFS_MAGIC,
+bind/local_fs.rs :: libc::EXT4_SUPER_MAGIC, :: c_words.h :: EXT4_SUPER_MAGIC,
+bind/local_fs.rs :: libc::XFS_SUPER_MAGIC, :: c_words.h :: XFS_SUPER_MAGIC,
+bind/local_fs.rs :: libc::BTRFS_SUPER_MAGIC, :: c_words.h :: BTRFS_SUPER_MAGIC,
+bind/local_fs.rs :: libc::F2FS_SUPER_MAGIC, :: c_words.h :: F2FS_SUPER_MAGIC,
+bind/local_fs.rs :: libc::BCACHEFS_SUPER_MAGIC, :: c_words.h :: BCACHEFS_SUPER_MAGIC,
+bind/local_fs.rs :: libc::OVERLAYFS_SUPER_MAGIC, :: c_words.h :: OVERLAYFS_SUPER_MAGIC,
 native/hosted/words.rs :: pub(crate) const ENTRIES: u32 = 8; :: c_words.h :: #define ENTRIES 8
 native/hosted/words.rs :: pub(crate) const METADATA: u32 = 48; :: c_words.h :: #define METADATA 48
 native/hosted/words.rs :: pub(crate) const BODY_CAP: u32 = 1 << 18; :: c_words.h :: #define BODY_CAP (1 << 18)
@@ -220,7 +234,9 @@ mod program {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use super::{STATED, Scene, client, entries, keyed, ran, reload, shipped, symlink, valued};
+    use super::{
+        OTHER, STATED, Scene, client, entries, keyed, ran, reload, shipped, symlink, valued,
+    };
 
     /// Both programs compile under [`BUILD`] against the one header and
     /// stand beside the shipped library. The service needs that library, by
@@ -319,7 +335,8 @@ mod program {
     /// every check. Where a service is up, the hosted program's by its
     /// lock or this program's by its own, the start is refused with every
     /// entry as it stood, and so it is with a lock's entry that is open to
-    /// others or has a second name.
+    /// others or has a second name, and with a state directory on a file
+    /// system outside the rule of owner's list, where nothing is made.
     #[test]
     fn a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand() {
         let scene = Scene::made();
@@ -342,6 +359,11 @@ mod program {
         let line = "RELOAD first=109 reload=ok second=109 stop=none held=none\n";
         let reloaded = (Some(1), line.to_owned(), String::new());
         assert_eq!(ran(reload(), &words), reloaded);
+        let kernel = "/sys/kernel/mm/hugepages";
+        let stood = entries(Path::new(kernel));
+        let other = ended(&format!("--state: {OTHER}"));
+        assert_eq!(ran(client(), &valued(&words, "--state", kernel)), other);
+        assert_eq!(entries(Path::new(kernel)), stood);
         let members = [
             ("--recovery-ms", "0", 103),
             ("--teardown-ms", "0", 104),
@@ -382,7 +404,8 @@ mod program {
     /// the line with the scene's own key file reaches the start. The
     /// states: a file open to its group or to others, a directory above the
     /// file that its group can write, a link above the file and at its own
-    /// name, a path of a proc file system, another principal's line, a
+    /// name, a path of a proc file system and one of a file system outside
+    /// the rule's list, another principal's line, a
     /// second line, a key of 62 digits, and one of 64 with a letter that is
     /// no digit. The two owners' clauses take a second user, which no case
     /// has: another user's file, and an owner that reads as the kernel's
@@ -416,6 +439,7 @@ mod program {
             (at("linked/key"), link),
             (at("link"), link),
             ("/proc/self/status".into(), proc),
+            ("/sys/kernel/mm/hugepages/key".into(), OTHER),
             (at("other"), line),
             (at("two"), line),
             (at("short"), line),
@@ -468,8 +492,9 @@ mod program {
     /// at 3, a record that stood ahead of the words, a record of another
     /// run, a stage held, a verdict of `false`, a first count of one page
     /// more than the host's, a record cut ahead of its last line feed, one
-    /// its group can write, no record, and a `ready` record cut ahead of
-    /// its last line feed. Where the host's count moved during the case,
+    /// its group can write, no record, a `ready` record cut ahead of its
+    /// last line feed, and a state directory on a file system outside the
+    /// rule of owner's list. Where the host's count moved during the case,
     /// each failure says so first.
     #[test]
     fn stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count() {
@@ -527,6 +552,9 @@ mod program {
         fs::write(scene.state.join("ready"), ready.trim_end()).expect("a cut record stands");
         let unbound = "no whole ready record stood ahead of the stop's words: the end record behind them is bound to no start";
         runs.push((stop(&leaving), failed(unbound)));
+        let words = ["stop", "--state", "/sys/kernel/mm/hugepages", "--", "true"];
+        let (status, _, err) = ran(client(), &words.map(str::to_owned));
+        runs.push(((status, err), failed(&format!("--state: {OTHER}"))));
         let moved = if count() == free {
             ""
         } else {
