@@ -487,7 +487,10 @@ fn published<'a, R: CellRig<'a>>(
     let slots = storage.pool().records().len();
     let mut entries: Vec<CaptureEntry> = Vec::new();
     let mut copy = |entry: &CaptureEntry| entries.push(entry.clone());
-    while (storage.capture_visit(counter, slots, &mut copy)).map_err(capture)? > 0 {}
+    while (storage.capture_visit(counter, slots, &mut copy))
+        .map_err(|unvisited| capture(unvisited.error))?
+        > 0
+    {}
     entries.extend(storage.capture_saved(counter).map_err(capture)?);
     let checkpoint = Checkpoint {
         shard: tenure.0,

@@ -2903,7 +2903,7 @@ fn a_walk_counts_the_kept_units_against_the_capture_budget() {
                 match walk_turn(storage, held, counter, cut) {
                     Walked::More(more) => cut = more,
                     Walked::Done(done, input) => break Ok((done.len(), input)),
-                    Walked::Abandoned(..) => break Err(()),
+                    Walked::Abandoned { .. } => break Err(()),
                 }
             };
             storage.finish_capture(&mut policy, counter).unwrap();

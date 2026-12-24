@@ -19,7 +19,7 @@ use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::recovery::delta::{Cause, Change, Frame, Identity};
 use super::recovery::suffix::SuffixRefusal;
-use super::recovery::{Attachment, Capture, CaptureEntry, CaptureError};
+use super::recovery::{Attachment, Capture, CaptureEntry, CaptureError, SideMark, Unvisited};
 use super::tables::{SlotIndex, Tables};
 use super::word;
 use std::sync::atomic::Ordering;
@@ -95,6 +95,14 @@ impl Pool {
         if crate::sim::chaos::chaos!(CaptureBusy) {
             return Err(GateError::Contended);
         }
+        self.capture_any_lock()
+    }
+    /// `capture_any_lock` tries `capture` once without blocking. On acquisition it returns the guard and a flag that is `true` exactly when the mutex is poisoned.
+    ///
+    /// # Errors
+    ///
+    /// `GateError::Contended` if another holder has the mutex.
+    fn capture_any_lock(&self) -> Result<(MutexGuard<'_, Capture>, bool), GateError> {
         match self.capture.try_lock() {
             Ok(capture) => {
                 let poisoned = capture.poisoned();
@@ -434,7 +442,8 @@ impl<P: Platform> Storage<P> {
     #[cfg(any(test, feature = "measure"))]
     pub fn capture_next(&self, counter: u32) -> Result<Option<CaptureEntry>, CaptureError> {
         let mut found = None;
-        self.capture_visit(counter, 1, |entry| found = Some(entry.clone()))?;
+        self.capture_visit(counter, 1, |entry| found = Some(entry.clone()))
+            .map_err(|unvisited| unvisited.error)?;
         Ok(found)
     }
     /// `capture_visit` holds the `capture` mutex and pool gate so entry copying and cursor advancement share one membership state.
@@ -445,18 +454,31 @@ impl<P: Platform> Storage<P> {
     ///
     /// # Errors
     ///
-    /// A zero `max` reports `InvalidConfig`. Access reports `Unavailable`, `Poisoned` or `Closed`; pass checks report `Superseded`, `Idle` or `Abandoned`; an entry copy whose extent vector cannot be reserved reports `Allocation` and abandons the pass.
+    /// `Closed` and `Unavailable` from `capture` contention carry [`SideMark::Unread`]. After acquiring `capture`, `capture_visit` reads `side_mark(counter)` under the guard and includes it in subsequent refusals, even when the mutex is poisoned.
+    ///
+    /// `capture_visit` returns `Closed` when `live_pool()` yields `None`. A poisoned `capture` mutex takes precedence over errors from `check_counter(counter)` and `batch(max)`; both checks precede pool gate acquisition. An entry-copy error abandons the pass.
     pub fn capture_visit(
         &self,
         counter: u32,
         max: usize,
         mut sink: impl FnMut(&CaptureEntry),
-    ) -> Result<usize, CaptureError> {
-        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
-        let mut capture = pool.capture_lock()?;
-        let mut access = pool.try_lock_quiet()?;
-        capture.check_counter(counter)?;
-        let (t0, slots) = capture.batch(max)?;
+    ) -> Result<usize, Unvisited> {
+        let unread = |error| Unvisited {
+            error,
+            side_list: SideMark::Unread,
+        };
+        let pool = self.live_pool().ok_or(unread(CaptureError::Closed))?;
+        let (mut capture, poisoned) = pool
+            .capture_any_lock()
+            .map_err(|held| unread(held.into()))?;
+        let side_list = capture.side_mark(counter);
+        let refused = |error| Unvisited { error, side_list };
+        if poisoned {
+            return Err(refused(CaptureError::Poisoned));
+        }
+        capture.check_counter(counter).map_err(refused)?;
+        let (t0, slots) = capture.batch(max).map_err(refused)?;
+        let mut access = pool.try_lock_quiet().map_err(|gate| refused(gate.into()))?;
         let (end, visited) = (slots.end, slots.len());
         let mut tables = access.tables();
         let mut entry = std::mem::take(&mut capture.scratch);
@@ -476,12 +498,12 @@ impl<P: Platform> Storage<P> {
         match walked {
             Ok(Ok(())) => {
                 capture.scratch = entry;
-                capture.advance(end)?;
+                capture.advance(end).map_err(refused)?;
                 Ok(visited)
             }
             Ok(Err(error)) => {
                 capture.abandon();
-                Err(error)
+                Err(refused(error))
             }
             // A table-walk panic poisons both locks here before it resumes, because a guard taken by a thread that was already unwinding releases unpoisoned on drop.
             Err(payload) if !in_sink.get() => {
@@ -508,7 +530,8 @@ impl<P: Platform> Storage<P> {
         capture.check_counter(counter)?;
         capture.side_len()
     }
-    pub fn capture_side_overflowed(&self, counter: u32) -> Result<bool, CaptureError> {
+    #[cfg(test)]
+    pub(crate) fn capture_side_overflowed(&self, counter: u32) -> Result<bool, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let capture = pool.capture_lock()?;
         capture.check_counter(counter)?;

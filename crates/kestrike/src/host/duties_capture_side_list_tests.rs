@@ -49,6 +49,8 @@ enum Removals {
     BurstThenBudget,
     /// A unit submit that panics abandons the storage's pass on the turn the pass starts.
     Unwound,
+    /// [`Removals::Burst`], then a holder unwinds with the capture mutex held on the same turn.
+    BurstThenPoison,
 }
 
 fn duties_with_side<'w>(stage: &Stage<'w>, q_cap: usize) -> CaptureDuties<'w> {
@@ -139,7 +141,7 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                 } else if let (None, true, Some(counter)) = (judged, was_idle, walking) {
                     judged = Some((counter, capture.published, capture.abandoned));
                     match removals {
-                        Removals::Burst | Removals::BurstThenBudget => {
+                        Removals::Burst | Removals::BurstThenBudget | Removals::BurstThenPoison => {
                             let mut budget = WorkBudget::new(1 << 20);
                             for n in 1..=BURST {
                                 let invalidated = owner.invalidate(&object_key(n), 4, &mut budget);
@@ -166,6 +168,13 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                         }
                     }
                     marked = storage.capture_side_overflowed(counter);
+                    if removals == Removals::BurstThenPoison {
+                        let unwound =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                storage.with_suffix(|_| panic!("capture lock cut"))
+                            }));
+                        assert!(unwound.is_err(), "the holder unwinds");
+                    }
                 } else if judged.is_some() && idle {
                     let owed = removals == Removals::BurstThenBudget && capture.abandoned < 2;
                     if owed && !second {
@@ -345,23 +354,83 @@ fn a_pass_the_storage_abandoned_with_its_mark_clear_leaves_the_flag_clear() {
 }
 
 #[test]
-fn a_busy_mark_read_keeps_the_walk_and_a_failed_one_ends_it_with_the_flag_clear() {
-    use super::super::capture::{Walked, marked};
+fn an_overflow_behind_a_poisoned_capture_mutex_sets_the_flag_and_fires_the_row() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    let (judged, entry) = tenure_under(2, Removals::BurstThenPoison);
+    assert_eq!(
+        judged,
+        Judged {
+            removed: 18,
+            marked: Ok(true),
+            abandoned: 1,
+            published: 0,
+            side_list: true,
+            saved: 0,
+            left: 37,
+            named: false,
+        }
+    );
+    let entry = entry.expect("the owner's entry behind the abandoned pass");
+    assert_eq!(
+        (entry.captures.abandoned, entry.captures.side_list),
+        (Some(1), true)
+    );
+    assert_eq!(fired_on_entries("capture-side-list", &[entry; 3]), 1);
+}
+
+#[test]
+fn a_walk_turn_ends_a_pass_with_the_mark_its_visit_read_and_raises_the_flag_for_an_unread_one() {
+    use super::super::capture::{Walked, walk_turn};
     use crate::storage::checkpoint::Cut;
-    let outcome = |mark: Result<bool, CaptureError>| match marked(Cut::new(), mark) {
-        Walked::More(_) => None,
-        Walked::Abandoned(_, bound) => Some(bound),
-        Walked::Done(..) => panic!("a mark read ends no walk as done"),
+    use crate::storage::{
+        CaptureStanding as Standing, CaptureStood as Stood, capture_pass_standing,
+        finish_test_capture,
     };
-    assert_eq!(outcome(Ok(true)), Some(true));
-    assert_eq!(outcome(Ok(false)), Some(false));
-    assert_eq!(outcome(Err(CaptureError::Unavailable)), None);
-    for refused in [
-        CaptureError::Poisoned,
-        CaptureError::Closed,
-        CaptureError::Idle,
-        CaptureError::Superseded,
-    ] {
-        assert_eq!(outcome(Err(refused)), Some(false), "{refused:?}");
-    }
+    let walked = |walked: Walked| match walked {
+        Walked::More(_) => None,
+        Walked::Abandoned { side_list, .. } => Some(side_list),
+        Walked::Done(..) => panic!("the first turn of a walk takes no side list"),
+    };
+    let turn = |storage: &_, counter| {
+        walked(walk_turn(
+            storage,
+            EngineBudget::unlimited(),
+            counter,
+            Cut::new(),
+        ))
+    };
+    let cases = [
+        (Stood::Active, Standing::Free, None),
+        (Stood::Active, Standing::CaptureHeld, None),
+        (Stood::Active, Standing::CapturePoisoned, Some(false)),
+        (Stood::Active, Standing::GateHeld, None),
+        (Stood::Active, Standing::GatePoisoned, Some(false)),
+        (Stood::Active, Standing::Closed, Some(true)),
+        (Stood::Overflowed, Standing::Free, Some(true)),
+        (Stood::Overflowed, Standing::CaptureHeld, None),
+        (Stood::Overflowed, Standing::CapturePoisoned, Some(true)),
+        (Stood::Overflowed, Standing::GateHeld, Some(true)),
+        (Stood::Overflowed, Standing::GatePoisoned, Some(true)),
+        (Stood::Overflowed, Standing::Closed, Some(true)),
+        (Stood::Unwound, Standing::Free, Some(false)),
+        (Stood::Unwound, Standing::CaptureHeld, None),
+        (Stood::Unwound, Standing::CapturePoisoned, Some(false)),
+        (Stood::Unwound, Standing::GateHeld, Some(false)),
+        (Stood::Unwound, Standing::GatePoisoned, Some(false)),
+        (Stood::Unwound, Standing::Closed, Some(true)),
+    ];
+    let got = cases.map(|(stood, standing, _)| {
+        let flag = capture_pass_standing(stood, standing, turn);
+        (stood, standing, flag)
+    });
+    assert_eq!(got, cases);
+    let later = capture_pass_standing(Stood::Overflowed, Standing::Free, |storage, counter| {
+        turn(storage, counter + 1)
+    });
+    assert_eq!(later, Some(true), "a counter the storage has not reached");
+    let ended = capture_pass_standing(Stood::Overflowed, Standing::Free, |storage, counter| {
+        finish_test_capture(storage, counter).unwrap();
+        turn(storage, counter)
+    });
+    assert_eq!(ended, Some(true), "a pass the storage ended");
 }
