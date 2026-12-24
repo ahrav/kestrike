@@ -284,6 +284,18 @@ fn open_refuses_a_failed_call_a_coded_reply_and_an_unusable_table_id() {
 }
 
 #[test]
+fn an_open_that_ends_at_its_lookup_prints_the_step_in_its_line() {
+    fn unreachable(_: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        Err(std::io::ErrorKind::HostUnreachable.into())
+    }
+    let client = store_client(Https::resolving(unreachable), "absent.invalid:80", DEADLINE);
+    let line = Table::open(client, NAME).unwrap_err().to_string();
+    let head = "DescribeTable call failed: Fault { action: \"DescribeTable\", stage: Connect, \
+                step: lookup, kind: HostUnreachable, elapsed: ";
+    assert!(line.starts_with(head), "{line}");
+}
+
+#[test]
 fn open_refuses_an_unusable_reply_or_a_table_keyed_otherwise() {
     let valid = described(&json!({}));
     let tagged =
@@ -1672,6 +1684,7 @@ fn coded_server_fault() -> Scripted {
         tls: false,
         requests: 1,
         expect: Expect::Reply(500, body),
+        step: None,
     }
 }
 
@@ -1987,4 +2000,38 @@ fn a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_change
         "a rewrite of the equal record stores equal bytes at a later version"
     );
     assert_eq!(written.version().get(), 3);
+}
+
+#[test]
+fn a_create_behind_a_read_with_a_second_reply_reads_its_own_refusal() {
+    let count = Mutex::new(0);
+    let server = serve(move |_| {
+        let mut count = count.lock().unwrap();
+        *count += 1;
+        match *count {
+            1 => {
+                let absent = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+                Answer::Keep([absent.as_slice(), absent.as_slice()].concat())
+            }
+            _ => {
+                let body = format!("{{\"__type\":\"{CONDITION_FAILED}\"}}");
+                let head = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                Answer::Keep([head.into_bytes(), body.into_bytes()].concat())
+            }
+        }
+    });
+    let mut store = Dynamo(table_at(Https::plain(), &server.host(), DEADLINE));
+    let key = Key::Shard(Shard::new(7).unwrap());
+    assert_eq!(store.read(&key), Ok(None));
+    assert_eq!(
+        store.write(&key, &Write::Create(vec![1])),
+        Outcome::NotCommitted(Refusal::Condition)
+    );
+    assert_eq!(
+        (server.served.connections(), server.served.requests()),
+        (2, 2)
+    );
 }

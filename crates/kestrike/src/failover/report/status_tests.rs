@@ -961,23 +961,15 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         "the second zone keeps its own LSN budget"
     );
     const READ_END: u64 = (1 << 48) - 1;
-    let wide = refused(|z| {
-        z[0].budgets.lsn = known(READ_END, READ_END);
-        z[1].budgets.lsn = known(30, READ_END);
-    });
-    let accepted = StatusReader::default()
-        .accept(&wide.unwrap(), key_of)
-        .unwrap();
-    assert_eq!(
-        [accepted.zones[0].budgets.lsn, accepted.zones[1].budgets.lsn],
-        [known(READ_END, READ_END), known(30, READ_END)],
-        "an LSN budget of limit 2^48 - 1 seals and accepts, at its limit and below it"
-    );
-    assert_eq!(
-        refused(|z| z[0].budgets.lsn = known(READ_END + 1, READ_END)),
-        field,
-        "an LSN budget whose next LSN passes the limit 2^48 - 1"
-    );
+    for (used, why) in [(READ_END, "at its limit"), (30, "below it")] {
+        let mut zones = vec![sample(1, 3), sample(2, 2)];
+        zones[1].budgets.lsn = known(used, READ_END);
+        assert_eq!(
+            writer().seal(&zones, SEALED, 0),
+            field,
+            "the writer seals the limit LSN_LIMIT + 1 alone: a budget of limit 2^48 - 1, {why}"
+        );
+    }
     for (limit, why) in [
         (READ_END + 1, "an LSN budget of limit 2^48"),
         (READ_END - 1, "an LSN budget of limit 2^48 - 2"),
@@ -1260,6 +1252,20 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let wide = edited(&[(lsn + 11, 0xFF), (lsn + 12, 0xFF)], 0)
         .expect("an LSN budget of limit 2^48 - 1 accepts");
     assert_eq!(wide.zones[0].budgets.lsn, known(30, (1 << 48) - 1));
+    let limit = [(lsn + 11, 0xFF), (lsn + 12, 0xFF)];
+    let low: Vec<(usize, u8)> = (3..9).map(|at| (lsn + at, 0xFF)).collect();
+    let spent = edited(&[&limit[..], &low].concat(), 0)
+        .expect("an LSN budget at the limit 2^48 - 1 accepts");
+    let end = (1 << 48) - 1;
+    assert_eq!(spent.zones[0].budgets.lsn, known(end, end));
+    assert_eq!(
+        edited(
+            &[&limit[..], &[(lsn + 2, 0x01), (lsn + 8, 0x00)]].concat(),
+            0
+        ),
+        Err(ReportError::Field),
+        "a next LSN of 2^48 under the limit 2^48 - 1"
+    );
     let over = edited(&[(pairs + 8, 0xFF)], 0).expect("pairs above the summed pair cap accept");
     assert_eq!(over.zones[0].attaches.pairs, known(0xFF, 64));
     assert_eq!(
