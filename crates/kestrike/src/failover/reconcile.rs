@@ -335,6 +335,7 @@ use crate::storage::store::{
     Alarm, Client, Flipped, Key, Read, Refusal, Store, StoreError, Tally, Tracked, WatermarkLog,
 };
 
+const CONFLICT: ReconcileError = ReconcileError::Conflict;
 const FLIP_ROUNDS: usize = 4;
 const REPLACEMENT_ROUNDS: usize = 4;
 
@@ -3216,7 +3217,6 @@ fn standby_successor(
     era: u32,
     binding: &Binding<'_>,
 ) -> Result<VolumeRecord, ReconcileError> {
-    const CONFLICT: ReconcileError = ReconcileError::Conflict;
     let listed = match binding.listing {
         Some(rows) => Some(
             rows.iter()
@@ -3270,7 +3270,6 @@ pub(crate) fn bind_listed(
     rows: &[Peer],
     listing: Option<&[String]>,
 ) -> Result<VolumeRecord, ReconcileError> {
-    const CONFLICT: ReconcileError = ReconcileError::Conflict;
     let listed = listing.unwrap_or_default();
     let mut filled = held.clone();
     let (mut binds, mut collides) = (false, false);
