@@ -6065,3 +6065,174 @@ fn a_rollback_refused_oversized_and_a_resume_refused_full_or_closed_reach_no_pha
         ((State::Admitting, None), None)
     );
 }
+
+#[test]
+fn a_reopen_over_a_latched_halt_admits_no_second_restart_under_an_identity_the_replaced_gate_abandoned()
+ {
+    let halt_of = |zone: &Zone| zone.fixture.zone.gate().unwrap().halt();
+    let (mut zone, _) = reporting_old();
+    let ticks = zone.rolled_back(&[], 2);
+    assert_eq!(ticks[0].admitted(), [OWNER]);
+    let restart = ticks[0].outcome.admitted[0];
+    for _ in 0..70 {
+        zone.step();
+    }
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(
+        (outcome.state, outcome.reason, halt_of(&zone)),
+        (halted.0, halted.1, halted.1)
+    );
+    let abandon = Command::Abandon { id: restart.id };
+    zone.fixture.zone.command(abandon.clone()).unwrap();
+    zone.step();
+    let abandoned = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    assert_eq!((zone.unreleased(), halt_of(&zone)), (0, halted.1));
+
+    zone.open(101);
+    zone.rebuild(Vec::new());
+    assert_eq!(halt_of(&zone), halted.1);
+    let mut renewed = rollback_of(zone.owner_color());
+    if let Command::Rollback { authorization, .. } = &mut renewed {
+        authorization.until_us = u64::MAX - 1;
+    }
+    zone.fixture.zone.command(renewed).unwrap();
+    zone.fixture.zone.command(abandon).unwrap();
+    let decided = zone.tick_with(&[]);
+    assert_eq!(
+        decided.outcome.decisions,
+        [Decision::Accepted, Decision::Accepted],
+        "the new gate installs the renewed rollback and answers the abandon from the row it kept"
+    );
+    assert_eq!(
+        (decided.admitted(), zone.unreleased(), halt_of(&zone)),
+        (Vec::new(), 0, None),
+        "the installed wave admits no restart under the abandoned identity"
+    );
+}
+
+/// A restart stands unreleased when the gate halts `ProgressUnverified`, and the log the controller hands the
+/// reopened phase leaves it out. The rebuild ends the restart as its `Abandon` would and keeps the row: the gate
+/// holds no unreleased action, a copy of that `Abandon` answers `Accepted` behind a renewed `Rollback`, the wave
+/// admits no second restart under the identity, and the loop sends no request. A rebuild that deletes the row
+/// answers the `Abandon` `Refused` with `unknown` and admits the restart again.
+#[test]
+fn a_reopen_over_a_latched_halt_abandons_a_restart_that_the_rebuild_s_log_leaves_out() {
+    let halt_of = |zone: &Zone| zone.fixture.zone.gate().unwrap().halt();
+    let (mut zone, _) = reporting_old();
+    let ticks = zone.rolled_back(&[], 2);
+    assert_eq!(ticks[0].admitted(), [OWNER]);
+    let restart = ticks[0].outcome.admitted[0];
+    for _ in 0..70 {
+        zone.step();
+    }
+    let halted = Some(Reason::ProgressUnverified);
+    assert_eq!((zone.unreleased(), halt_of(&zone)), (1, halted));
+    let sent = zone.requests().len();
+
+    zone.open(101);
+    zone.rebuild(Vec::new());
+    assert_eq!(
+        (zone.unreleased(), halt_of(&zone)),
+        (0, halted),
+        "the rebuild ends the restart that its log leaves out and keeps the halt"
+    );
+    let mut renewed = rollback_of(zone.owner_color());
+    if let Command::Rollback { authorization, .. } = &mut renewed {
+        authorization.until_us = u64::MAX - 1;
+    }
+    let abandon = Command::Abandon { id: restart.id };
+    zone.fixture.zone.command(renewed).unwrap();
+    zone.fixture.zone.command(abandon).unwrap();
+    let decided = zone.tick_with(&[]);
+    assert_eq!(
+        decided.outcome.decisions,
+        [Decision::Accepted, Decision::Accepted],
+        "the gate installs the renewed rollback and answers the abandon from the row it kept"
+    );
+    assert_eq!(
+        (decided.admitted(), zone.unreleased(), halt_of(&zone)),
+        (Vec::new(), 0, None),
+        "the installed wave admits no restart under the identity that the log left out"
+    );
+    assert_eq!(zone.requests().len(), sent, "the loop sends no request");
+}
+
+/// The phase stands open under a host cap of two and no spacing when a restart's progress bound latches a halt
+/// over its unsettled wave. A reopen under a wider spacing would keep that gate with state that does not fit the
+/// new bounds: the loop refuses it `Unfit` with `Spacing` and leaves the phase as it stood. The gate stays
+/// rebuilt with its halt and unreleased restart. The loop actuates the pre-refusal survey.
+/// The gate decides the queued `Abandon`.
+#[test]
+fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_leaves_the_phase() {
+    let halt_of = |zone: &Zone| zone.fixture.zone.gate().unwrap().halt();
+    let bounds = |hosts: u32, handoffs: u32, spacing_us: u64| {
+        Bounds::new(
+            hosts,
+            handoffs,
+            10 * S,
+            600 * S,
+            300 * S,
+            30 * S,
+            spacing_us,
+        )
+        .unwrap()
+    };
+    let gate = StandbyGate::qualified();
+    let (mut zone, _) = reporting_old();
+    let widened = (zone.fixture.zone).open_served(&gate, bounds(2, 2, 0), deadline(), 101);
+    assert_eq!(
+        widened,
+        Ok(()),
+        "a reopen over a gate with no halt takes any bounds"
+    );
+    zone.rebuild(Vec::new());
+    let ticks = zone.rolled_back(&[], 2);
+    assert_eq!(ticks[0].admitted(), [OWNER]);
+    let restart = ticks[0].outcome.admitted[0];
+    for _ in 0..70 {
+        zone.step();
+    }
+    let halted = Some(Reason::ProgressUnverified);
+    assert_eq!((zone.unreleased(), halt_of(&zone)), (1, halted));
+
+    zone.publish();
+    let standing = zone.survey();
+    let abandon = Command::Abandon { id: restart.id };
+    zone.fixture.zone.command(abandon).unwrap();
+    let refusals = [bounds(2, 2, 1), bounds(1, 2, 0), bounds(2, 1, 0)]
+        .map(|to| (zone.fixture.zone).open_served(&gate, to, deadline(), 102));
+    assert_eq!(
+        refusals,
+        [Reason::Spacing, Reason::HostCap, Reason::HandoffCap]
+            .map(|bound| Err(OpenRefusal::Unfit(bound))),
+        "a wider spacing, a lower host cap and a lower handoff cap over the unreleased restart"
+    );
+    let kept = zone.fixture.zone.gate().unwrap();
+    assert_eq!(
+        (kept.rebuilt(), kept.unreleased().count(), kept.halt()),
+        (true, 1, halted),
+        "the refused reopen leaves the gate rebuilt, with its row and its halt"
+    );
+    zone.actuated(standing);
+    let decided = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(
+        (decided.decisions, zone.unreleased()),
+        (vec![Decision::Accepted], 0),
+        "the survey taken ahead of the refusal is actuated, and the gate decides the queued abandon"
+    );
+    let lower = (zone.fixture.zone).open_served(&gate, bounds(1, 2, 0), deadline(), 102);
+    assert_eq!(
+        lower,
+        Err(OpenRefusal::Unfit(Reason::HostCap)),
+        "a host cap below the gate's own is refused over its unsettled wave"
+    );
+    let own = (zone.fixture.zone).open_served(&gate, bounds(2, 2, 0), deadline(), 102);
+    let reopened = zone.fixture.zone.gate().unwrap();
+    assert_eq!(
+        (own, reopened.rebuilt(), reopened.halt()),
+        (Ok(()), false, halted),
+        "the gate's own bounds are taken, and the reopen keeps the gate in its rebuild wait"
+    );
+}

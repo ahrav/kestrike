@@ -2673,7 +2673,7 @@ fn a_served_poll_after_a_fresh_activation_withdraws_once_the_own_entry_left_the_
             &holder(),
             target,
             own(),
-            Err(NotSole::Unreadable),
+            Err(crate::storage::PolledRefusal::UNREADABLE),
             &reads,
             sent_at
         ),
@@ -2859,8 +2859,8 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
             &mut Refusals::default(),
         )
         .unwrap();
-    let (.., (recorded, ended), _) = activated.into_parts();
-    assert_eq!((recorded, ended), (vec![own()], Vec::new()));
+    let parts = activated.into_parts();
+    assert_eq!((parts.recorded, parts.ended), (vec![own()], Vec::new()));
     assert_eq!(log.borrow()[..4], ["record", "volume", "shard", "host"]);
     assert_eq!(
         log.borrow()

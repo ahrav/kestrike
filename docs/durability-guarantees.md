@@ -103,11 +103,13 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   listing of the relisting and no shard write moved the version it expects. That barrier is the shard
   write-back of the step that took the listing, or the tick's post-pass where that step returned with no barrier.
   No bound of one tick holds for that window; the next clean listing and
-  the reconciliation behind the flip retire the relisted instance where no other live or paired host holds it,
-  the reconciliation by a detach of the
+  the reconciliation behind the flip retire the relisted instance, the reconciliation by a detach of the
   instance from the retired volume that the loop which retired it, or any loop whose survey lists the
-  attachment, sends. That detach names the retired volume alone, which the shard's record names neither active
-  nor spare at the read ahead of it, so it detaches no successor's state. A commit that lands behind a
+  attachment, sends. Ahead of that detach the loop reads the volume's record, which reads retired and binds the
+  instance in an entry, and behind it the shard's record, which names the volume neither active nor spare. The
+  detach names the retired volume alone, so it detaches no successor's state. On the active volume, the detach
+  of a relisted instance whose entry reads gone waits while another live or paired host holds that instance. A
+  commit that lands behind a
   reconciler's fence step that sees the relisted instance meets the write-back that step commits and reads not
   committed; a step whose write-back does not commit leaves the window open until a write-back lands.
   A commit in that window leaves the relisted owner attached to the displaced volume until the retirement's

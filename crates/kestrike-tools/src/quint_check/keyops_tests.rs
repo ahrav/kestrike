@@ -15,7 +15,7 @@ const DOCUMENT: &str = include_str!("keyops_recorded.json");
 fn recorded_cases_keep_all_fields_input_digests_and_argv() {
     pinned_provenance(DOCUMENT).unwrap();
     let path = "quint/keyops.qnt";
-    let bytes = fs::read(top().join(path)).unwrap();
+    let bytes = crate::quint_check::sweep_tests::read_bytes(&top(), path).unwrap();
     check_pin(path, &blob_id::<sha1::Sha1>(&bytes), MODEL_BLOB).unwrap();
     control(DOCUMENT, FAMILY_NAME, 72);
 }
@@ -216,7 +216,7 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
     for trace in declared.traces() {
         let leaf = format!("{}.itf.json", trace.name());
         let candidate = fixtures.0.join(&leaf);
-        fs::copy(original.join(leaf), &candidate).unwrap();
+        crate::quint_check::sweep_tests::staged(&original, &leaf, &fixtures.0).unwrap();
         fs::set_permissions(candidate, fs::Permissions::from_mode(0o444)).unwrap();
     }
     let probes = rows(DOCUMENT, "trace_probes").unwrap();
@@ -234,7 +234,7 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
         let directory = scratch.0.join(declared.directory());
         fs::create_dir(&source).unwrap();
         fs::create_dir_all(&directory).unwrap();
-        fs::copy(tree.join("quint").join(MODEL), source.join(MODEL)).unwrap();
+        crate::quint_check::sweep_tests::staged(&tree.join("quint"), MODEL, &source).unwrap();
         for trace in declared.traces() {
             let leaf = format!("{}.itf.json", trace.name());
             let candidate = directory.join(&leaf);

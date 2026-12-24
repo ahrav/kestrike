@@ -23,6 +23,9 @@ use crate::failover::zone_loop::directory::Directory;
 
 /// Default: the loop's tick period, 10 s.
 pub const TICK_US: u64 = 10_000_000;
+/// [`ZoneConfig::validate`] enforces a 1 ms floor. Entering the 10 s default in seconds fails the floor check
+/// (`tick_us = 10`); entering it in milliseconds passes (`tick_us = 10_000`).
+pub const TICK_FLOOR_US: u64 = 1_000;
 /// Default: the report periods within which a host's report sequence must have advanced for the host to read as
 /// reporting, 3.
 pub const FRESH_PERIODS: u32 = 3;
@@ -270,6 +273,9 @@ pub enum ConfigRefusal {
     SilentPeriods,
     /// `loss_ticks` is below 2, so one observation of state `error` would make a volume lost.
     LossTicks,
+    /// Validation returns `TickFloor` when `tick_us` falls below its tick floor, [`TICK_FLOOR_US`] for
+    /// [`ZoneConfig::validate`].
+    TickFloor,
     /// `tick_us` is above `report_period_us`, so the loop would read a host's reports less often than the host
     /// seals them.
     Tick,
@@ -464,7 +470,8 @@ impl ZoneConfig {
     /// The first failed check, in order: [`ConfigRefusal::Name`], [`ConfigRefusal::Directory`], a zero value in
     /// [`Field`] order, the owners' [`ConfigRefusal::Bounds`], [`ConfigRefusal::PairCap`], the replacement
     /// [`ConfigRefusal::Layout`], then [`ConfigRefusal::FreshPeriods`],
-    /// [`ConfigRefusal::SilentPeriods`], [`ConfigRefusal::LossTicks`], [`ConfigRefusal::Tick`],
+    /// [`ConfigRefusal::SilentPeriods`], [`ConfigRefusal::LossTicks`], [`ConfigRefusal::TickFloor`],
+    /// [`ConfigRefusal::Tick`],
     /// [`ConfigRefusal::Dwell`] when any dwell (checked in stopped, impaired, absence, loss order) is at or above
     /// `standby_target_us`, [`ConfigRefusal::AttachStuck`], [`ConfigRefusal::DetachSettle`],
     /// [`ConfigRefusal::FenceBound`], [`ConfigRefusal::DebtMax`], [`ConfigRefusal::Backoff`],
@@ -474,7 +481,7 @@ impl ZoneConfig {
     /// one listing per tick; the target also has to cover attach, enrollment and designation time, which `validate`
     /// leaves to the operator.
     pub fn validate(self) -> Result<ZoneBounds, ConfigRefusal> {
-        self.validated(DETACH_SETTLE_FLOOR_US)
+        self.validated(DETACH_SETTLE_FLOOR_US, TICK_FLOOR_US)
     }
 
     /// [`ZoneConfig::validate`] with `floor_us` in place of [`DETACH_SETTLE_FLOOR_US`], for a harness whose owners'
@@ -484,11 +491,12 @@ impl ZoneConfig {
         self,
         floor_us: u64,
     ) -> Result<ZoneBounds, ConfigRefusal> {
-        self.validated(floor_us)
+        self.validated(floor_us, 1)
     }
 
     /// The checks of [`ZoneConfig::validate`], with `floor_us` the value `detach_settle_us` must exceed.
-    fn validated(self, floor_us: u64) -> Result<ZoneBounds, ConfigRefusal> {
+    /// `validated` returns [`ConfigRefusal::TickFloor`] when `tick_us < tick_floor_us`.
+    fn validated(self, floor_us: u64, tick_floor_us: u64) -> Result<ZoneBounds, ConfigRefusal> {
         if !is_az(&self.name) {
             return Err(ConfigRefusal::Name);
         }
@@ -522,6 +530,9 @@ impl ZoneConfig {
         }
         if self.loss_ticks < 2 {
             return Err(ConfigRefusal::LossTicks);
+        }
+        if self.tick_us < tick_floor_us {
+            return Err(ConfigRefusal::TickFloor);
         }
         if self.tick_us > self.report_period_us {
             return Err(ConfigRefusal::Tick);
