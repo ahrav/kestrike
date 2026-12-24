@@ -1914,7 +1914,7 @@ impl Gate {
                 }
             }
         }
-        if receipts_of(&actions) > MAX_HOSTS.max(self.receipts()) {
+        if receipts_of(&actions) > MAX_HOSTS {
             return Err(RebuildError::Length);
         }
         let flying = |admitted: &&Admitted| admitted.progress == Progress::Unverified;

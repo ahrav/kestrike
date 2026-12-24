@@ -848,7 +848,7 @@
   {"case": "a_committed_handoff_rebuild_holds_the_bound_of_receipts",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn staged("}, {"before": "\n    }\n"}],
-   "count": {"if receipts_of(&actions) > MAX_HOSTS.max(self.receipts()) {": 1}},
+   "count": {"if receipts_of(&actions) > MAX_HOSTS {": 1}},
   {"case": "a_committed_handoff_rebuild_holds_the_bound_of_receipts",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn receipts_of("}, {"before": "\n}\n"}],
