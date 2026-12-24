@@ -106,7 +106,7 @@ use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::{
     Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Regression, Store,
-    StoreError, Unavailable, Version, Watermark, WatermarkLog, Write,
+    StoreError, Unavailable, UnreadFormat, Version, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{OpenReason, Session};
 
@@ -125,6 +125,9 @@ const UNLINK_RECORD: &str =
     "remove its other names, which `find -samefile` lists on its mount, and run again";
 
 const PRIVATE_WATERMARK: &str = "where the file is this store's own watermark, give it this user and mode 0600 (`chown` and `chmod 600`) and run again; otherwise restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+
+/// For [`UnreadFormat`], running the writer binary preserves the log's marks.
+const WRITER: &str = "run the binary that wrote it; the log stands as it was written";
 
 pub(super) const PRIVATE_STORE: &str = "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod 700`) and run again; a symbolic link or another file at that name is no store: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
@@ -1089,7 +1092,7 @@ fn headed(at: u64) {
 /// a clone of that hold, so the path names that directory for as long as the log is in use.
 pub(super) struct HeldLog {
     log: FileLog,
-    _dir: HeldDir,
+    dir: HeldDir,
 }
 
 impl HeldLog {
@@ -1110,14 +1113,38 @@ impl HeldLog {
                 false => format!("{kept}; {UNPLACED}"),
             }));
         }
-        let _dir = dir.clone();
-        Ok(Self { log, _dir })
+        let dir = dir.clone();
+        Ok(Self { log, dir })
+    }
+
+    fn located(&self, error: io::Error) -> io::Error {
+        match UnreadFormat::of(&error) {
+            Some(cause) => {
+                let path = self.dir.shown().join("watermark");
+                io::Error::new(error.kind(), UnreadLog { path, cause })
+            }
+            None => error,
+        }
     }
 }
 
+#[derive(Debug)]
+struct UnreadLog {
+    path: PathBuf,
+    cause: UnreadFormat,
+}
+
+impl std::fmt::Display for UnreadLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "soak watermark {}: {}", self.path.display(), self.cause)
+    }
+}
+
+impl std::error::Error for UnreadLog {}
+
 impl WatermarkLog for HeldLog {
     fn load(&self) -> io::Result<Watermark> {
-        self.log.load()
+        self.log.load().map_err(|error| self.located(error))
     }
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
@@ -1129,7 +1156,7 @@ impl WatermarkLog for HeldLog {
     }
 
     fn reload(&mut self) -> io::Result<Watermark> {
-        self.log.reload()
+        self.log.reload().map_err(|error| self.located(error))
     }
 }
 
@@ -1228,9 +1255,15 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 }
 
 /// `InvalidData` and `NotFound` from `Client::open` describe the watermark log's own state, so their text ends in
-/// an operator step: [`UNLINK`] for a [`Linked`] error and [`RESTORE`] for the rest.
+/// an operator step: [`WRITER`] for an [`UnreadLog`] error, [`UNLINK`] for a [`Linked`] error and [`RESTORE`]
+/// for the rest.
 /// Other reload I/O errors retain their original messages.
 fn unopened(error: io::Error) -> Unopened {
+    let unread = |cause: &(dyn std::error::Error + Send + Sync + 'static)| cause.is::<UnreadLog>();
+    if error.get_ref().is_some_and(unread) {
+        // A whole watermark with an unread format version requires the binary that wrote it; the log stays intact.
+        return Unopened::other(format!("{error}; {WRITER}"));
+    }
     if Misplaced::of(&error).is_some() {
         return Unopened::other(format!("soak watermark: {}", worded(&error)));
     }
@@ -1318,10 +1351,19 @@ fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
     let shard = Shard::new(SHARD).expect("nonzero shard");
     // A first run seeds the watermark before the client opens over it, so a shard record with no watermark
     // always means a lost log, which the client refuses.
-    let first = store
-        .load(&store.path(&Key::Shard(shard)))
-        .map_err(|error| Unopened::unread(&error))?
-        .is_none();
+    let first = match store.load(&store.path(&Key::Shard(shard))) {
+        Ok(item) => item.is_none(),
+        Err(error) => {
+            // `UnreadLog` takes precedence over the shard error so the diagnostic directs the operator to run the
+            // binary that wrote the log.
+            let unread =
+                |cause: &(dyn std::error::Error + Send + Sync + 'static)| cause.is::<UnreadLog>();
+            return Err(match log.load() {
+                Err(logged) if logged.get_ref().is_some_and(unread) => unopened(logged),
+                _ => Unopened::unread(&error),
+            });
+        }
+    };
     if first {
         match log.load() {
             Err(error) if error.kind() == io::ErrorKind::NotFound => log
@@ -1831,6 +1873,7 @@ fn reset_order(
 /// own, so where such an error lasts the look errs toward refusing a plan.
 /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 /// The look preserves all entries and refuses the plan when the watermark's pin, its load, or a staged watermark's judgment returns a placement failure.
+/// The look refuses the plan when the load returns [`UnreadFormat`] and the watermark's staging entry holds bytes.
 ///
 /// The watermark's writer stages under one exact name, which the directory resolves, so the look resolves
 /// that name through the held directory as well. Where it resolves to an entry that the listing does not
@@ -1895,6 +1938,11 @@ fn unguarded(
                 Ok(!judged.is_ok_and(|judged| judged.is_some_and(|log| log.is_none() || loads)))
             }
         }
+    }
+
+    fn staging_holds(store: &LocalStore, name: &str) -> bool {
+        name.strip_suffix(STAGING_SUFFIX) == Some("watermark")
+            && std::fs::symlink_metadata(store.dir.at(name)).map_or(true, |entry| entry.len() > 0)
     }
 
     /// The staging name of the store record `record`, where the store directory holds an entry under it that
@@ -1995,22 +2043,36 @@ fn unguarded(
         held.is_some_and(|held| held.nlink() > 1)
             || match loaded {
                 Ok(marked) => *marked,
-                Err(error) => error.kind() == io::ErrorKind::InvalidData,
+                Err(error) => {
+                    error.kind() == io::ErrorKind::InvalidData && UnreadFormat::of(error).is_none()
+                }
             }
     });
     if kept {
         return Ok(());
     }
     let loads = matches!(loaded, Some(Ok(_)));
+    let unread = match &loaded {
+        Some(Err(error)) => UnreadFormat::of(error),
+        _ => None,
+    };
     for name in stored.0 {
-        match staging_kept(store, name, loads) {
+        let kept = match staging_kept(store, name, loads) {
             Err(error) => return Err(unplaced(&error)),
-            Ok(false) => {}
-            Ok(true) => {
+            Ok(kept) => kept,
+        };
+        match unread {
+            Some(cause) if kept || staging_holds(store, name) => {
+                return Err(format!(
+                    "soak store: watermark: {cause}; with no shard record the staging entry {name:?} of the watermark is the writing build's to judge; {stopped}: keep both files in place, run the binary that wrote the watermark, and run the reset again"
+                ));
+            }
+            _ if kept => {
                 return Err(format!(
                     "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of its watermark, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
                 ));
             }
+            _ => {}
         }
     }
     // The watermark's exact staging name, looked up through the held directory as the reset looks up the two
