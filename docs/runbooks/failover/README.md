@@ -864,7 +864,7 @@ sudo -u {reconciler_user} jq '.zone, .version' -- {directory_file} &&
 # 3. The kept copy and the candidate, each a new name of mode 0600. Go on only where this prints "prepared".
 kept=$(sudo -u {reconciler_user} mktemp -- {directory_file}.kept.XXXXXXXX) &&
   new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
-  sudo -u {reconciler_user} sh -c 'umask 077 && cp -p -- "$1" "$2" && jq -f "$3" -- "$1" > "$4" 2> /dev/null && sync -- "$2" "$4"' sh {directory_file} "$kept" {directory_edit} "$new" &&
+  sudo -u {reconciler_user} sh -c 'umask 077 && cp -- "$1" "$2" && jq -f "$3" -- "$1" > "$4" 2> /dev/null && sync -- "$2" "$4"' sh {directory_file} "$kept" {directory_edit} "$new" &&
   echo "prepared $kept $new"
 # 4. The check. Go on only behind exit 0 and a line that names this step's edit alone.
 sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new"
@@ -927,7 +927,8 @@ The rules below state what each part shows and where the edit stops:
   and compare it with the current file, then rename it over the old one
   ([the reconciler guide](../../agents/reconciler.md#directory-file)). Parts 3
   to 5 do so. `mktemp` makes each name new and at mode 0600 before a byte is
-  written, and `jq`'s own messages, which can quote a key, go nowhere: where
+  written, `cp` writes into the name it is given and leaves that mode, and
+  `jq`'s own messages, which can quote a key, go nowhere: where
   part 3 prints no `prepared`, remove both names and stop. `$kept` holds the
   content the loop last admitted: keep it until part 5 has printed its count
   and a status document reads the new `directory_version`, and remove it then.
