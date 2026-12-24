@@ -1605,6 +1605,7 @@ pub struct Fencing {
     id: u64,
     steps: u64,
     awaiting: Option<u64>,
+    stamps: Vec<u64>,
 }
 
 impl fmt::Debug for Fencing {
@@ -1690,6 +1691,7 @@ impl Fencing {
             id: FENCINGS.fetch_add(1, Ordering::Relaxed),
             steps: 0,
             awaiting: None,
+            stamps: vec![0; usize::from(record.pages.get())],
         })
     }
 
@@ -2218,7 +2220,12 @@ impl Fencing {
 
     /// Adds `entry` to the coverage with no request, so FILL admission refuses its versions while its write waits.
     pub fn hold(&mut self, (key, interval): Entry) {
+        self.stamps[usize::from(page_of(&key, self.coverage.pages))] += 1;
         self.coverage.add(key, interval);
+    }
+
+    pub fn stamp(&self, key: &[u8; 32]) -> u64 {
+        self.stamps[usize::from(page_of(key, self.coverage.pages))]
     }
 
     /// Whether FILL admission may admit `version` of `key`: every page is fenced, the tenure is not withdrawn, and

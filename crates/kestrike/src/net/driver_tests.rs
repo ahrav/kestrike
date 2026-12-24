@@ -2568,7 +2568,7 @@ fn an_undecided_put_is_supplied_no_fragment_in_the_pass_behind_an_unsent_invalid
         let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
         scene.net.borrow_mut().set_rules(chain);
         // An invalidate takes the first entry and frees it at its terminal, so the put submitted behind the holder takes that entry and stands ahead of the holder in the step's order.
-        let first = scene.submit(key(1), asked, &[], 40_000);
+        let first = scene.submit(key(4), asked, &[], 40_000);
         let holder = scene.submit(key(2), put(&held), &held, 400_000);
         assert_eq!(scene.end(first, 100).outcome, Outcome::Acknowledged);
         // The slots that hold a piece, and those of them a device reference holds.
@@ -2594,7 +2594,7 @@ fn an_undecided_put_is_supplied_no_fragment_in_the_pass_behind_an_unsent_invalid
         scene.net.borrow_mut().set_faults(1, blocked);
         scene.silent = true;
         assert!(scene.cancel(holder));
-        let unsent = scene.submit(key(1), asked, &[], 40_000);
+        let unsent = scene.submit(key(4), asked, &[], 40_000);
         let now = scene.now();
         let next = scene.round();
         assert!(

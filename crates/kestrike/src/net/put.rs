@@ -171,6 +171,8 @@ pub struct Put<'s, 'a, P: Platform> {
     /// When the BEGIN was admitted, and when READY was sent; zero before.
     begun_us: u64,
     ready_us: u64,
+    /// `stamp` records the key's coverage-page stamp at BEGIN admission.
+    stamp: u64,
     /// The core's turn number at the PREPARE. A PUT whose PREPARE placement starts a run wait retries the placement
     /// from the next turn on.
     prepared_turn: u64,
@@ -1397,6 +1399,7 @@ impl<'m> PutCore<'m> {
             deadline_us,
             begun_us: now_us,
             ready_us: 0,
+            stamp: coverage.map_or(0, |fencing| fencing.stamp(&header.key)),
             prepared_turn: 0,
             expires_s: 0,
             lane,
@@ -2522,9 +2525,17 @@ impl<'m> PutCore<'m> {
         // The FILL's outcome is decided here: the owner thread alone changes the coverage, so none changes between this recheck and the index insert below.
         #[cfg(test)]
         let coverage = coverage.filter(|_| !SKIP_INSERT_RECHECK.with(std::cell::Cell::get));
-        if coverage
-            .is_some_and(|fencing| !fencing.admits(&put.fingerprint.key, put.fingerprint.version))
-        {
+        let stale = |fencing: &Fencing| {
+            let stamp = fencing.stamp(&put.fingerprint.key);
+            #[cfg(test)]
+            if STAMP_REVERSED.with(std::cell::Cell::get) {
+                return put.stamp > stamp;
+            }
+            put.stamp < stamp
+        };
+        if coverage.is_some_and(|fencing| {
+            !fencing.admits(&put.fingerprint.key, put.fingerprint.version) || stale(fencing)
+        }) {
             fill.abort();
             self.report.failed_publish += 1;
             self.fail(requests, serve, table, Status::Contended, now_us);
@@ -2645,6 +2656,8 @@ pub(super) fn take_proven_run_waits() -> usize {
 thread_local! {
     /// Planted: publication skips the coverage recheck at the index insert.
     pub(super) static SKIP_INSERT_RECHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// With `STAMP_REVERSED` set, publication treats the FILL as stale when `put.stamp` exceeds the page's stamp.
+    pub(super) static STAMP_REVERSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]

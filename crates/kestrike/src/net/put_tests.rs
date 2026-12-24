@@ -10076,6 +10076,52 @@ fn fill_coverage_checked_twice() {
     }
 }
 
+/// ADMISSION-BY-STAMP: a FILL takes the stamp of its key's coverage page at its BEGIN, and publication refuses it
+/// once an INVALIDATE held on that page has raised the page's stamp. Keys 7, 9 and 11 live on one page of the two
+/// and key 8 on the other. With the FILL of key 7 past READY, the tenure holds an INVALIDATE of key 9: the FILL,
+/// whose key no INVALIDATE names, ends `Contended` and stays unmapped. The FILL of key 8 publishes across an
+/// INVALIDATE of key 11, which its page does not hold. The entry check alone publishes key 7, and so does the
+/// control, which plants the stamp compare reversed.
+#[test]
+fn a_fill_in_flight_ends_when_its_page_takes_an_invalidate() {
+    let zero = version_zero();
+    let pages = std::num::NonZeroU16::new(2).unwrap();
+    let page = |name: u8| crate::storage::page_coverage::page_of(&key(name), pages);
+    assert_eq!(
+        (page(7), page(11), page(8)),
+        (page(9), page(9), 1 - page(9))
+    );
+    for reversed in [false, true] {
+        scene(&PRINCIPALS, |mut scene| {
+            let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+            let (fencing, _client) = fenced_coverage(&store, scene.owner.tenure());
+            scene.owner.install_coverage(fencing).unwrap();
+            let object = payload(100, 3);
+            let same = ready_named(&mut scene, request(3, 1), 7, &object);
+            scene.owner.coverage_mut().unwrap().hold((key(9), zero));
+            super::put::STAMP_REVERSED.with(|cell| cell.set(reversed));
+            let ended = finish_named(&mut scene, request(3, 1), same, 7, &object);
+            super::put::STAMP_REVERSED.with(|cell| cell.set(false));
+            if reversed {
+                assert_eq!(
+                    (ended, scene.visible(7)),
+                    (None, true),
+                    "the control publishes the FILL begun under the lower stamp"
+                );
+                return;
+            }
+            assert_eq!((ended, scene.visible(7)), (Some(Status::Contended), false));
+            let other = ready_named(&mut scene, request(0, 1), 8, &object);
+            scene.owner.coverage_mut().unwrap().hold((key(11), zero));
+            assert_eq!(
+                finish_named(&mut scene, request(0, 1), other, 8, &object),
+                None,
+                "the other page's stamp stands"
+            );
+        });
+    }
+}
+
 /// A store double that counts every request and, while `down` is set, answers each read unavailable and each write
 /// with an unknown outcome that does not apply, as a partition from the store would.
 #[derive(Clone)]
