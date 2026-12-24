@@ -5851,6 +5851,10 @@ fn an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_resta
         }),
         ..unheld
     };
+    let closing = Status {
+        phase: Phase::Closing,
+        ..unheld
+    };
     let rows = [
         ("entryless", entryless),
         ("suffix-only", suffix_only),
@@ -5861,6 +5865,7 @@ fn an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_resta
         ("the label retire", retire),
         ("a replacement's entry", replacement),
         ("the report's replacement-restarting shape", restarting),
+        ("a closing status with the no-holder entry", closing),
     ];
     let silent: Vec<&str> = (rows.iter())
         .filter(|(_, parked)| !health(&named, &[*parked], 10 * grace))

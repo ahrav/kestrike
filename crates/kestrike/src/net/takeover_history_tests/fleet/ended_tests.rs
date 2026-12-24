@@ -203,6 +203,7 @@ const HANDED_AT: usize = hosts::HANDED;
 const H0: u64 = 1001;
 const H3: u64 = 1004;
 const H5: u64 = 1006;
+const SMALL_OWNERS: [u64; 6] = [H0, H0, H0, H3, 1003, 1005];
 
 type Fired = Vec<(&'static str, &'static str)>;
 
@@ -371,6 +372,22 @@ fn parked_series(row: &Row) -> BTreeSet<String> {
     unheld_parks(row).into_iter().map(series).collect()
 }
 
+fn keeps_its_owners(row: &Row, placed: &[u64]) {
+    let (case, report) = (&row.case, &row.report);
+    let tried = &report.hosts.takeovers;
+    assert!(tried.is_empty(), "{tried:?}: {:?}", case.trace);
+    let owners = |cell: usize| -> BTreeSet<u64> {
+        let seen = case.owners.iter().filter(|seen| seen.0 == cell);
+        seen.map(|&(_, owner, ..)| owner).collect()
+    };
+    let owners: Vec<_> = (0..case.not_live.len()).map(owners).collect();
+    let placed: Vec<_> = placed
+        .iter()
+        .map(|&owner| BTreeSet::from([owner]))
+        .collect();
+    assert_eq!(owners, placed, "{:?}", case.owners);
+}
+
 fn gate_end(report: &Report) -> (crate::failover::rollout::State, Option<&str>) {
     let (_, _, state, reason) = report.waves.states.last().expect("a gate state");
     (*state, reason.as_deref())
@@ -412,6 +429,7 @@ fn a_rebooted_owner_s_parked_restart_pages_two_rounds_behind_the_crash() {
         let kept = rebooted(root, None, (None, OBSERVE), (Boot::Kept, false));
         assert_eq!(pages(&kept, &[3], H3).rows(), kept_rows);
         assert_eq!(kept.case.not_live, [0, 0, 0, 20, 0, 0]);
+        keeps_its_owners(&kept, &SMALL_OWNERS);
         assert_eq!(kept.case.through, kept.case.not_live);
         assert!(kept.case.removed.is_empty());
         assert!(kept.report.hosts.parks.is_empty());
@@ -447,6 +465,7 @@ fn a_rebooted_owner_s_parked_restart_pages_two_rounds_behind_the_crash() {
 #[test]
 fn past_the_restart_grace_a_parked_restart_keeps_its_record_and_a_silent_one_loses_it() {
     let read = (Some(100), 600);
+    let stalled = [("owner-stalled", TICKET)];
     let refused = |shard, host| (shard, host, Some("Holder"), ONE_REPORT);
     let one = (None, vec![3], H3, vec![refused(4, H0)]);
     let taken = vec![refused(1, H3), refused(2, H3), refused(3, H5)];
@@ -458,6 +477,8 @@ fn past_the_restart_grace_a_parked_restart_keeps_its_record_and_a_silent_one_los
 
             let paged = rebooted(root, *member, read, (Boot::Crash, false));
             let found = pages(&paged, cells, *host);
+            let rows = with_row(&stalled, ("hold-no-holder", PAGE));
+            assert_eq!(found.rows(), rows, "{:?}", paged.case.trace);
             assert_eq!(found.first("hold-no-holder"), Some((PAGE, 2)));
             assert_eq!(found.parked, vec![held(&paged, cells); 60]);
             assert_eq!(found.entries, rows_of(&[PARKED_UNHELD]));
@@ -467,7 +488,8 @@ fn past_the_restart_grace_a_parked_restart_keeps_its_record_and_a_silent_one_los
 
             let silent = rebooted(root, *member, read, (Boot::Crash, true));
             let found = pages(&silent, cells, *host);
-            assert_eq!(found.first("hold-no-holder"), None);
+            let rows = with_row(&stalled, ("producer-missing", TICKET));
+            assert_eq!(found.rows(), rows, "{:?}", silent.case.trace);
             assert_eq!(found.first("producer-missing"), Some((TICKET, 22)));
             assert_eq!(found.parked, vec![Held::new(); 60]);
             assert_eq!(takeovers(&silent.report), *taken, "{:?}", silent.case.trace);
@@ -543,11 +565,16 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         refused(1005),
         done(5, H5),
     ];
+    let halted = [
+        ("owner-stalled", TICKET),
+        ("shard-silent", TICKET),
+        ("wave-halted", PAGE),
+    ];
     for root in ROOTS {
         let paged = handed_over(root, Some(100), false);
         let read = pages(&paged, &[HANDED_AT], H5);
-        let severity = read.first("hold-no-holder").map(|(severity, _)| severity);
-        assert_eq!(severity, Some(PAGE));
+        let rows = with_row(&halted, ("hold-no-holder", PAGE));
+        assert_eq!(read.rows(), rows, "{:?}", paged.case.trace);
         let (ahead, parked) = read.parked.split_at(1);
         assert_eq!(ahead, [Held::new()]);
         assert_eq!(parked, vec![held(&paged, &[HANDED_AT]); 59]);
@@ -558,7 +585,9 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
 
         let silent = handed_over(root, Some(100), true);
         let read = pages(&silent, &[HANDED_AT], H5);
-        assert_eq!(read.first("hold-no-holder"), None);
+        let rows = with_row(&halted, ("producer-missing", TICKET));
+        let rows = with_row(&rows, ("owner-attach-ended", TICKET));
+        assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
         assert!(read.parked.iter().all(Held::is_empty), "{:?}", read.parked);
         assert_eq!(takeovers(&silent.report), taken, "{:?}", silent.case.trace);
         assert_eq!(moves(&silent.case), [1, 1, 3, 0, 1, 0]);
@@ -585,6 +614,7 @@ fn a_returned_zone_s_parked_restarts_page_on_each_of_its_six_volumes() {
         let kept = armed(&Config::zone_loss(root), zone(Boot::Kept, false));
         assert_eq!(pages(&kept, &[0, 1, 2], H0).rows(), tickets);
         assert_eq!(kept.case.not_live, [78, 78, 78, 78, 78, 78, 0, 0]);
+        keeps_its_owners(&kept, &[&SMALL_OWNERS[..], &[2001, 2004]].concat());
         assert_eq!(kept.case.through, kept.case.not_live);
         assert!(kept.report.hosts.parks.is_empty());
 
