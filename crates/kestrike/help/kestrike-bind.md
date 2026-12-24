@@ -839,6 +839,33 @@ renamed stands under its `.legacy` name, or behind a power cut under its
 staging name again, and the second run syncs the directories in the first
 case and moves the entry in the second.
 
+The lines that send an operator to `--move-kept` each name the entry's
+directory. A bind and a release print the kept line behind `owner lock:`.
+`kestrike-soak` prints it behind `kestrike-soak: owner lock:` for an entry
+of the state directory, and behind `kestrike-soak: soak store:` and
+`kestrike-soak: soak watermark:` for an entry of the state directory's
+`soak-store`; it ends at exit 2 behind the watermark's line, and behind
+`kestrike-soak: soak store: Unknown` where the entry holds the staging
+name of a record the run creates. `kestrike-client` prints it behind
+`kestrike-client: the state directory:` for `ready.tmp` and `end.tmp` of
+its `--state` directory and ends at exit 1. A lab build's `init` names the
+host key's or the assignment's staging name in a line that holds
+`the staging name of`. For each of them `--state-dir` is the state
+directory of the command that printed the line, as that command's own
+arguments name it.
+
+A regular file of the binary's user with one name is what a record write
+leaves where a power cut ended it under an earlier build. An entry of
+another type, of another user or of more names is one that no write of
+these programs leaves. A name that ends in `.legacy` is no staging name:
+no sweep removes an entry under one, and no bind, release, client, soak or
+owner refuses over one. The move frees the staging name and shows nothing
+of a later run: a `kestrike-soak` run still makes its receipt check and
+its other checks. A lab build's `reset` removes each regular file of
+`soak-store`, and each regular file of the state directory whose name
+opens with `authority-refused-` or `authority-unconfirmed-`, a `.legacy`
+file among them.
+
 The first line of a bind or a release that refused or failed names one of
 these codes:
 

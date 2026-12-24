@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -94,19 +94,19 @@ stood and nothing written, over an entry under such a name that another user own
 whose bytes are neither empty nor whole, over an entry under another spelling of such a name, and over any
 entry under the staging name of a key file it is about to write, the staged key file that an `init` which
 ended ahead of the rename leaves among them; that refusal's line holds `the staging name of` and names the file.
-Such an entry stays until the lab host's operator moves it aside and runs `init` again, by the item on a kept
-staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation: under that item's guard for the
-state directory's owner lock, with no listing, from the item's first read of the entry through its move and
-its sync. The refusal's line names the file, and the entry's name is that file's literal staging name. `dir`
-is the directory that holds the entry, the key file's own for a key file and the state directory for a host
-key or an assignment. `keys`, the configuration's `keys` path, and `dir` are each set as one shell-quoted
-word, `name="${keys##*/}.tmp"` for a key file, `name='host.key.tmp'` for a host key and
-`name='assignment.tmp'` for an assignment, and `kept="$dir/$name.legacy"`. Where the item's first read,
-`LC_ALL=C stat -c '%F %u %h %s %d %i' -- "$dir/$name"`, prints an error that ends
-`No such file or directory`, the refusal stands for an entry under another spelling of that name, as
-`host.key.TMP`, which the line does not name: make no move, and escalate to `{escalation_owner}` with the
-line and the output of `LC_ALL=C ls -lab -- "$dir/."`. Such an entry moves only where that listing
-identifies the one entry byte for byte.
+An entry under the staging name of a host key or an assignment, or under another spelling of one, stays until the lab
+host's operator moves it aside and runs `init` again. The move is the command of the item on a kept staging entry in
+[RB-bind-volume](RB-bind-volume.md) step 3's Deviation, `kestrike-bind --move-kept` with `--state-dir` and the
+configuration's `state` directory, run and read by its three ends as that item states: the command takes the state
+directory's owner lock, which `init` and `reset` take, and takes the entry by the bytes of its name, so another spelling,
+as `host.key.TMP`, moves as well. Run it only where the configuration's `keys` path names no entry of the state directory
+whose name ends in `.legacy`: the command moves an entry to such a name, and could put it at the key file's. For such a
+configuration move nothing, and escalate to `{escalation_owner}` with `init`'s line. An entry under the staging name of a
+key file stays outside the command: it stands in the key file's own directory, which a second configuration can share and
+which no lock of one state directory covers for both. For it, move nothing, and escalate to `{escalation_owner}` with
+`init`'s line and the configuration's `keys` path. `init` also ends with status 1, with nothing written, behind a line
+that holds `the staging sweep ahead of the write of`: its sweep failed to list the state directory, to read its user, to
+open or read an entry, to unlink one or to sync the directory behind an unlink, and an entry it unlinked ahead of a failed sync can stand again behind a power cut. Run `init` again, and where the line repeats, escalate to `{escalation_owner}` with it.
 `init` reads the host's instance and boot as the binder stamps them and as a start reads them, each only
 where no mount covers its file, and ends with status 1 ahead of the owner lock where either cannot be read
 so. `init` signs the assignment for the zone the host's metadata reports, read ahead of the owner lock; where
