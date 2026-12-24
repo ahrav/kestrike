@@ -184,7 +184,8 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// whose key outside it differs with how its file is loaded, in a source
 /// that spells the attribute with a space; an inline module of a file
 /// under the root whose `path` takes its children from outside it, where a
-/// macro beside its plain child can declare a file that no key names; a
+/// macro beside its plain child can declare a file that no key names, and
+/// one whose `path` is absolute, with a macro alone below it; a
 /// file outside the root that one declaration loads by a `path` and
 /// another, under the other side of a `cfg`, by its name; a path out of
 /// the root that writes a `..` behind a name, past a directory that no
@@ -223,6 +224,7 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let held =
         "#[path = \"../../benches\"]\nmod held {\n    mod kept;\n    declare! { mod hidden; }\n}\n";
     let kept_below = raises("kept");
+    let rooted = "#[path = \"/benches\"]\nmod held {\n    declare! { mod hidden; }\n}\n";
     let ungated = format!("{}mod tests;\n", raises("entry"));
     let omitted = raises("tests");
     let raw = format!("{}mod r#mod;\n", raises("entry"));
@@ -238,7 +240,7 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     );
     let macros =
         "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module";
-    let rows: [(&[(&str, &str)], &str); 14] = [
+    let rows: [(&[(&str, &str)], &str); 15] = [
         (
             &[(ENTRY, &ghost)],
             "../benches/tool/entry.rs:2:5: module ghost names no file outside the source root",
@@ -279,6 +281,10 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
                 ("crates/app/src/bin/tool.rs", held),
                 ("crates/app/benches/kept.rs", &kept_below),
             ],
+            "bin/tool.rs:2:5: an inline module of a file under the source root takes its children from outside it",
+        ),
+        (
+            &[("crates/app/src/bin/tool.rs", rooted)],
             "bin/tool.rs:2:5: an inline module of a file under the source root takes its children from outside it",
         ),
         (

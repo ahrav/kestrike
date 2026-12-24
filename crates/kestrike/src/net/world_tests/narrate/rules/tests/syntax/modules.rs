@@ -164,7 +164,8 @@ fn child_dirs(source: &str, inline: &[Part], mode: Modes) -> Vec<PathBuf> {
 
 /// Whether the inline module `declaration` of `source` loads its
 /// out-of-line children from a directory outside the source root under the
-/// lookup mode `loaded_by_path`.
+/// lookup mode `loaded_by_path`. A `path` for which the module map gives no
+/// directory, an absolute one, counts as outside the root.
 pub(super) fn children_outside(
     source: &str,
     declaration: &Declaration,
@@ -172,7 +173,7 @@ pub(super) fn children_outside(
 ) -> bool {
     let mut parts = declaration.inline.clone();
     parts.push(declaration.external.clone());
-    child_dir(source, &parts, loaded_by_path).is_some_and(|dir| dir.starts_with(".."))
+    child_dir(source, &parts, loaded_by_path).is_none_or(|dir| dir.starts_with(".."))
 }
 
 /// `inline_parts` uses the active inline declaration matching `label`;
