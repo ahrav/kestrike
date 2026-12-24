@@ -315,11 +315,7 @@ fn main() {
     let bare = held.as_ref().and_then(|held| {
         let own = fs::canonicalize(&libdir).is_ok_and(|resolved| resolved == held.lib());
         let own = own && sources.iter().all(Option::is_some);
-        // A library that the plan stages by its archive's path and names bare as well gives no
-        // digest: its archive links by two lines, and the bare one is left to the link's search.
-        let staged = |name: &String| plan.archives.contains(name) || plan.bundled.contains(name);
-        let apart = !plan.system.iter().any(staged);
-        (own && apart).then(|| bare_archives(held, &libdir, &plan.system))?
+        own.then(|| bare_archives(held, &libdir, &plan.system))?
     });
     // The lane's measure of the linked archives, where the lane states one, is held to the record's
     // own `Archive: ` lines. The variable is handed on as the environment holds it and read as Cargo
@@ -614,10 +610,11 @@ fn staged_archives(
 }
 
 /// The link name of the build script's copy of the archive of `name`, a library the link takes by
-/// a bare name: the checked name of the library, an underscore and `digest`, the SHA-256 of the
-/// copy's bytes. A file of another build under that name holds the same bytes.
+/// a bare name: a prefix of its own, the library's name, an underscore and `digest`, the SHA-256
+/// of the copy's bytes. A file of another build under that name holds the same bytes, and no
+/// archive's checked name is that name, since each of those opens with another prefix.
 fn bare_name(name: &str, digest: &str) -> String {
-    format!("{}_{digest}", metadata::checked_name(name))
+    format!("spdk_sys_bare_{name}_{digest}")
 }
 
 /// The file name of that copy in the copies' directory.
@@ -648,8 +645,13 @@ fn staged_bare(staged: &Path, bare: Vec<(String, fs::File)>) -> Option<Vec<(Stri
 
 /// Makes the copy of the open archive `source` of the bare name `name` in `staged` and gives the
 /// SHA-256 of the copy's bytes. The copy is created exclusively under a name of its own in that
-/// directory, filled, read once for its digest, and then linked exclusively under the name that
-/// carries the digest, so the name states the bytes of the file that stands under it. A path
+/// directory, filled, read once for its digest, and then renamed in that directory to the name that
+/// carries the digest, so the name states the bytes of the file that stands under it. Only a
+/// file of that name and of the same bytes, made by this call, can stand at that name ahead of
+/// the rename: the directory is new, and no copy of the plan takes a name of that prefix. `None`
+/// where an entry stands in `staged` at the library's checked name, as the plan's copy of an
+/// archive that the metadata names by its path and bare, or where that lookup fails other than
+/// as not found: such a library gives no digest. A path
 /// joins `made`, the files to remove where the batch is given up, at its creation by this call
 /// and no sooner.
 fn bare_copy(
@@ -659,6 +661,10 @@ fn bare_copy(
     made: &mut Vec<PathBuf>,
 ) -> Option<String> {
     let file = format!("lib{name}.a");
+    let planned = fs::symlink_metadata(staged.join(copy_file(name)));
+    if !planned.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+        return None;
+    }
     let created = staged.join(format!("{}.created", copy_file(name)));
     let archive = source.metadata().ok()?;
     let written = select::created(&created, &archive).ok()?;
@@ -667,9 +673,8 @@ fn bare_copy(
     metadata::check_archive_members(Path::new(&file), &opening).ok()?;
     let digest = sha256::hex(&fs::read(&created).ok()?);
     let copy = staged.join(bare_file(name, &digest));
-    fs::hard_link(&created, &copy).ok()?;
+    fs::rename(&created, &copy).ok()?;
     made.push(copy);
-    fs::remove_file(&created).ok()?;
     Some(digest)
 }
 

@@ -5288,8 +5288,7 @@ fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
     let copy = script.out.join(std::format!("archives/lib{copy}.a"));
     assert_eq!(std::fs::read(&copy).ok(), std::fs::read(&archive).ok());
     // With no row in the record as well, the link name ends in the SHA-256 of the copy's file.
-    let tag = std::format!("_{}", sha256(&copy));
-    assert!(line.ends_with(&tag), "{line} {tag}");
+    assert!(line.ends_with(&sha256(&copy)), "{line}");
     assert!(
         linked.passed && linked.stdout.lines().any(|line| line == passing),
         "the registry probe links the copy of {} by the plan's name:\n{}\n{}",
@@ -5614,7 +5613,11 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
     let copy_of_first = |script: &Script| {
         let copies = std::fs::read_dir(script.out.join("archives")).unwrap();
         let mut copies = copies.map(|entry| entry.unwrap().path());
-        copies.find(|copy| copy.to_str().unwrap().contains("kestrike_read_row"))
+        let named = |copy: &PathBuf| {
+            let file = copy.file_name().unwrap().to_str().unwrap();
+            file.contains("kestrike_read_row")
+        };
+        copies.find(named)
     };
     // A row of another digest, of the first library's archive and then of one of the plan's.
     for archive in [&read, &warm.lib.join("libspdk_nvme.a")] {
@@ -5699,9 +5702,16 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
         "the link took an archive that the script's run did not read:\n{}",
         String::from_utf8_lossy(&linked.stderr)
     );
-    // The copy's link name ends in the SHA-256 of the file that stands under it, by `sha256sum`.
-    let tag = std::format!("_{}", sha256(&copy));
-    assert!(named.ends_with(&tag), "{named} {tag}");
+    // The copy's link name ends in the SHA-256 of the file that stands under it, by `sha256sum`,
+    // and does not open with the prefix of the plan's copies' names, which the line of the
+    // plan's `libspdk_nvme.a` shows.
+    let link = named.strip_prefix("static:-bundle=").unwrap();
+    assert!(link.ends_with(&sha256(&copy)), "{link}");
+    let planned = |lib: &&String| lib.ends_with("spdk_nvme");
+    let planned = script.libs.iter().find(planned).expect("the plan's line");
+    let prefix = planned.split_once('=').unwrap().1;
+    let prefix = prefix.strip_suffix("spdk_nvme").unwrap();
+    assert!(!prefix.is_empty() && !link.starts_with(prefix), "{link}");
     // The two entries made in `lib` moved that directory's time: a further build under the same
     // measure and the same record runs the script, which reads the archives as they stand and
     // hands on no digest.

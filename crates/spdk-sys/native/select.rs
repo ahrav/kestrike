@@ -209,7 +209,8 @@ pub fn opened(path: &Path) -> io::Result<Option<fs::File>> {
 /// fails the call with [`io::ErrorKind::AlreadyExists`]. On Unix the file's mode at its creation
 /// is no wider than those bits, which the mask of the process may narrow, so a copy of a file
 /// that others may not read is at no moment open to them; the bits are then set whole, and its
-/// owner reads the file where `like` is read through a group alone.
+/// owner reads the file where `like` is read through a group alone. A file whose bits are not
+/// set is removed, with a refusal of that removal passed over, and the call gives the error.
 ///
 /// # Errors
 ///
@@ -227,7 +228,11 @@ pub fn created(path: &Path, like: &fs::Metadata) -> io::Result<fs::File> {
     #[cfg(not(unix))]
     let permissions = like.permissions();
     let file = options.open(path)?;
-    file.set_permissions(permissions).map(|()| file)
+    if let Err(error) = file.set_permissions(permissions) {
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(file)
 }
 
 /// An install's prefix, resolved once and held open. [`Held::open`] resolves the prefix, each
