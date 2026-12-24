@@ -45,18 +45,18 @@ labels! {
     /// A shard's standby state in an exception row.
     Standby, pub STANDBYS, [
         /// The record names a standby whose host reads live and holds a live attach of the active volume with its
-        /// pair enrolled.
+        /// pair enrolled, and the loop does not read that standby silent.
         Named,
         /// The survey reads the shard enrolling past its reservation, in phase `Reserved` or later, or enrolling
         /// with the reservation the tick's plan admitted. Either condition applies regardless of exposure relative
         /// to the standby target. A shard whose census slot the survey reads under another state reads by its named
         /// standby and its exposure.
         Enrolling,
-        /// The shard has had no live named standby whose pair is enrolled for its live attach of the active volume
-        /// for at most the zone's standby target.
+        /// The shard's exposure without a standby meeting the `Standby::Named` conditions is at most the zone's
+        /// standby target.
         Within,
-        /// The shard has had no live named standby whose pair is enrolled for its live attach of the active volume
-        /// for longer than the zone's standby target.
+        /// The shard's exposure without a standby meeting the `Standby::Named` conditions is longer than the zone's
+        /// standby target.
         Past,
         /// The survey could not judge the standby: the shard is unread, or its named standby holds a live attach
         /// of the active volume with its pair enrolled and its host reads unknown or in conflict, in every survey

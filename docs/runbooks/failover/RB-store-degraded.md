@@ -3,18 +3,18 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table while a process that opened it runs. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
 | Decision authority | `{oncall}` for the outage; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
 | Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record, or its raw item and `ver` where it cannot be read or decoded, reads as step L1 read it; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and that is no failed verification. On each branch the escalation is acknowledged. |
-| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2) and for a restore (steps R2 and R3). |
+| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a restore (steps R2 and R3), and for a denial, an expired token or a failed credential read of the role the service signs as (step 1). |
 | Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
 | Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record or its raw item and its `ver` (step L1), and the escalation record (step L2). |
 
@@ -60,7 +60,23 @@
 - **Target proof:** the store table `{store_table}` in `{region}`.
 - **Action:** read the unit's state, `systemctl status kestrike-reconciler`, and `status.json`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)): `complete.store`, the shard rows
-  with `state` `Unobserved` and `source` `Store` and their `error`, and `client`. The unit does not restart after
+  with `state` `Unobserved` and `source` `Store` and their `error`, and `client`. A running unit names a tick's
+  failed store reads in its journal, one line a tick:
+  `kestrike-reconciler: tick <n>: store: GetItem of <key> returned <fault>`, the key and the fault of the tick's
+  first failed read, with the count where more than one read failed
+  ([the reconciler guide](../../agents/reconciler.md#failed-reads)); a row's `error` reads
+  `Unavailable(<fault>)` where every failed read of its tick returned that fault. Tell the faults apart by
+  the line. A code, such as `AccessDeniedException`, `ThrottlingException`,
+  `ProvisionedThroughputExceededException`, `ResourceNotFoundException` or `ExpiredTokenException`, is the
+  store's own answer. `Unsent` is a call that ended before its first request byte, at the read of the
+  instance role's credentials or at the connect. `Transport` is a call that may have reached the store, and
+  the tick's duration is the separating read under it,
+  `jq '(.ended_us - .observed_us) / 1000000'` on the document whose `tick` is the line's, of the same
+  invocation: a tick shorter than one second for each read the line counts rules out that every counted read
+  ran to its 1 s deadline. A longer tick shows neither a silent store nor a slow one, the count holds the
+  failed reads of every fault, and where a later tick replaced that document the reading is unread. A
+  journal that was not read leaves the fault unread beyond the row's `error`, and an empty reply of
+  `journalctl` shows no absence of a line. The unit does not restart after
   exit 3, and a unit that stopped on exit 3 withdrew its store client whatever `client` reads: a withdrawing tick
   whose publish failed leaves the document of the tick before it. Read the hosts' `entries.store.unknown`,
   `entries.store.unavailable`, `entries.store.refused`, `entries.invalidations`, `entries.withheld` and
@@ -73,6 +89,21 @@
 - **Expected invariant:** the unit runs and `client` reads `Admitted`: an outage withdraws no client.
 - **Timeout:** none.
 - **Deviation:** by the client that withdrew, or by the unit's state where none did:
+  - No client withdrew, the unit runs, and its journal line names a code. `AccessDeniedException`: the role
+    the service signs as lacks `dynamodb:GetItem`, and a role that holds `dynamodb:DescribeTable` alone starts
+    and then fails every read; it goes to the role's owner: escalate to `{escalation_owner}` with the line, as
+    [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+    sends an EC2 denial. `ResourceNotFoundException`: the store found no table under the name at that read;
+    escalate to `{escalation_store}` at once with the line and the provider's check of this step, go on to
+    step 2, and enter [the restore section](#store-restore) only on its own entry conditions. A throttling
+    code, and every code this list does not name: escalate to `{escalation_store}` with the line and its
+    count, and go on to step 2. `ExpiredTokenException`: the store read the service's credentials as expired;
+    escalate to `{escalation_owner}` with the line and the time `date -u` prints on `{reconciler_host}`
+    beside a reference clock's. `Unsent`: read the tick's `instances:` and `volumes:` lines. Where one reads `failed at Credentials`
+    ([the reconciler guide](../../agents/reconciler.md#credential-read)), escalate to `{escalation_owner}`
+    with the lines; such a line is another call's of the same tick, and its absence rules no credential
+    failure out. In both cases go on to step 2 for an outage that the hosts' entries or the provider's check
+    show.
   - The reconciler's: `client` reads `ClientWithdrawn`, or the unit stopped on exit 3. Read its alarm in the last
     line `ClientWithdrawn: the store client's alarm reads ...` of that run
     (`journalctl -u kestrike-reconciler -n 50`), since `status.json` can hold an earlier tick. `Regression`,
@@ -87,10 +118,16 @@
     reconciler's journal does not carry it: a `ClientWithdrawn` line there names the reconciler's own alarm.
     `regression`, `checkpoint` or `namespace`: go to [the restore section](#store-restore). `log`: follow
     [a host owner's failed watermark log](#a-host-owners-failed-watermark-log).
-  - No client withdrew and the unit does not run: it reads inactive or failed after exit 2 or 4 or after a
-    stop, or it starts again every 75 s after exit 1, another exit status or a signal (`Restart=always`,
+  - No client withdrew and the unit does not run: it reads `failed` after exit 2 or 4, `inactive` after a
+    stop, or `activating (auto-restart)` between two runs, since it starts again every 75 s after exit 1,
+    another exit status or a signal (`Restart=always`,
     `RestartSec=75`, `RestartPreventExitStatus=2 3 4`). `status.json` is then the last run's document and shows
-    nothing of this outage: read the outage from the hosts' entries and the provider's check. By the last
+    nothing of this outage: read the outage from the hosts' entries and the provider's check. The unit's exit
+    status and `InvocationID` stand in `systemctl status` and `systemctl show` only on an enabled unit or on
+    one that ended `failed`; for a unit that is not enabled and reads `inactive (dead)` with no status, read
+    the journal's `Main process exited, code=exited, status=<n>/<NAME>` line of its last run, whose
+    `INVALIDARGUMENT`, `NOTIMPLEMENTED` and `NOPERMISSION` are the service manager's names for exits 2, 3 and
+    4 and carry no cause. By the last
     run's exit status and journal line (`journalctl -u kestrike-reconciler -n 50`):
     - A unit that step R1 of this runbook recorded and still holds stays stopped, whatever its exit status
       reads: a unit that step stopped, one it stopped between two runs, and one it found stopped and left as it
@@ -115,7 +152,12 @@
       2, and read `status.json` once a run publishes again. Where the provider's check of this step passes and
       the runs still end so, the store is not the cause: take the last branch.
     - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
-      service answered with an error code, or with a table that fails the open checks. Escalate to
+      service answered with an error code, or with a table that fails the open checks. A code that ends in
+      `AccessDeniedException` is a denial for the role the service signs as and goes to the role's owner:
+      escalate to `{escalation_owner}` with the line, as RB-control-plane step 2 sends an EC2 denial. A code
+      that ends in `ExpiredTokenException` goes to `{escalation_owner}` as well, with the line and the time
+      `date -u` prints on `{reconciler_host}` beside a reference clock's. For
+      every other code escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
       hosts.
     - Every other stopped state has a cause of its own, exit 1 with `stage: Credentials` in a
@@ -281,7 +323,14 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`.
 - **Action:** on each of them, first record the unit's state, `systemctl is-active kestrike-reconciler`, with
-  its read time; then `sudo systemctl stop kestrike-reconciler`. Keep `{state_dir}/watermark` as it
+  its read time, and whether a boot starts it, `systemctl is-enabled kestrike-reconciler`. A unit that reads
+  `disabled` while step R1's evidence, read as the Rollback reads it, shows a record of another run that still
+  holds the unit was disabled by that run: record that run's reading as this run's own. Then, for a unit that read
+  `enabled`, `sudo systemctl disable kestrike-reconciler`, and behind it
+  `sudo systemctl stop kestrike-reconciler`. The stop alone holds a unit until the next boot of its host,
+  which starts an enabled unit (`WantedBy=multi-user.target` in the unit file); the disable takes the unit out
+  of the boot ahead of the stop, and a unit that this step leaves enabled, or whose `is-enabled` cannot be read,
+  is not shown held across a boot (the Deviation). Keep `{state_dir}/watermark` as it
   is; do not run `init` on the directory. Read `Table.TableId`, `Table.CreationDateTime` and, where present,
   `Table.RestoreSummary` from the provider's reply:
   `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table} --output json`.
@@ -302,11 +351,14 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   leaves the unit in none of those states at the read, and a start that lands behind this read, also while this
   run still reads other units, are caught by no read of that Action and by no read of RB-control-plane step 3
   ahead of that start.
-- **Expected invariant:** each unit reads inactive, and stays stopped until the reopen step; each watermark file
+- **Expected invariant:** each unit reads inactive, and stays stopped until the reopen step, across a boot of
+  its host where this step disabled it; each watermark file
   keeps every mark its service raised.
 - **Timeout:** `TimeoutStopSec` of the unit (300 s).
 - **Deviation:** a unit already exited 3: leave it stopped. A reconciler whose configuration names the table
-  cannot be shown stopped: the fleet is not shown closed (step R3).
+  cannot be shown stopped: the fleet is not shown closed (step R3). A unit that stays enabled behind this
+  step's stop, or whose `is-enabled` reading failed, starts at a boot of its host: where a boot of that host
+  ahead of the reopen step cannot be ruled out, the fleet is not shown closed (step R3).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** before a planned restore, while `describe-table` still shows the `TableId` this
   step recorded, `sudo systemctl start kestrike-reconciler` returns it, on each unit whose recorded state read
@@ -326,11 +378,22 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   ahead of this step's first stop shows no run for the rollback to return, and the rollback does not start the
   unit even where a stop of this step ended a run that started behind the record. On a detected entry there is
   none: the name points at the table after the event, and the unit stays stopped.
+  Ahead of its starts the rollback enables again each unit whose record read `enabled`,
+  `sudo systemctl enable kestrike-reconciler`, under the same read of step R1's evidence as a start: a unit
+  that the read shows still held by another run, or does not show free of such a hold, stays disabled, and the
+  rollback's record names it. A run carries a reading it took from another run as its own, so the last hold to
+  clear enables a unit that the first run read `enabled`.
+  The rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk and waits for no
+  reader check: the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+  gates an install and holds no start. Behind the start, take the entry's running-file record where no record
+  covers the file.
   A run that this rollback starts prints `status_schema=<n>` ahead of the status line of the first tick whose
   sealed status it published, so the journal shows at that line that the run opened the table and published a
   sealed status.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
-  run the journal shows admitted on `{store_table}`, and the three fields with their read time. Each unit's
+  run the journal shows admitted on `{store_table}`, and the three fields with their read time. Whether each
+  unit read `enabled`, with the record of another run where this run took that run's reading, its running-file record where one was taken, and each disable. Each unit's
   state at the Action's later read with its read time and, for each unit found started at that read, the time
   of its second stop. Where this
   step's rollback ran: its time, and each unit it started or left as it was, with the time of the rollback's
