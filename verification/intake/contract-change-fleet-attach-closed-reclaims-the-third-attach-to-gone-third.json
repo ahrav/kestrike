@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-attach-closed-reclaims-the-third-attach-to-gone-third",
+  "kind": "contract-change",
+  "changed": "The transition and the invariant of fleet-attach-closed-reclaims-the-third-attach-to-gone, and the clause on the exhausted attach slots of fleet-repair-settles-every-shard-or-names-a-backed-blocker. H1's attach holds its pair and no owner of s2 serves, so its host's loss alone ends it no longer: the zone host hold stands until the operator lists the three lost hosts retired, and the capacity end then ends the attach. The fixpoint count's rule on a due end states the owner's service, and an attach of a retired host outside the record's roles is an end due with no bound. The witness of the reclaim is unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-attach-closed-reclaims-the-third-attach-to-gone",
+    "reason": "net::takeover_history_tests::fleet::repair_tests::a_volume_at_three_attaches_redesignates_its_surviving_attached_host_or_closes asserts the end of H1's attach, the three retired hosts and the fresh host's takeover, and net::takeover_history_tests::fleet::tests::the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_roles holds the retired host's row past the bound."
+  }
+}

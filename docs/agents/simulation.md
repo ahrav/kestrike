@@ -824,8 +824,9 @@ The fast tier runs root 1 of the scenarios, cells and planted controls that
 its tests select, and the scheduled rows alone run the others, among them
 `zone-paused` with its three zone-rule controls and the live controls of a
 withheld listing and of withheld detaches in `fleet-scheduled-roots`, and the
-drawn cycles in the `fleet-cycles` row. `zone-paused`'s held-ends and
-pair-drop witnesses keep one planted control each on the fast tier.
+drawn cycles in the `fleet-cycles` row. `zone-paused`'s exact-ends,
+served-ends and pair-drop witnesses keep one planted control each on the fast
+tier.
 Its serving duties poll with the
 control plane the fleet publishes from its zone doubles before each round's
 duties run. The fleet reaches the pair drop, the detach and the gone mark
