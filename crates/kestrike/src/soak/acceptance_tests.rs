@@ -1293,6 +1293,10 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                     !opened,
                     "row {function}: the mode went on to the part that holds its native steps"
                 );
+                let line = match line {
+                    "mappings: Boot" => super::bound_tests::another_boot(&setup.state),
+                    line => line.to_owned(),
+                };
                 assert_eq!(
                     exit_status(outcome),
                     (2, Some(format!("kestrike-soak: {line}"))),
@@ -1721,7 +1725,7 @@ fn the_checked_read_refuses_a_record_of_another_instance_or_boot_and_returns_the
             );
             assert_eq!(
                 other(|mappings| mappings.boot.push('1')),
-                Err("mappings: Boot".to_owned())
+                Err(super::bound_tests::another_boot(&setup.state))
             );
             assert_eq!(other(|_| {}), Ok(()));
             std::fs::remove_file(&path).unwrap();
@@ -4055,7 +4059,7 @@ fn a_capped_notice_child() {
 #[test]
 fn a_notice_past_the_file_size_limit_leaves_the_parked_process_alive_with_its_custody() {
     let dir = owner_lock_scratch("capped-notice");
-    let named = dir.to_str().expect("the scratch path is UTF-8");
+    let named = dir.as_os_str();
     let mut child =
         crate::exact_child::ExactChild::spawn(CAPPED_CHILD, &[(CAPPED_DIR, named)]).unwrap();
     let until = Instant::now() + SETTLED;
