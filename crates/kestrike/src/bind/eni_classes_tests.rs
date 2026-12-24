@@ -3,11 +3,11 @@ use super::binder_tests::{ALLOWLISTED, PEERS, neighbors_untouched, new_binder, u
 use super::eni::{EniClass, EniClasses, EniError};
 use super::fixture::{ENI, ENS6_ADDRESS, ENS6_LINK, FakeKernel, FakeMetadata, Fixture};
 
-const ROUTES: &str = "ip -4 -o route show table all dev ens6";
+pub(super) const ROUTES: &str = "ip -4 -o route show table all dev ens6";
 const RULES: &str = "ip -4 -o rule show";
 const ADDRESSES: &str = "ip -4 -o addr show dev ens6";
 const LINK6: &str = "ip -6 -o link show dev ens6";
-const ROUTES6: &str = "ip -6 -o route show table all dev ens6";
+pub(super) const ROUTES6: &str = "ip -6 -o route show table all dev ens6";
 const RULES6: &str = "ip -6 -o rule show";
 
 const HOST_RULES: &str =
@@ -20,7 +20,7 @@ const LOCAL: &str = "local 10.0.1.5 table local proto kernel scope host src 10.0
                      broadcast 10.0.1.255 table local proto kernel scope link src 10.0.1.5\n";
 const POLICY_RULE: &str = "32765:\tfrom 10.0.1.5 lookup 10001\n";
 
-fn set(kernel: &FakeKernel, command: &str, output: Option<String>) {
+pub(super) fn set(kernel: &FakeKernel, command: &str, output: Option<String>) {
     kernel.outputs.borrow_mut().insert(command.into(), output);
 }
 
@@ -418,14 +418,14 @@ fn a_device_event_at_the_classes_reading_leaves_the_bind_s_result() {
     );
 }
 
-const COMPLETE: &str = "ip -4 -o route show table all";
-const COMPLETE6: &str = "ip -6 -o route show table all";
+pub(super) const COMPLETE: &str = "ip -4 -o route show table all";
+pub(super) const COMPLETE6: &str = "ip -6 -o route show table all";
 const LINK_LOCAL6: &str = "fe80000000000000081122fffe334455 03 40 20 80     ens6\n";
-const DERIVED6: &str = "fe80::/64 proto kernel metric 256 pref medium\n\
+pub(super) const DERIVED6: &str = "fe80::/64 proto kernel metric 256 pref medium\n\
     local fe80::811:22ff:fe33:4455 table local proto kernel metric 0 pref medium\n\
     multicast ff00::/8 table local proto kernel metric 256 pref medium\n";
-const OWN: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
-const LOCAL_COPY: &str =
+pub(super) const OWN: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
+pub(super) const LOCAL_COPY: &str =
     "local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5\n";
 
 fn whole(entries: &[&str]) -> EniClass {
@@ -537,7 +537,7 @@ fn a_route_line_the_reader_cannot_place_leaves_the_route_classes_short_and_the_r
             "a policy route in the complete listing alone",
             COMPLETE,
             format!("{LOCAL_COPY}{} dev ens6\n", policy),
-            "",
+            "routes",
             short(&[]),
             short(&[]),
         ),
@@ -561,7 +561,7 @@ fn a_route_line_the_reader_cannot_place_leaves_the_route_classes_short_and_the_r
     }
 }
 
-fn with_ipv6() -> (Fixture, FakeKernel) {
+pub(super) fn with_ipv6() -> (Fixture, FakeKernel) {
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
     fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL6);

@@ -757,8 +757,9 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
             &format!(
                 "a route of the interface of --eni {eni} lies outside what a release restores, \
                  a route of the host stands beside one of its routes or could leave with the \
-                 interface or its addresses, or a route line could not be read; kestrike-bind \
-                 --help states the routes a bind admits"
+                 interface or its addresses, the listing of every table holds a route under \
+                 the interface's name that the listing by device does not, or a route line \
+                 could not be read; kestrike-bind --help states the routes a bind admits"
             ),
             classes,
         ),
@@ -3301,7 +3302,9 @@ mod tests {
                 "kestrike-bind: Eni(Unverifiable(\"routes\"))",
                 "a route of the interface of --eni eni-0123456789abcdef0 lies outside what a \
                  release restores, a route of the host stands beside one of its routes or could \
-                 leave with the interface or its addresses, or a route line could not be read",
+                 leave with the interface or its addresses, the listing of every table holds a \
+                 route under the interface's name that the listing by device does not, or a \
+                 route line could not be read",
             ),
             (
                 EniError::Unverifiable("rules"),

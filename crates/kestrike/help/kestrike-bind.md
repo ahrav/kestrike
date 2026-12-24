@@ -447,7 +447,14 @@ other than one link-local address refuses it with `ipv6`. A route of the
 ENI in a table other
 than main, apart from the kernel's local-table entries of its addresses,
 refuses the bind with `routes`. So does a main-table route of the ENI
-unless release replays it as the same route. Where the ENI carries a
+unless release replays it as the same route. A bind reads the ENI's
+routes in two listings of one `ip` run, the listing by device and the
+listing of every table, and refuses with `routes` a route that the second
+names under the ENI and the first does not hold in the same words, apart
+from the kernel's own entries of the ENI's addresses: a route added
+between the two listings is one, and a bind started again reads both
+afresh. A route added behind both listings leaves with the device, and a
+release does not restore it. Where the ENI carries a
 main-table IPv4 route to the destination 0.0.0.0, as its default route
 is, or an IPv6 default route, the bind
 refuses with `Eni(Management)` where it resolves the ENI, since such an

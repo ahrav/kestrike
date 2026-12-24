@@ -256,6 +256,8 @@ mod eni;
 #[cfg(test)]
 mod eni_classes_tests;
 #[cfg(test)]
+mod eni_listings_tests;
+#[cfg(test)]
 mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;

@@ -1403,6 +1403,7 @@ impl Host {
         // The listing by device prints no route's device, and the complete listing prints the device of
         // each route that has one.
         let mut complete = false;
+        let mut named: Vec<Vec<&str>> = Vec::new();
         // The words of the route line being read. One buffer serves every line.
         let mut listed: Vec<&str> = Vec::new();
         // `ip` ends a word at ASCII whitespace alone, and this read ends one at any whitespace. The vertical
@@ -1505,7 +1506,10 @@ impl Host {
                     Some(device) if device == netdev && route.encap => {
                         return Err(EniError::Unverifiable("routes"));
                     }
-                    Some(device) if device == netdev => {}
+                    Some(device) if device == netdev => {
+                        let at = route.dev_word_at;
+                        named.push([&listed[..at], &listed[at + 2..]].concat());
+                    }
                     _ => host_routes.push(route),
                 }
                 continue;
@@ -1576,7 +1580,7 @@ impl Host {
         }
         let routes: Vec<String> = admitted.iter().map(|route| route.words.join(" ")).collect();
         let output6 = (kept.output6.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
-        let (names, witnessed6) = ipv6_state(output6, netdev, link_local)?;
+        let (names, witnessed6, alone6) = ipv6_state(output6, netdev, link_local)?;
         // Release replays the main table alone, so a rule naming the device
         // by any of its names, or one of its addresses, refuses.
         let mut selected: Vec<&str> = addresses
@@ -1594,6 +1598,18 @@ impl Host {
             return Err(EniError::Unverifiable("addresses"));
         }
         if batch(admitted.iter().map(|route| route.words.iter().copied())).is_none() {
+            return Err(EniError::Unverifiable("routes"));
+        }
+        let mut unclaimed: Vec<&[&str]> = admitted.iter().map(|route| &route.words[..]).collect();
+        for words in &named {
+            let copy = RouteWords::read(words, true).ok_or(EniError::Unverifiable("routes"))?;
+            if derived_entry(&assigned, &copy.words) {
+                continue;
+            }
+            let own = (unclaimed.iter()).position(|own| *own == copy.words);
+            unclaimed.swap_remove(own.ok_or(EniError::Unverifiable("routes"))?);
+        }
+        if alone6 {
             return Err(EniError::Unverifiable("routes"));
         }
         // `ip` looks the word `all` up among the host's table names ahead of reading it as every table, and
@@ -2029,7 +2045,7 @@ fn ipv6_state<'o>(
     output: &'o str,
     netdev: &'o str,
     link_local: Option<Ipv6Addr>,
-) -> Result<(Vec<&'o str>, bool), EniError> {
+) -> Result<(Vec<&'o str>, bool, bool), EniError> {
     // Output with no link line of the device refuses ahead of every judgment of its routes.
     if !output.lines().any(|line| link_line(line, netdev)) {
         return Err(EniError::Unverifiable("ip"));
@@ -2045,6 +2061,7 @@ fn ipv6_state<'o>(
     // Whether a line an index leads has passed, which ends the route listings, and whether a route that
     // names its device has passed, which ends the listing by device.
     let (mut ended, mut complete) = (false, false);
+    let mut alone = false;
     for line in output.lines().filter(|line| !line.trim().is_empty()) {
         // Rules keep `dead` and `linkdown`, which can be device names; only
         // route lines print them as flags.
@@ -2065,7 +2082,7 @@ fn ipv6_state<'o>(
         if spaced(line) {
             return Err(EniError::Unverifiable("routes"));
         }
-        let listed: Vec<&str> = line.split_whitespace().collect();
+        let mut listed: Vec<&str> = line.split_whitespace().collect();
         // The listing by device leaves out, before `ip` 6.10, a route that names the device only in a next
         // hop or a nexthop object. The bind removes such a route, which the complete listing shows as a
         // multipath route with a next hop on the device or as a route that names no device.
@@ -2081,6 +2098,12 @@ fn ipv6_state<'o>(
                 || (route.device.is_none() && route.hops.is_empty())
             {
                 return Err(EniError::Unverifiable("routes"));
+            }
+            // Removing `dev` and its value puts `listed` in per-device format for `derived_entry6`.
+            if route.device == Some(netdev) {
+                let at = route.dev_word_at;
+                listed.drain(at..at + 2);
+                alone |= !derived_entry6(&listed, link_local);
             }
         } else {
             // A derived entry of the local table lists its table.
@@ -2099,7 +2122,7 @@ fn ipv6_state<'o>(
     if rules.iter().any(|rule| names_device(rule, &names, local)) {
         return Err(EniError::Unverifiable("rules"));
     }
-    Ok((names, witnessed))
+    Ok((names, witnessed, alone))
 }
 
 /// Whether `listed`, the words of a line of the IPv6 listing by device,
@@ -2296,6 +2319,7 @@ struct RouteWords<'r> {
     /// device a listing that is not by device names with `dev`.
     object: bool,
     device: Option<&'r str>,
+    dev_word_at: usize,
     /// How many next hops a multipath route lists, each behind a `nexthop`
     /// word that is no other word's value, and the device each names.
     nexthops: usize,
@@ -2439,6 +2463,7 @@ impl<'r> RouteWords<'r> {
             source: None,
             object: false,
             device: None,
+            dev_word_at: 0,
             nexthops: 0,
             hops: Vec::new(),
             words: kept,
@@ -2492,7 +2517,10 @@ impl<'r> RouteWords<'r> {
                     route.object = true;
                 }
                 "dev" if !strict && multipath => route.hops.push(*words.next()?),
-                "dev" if !strict => route.device = Some(*words.next()?),
+                "dev" if !strict => {
+                    route.device = Some(*words.next()?);
+                    route.dev_word_at = listed.len() - from.len();
+                }
                 "nexthop" if !strict => {
                     multipath = true;
                     route.nexthops += 1;

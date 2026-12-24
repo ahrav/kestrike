@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
 use super::fixture::{
-    ENI, ENI_BDF, ENS6_LINK, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK6_LOCAL,
-    NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line, rename_listed,
-    tmpfs_or_temp_dir,
+    ENI, ENI_BDF, ENS6_LINK, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK_LOCAL,
+    LOOPBACK6_LOCAL, NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line,
+    rename_listed, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::metadata::body;
@@ -3912,15 +3912,16 @@ fn the_capture_admits_a_gateway_whose_lookup_returns_a_unicast_route() {
     }
 }
 
-/// The state captured for `ens6` when `ip -4 -o` prints each of `listings`,
-/// a command's words and its output. Behind the output of the complete
-/// route listing stands the local-table entry of the ENI's address, as a
-/// listing of every table holds it.
 fn captured_state(listings: &[(&str, &str)]) -> Result<NetState, EniError> {
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
-    for (command, output) in listings {
-        let local = if *command == COMPLETE { ENS6_LOCAL } else { "" };
+    let complete = [(COMPLETE, "")];
+    for (command, output) in complete.iter().chain(listings) {
+        let local = if *command == COMPLETE {
+            LOOPBACK_LOCAL
+        } else {
+            ""
+        };
         kernel.outputs.borrow_mut().insert(
             format!("ip -4 -o {command}"),
             Some(format!("{output}{local}")),

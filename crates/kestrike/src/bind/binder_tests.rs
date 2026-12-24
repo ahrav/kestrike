@@ -16,8 +16,8 @@ use super::binder::{
 use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
-    RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo, neighbor_entry,
-    release,
+    LOOPBACK_LOCAL, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo,
+    neighbor_entry, release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -4384,6 +4384,8 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
             [Some(routes.to_owned()), Some(second_routes.to_owned())].into(),
         );
         drop(queued);
+        let witness = Some(LOOPBACK_LOCAL.to_owned());
+        (binder.kernel.outputs.borrow_mut()).insert(ROUTE_READ[1].to_owned(), witness);
         let bound = bind_eni_through(&binder, &FakeMetadata::new());
         (fixture, binder, bound)
     };
