@@ -983,3 +983,35 @@ fn a_fences_directory_replaced_while_the_probe_runs_takes_no_receipt() {
         assert_eq!(listing_top(&tree.0.join(folder)), NONE, "{folder}");
     }
 }
+
+/// A removal the tool cannot sync starts no command. The tool is started over a receipt of an
+/// earlier attempt with a filter of system calls that answers each `fsync` with `EIO`. It ends
+/// with status 2 and one line that holds that error's words, no entry stands in the fences'
+/// receipt directory, and neither stand-in made its file. A tool that does not sync its removal,
+/// or that syncs it behind the commands, starts both stand-ins and fails at the sync of its
+/// write.
+#[test]
+fn a_removal_that_cannot_be_synced_starts_no_command() {
+    let tree = tree(IDENTITY, REFUSED, EXPECT);
+    earlier(&tree.0);
+    let mut command = Command::new(BINARY);
+    command
+        .arg(&tree.0)
+        .arg("probe-fence")
+        .arg(tree.0.join("chaos/ledger.json"))
+        .arg(FENCE);
+    // SAFETY: `call_answered` makes two system calls and allocates nothing where the kernel
+    // takes the filter; where the kernel refuses it, the helper's panic aborts the started
+    // process, which the case then reads as a status that is no code.
+    unsafe {
+        command.pre_exec(|| {
+            crate::process_support::call_answered(libc::SYS_fsync, libc::EIO);
+            Ok(())
+        });
+    }
+    let ran = bounded(command, RUN);
+    ended(&ran, &tree.0, 2, "a removal that cannot be synced");
+    let cause = text(&ran.stderr);
+    assert!(cause.contains("Input/output error"), "{cause}");
+    assert_eq!(made(&tree.0), NONE);
+}

@@ -15,7 +15,7 @@
 //! device and inode. The removal and the write take the receipt by its name, so a link put on
 //! the way between a judgment and its act is followed, and the removal is synced through the
 //! directory that judgment opened, so that a crash of the host does not bring the earlier
-//! receipt back.
+//! receipt back on storage that honors a directory's sync.
 //!
 //! Behind the removal the tool starts the row's `probe.identity` and its `probe.command`, in
 //! that order. Each string is split into words by `split` of the crate's module `shell`, whose
