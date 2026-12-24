@@ -5,20 +5,24 @@ use std::process::Command;
 use std::string::String;
 use std::vec::Vec;
 
-const WRAPPED: [&str; 4] = [
+const WRAPPED: [&str; 5] = [
     "spdk_free",
     "spdk_get_ticks",
     "spdk_get_ticks_hz",
     "spdk_nvme_qpair_process_completions",
+    "usleep",
 ];
 
 const PROBE: &str = r#"
-enum script { SILENT, UNSTOPPED, DISABLED, LATE, UNREADY, AHEAD, QUEUE };
+enum script { SILENT, UNSTOPPED, DISABLED, LATE, UNREADY, AHEAD, QUEUE, REFAILED, REFAILED_SYNC };
+
+#define RESET_FAILS (script == REFAILED || script == REFAILED_SYNC)
 
 #define EARLIER 0x5a5a5000
 
 static enum script script;
 static uint64_t now, cleared;
+static int refail, held;
 static void *given[3];
 static int ring_frees, frees_enabled, unmaps, detaches;
 
@@ -60,7 +64,8 @@ static void answer(const struct spdk_nvme_cmd *cmd)
 	case SPDK_NVME_OPC_ASYNC_EVENT_REQUEST:
 		return;
 	case SPDK_NVME_OPC_IDENTIFY:
-		if (script == UNSTOPPED || script == DISABLED || script == LATE) {
+		if (script == UNSTOPPED || script == DISABLED || script == LATE ||
+		    (RESET_FAILS && refail)) {
 			failed = 1;
 			break;
 		}
@@ -111,7 +116,7 @@ static void step(void)
 		if (cleared == 0 && given[0] != NULL) {
 			cleared = now;
 		}
-		if (script == DISABLED || script == QUEUE ||
+		if (script == DISABLED || script == QUEUE || (RESET_FAILS && !held) ||
 		    (script == LATE && cleared != 0 && now - cleared >= 15000)) {
 			regs->csts.raw = 0;
 			sq_head = cq_tail = 0;
@@ -169,6 +174,12 @@ uint64_t __wrap_spdk_get_ticks_hz(void)
 	return 1000;
 }
 
+int __wrap_usleep(useconds_t microseconds)
+{
+	(void)microseconds;
+	return 0;
+}
+
 int32_t __wrap_spdk_nvme_qpair_process_completions(struct spdk_nvme_qpair *qpair, uint32_t max)
 {
 	step();
@@ -209,10 +220,43 @@ static void queue(void)
 	       at_refusal, ring_frees, frees_enabled);
 }
 
+static void refailed(void)
+{
+	struct spdk_nvme_detach_ctx *detach = NULL;
+	int rc = -EAGAIN, round;
+
+	if (attached == NULL) {
+		stop("the attach");
+	}
+	refail = 1;
+	if (spdk_nvme_ctrlr_reset(attached) == 0) {
+		stop("a reset that succeeded");
+	}
+	held = 1;
+	if (given[0] != (void *)(uintptr_t)regs->asq || given[1] != (void *)(uintptr_t)regs->acq ||
+	    !enabled_or_ready()) {
+		stop("a reset that left other admin queue addresses or a disabled controller");
+	}
+	if (script == REFAILED_SYNC) {
+		rc = spdk_nvme_detach(attached);
+	} else if (spdk_nvme_detach_async(attached, &detach) != 0 || detach == NULL) {
+		stop("the detach");
+	}
+	for (round = 0; round < ROUNDS && rc == -EAGAIN; round++) {
+		rc = spdk_nvme_detach_poll_async(detach);
+		step();
+	}
+	printf("detach behind a failed reset: result %d, kept %ld, %d ring frees, %d while enabled or "
+	       "ready, %d unmaps, %d detaches\n",
+	       rc, spdk_nvme_kept_ctrlr_count ? (long)spdk_nvme_kept_ctrlr_count() : -1L, ring_frees,
+	       frees_enabled, unmaps, detaches);
+}
+
 int main(int argc, char **argv)
 {
 	static const char *const NAMES[] = {"silent", "unstopped", "disabled", "late",
-					    "unready", "ahead", "queue"};
+					    "unready", "ahead", "queue", "refailed",
+					    "refailed-sync"};
 	struct spdk_env_opts env = {.opts_size = sizeof(env)};
 	struct spdk_nvme_transport_id trid = {};
 	struct spdk_nvme_ctrlr_opts opts;
@@ -223,9 +267,9 @@ int main(int argc, char **argv)
 	union spdk_nvme_vs_register vs = {.raw = 0};
 	int rc = -EAGAIN, round;
 
-	for (round = 0; round < 7 && (argc != 2 || strcmp(argv[1], NAMES[round]) != 0); round++) {
+	for (round = 0; round < 9 && (argc != 2 || strcmp(argv[1], NAMES[round]) != 0); round++) {
 	}
-	if (round == 7) {
+	if (round == 9) {
 		stop("its argument");
 	}
 	script = round;
@@ -278,6 +322,10 @@ int main(int argc, char **argv)
 	}
 	if (rc != 0) {
 		stop("the connect's end");
+	}
+	if (RESET_FAILS) {
+		refailed();
+		return 0;
 	}
 	if (script == QUEUE) {
 		queue();
@@ -366,6 +414,19 @@ fn a_failure_ahead_of_the_write_of_the_admin_queue_addresses_frees_as_the_pinned
         "connect refused: kept 0, 0 ring frees, 0 while enabled or ready, 1 unmaps, 1 detaches, \
          ASQ unwritten, CC.EN 0, CSTS.RDY 1\n"
     );
+}
+
+const KEPT_AT_THE_DETACH: &str = "detach behind a failed reset: result -16, kept 1, 0 ring frees, 0 \
+                                  while enabled or ready, 0 unmaps, 0 detaches\n";
+
+#[test]
+fn a_batched_detach_behind_a_failed_reset_keeps_the_controller_and_returns_ebusy() {
+    assert_eq!(ran("refailed"), KEPT_AT_THE_DETACH);
+}
+
+#[test]
+fn a_detach_behind_a_failed_reset_keeps_the_controller_and_returns_ebusy() {
+    assert_eq!(ran("refailed-sync"), KEPT_AT_THE_DETACH);
 }
 
 #[test]

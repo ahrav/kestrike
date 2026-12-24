@@ -39,6 +39,15 @@ and its caller reads the count ahead of the connect and behind it. A failure
 ahead of nvme_pcie_ctrlr_enable, and the detach of a controller that reached
 the ready state, take the pinned commit's road.
 
+The re-initialization of a reset sets init_gave_adminq as the first
+initialization does. Where it fails, the detach of the controller takes the
+same shutdown and the same read, and a detach that kept its controller says
+so: spdk_nvme_detach returns -EBUSY, and spdk_nvme_detach_poll_async returns
+-EBUSY once every destruction of its batch has ended. At the pinned commit
+both return 0 for every destruction. The kept controller stays allocated for
+the life of the process, and its handle takes no second detach.
+spdk_nvme_detach_poll returns no result.
+
 spdk_nvme_ctrlr_alloc_io_qpair (nvme_ctrlr.c line 447) connects the queue
 pair it made. The connect fails behind Create I/O Completion Queue where
 Create I/O Submission Queue fails (nvme_completion_create_sq_cb,
@@ -55,6 +64,39 @@ read of CC.EN and CSTS.RDY clear.
 Upstream SPDK holds both roads unchanged at its tag v26.09 (commit
 0bbb7fe4dccf), so the change is ours and takes no upstream hunk.
 
+diff --git a/lib/nvme/nvme.c b/lib/nvme/nvme.c
+--- a/lib/nvme/nvme.c
++++ b/lib/nvme/nvme.c
+@@ -128,7 +128,8 @@ spdk_nvme_detach(struct spdk_nvme_ctrlr *ctrlr)
+ 		nvme_delay(1000);
+ 	}
+ 
+-	return 0;
++	/* -EBUSY: the destruction kept the controller, and this handle takes no second detach. */
++	return rc == -EBUSY ? rc : 0;
+ }
+ 
+ int
+@@ -191,6 +192,8 @@ spdk_nvme_detach_poll_async(struct spdk_nvme_detach_ctx *detach_ctx)
+ 		if (rc == -EAGAIN) {
+ 			/* If not -EAGAIN, ctx was freed by nvme_ctrlr_detach_poll_async(). */
+ 			TAILQ_INSERT_HEAD(&detach_ctx->head, ctx, link);
++		} else if (rc == -EBUSY) {
++			detach_ctx->kept = true;
+ 		}
+ 	}
+ 
+@@ -198,8 +201,9 @@ spdk_nvme_detach_poll_async(struct spdk_nvme_detach_ctx *detach_ctx)
+ 		return -EAGAIN;
+ 	}
+ 
++	rc = detach_ctx->kept ? -EBUSY : 0;
+ 	free(detach_ctx);
+-	return 0;
++	return rc;
+ }
+ 
+ void
 diff --git a/lib/nvme/nvme_ctrlr.c b/lib/nvme/nvme_ctrlr.c
 --- a/lib/nvme/nvme_ctrlr.c
 +++ b/lib/nvme/nvme_ctrlr.c
@@ -181,7 +223,16 @@ diff --git a/lib/nvme/nvme_internal.h b/lib/nvme/nvme_internal.h
  	bool				needs_io_msg_update;
  
  	uint16_t			max_sges;
-@@ -1321,6 +1324,7 @@ void	nvme_ctrlr_destruct_async(struct spdk_nvme_ctrlr *ctrlr,
+@@ -1137,6 +1140,8 @@ struct spdk_nvme_ctrlr {
+ 
+ struct spdk_nvme_detach_ctx {
+ 	TAILQ_HEAD(, nvme_ctrlr_detach_ctx)	head;
++	/* A destruction of this batch kept its controller. */
++	bool					kept;
+ };
+ 
+ struct spdk_nvme_probe_ctx {
+@@ -1321,6 +1326,7 @@ void	nvme_ctrlr_destruct_async(struct spdk_nvme_ctrlr *ctrlr,
  int	nvme_ctrlr_destruct_poll_async(struct spdk_nvme_ctrlr *ctrlr,
  				       struct nvme_ctrlr_detach_ctx *ctx);
  void	nvme_ctrlr_fail(struct spdk_nvme_ctrlr *ctrlr, bool hot_remove);
