@@ -61,7 +61,7 @@ const TABLE: &[Row] = &[
     ("Frame", (3, 3), (3, 3)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (5, 5), (5, 5)),
+    ("Link", (6, 6), (6, 6)),
     ("Report", (6, 6), (6, 6)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
