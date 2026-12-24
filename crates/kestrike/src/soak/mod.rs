@@ -1732,7 +1732,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
             self.poll();
         };
-        if self.volume.holds_terminals() {
+        if self.volume.holds_terminals() || (quiesced && !self.reads.is_empty()) {
             self.poll();
         }
         if self.witnesses.served

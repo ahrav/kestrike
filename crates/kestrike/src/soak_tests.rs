@@ -620,6 +620,43 @@ fn a_withdrawal_the_close_reads_behind_a_failed_receipt_line_joins_it_and_keeps_
     );
 }
 
+#[test]
+fn a_read_back_read_the_device_queue_refuses_at_every_submit_ends_stalled_and_the_close_drains() {
+    use crate::storage::Operation;
+    let (storage, arena) = fixture();
+    let patience = Duration::from_millis(200);
+    let config = SoakConfig {
+        patience,
+        body_cap: 1,
+        ..CONFIG
+    };
+    let (mut soak, control) = soak(&storage, &arena, config);
+    filled_alone(&mut soak, 0);
+    assert!(soak.witnesses().served, "premise: the volume served");
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    };
+    let device = control.clone();
+    let refuse = move || while device.try_refuse_next(full).is_ok() {};
+    refuse();
+    crate::soak::AT_READ_BACK.set(Some(Box::new(refuse)));
+    let before = control.accepted(Operation::Read);
+    let ended = soak.close();
+    crate::soak::AT_READ_BACK.take();
+    let line = lifecycle(&ended);
+    assert_eq!(
+        control.accepted(Operation::Read) - before,
+        0,
+        "premise: the device took no read command: {line}"
+    );
+    assert!(
+        matches!(ended.failure, Some(SoakFailure::Stalled { .. })),
+        "{line}"
+    );
+    assert!(matches!(ended.closed, Closed::Drained(_)), "{line}");
+}
+
 fn held(storage: &Storage<TestPlatform>) -> Vec<u8> {
     let mut reader = storage.register().unwrap();
     let mut found = |n: u8| {
