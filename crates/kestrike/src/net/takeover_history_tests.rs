@@ -1531,7 +1531,7 @@ impl World {
     /// The shard record's generation, volume, checkpoint, cut and ancestry, and the media's metadata prefix.
     fn evidence(&self) -> (crate::storage::warm_sim::Manifest, Vec<u8>) {
         self.fixture_only("evidence");
-        let prefix = crate::storage::warm_sim::PREFIX as usize * IO_UNIT;
+        let prefix = crate::storage::warm_sim::prefix() as usize * IO_UNIT;
         let manifest = crate::storage::warm_sim::manifest(&self.records);
         (manifest, self.a.media.borrow()[..prefix].to_vec())
     }
@@ -2572,6 +2572,8 @@ type FleetDuties<'w> = crate::host::Duties<
     TestPlatform,
 >;
 
+const SUFFIX_STEP: u64 = 6;
+
 /// The suffix bounds of a tenure's suffix open: the World's own (`Serving::open_suffix`) and a fleet tenure's serving
 /// duties take the same bounds.
 fn suffix_bounds() -> crate::storage::checkpoint::SuffixBounds {
@@ -2582,7 +2584,7 @@ fn suffix_bounds() -> crate::storage::checkpoint::SuffixBounds {
             oldest_ns: 1 << 40,
             uncertified: 16,
         },
-        step: 2,
+        step: SUFFIX_STEP,
         margin: 5,
     }
 }
@@ -3405,7 +3407,21 @@ impl Grounds {
             fencer: fleet::owners::FencerClock::default(),
         }
     }
+
+    fn shared(share: crate::storage::HostShare) -> Self {
+        let read = u64::from(FLEET_READ_BLOCKS) * IO_UNIT as u64;
+        let admitted = share.bytes / u64::from(fleet::ROLES_MAX) >= read + IO_UNIT as u64;
+        let len = if admitted { read as u32 } else { 0 };
+        let before = crate::storage::volume_fixture::MAINTENANCE_LEN.replace(len);
+        let grounds = Self::over(crate::storage::warm_sim::storage_shared(1, share));
+        crate::storage::volume_fixture::MAINTENANCE_LEN.set(before);
+        grounds
+    }
 }
+
+const FLEET_READ_BLOCKS: u32 = 4;
+
+const _: () = assert!(SUFFIX_STEP.div_ceil(FLEET_READ_BLOCKS as u64) == 2);
 
 struct Pools<'g> {
     receive: super::packet::PacketPool<'g>,

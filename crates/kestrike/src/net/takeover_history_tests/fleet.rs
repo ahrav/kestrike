@@ -209,8 +209,11 @@ const WAIT_ROUNDS: u32 = 8_000;
 const FIRST_KEY_EPOCH: u64 = 16;
 const FIRST_HOST_ID: u8 = 0x40;
 pub(crate) const SHARE_BYTES: u64 = 1 << 22;
-/// The host share of [`Config::limited`], under which a takeover's recovery load meets its limiter.
-pub(crate) const LIMITED_SHARE_BYTES: u64 = 40_960;
+pub(crate) const BOOT_READ_BYTES: u64 = 4 * crate::storage::IO_UNIT as u64;
+pub(crate) const TAKEOVER_READ_BYTES: u64 =
+    BOOT_READ_BYTES + 2 * super::SUFFIX_STEP * crate::storage::IO_UNIT as u64;
+/// [`Config::limited`] sets the host share to half the combined read bytes of two takeovers and one boot.
+pub(crate) const LIMITED_SHARE_BYTES: u64 = (2 * TAKEOVER_READ_BYTES + BOOT_READ_BYTES) / 2;
 const SHARE_INTERVAL_US: u64 = 10 * ROUND_US;
 /// The tenure slots each host holds beyond its seeded roles when reconcilers run, for loads of shards it was
 /// designated for during the run.
@@ -4457,7 +4460,7 @@ impl<'c> Fleet<'c> {
             fleet.planted = true;
         }
         let grounds: Vec<Grounds> = (schedule.iter())
-            .map(|&(at, _)| Grounds::over(storage_shared(1, fleet.share(at))))
+            .map(|&(at, _)| Grounds::shared(fleet.share(at)))
             .collect();
         let pools: Vec<Pools<'_>> = grounds.iter().map(Pools::new).collect();
         let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
@@ -4549,7 +4552,7 @@ impl<'c> Fleet<'c> {
         bounds::tenures(planned).map_err(Stopped::Shape)?;
         members.extend(returns);
         let grounds: Vec<Grounds> = (members.iter())
-            .map(|&member| Grounds::over(storage_shared(1, fleet.share_on(member))))
+            .map(|&member| Grounds::shared(fleet.share_on(member)))
             .collect();
         let pools: Vec<Pools<'_>> = grounds.iter().map(Pools::new).collect();
         let mut slots = Slots {
