@@ -156,6 +156,7 @@ struct HostFile {
     zone: u16,
     partition: u32,
     color: u16,
+    #[serde(deserialize_with = "state")]
     state: StateFile,
 }
 
@@ -165,6 +166,21 @@ enum StateFile {
     Active,
     Draining,
     Retired,
+}
+
+/// A host's `state` must be a JSON string naming a [`StateFile`] variant in lowercase.
+fn state<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<StateFile, D::Error> {
+    struct Name;
+    impl serde::de::Visitor<'_> for Name {
+        type Value = StateFile;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a JSON string")
+        }
+        fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<StateFile, E> {
+            StateFile::deserialize(serde::de::value::StrDeserializer::new(name))
+        }
+    }
+    deserializer.deserialize_str(Name)
 }
 
 #[derive(Deserialize)]
