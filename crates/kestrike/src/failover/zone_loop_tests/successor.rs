@@ -709,3 +709,6 @@ fn a_second_successor_replaces_a_first_that_never_waits_beside_a_silent_standby(
     assert_eq!(state_of(survey.plan(), 1), PROTECTED);
     assert_eq!((named, slot), (Some(second), Some(second)));
 }
+
+mod kept_attach;
+mod run_ends;
