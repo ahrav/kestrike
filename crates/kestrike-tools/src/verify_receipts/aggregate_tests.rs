@@ -637,6 +637,61 @@ fn a_refusal_of_a_judging_read_leaves_the_barrier_lane_incomplete() {
     }
 }
 
+/// A barrier receipt that a read sent with `judge` set returns is held to the rules around
+/// its list as any other receipt is. With an empty list, a receipt of another revision than
+/// the expected one and a receipt whose completion is not `completed` each read that rule's
+/// reason, ahead of the list, and a receipt that leaves the lane's domain uncovered reads the
+/// domain's reason, behind it; none starts a second judgment. Null refusals of that read are
+/// no list: the lane's second judgment starts, and the lane is complete where that judgment
+/// refuses nothing.
+#[test]
+fn the_receipt_of_a_judging_read_is_held_to_the_rules_around_its_list() {
+    const WIDER: &[&str] = &["a::one", "a::three", "a::two"];
+    let name = "evidence-barriers-77-2";
+    let scanned = |saved: &str, refusals: &str, names: &'static [&'static str]| {
+        let scratch = Scratch::new("aggregate");
+        let lanes = &scratch.0;
+        let document = format!(r#"{{"receipt": {saved}, "refusals": {refusals}}}"#);
+        plant(lanes, name, &[("scan", ""), ("document", &document)]);
+        let selected = domains(&[("barriers", None, Some(names), None)]);
+        let mut children = Planted::new();
+        let verdict = judged(lanes, &selected, &mut children).unwrap();
+        let marks: Vec<bool> = children
+            .readings
+            .iter()
+            .map(|(_, reading)| reading.judge)
+            .collect();
+        assert_eq!(marks, [false, true]);
+        (verdict, children.judged)
+    };
+    let saved = receipt("barriers", None, NAMES, 2);
+    for (saved, names, wanted) in [
+        (
+            saved.replace("r1", "r0"),
+            NAMES,
+            "the receipt records revision 'r0', not the expected 'r1'",
+        ),
+        (
+            saved.replace("completed", "timeout"),
+            NAMES,
+            "completion timeout",
+        ),
+        (
+            saved.clone(),
+            WIDER,
+            "executed 2 names, missing ['a::three'], outside the domain []",
+        ),
+    ] {
+        let (verdict, judgments) = scanned(&saved, "[]", names);
+        assert_eq!(reason(&verdict, "barriers"), wanted);
+        assert!(!verdict.complete, "{wanted}");
+        assert!(judgments.is_empty(), "{wanted}");
+    }
+    let (verdict, judgments) = scanned(&saved, "null", NAMES);
+    assert_eq!(reason(&verdict, "barriers"), "complete");
+    assert_eq!(judgments, [(name.to_owned(), 300)]);
+}
+
 #[test]
 fn a_receipt_of_another_attempt_is_listed_and_left_out() {
     let scratch = Scratch::new("aggregate");
