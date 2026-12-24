@@ -580,8 +580,9 @@ no profile line of its own and is refused. The runner asks the build that
 question before a copy comes into force. A build whose launcher takes
 `--profile` refuses, once and by name, a document that names a profile
 the build cannot sweep, and the host opens no root for that copy. A build
-whose launcher predates the flag is not asked: its copy comes into
-force, and a sweep that meets such a profile exits 2 before any worker
+whose launcher predates the flag answers the same probe with its usage
+text and exit 2: its copy comes into
+force unprobed, and a sweep that meets such a profile exits 2 before any worker
 starts, which counts as a failed stint.
 
 A verdict belongs to a pair: the build and the document's profiles,
@@ -687,7 +688,7 @@ the old `builds/<build>/` before its rename, so a failed rename leaves no
 build there, and a failed sync after the rename removes the new
 `builds/<build>/`; either way the next fetch publishes it again; the
 host keeps sweeping the build it has, and the fetch is tried again after
-one stint length. The wait holds for the commit whose fetch failed: a
+one stint length of the latest document read. The wait holds for the commit whose fetch failed: a
 commit that `current.json` names in its place by then is fetched with no
 wait. A fetched build is [probed](#the-profile-probe) when
 its fetch returns and adopted at the next stint that starts after the
@@ -986,18 +987,23 @@ prints it under `instance`.
    the copy in force:
 
    ```sh
-   RECORD="$STATE/builds/$BUILD/record.json"
-   test "$(jq -r .build "$RECORD")" = "$BUILD" && echo "record ok"
-   test "$(sha256sum "$STATE/builds/$BUILD/archive/build" | cut -d' ' -f1)" = "$BUILD" &&
-     echo "archive ok"
-   test "$(sha256sum "$STATE/builds/$BUILD/campaign" | cut -d' ' -f1)" = \
-     "$(jq -r .campaign "$RECORD")" && echo "binary ok"
+   if printf '%s\n' "$BUILD" | grep -Eqx '[0-9a-f]{64}' && test -n "$INSTANCE"; then
+     echo "inputs ok"
+     RECORD="$STATE/builds/$BUILD/record.json"
+     test "$(jq -r .build "$RECORD")" = "$BUILD" && echo "record ok"
+     test "$(sha256sum "$STATE/builds/$BUILD/archive/build" | cut -d' ' -f1)" = "$BUILD" &&
+       echo "archive ok"
+     test "$(sha256sum "$STATE/builds/$BUILD/campaign" | cut -d' ' -f1)" = \
+       "$(jq -r .campaign "$RECORD" | grep -Ex '[0-9a-f]{64}' || echo none)" && echo "binary ok"
+   fi
    NEW=$(jq -r .commit.build "$STATE/assignments/$(jq -r .assignment "$STATE/state.json").json")
    echo "the copy in force names build $NEW"
    ```
 
-   Go on only when the three lines print `ok` and `NEW` is a build's
-   SHA-256 other than `BUILD`. The three checks compare the files with
+   Go on only when the four lines print `ok` and `NEW` is a build's
+   SHA-256 other than `BUILD`. The first line holds `BUILD` to 64
+   lowercase hex digits and `INSTANCE` to a value, and the other three
+   compare the files with
    the host's own record; they do not authenticate the record. While
    `NEW` is `BUILD`, `null` or empty, the host has not moved: the runner
    keeps a root of the assigned build, so wait until the host sweeps
@@ -1129,7 +1135,7 @@ of that README section states.
 ## `report`
 
 `sim-host report --bucket NAME [--build ID]` reads its clock once to judge
-ages, then every `roots/<campaign>/` prefix and every host record under
+the ages of host records and root snapshots, then every `roots/<campaign>/` prefix and every host record under
 `hosts/`, in key order, and then the publisher's record and the watch's
 stored report, through the `aws` CLI, and prints one JSON
 document. Reading the roots first means a host whose first record and
@@ -1336,7 +1342,10 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   `seconds` and `written` beside that document. A stored report stays
   in the bucket when its watch stops or is retired, and `report` keeps
   flagging it under any `--build` once it passes its bound. To retire a
-  watch, stop it and then delete `reports/latest.json` from the bucket.
+  watch, stop and disable its unit and then delete `reports/latest.json`
+  from the bucket. A put the watch sent before it stopped can store the
+  report again, so read the key once more after the store's wait for a
+  put, and delete a report that returned.
 - `roots` holds a row per root of a listed build: `build`, `host`, `stint`,
   `written`, `stint_seconds`, each summed value, `pass`, `alarmed`,
   `confirmed` and `unconfirmed`. `confirmed` is the envelope's count, and
@@ -1361,8 +1370,8 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
     host of that state, with a `root` of `null` and a `detail` that names
     the `host` and its `reasons`; a key whose instance part is no instance
     id raises `missing` with the `key` instead. The report's clock, read
-    once before the `roots/` listing, judges every record and snapshot
-    age.
+    once before the `roots/` listing, judges the age of every host
+    record and of every root snapshot.
   - `alarm` for a root whose `sweep-status` carries an `alarm` other than
     `null`. An `alarm` that is not text raises the flag with the detail
     `a value that is not text`.
@@ -1452,7 +1461,8 @@ A sum with values from some of its roots prints their sum, a sum with no
 value from any root prints `unknown`, and `pass` or `unproven` of a build
 with no root in that class prints 0. A build's `unconfirmed` prints no
 partial sum: one root of the earlier envelope, which holds no
-`confirmed`, leaves it `unknown` until that root leaves the bucket. A ratio prints `unknown` unless
+`confirmed`, leaves it `unknown` until that root's runner stores an
+envelope with the count or the root leaves the bucket. A ratio prints `unknown` unless
 every root of the build supplies both of its values.
 
 The report's judgment differs from `status` in these rules: a snapshot
