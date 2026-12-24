@@ -735,7 +735,11 @@ watermark: bytes there that do not decode are a
 regression (WATERMARK in `crates/kestrike/src/storage/store/client.rs`).
 That shard's error reads `Regression(Value(...))`, the client withdraws,
 every later read returns `Withdrawn`, and the run exits 3 after the tick.
-Volume records, receipts and the census hold no mark and read `Codec`. A
+Volume records, receipts and the census read `Codec`: receipts and the
+census hold no mark, and the mark the client keeps in memory for a volume
+record judges the version of a decoded record alone. A volume record that
+decodes below that mark reads `Regression(Value(...))`, with the same
+withdrawal and exit. A
 looked-up volume record, or the reread receipt of a shard the directory
 omits, that does not decode leaves every shard read and `store` in
 `complete`. The volume whose record does not decode counts nothing beside
