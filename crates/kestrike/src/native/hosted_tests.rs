@@ -3055,7 +3055,9 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
     assert_eq!(admit().map(drop), Err(read), "neither device");
     for (from, to, field) in REFUSED_VALUES {
         written_with(&entry, from, to);
-        let read = format!("the mappings: Format({field:?})");
+        let read = format!(
+            "the mappings: {entry:?}: the file's `{field}` is missing, repeated, unknown or malformed"
+        );
         assert_eq!(admit().map(drop), Err(read), "{field}");
     }
     mappings(false).write(&entry).unwrap();

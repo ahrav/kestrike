@@ -2478,7 +2478,8 @@ catalog's rows that link it, a VERIFIED entry without a MET tabletop rehearsal
 naming at least one path, or without each action source's SHA-256, an entry
 that reads VERIFIED, with no stale reason, while its `paths` leave out the
 anchor of a `### Step` heading of its file (an entry that reads VERIFIED WITH
-LIMITATIONS may, and a step added after the rehearsal reads the entry STALE), an
+LIMITATIONS may, and a step added after the digest was recorded reads the entry
+STALE), an
 entry that reads VERIFIED over a page with a line that looks like a step
 heading and is none the step rule counts, as "Recording a rehearsal" of
 `docs/runbooks/failover/README.md` states both forms, and a
@@ -2685,8 +2686,10 @@ file. `judge` refuses, naming the entry, a record supplied for an entry that
 records none, a record it cannot read and a record whose bytes' SHA-256 is
 not the digest the entry records, with both digests. The item
 `runbook-coverage` cites the source `runbooks`: `judge` grades it MISSING
-while the alarm catalog is absent, holds no row or holds a row whose runbook
-has no index entry, naming each such row and, behind them, each runbook of
+while the alarm catalog is absent, holds no row or holds a ticket row whose
+runbook has no index entry (a paging row with none is `check`'s refusal, and
+`judge` then writes no receipt), naming each such row and, behind them, each
+runbook of
 the other rows that reads another grade than VERIFIED, and otherwise as the
 worst of the index entries the catalog's rows name, each aged by the item's
 `max_age_days`,

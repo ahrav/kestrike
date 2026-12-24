@@ -2158,10 +2158,15 @@ fn a_stuck_entry_that_binds_no_instance_is_refused_its_end_under_a_row_the_listi
     let stuck_us = cell.bounds.config().attach_stuck_us;
     let own = contradict(&mut cell, candidate);
     let owner = cell.shard(1).owner;
-    let looked_up = [Peer {
-        host: candidate,
-        instance: own,
-    }];
+    let looked_up = |cell: &Cell| -> Vec<Peer> {
+        let holder = poll::Holder {
+            volume: volume(1),
+            host: owner,
+            instance: instance(owner.get()),
+        };
+        let lookup = |host: Host| (host == candidate).then_some(own);
+        crate::host::inputs::peers(&holder, &cell.volume(1), lookup).unwrap()
+    };
     let clean = (Some(Ok(())), poll::Verdict::Continue);
     cell.restart();
     let restarted = cell.now_us;
@@ -2178,10 +2183,29 @@ fn a_stuck_entry_that_binds_no_instance_is_refused_its_end_under_a_row_the_listi
         let refused = outcomes.iter().find(|outcome| outcome.step == end);
         let refused = refused.map(|outcome| (outcome.verdict, outcome.reclaim));
         assert_eq!(refused, REFUSED.filter(|_| due), "{at}");
-        assert_eq!(holder_poll(&cell, owner, &looked_up), clean, "{at}");
+        assert_eq!(holder_poll(&cell, owner, &looked_up(&cell)), clean, "{at}");
     }
     assert_eq!(cell.volume(1), before);
     assert_eq!(detaches(&cell), []);
+
+    let stray = cell.fixture.listing.as_ref().unwrap().hosts.iter();
+    let stray = stray
+        .clone()
+        .find(|row| row.host == candidate)
+        .unwrap()
+        .instance;
+    assert_ne!(stray, own);
+    plant_volume(&cell, 1, |held| {
+        let ended = held.events.iter_mut().find(|event| event.seq == entry.1);
+        let ended = ended.unwrap();
+        (ended.kind, ended.instance) = (EventKind::Ended, Some(stray));
+    });
+    assert!(cell.listed(1).contains(&own.as_str().to_owned()));
+    let (listing, verdict) = holder_poll(&cell, owner, &looked_up(&cell));
+    let foreign = crate::failover::attachments::Mismatch::Foreign(own.as_str().to_owned());
+    assert_eq!(listing, Some(Err(foreign)));
+    assert!(matches!(verdict, poll::Verdict::Retire(_)), "{verdict:?}");
+    plant_volume(&cell, 1, |held| *held = before.clone());
 
     name(&mut cell, candidate, own);
     cell.restart();
@@ -2444,6 +2468,17 @@ fn reserve_beside(refused: Refused, writes: u32) {
     );
     let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
     assert_eq!(named(&seen, at, end), REFUSED, "{refused:?}");
+    let before = cell.volume(1);
+    for _ in 0..3 {
+        let (survey, outcomes) = cell.tick();
+        assert!(
+            parked(&survey, 1),
+            "{refused:?}: {:?}",
+            survey.plan().shards
+        );
+        assert_eq!(recorded(&outcomes, 1), [], "{refused:?}");
+    }
+    assert_eq!(cell.volume(1), before, "{refused:?}");
 }
 
 #[test]
@@ -2725,17 +2760,29 @@ fn two_wrong_facts_that_the_listing_cannot_contradict_detach_the_owner_and_the_s
         if owner_bound {
             rebind(&cell, first, Some(stray));
         }
+        cell.unenrolled.push(peer.get());
         assert_eq!(cell.listed(1), [attached.as_str().to_owned()]);
         let mut seen = Vec::new();
-        let mut protected = None;
+        let (mut protected, mut detached) = (None, None);
         for tick in 0..40 {
             let at = cell.now_us;
             let (survey, outcomes) = cell.tick();
             assert_eq!(survey.plan().refused, [], "{owner_bound} {at}");
+            let requested = |outcome: &Outcome| outcome.reclaim == Some(Reclaim::DetachRequested);
+            detached = detached.or(outcomes.iter().any(requested).then_some(tick));
             seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
             let state = survey.plan().shards[0].state;
             protected = protected.or((state == ShardState::Protected).then_some(tick));
+            let read = state == ShardState::Protected;
+            assert_eq!(read, protected.is_some(), "{owner_bound} {tick}: {state:?}");
+            assert_eq!(cell.volume(1).enrolled(peer), None, "{owner_bound} {tick}");
         }
+        assert!(
+            detached
+                .zip(protected)
+                .is_some_and(|(detached, read)| detached < read),
+            "{owner_bound} {detached:?} {protected:?}"
+        );
         let outcomes: Vec<Outcome> = seen.iter().map(|(_, outcome)| *outcome).collect();
         assert_eq!(recorded(&outcomes, 1), [Verdict::Advance], "{owner_bound}");
         assert_eq!(bound(&cell, 1, first), Some(stray), "{owner_bound}");
