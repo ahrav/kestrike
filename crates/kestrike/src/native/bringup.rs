@@ -640,11 +640,11 @@ pub(crate) trait Stages<P: Platform> {
         reason = "a refused release hands the arena back by value, as the arena's own release does"
     )]
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>>;
-    /// Claims the network function `mappings` record for a hosted start, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci`, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The bring-up calls this nowhere, so a start that is no hosted start claims nothing.
+    /// Claims the network function `mappings` record for a hosted start, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci` and shows an ENA's PCI id, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The bring-up calls this nowhere, so a start that is no hosted start claims nothing.
     ///
     /// # Errors
     ///
-    /// The refusal of the dataplane's `claim`: a stale inventory, one that records no network interface, a function that does not stand on `vfio-pci`, or a `config` that refuses its open.
+    /// The refusal of the dataplane's `claim`: a stale inventory, one that records no network interface, a function that does not stand on `vfio-pci` or shows another device than an ENA, or a `config` that refuses its open.
     fn claim(&mut self, mappings: &Mappings) -> Result<(), DataplaneError>;
     /// Shows the claimed function's bus mastering off for a hosted start that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering and reads the clear back. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off. The bring-up calls this nowhere: its release clears a function's bus mastering through an attached port's stop alone.
     ///

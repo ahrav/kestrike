@@ -6,7 +6,8 @@
 //!   ones the environment may attach.
 //! - [`claim`] takes the recorded network function for a hosted start ahead of
 //!   its environment: the inventory is this host's, from this boot, the
-//!   function stands on `vfio-pci`, and its command register opens.
+//!   function stands on `vfio-pci` and shows an ENA's PCI id, and its command
+//!   register opens.
 //!   [`Claimed::stop`] shows that function's bus mastering off where the start
 //!   ends with no stop of its port proven, and writes its register only
 //!   where a port of the start's environment holds the function.
@@ -44,7 +45,7 @@ use super::pci::{BUS_MASTER, Command};
 use super::registration::{ArenaRegistration, DeviceStopped};
 use super::watchdog::Supervisor;
 use super::wire::Station;
-use crate::bind::{EniBinding, Host, Mappings, MappingsError, VFIO, WcError, WcManifest};
+use crate::bind::{ENA_PCI, EniBinding, Host, Mappings, MappingsError, VFIO, WcError, WcManifest};
 
 /// Source ports per endpoint, from its base port.
 pub const SOURCE_PORTS: u16 = 8;
@@ -148,7 +149,7 @@ pub const PATCHES: (Option<&str>, &str) = (spdk_sys::INSTALL_PATCHES, spdk_sys::
 /// Why the dataplane did not attach or start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataplaneError {
-    /// The inventory is from another instance or boot, the host's identity is unreadable, it names another port, or, for a hosted start's claim, its ENI does not stand on `vfio-pci` (`binding`).
+    /// The inventory is from another instance or boot, the host's identity is unreadable, it names another port, or, for a hosted start's claim, its ENI does not stand on `vfio-pci` (`binding`) or its function shows another device than an ENA (`device`).
     Inventory(&'static str),
     /// The inventory records no ENI.
     NoEni,
@@ -248,7 +249,7 @@ pub(crate) fn current_eni<'m>(
 
 /// The recorded network function as a hosted start claims it ahead of its environment's native initialization: its address, the MAC the inventory records for it, and the checked access to its command register.
 ///
-/// A claim is no control of the function. It shows that the inventory is this host's, from this boot, that the function stood on `vfio-pci` when its driver link was read, and that its `config` opened: enough to refuse a start over a record that no completed bind left, ahead of any native step, and to hold the access a later [`stop`](Self::stop) needs. Control is shown by a port of the start's own environment at this address, which `stop` is told.
+/// A claim is no control of the function. It shows that the inventory is this host's, from this boot, that the function stood on `vfio-pci` when its driver link was read and showed an ENA's PCI id, and that its `config` opened: enough to refuse a start over a record that no completed bind left, ahead of any native step, and to hold the access a later [`stop`](Self::stop) needs. Control is shown by a port of the start's own environment at this address, which `stop` is told.
 #[derive(Debug)]
 pub(crate) struct Claimed {
     bdf: String,
@@ -256,11 +257,11 @@ pub(crate) struct Claimed {
     command: Command,
 }
 
-/// Claims the inventory's network function for a hosted start, with `open` as the opener of the function's command register: [`Command::open`] for the process's own stages. The inventory's freshness is read first, by [`current_eni`], then the function's driver link, by the bind module's own reading of it, and the register is opened last, so a stale inventory opens no function.
+/// Claims the inventory's network function for a hosted start, with `open` as the opener of the function's command register: [`Command::open`] for the process's own stages. The inventory's freshness is read first, by [`current_eni`], then the function's driver link and its PCI id, by the bind module's own readings of them, and the register is opened last, so a stale inventory opens no function, and neither does an address that now shows another device: the bring-up puts the recorded address on the native environment's probe list, and a refusal behind that probe cannot undo it.
 ///
 /// # Errors
 ///
-/// `Inventory` naming the host, instance or boot check, or `NoEni`; `Inventory("binding")` where the function's driver link does not read `vfio-pci`, the link a completed bind ends on, or cannot be read; and `Port` with the kind of the open's refusal, as the port's attach names a refused open of its function.
+/// `Inventory` naming the host, instance or boot check, or `NoEni`; `Inventory("binding")` where the function's driver link does not read `vfio-pci`, the link a completed bind ends on, or cannot be read; `Inventory("device")` where the function's vendor and device IDs are not an ENA's, by the IDs the bind module binds, or cannot be read; and `Port` with the kind of the open's refusal, as the port's attach names a refused open of its function.
 pub(crate) fn claim(
     host: &Host,
     mappings: &Mappings,
@@ -269,6 +270,12 @@ pub(crate) fn claim(
     let eni = &current_eni(host, mappings)?.eni;
     if host.driver_link(&eni.bdf).flatten().as_deref() != Some(VFIO) {
         return Err(DataplaneError::Inventory("binding"));
+    }
+    if !host
+        .pci_id(&eni.bdf)
+        .is_some_and(|id| ENA_PCI.contains(&id))
+    {
+        return Err(DataplaneError::Inventory("device"));
     }
     let command = open(host, &eni.bdf)
         .map_err(|refused| DataplaneError::Port(PortError::Pci(refused.kind())))?;
