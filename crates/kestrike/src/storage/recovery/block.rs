@@ -569,11 +569,12 @@ impl std::fmt::Display for Roots {
                     write!(f, " generation {generation} sequence {sequence}")
                 }
                 Err(Undecodable::Invalid) => f.write_str("not whole (invalid)"),
-                Err(Undecodable::Unsupported { version }) => {
-                    write!(f, "not whole (unsupported version {version:#06x})")
-                }
+                Err(Undecodable::Unsupported { version }) => write!(
+                    f,
+                    "version {version:#06x} of another encoding, crc holds, another role"
+                ),
                 Err(Undecodable::Foreign { version }) => {
-                    write!(f, "not whole (foreign version {version:#06x})")
+                    write!(f, "version {version:#06x} of another encoding, crc holds")
                 }
                 Err(Undecodable::ForeignLayout) => f.write_str("not whole (foreign layout)"),
             }

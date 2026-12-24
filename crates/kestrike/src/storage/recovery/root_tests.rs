@@ -1,7 +1,10 @@
 //! The tests check the root codec against golden blocks with hand-computed offsets and use the same blocks to check the root-slot reader. They verify the decode order required by WHOLE-OR-ABSENT and the bootstrap decision for every pair of slot probes.
 
+use super::super::device::BlockWrite;
 use super::super::record::Crc32c;
-use super::block::{FormatId, Layout, RootRead, Roots, Undecodable, roots};
+use super::block::{
+    FormatId, Header, Layout, Role, RootRead, Roots, Undecodable, roots, seal, verified,
+};
 use super::layout::Slot;
 use super::root::{Decision, Probed, Root, decide, decode, encode};
 use super::{MetadataOutcome, ROOT_AREA};
@@ -748,6 +751,56 @@ fn a_sealed_root_reads_whole_and_a_root_of_another_version_reads_foreign() {
     assert!(!previous.whole());
     assert_eq!(
         previous.to_string(),
-        "slot A at 0 not whole (foreign version 0x8003); slot B at 4096 not whole (foreign version 0x8003)"
+        "slot A at 0 version 0x8003 of another encoding, crc holds; \
+         slot B at 4096 version 0x8003 of another encoding, crc holds"
     );
+
+    let mut torn = root_area(&[(0, PREVIOUS[0]), (4096, PREVIOUS[1])]);
+    torn[64] ^= 1;
+    assert_eq!(
+        slots(&torn).to_string(),
+        "slot A at 0 not whole (invalid); slot B at 4096 version 0x8003 of another encoding, crc holds"
+    );
+}
+
+#[test]
+fn a_slot_a_that_records_no_root_block_length_reads_invalid_and_slot_b_still_reads_whole() {
+    const UNIT_AT: usize = 12;
+    for recorded in [0u32, 5, 40_960] {
+        let mut area = root_area(&[(0, EMPTY), (4096, ONE)]);
+        area[UNIT_AT..UNIT_AT + 4].copy_from_slice(&recorded.to_le_bytes());
+        let read = slots(&area);
+        assert_eq!(
+            (read.a, read.b),
+            (SLOT_INVALID, [Some(SLOT_WHOLE), None, None, None]),
+            "a recorded unit of {recorded}"
+        );
+    }
+
+    let header = Header {
+        role: Role::Root,
+        format: FORMAT,
+        generation: 7,
+        sequence: 3,
+        index: 0,
+    };
+    for unit in [4608u32, 20_480] {
+        let layout = Layout {
+            unit,
+            metadata_units: 16,
+        };
+        let mut slot_a = vec![0; unit as usize];
+        seal(Crc32c::detect(), layout, header, &mut slot_a);
+        assert_eq!(
+            verified(Crc32c::detect(), &slot_a, BlockWrite::Atomic, 0),
+            Ok((FORMAT, 7, 3)),
+            "premise: the block of {unit} bytes is whole over its own length"
+        );
+        let read = slots(&root_area(&[(0, &slot_a)]));
+        assert_eq!(
+            (read.a, read.b),
+            (SLOT_INVALID, [None; 4]),
+            "a slot A whole over {unit} bytes"
+        );
+    }
 }

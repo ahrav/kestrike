@@ -139,6 +139,8 @@ fn a_record_with_a_verified_header_and_a_damaged_chunk_hides_no_record_inside_or
             damaged.verdict,
             Verdict::Chunk {
                 index: 1,
+                start: 16_384,
+                end: 18_472,
                 stored: 0xDC43_050F,
                 ..
             }

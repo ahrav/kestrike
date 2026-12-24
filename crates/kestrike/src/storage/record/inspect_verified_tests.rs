@@ -112,7 +112,7 @@ fn read(image: &[u8], start: usize, end: usize) -> ((u64, u64, u64, bool, bool),
 }
 
 #[test]
-fn empty_windows_and_windows_without_a_record_read_verified() {
+fn empty_windows_and_windows_without_a_record_read_verified_and_not_whole() {
     let image = image();
     for at in [0, A, B + 1, LEN] {
         assert_eq!(

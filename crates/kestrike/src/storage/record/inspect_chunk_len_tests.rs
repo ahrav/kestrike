@@ -7,11 +7,8 @@ use super::super::recovery::checkpoint::encode;
 use super::super::recovery::checkpoint_tests::{checkpoint, entries};
 use super::super::recovery::delta::Record;
 use super::super::recovery::delta_tests::{packed, wide};
-use std::cell::RefCell;
-use std::io;
-
 use super::inspect_verified_tests::record;
-use super::{Crc32c, Finding, HeaderMismatch, Image, Verdict, Window, inspect};
+use super::{Crc32c, Finding, HeaderMismatch, Verdict, Window, inspect};
 
 const UNIT: usize = 4096;
 const OBJECT_CHUNK: u32 = 8192;
@@ -50,7 +47,6 @@ fn an_object_record_a_checkpoint_unit_and_a_delta_block_verify_in_one_scan() {
         "premise: the object's payload spans more than two chunks"
     );
 
-    // The zero-filled unit models the label and roots that the scan skips before the first record.
     let mut image = vec![0; UNIT];
     let mut metadata = Vec::new();
     for unit in units.iter().chain(&blocks) {
@@ -74,7 +70,7 @@ fn an_object_record_a_checkpoint_unit_and_a_delta_block_verify_in_one_scan() {
         seen, expected,
         "each unit of the metadata area verifies under one I/O unit and the object under its own length"
     );
-    assert!(verified, "the report reads verified, the command's exit 0");
+    assert!(verified, "every candidate of the image verifies");
 
     let prefixes: Vec<_> = findings
         .iter()
@@ -175,46 +171,67 @@ fn a_changed_stated_length_fails_the_chunk_parameters_or_the_header_crc() {
     assert!(!verified);
 }
 
-struct Logged<'a> {
-    bytes: &'a [u8],
-    reads: RefCell<Vec<(u64, usize)>>,
-}
-
-impl Image for Logged<'_> {
-    fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
-        self.reads.borrow_mut().push((offset, buf.len()));
-        self.bytes.read_into(buf, offset)
-    }
-}
-
 /// 20,016 payload bytes span five chunks of one I/O unit, whose header holds 108 fixed bytes and six table
 /// entries; under the 8,192 bytes the record was written with, the header holds four entries.
 #[test]
 fn a_candidate_that_states_no_chunk_length_is_read_under_one_io_unit() {
     for stated in [0, 1000, UNIT as u32 + 1] {
         let bytes = restated(&record(OBJECT_CHUNK, 3, 16, 20_000), stated);
-        let image = Logged {
-            bytes: &bytes,
-            reads: RefCell::new(Vec::new()),
-        };
-        let window = Window::new(0, bytes.len() as u64, bytes.len() as u64).unwrap();
-        inspect(&image, window, Crc32c::detect(), |_| Ok(())).unwrap();
+        let reads = super::inspect_tests::scan(&bytes, 0, bytes.len() as u64).reads;
         assert_eq!(
-            image.reads.borrow()[..2],
+            reads[..2],
             [(0, 108), (0, 132)],
             "the header read of a candidate that states {stated}"
         );
     }
     let bytes = record(OBJECT_CHUNK, 3, 16, 20_000);
-    let image = Logged {
-        bytes: &bytes,
-        reads: RefCell::new(Vec::new()),
-    };
-    let window = Window::new(0, bytes.len() as u64, bytes.len() as u64).unwrap();
-    inspect(&image, window, Crc32c::detect(), |_| Ok(())).unwrap();
+    let reads = super::inspect_tests::scan(&bytes, 0, bytes.len() as u64).reads;
     assert_eq!(
-        image.reads.borrow()[..2],
+        reads[..2],
         [(0, 108), (0, 124)],
         "the control: the header read under the stated 8,192 bytes"
+    );
+}
+
+#[test]
+fn the_committed_sealed_checkpoint_units_and_delta_blocks_verify_with_their_kinds() {
+    let image = [
+        &include_bytes!("../recovery/fixtures/checkpoint-sealed-1.slot")[..],
+        include_bytes!("../recovery/fixtures/delta-sealed-1.blocks"),
+    ]
+    .concat();
+    let (findings, _) = scan(&image);
+    let seen: Vec<_> = findings
+        .iter()
+        .map(|f| {
+            let key = f
+                .identity
+                .expect("a verified header names its identity")
+                .key;
+            let line = f.to_string();
+            let kind = ["checkpoint-unit", "delta-block", "object"]
+                .into_iter()
+                .find(|kind| line.contains(&format!(" kind {kind} ")));
+            (f.offset, f.verdict, f.chunk_len, key[..8].to_vec(), kind)
+        })
+        .collect();
+    let sealed = |at: u64, prefix: &[u8; 8], kind| {
+        (
+            at * UNIT as u64,
+            Verdict::Valid,
+            Some(UNIT as u32),
+            prefix.to_vec(),
+            Some(kind),
+        )
+    };
+    assert_eq!(
+        seen,
+        [
+            sealed(0, b"IMGCKCS1", "checkpoint-unit"),
+            sealed(1, b"IMGCKCS1", "checkpoint-unit"),
+            sealed(2, b"IMGCKCS1", "checkpoint-unit"),
+            sealed(3, b"IMGCKDS1", "delta-block"),
+            sealed(4, b"IMGCKDS1", "delta-block"),
+        ]
     );
 }

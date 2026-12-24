@@ -439,13 +439,22 @@ mod volume {
     }
 
     fn assert_closing(stdout: &str, summary: &str, roots: &str) {
+        assert_closing_labels(
+            stdout,
+            summary,
+            roots,
+            &["unseen:", "authority:", "mapper:"],
+        );
+    }
+
+    fn assert_closing_labels(stdout: &str, summary: &str, roots: &str, labels: &[&str]) {
         let closing = closing(stdout);
         assert_eq!(closing[..2], [summary, roots], "{stdout}");
-        let labels: Vec<&str> = closing[2..]
+        let seen: Vec<&str> = closing[2..]
             .iter()
             .map(|line| line.split(' ').next().unwrap())
             .collect();
-        assert_eq!(labels, ["unseen:", "authority:", "mapper:"], "{stdout}");
+        assert_eq!(seen, labels, "{stdout}");
     }
 
     #[test]
@@ -618,6 +627,11 @@ mod volume {
         ] {
             let (status, stdout) = scanned("empty-window", &image_v(), Some(range));
             assert_closing(&stdout, summary, UNREAD_ROOTS);
+            let unseen = closing(&stdout)[2];
+            assert!(
+                !unseen.contains("root"),
+                "the roots line alone speaks of the root slots: {unseen}"
+            );
             assert_eq!(
                 status,
                 Some(1),
@@ -641,24 +655,13 @@ mod volume {
                 ),
             "the record fails at its second chunk, in labeled words: {half}"
         );
+        assert_closing_labels(
+            &stdout,
+            "scanned [0, 73728) read-only: 17 units, 8 records found, 7 valid, 1 failed",
+            WHOLE_ROOTS,
+            &["unseen:", "failed:", "authority:", "mapper:"],
+        );
         let closing = closing(&stdout);
-        assert_eq!(
-            closing[..2],
-            [
-                "scanned [0, 73728) read-only: 17 units, 8 records found, 7 valid, 1 failed",
-                WHOLE_ROOTS
-            ],
-            "{stdout}"
-        );
-        let labels: Vec<&str> = closing[2..]
-            .iter()
-            .map(|line| line.split(' ').next().unwrap())
-            .collect();
-        assert_eq!(
-            labels,
-            ["unseen:", "failed:", "authority:", "mapper:"],
-            "{stdout}"
-        );
         assert!(
             closing[3].contains("a record the cache freed keeps its bytes")
                 && closing[3].contains("cannot tell it from a damaged record in service"),
@@ -691,6 +694,8 @@ mod volume {
             "lost its header",
             "a whole older record that reads valid",
             "replaced or freed",
+            "each record is checked under the chunk length its line prints",
+            "a volume read holds an object to the volume's own length",
             "an earlier one of the volume at rest",
         ] {
             assert!(unseen.contains(words), "unseen: lacks {words:?}: {unseen}");

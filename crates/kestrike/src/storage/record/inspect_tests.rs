@@ -66,13 +66,13 @@ fn image() -> (Vec<u8>, Vec<u64>) {
 
 /// A finished scan: its report, the findings its sink received in order,
 /// the lowest and highest image bytes it read and every read it made.
-struct Scan {
+pub(super) struct Scan {
     report: Report,
     findings: Vec<Finding>,
     lowest: u64,
     highest: u64,
     /// Every read as `(offset, len)`, in order.
-    reads: Vec<(u64, u64)>,
+    pub(super) reads: Vec<(u64, u64)>,
 }
 
 impl Scan {
@@ -109,7 +109,7 @@ fn collect(findings: &mut Vec<Finding>) -> impl FnMut(Finding) -> io::Result<()>
     }
 }
 
-fn scan(bytes: &[u8], start: u64, end: u64) -> Scan {
+pub(super) fn scan(bytes: &[u8], start: u64, end: u64) -> Scan {
     let tracked = Tracked::new(bytes);
     let window = Window::new(start, end, bytes.len() as u64).unwrap();
     let mut findings = Vec::new();
@@ -894,7 +894,7 @@ fn keyed(prefix: &[u8]) -> [u8; 32] {
 }
 
 #[test]
-fn a_line_names_its_record_s_kind_by_the_first_eight_bytes_of_the_key() {
+fn a_line_names_its_record_s_kind_by_the_shape_of_the_key() {
     for (prefix, words) in [
         (
             &b"IMGCKCK1"[..],
@@ -903,12 +903,31 @@ fn a_line_names_its_record_s_kind_by_the_first_eight_bytes_of_the_key() {
         (b"IMGCKCS1", " kind checkpoint-unit key 494d47434b435331"),
         (b"IMGCKDL1", " kind delta-block key 494d47434b444c31"),
         (b"IMGCKDS1", " kind delta-block key 494d47434b445331"),
+        (
+            b"IMGCKCK1\xff\xff\xff\xff",
+            " kind checkpoint-unit key 494d47434b434b31ffffffff00",
+        ),
+        (
+            b"IMGCKDS1\0\0\0\x0b",
+            " kind delta-block key 494d47434b4453310000000b00",
+        ),
         (b"IMGCKCK2", " kind object key 494d47434b434b32"),
         (b"\0IMGCKCK1", " kind object key 00494d47434b434b31"),
         (b"", " kind object key 0000000000000000"),
     ] {
         let line = named(keyed(prefix), Verdict::Valid).to_string();
         assert!(line.contains(words), "{line}");
+    }
+    for prefix in [b"IMGCKCK1", b"IMGCKCS1", b"IMGCKDL1", b"IMGCKDS1"] {
+        for tail in [12, 31] {
+            let mut key = keyed(prefix);
+            key[tail] = 1;
+            let line = named(key, Verdict::Valid).to_string();
+            assert!(
+                line.contains(" kind object key 494d47434b"),
+                "a nonzero byte {tail} behind the shard: {line}"
+            );
+        }
     }
     let unnamed = Finding {
         identity: None,
@@ -1088,4 +1107,90 @@ fn the_report_closes_with_its_labeled_lines_and_adds_failed_behind_a_failed_reco
     ] {
         assert!(line.contains(words), "failed: lacks {words:?}: {line}");
     }
+}
+
+#[test]
+fn the_root_area_is_read_only_through_a_window_from_0_that_holds_all_of_it() {
+    let image = vec![0; 9 * UNIT];
+    for (start, end, read) in [
+        (0, 32_768, true),
+        (0, 32_767, false),
+        (1, 36_864, false),
+        (4096, 36_864, false),
+    ] {
+        let scan = scan(&image, start, end);
+        let area: Vec<_> = scan
+            .reads
+            .iter()
+            .filter(|&&(_, len)| len == 32_768)
+            .collect();
+        assert_eq!(
+            area,
+            [&(0, 32_768)][..usize::from(read)],
+            "[{start}, {end})"
+        );
+        assert_eq!(scan.outside(start, end), [], "[{start}, {end})");
+        assert_eq!(scan.report.roots.is_some(), read, "[{start}, {end})");
+        let text = scan.report.to_string();
+        let roots = text.lines().nth(1).unwrap();
+        let expected = match read {
+            true => {
+                "roots: slot A at 0 not whole (invalid); \
+                 no slot B: no block from 4096 to 16384 records its offset as its unit"
+            }
+            false => "roots: not read: the window leaves out bytes of [0, 32768)",
+        };
+        assert_eq!(roots, expected, "[{start}, {end})");
+        let unseen = text.lines().nth(2).unwrap();
+        assert!(
+            unseen.starts_with("unseen: ") && !unseen.contains("root"),
+            "{unseen}"
+        );
+    }
+}
+
+struct RootAreaFails<'a>(&'a [u8]);
+
+impl Image for RootAreaFails<'_> {
+    fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        if (offset, buf.len()) == (0, 32_768) {
+            return Err(io::ErrorKind::Other.into());
+        }
+        self.0.read_into(buf, offset)
+    }
+}
+
+#[test]
+fn a_failed_read_of_the_root_area_ends_the_scan_behind_every_finding() {
+    let mut image = vec![0; 32_768];
+    let mut offsets = Vec::new();
+    for (at, name) in [(UNIT, "body"), (3 * UNIT, "mixed")] {
+        let bytes = vector(name).bytes;
+        image[at..at + bytes.len()].copy_from_slice(bytes);
+        offsets.push(at as u64);
+    }
+    let control = scan(&image, 0, 32_768);
+    assert!(
+        control.report.roots.is_some() && control.counts() == (7, 2, 2),
+        "premise: the scan reads both records and then the root area: {:?}",
+        control.report
+    );
+
+    let window = Window::new(0, 32_768, 32_768).unwrap();
+    let mut findings = Vec::new();
+    let result = inspect(
+        &RootAreaFails(&image),
+        window,
+        Crc32c::detect(),
+        collect(&mut findings),
+    );
+    assert_eq!(
+        result.map_err(|error| error.kind()),
+        Err(io::ErrorKind::Other)
+    );
+    let seen: Vec<_> = findings.iter().map(|f| (f.offset, f.verdict)).collect();
+    assert_eq!(
+        seen,
+        [(offsets[0], Verdict::Valid), (offsets[1], Verdict::Valid)]
+    );
 }

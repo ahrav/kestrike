@@ -96,13 +96,15 @@ const ROWS_AT: usize = 8;
 
 const _: () = assert!(ROWS_AT + ROWS * ROW_LEN <= UNIT_LEN - UNIT_OVERHEAD);
 
-pub(crate) const KEY_PREFIXES: [[u8; 8]; 2] = [*b"IMGCKCK1", *b"IMGCKCS1"];
+const KEY_PREFIX: [u8; 8] = *b"IMGCKCK1";
+const SECTORED_KEY_PREFIX: [u8; 8] = *b"IMGCKCS1";
+pub(crate) const KEY_PREFIXES: [[u8; 8]; 2] = [KEY_PREFIX, SECTORED_KEY_PREFIX];
 
 /// The checkpoint key of `shard`: `"IMGCKCK1"`, then the shard big-endian, then zeros. Object keys are content
 /// hashes of 32 bytes, so a checkpoint key names no object.
 pub fn key(shard: Shard) -> [u8; 32] {
     let mut key = [0; 32];
-    key[..8].copy_from_slice(&KEY_PREFIXES[0]);
+    key[..8].copy_from_slice(&KEY_PREFIX);
     key[8..12].copy_from_slice(&shard.get().to_be_bytes());
     key
 }
@@ -110,7 +112,7 @@ pub fn key(shard: Shard) -> [u8; 32] {
 /// For the same `shard`, [`sectored_key`] and [`key`] differ only in their eight-byte prefix.
 pub fn sectored_key(shard: Shard) -> [u8; 32] {
     let mut key = key(shard);
-    key[..8].copy_from_slice(&KEY_PREFIXES[1]);
+    key[..8].copy_from_slice(&SECTORED_KEY_PREFIX);
     key
 }
 

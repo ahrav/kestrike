@@ -112,7 +112,9 @@ pub enum Verdict {
     /// Chunk `index` holds bytes whose crc32c differs from the header's table.
     Chunk {
         index: u32,
+        /// The image offset of the chunk's first byte.
         start: u64,
+        /// The image offset one past the chunk's last byte.
         end: u64,
         stored: u32,
         computed: u32,
@@ -325,17 +327,20 @@ fn candidate<I: Image + ?Sized>(
 pub(super) const AUTHORITY: &str = "findings are observations of these bytes; a valid record has no live or \
 recoverable status, which only the recovery owner's separate authority grants";
 
-pub(super) const UNSEEN: &str = "the scan reads headers at unit boundaries and the two root slots, and no \
-index: a record whose first unit lost its header is not found; a write that landed wrong leaves no header \
-at its place, or a whole older record that reads valid; a valid record can be one the cache replaced or \
-freed; hold this report against an earlier one of the volume at rest";
+pub(super) const UNSEEN: &str = "the scan reads headers at unit boundaries and no index: a record whose \
+first unit lost its header is not found; a write that landed wrong leaves no header at its place, or a \
+whole older record that reads valid; a valid record can be one the cache replaced or freed; each record is \
+checked under the chunk length its line prints, and a volume read holds an object to the volume's own \
+length; hold this report against an earlier one of the volume at rest";
 
 pub(super) const FAILED: &str = "a record the cache freed keeps its bytes until its units are written \
 again, so it can fail behind a fill that ended early; the scan cannot tell it from a damaged record in \
 service; a volume read checks every record it serves";
 
 fn kind(key: &[u8; 32]) -> &'static str {
-    let named = |prefixes: &[[u8; 8]; 2]| prefixes.iter().any(|prefix| key.starts_with(prefix));
+    let shaped = key[12..].iter().all(|&byte| byte == 0);
+    let named =
+        |prefixes: &[[u8; 8]; 2]| shaped && prefixes.iter().any(|prefix| key.starts_with(prefix));
     if named(&checkpoint::KEY_PREFIXES) {
         "checkpoint-unit"
     } else if named(&delta::KEY_PREFIXES) {
