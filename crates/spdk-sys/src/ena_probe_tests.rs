@@ -54,7 +54,7 @@ fn reading(binary: &Path, stand_in: &str, resets: u32) -> Reading {
     let printed = String::from_utf8(run.stdout).unwrap();
     assert!(
         run.status.success(),
-        "{stand_in} with {resets} resets: {:?}: {printed}{}",
+        "{stand_in}, {resets} of the two resets taken: {:?}: {printed}{}",
         run.status,
         String::from_utf8_lossy(&run.stderr)
     );
@@ -177,7 +177,7 @@ fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
                     held_at_the_return: held,
                     freed_at_the_return: 0,
                 },
-                "the stand-in {} whose device takes {resets} resets",
+                "the stand-in {} whose device takes {resets} of the two resets",
                 row.stand_in
             );
         }
