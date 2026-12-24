@@ -1,16 +1,30 @@
 //! The service's AWS clients, each signing with the instance role's credentials read through IMDSv2
-//! (`kestrike_aws::Role::instance`), the one credential source.
+//! (`kestrike_aws::Role::instance`), the one credential source. Each zone listing names the first failure of its
+//! latest read in the words of `kestrike_aws::ec2::Refusal` ([`Refused`]).
 
 use kestrike_aws::ec2::{Instances, Volumes, ZoneListing};
 use kestrike_aws::{Client, Config, Faults, Https, Role, SystemClock, Table};
 
 use crate::config::Service;
+use crate::sources::Refused;
 
 /// The zone's instance listing.
 pub type ZoneInstances = Instances<Https, SystemClock>;
 /// The zone's volume listing.
 pub type ZoneVolumes = Volumes<Https, SystemClock, ZoneListing>;
 pub type StoreTable = Table<Https, SystemClock>;
+
+impl Refused for ZoneInstances {
+    fn refused(&self) -> Option<String> {
+        self.refused().map(ToString::to_string)
+    }
+}
+
+impl Refused for ZoneVolumes {
+    fn refused(&self) -> Option<String> {
+        self.refused().map(ToString::to_string)
+    }
+}
 
 fn client(config: &Config) -> Client<Https, SystemClock> {
     Client::new(config.clone(), Https::new(), Role::instance(), SystemClock)
