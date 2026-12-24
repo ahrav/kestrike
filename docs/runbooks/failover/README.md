@@ -987,7 +987,11 @@ The rules below state what each part shows and where the edit stops:
   the new run's first `admitted` line and compare with the file on disk, with
   no `--prior`. With no kept copy, with a refused version that cannot be read,
   or where the journal names a failed read, stop and escalate to the contact
-  that the runbook's Escalation row names.
+  that the runbook's Escalation row names. A repair has its own stop, in place
+  of the stops of the rules above: at every stop of a repair remove `$new`
+  alone, and keep `$kept` until a status document reads the repaired version.
+  While the refused file stands at `{directory_file}`, `$kept` is the only
+  file that holds the content the loop last admitted.
 
 ## Production reach on this tree
 
