@@ -469,6 +469,15 @@ status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook
 names a value in the form of the field it reads.
 
+Read the unit's state and its journal ahead of the reads below, as
+[RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+does. Where the unit's last run exited 2, no status line of a later run
+stands behind that exit, and the program's line ahead of it reads
+`... stands in the state directory ...` or cannot be read, make no read of
+`status.json` or of any other name in `{state_dir}`, and go by that step.
+The reads below follow a symbolic link, and an input file that `init` and
+`run` refused under that name holds the keys of every listed host.
+
 ```sh
 sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq .
 sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '.shards[] | select(.shard == <shard>)'
