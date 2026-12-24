@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 43] = [
+pub(crate) const DECLINED: [Candidate; 44] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -444,6 +444,17 @@ pub(crate) const DECLINED: [Candidate; 43] = [
         kind: Attempt::TryLock,
         outcome: "`WouldBlock` while another process holds the file lock",
         disposition: Disposition::Declined(NO_PROFILE),
+    },
+    Candidate {
+        function: "opened",
+        file: "soak/receipt.rs",
+        kind: Attempt::TryLock,
+        outcome: "a refusal that names the receipt's path while another run holds the file's lock",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only \
+             `Locked::open_receipt` and the crate's tests call it, and only the soak binary's run \
+             calls that; no profile's plan runs them",
+        ),
     },
     Candidate {
         function: "DirectoryLock::of",
