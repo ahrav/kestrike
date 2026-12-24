@@ -552,7 +552,10 @@ fn sections(job_file: &str) -> Vec<Section<'_>> {
     for section in job_file.split("\n\n") {
         let mut lines = section.lines();
         let job = lines.next().expect("a section opens with its job's name");
-        let options = lines.map(|line| line.split_once('=').expect("an option is key=value"));
+        let options = lines.map(|line| {
+            let (key, value) = line.split_once('=').expect("an option is key=value");
+            (key.trim_ascii(), value.trim_ascii())
+        });
         sections.push((job, options.collect()));
     }
     sections
@@ -645,6 +648,12 @@ fn a_section_that_holds_a_rate_key_and_a_sync_key_is_read_as_rated_and_syncing_b
             }
         }
     }
+    let padded = job_file.replacen(dsync, "\n  fsync = 1\nsync=dsync\n", 1);
+    assert_eq!(
+        rated_and_syncing(&sections(&padded)),
+        ["[write]"],
+        "a sync key with blanks around it, which fio strips"
+    );
 }
 
 #[test]
