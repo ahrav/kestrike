@@ -3440,6 +3440,84 @@ fn a_failed_log_write_fails_every_result_of_a_raised_key_in_the_batch() {
     withdrawn(&mut owner);
 }
 
+/// [`Client::read_until`] ends its reads at the result its caller refuses. The caller refuses the third of four
+/// pages: the fourth receives no request, the results of the three keys read return, and one log write records the
+/// marks the second and third reads raised, the first page's mark being held from an earlier read (the first row).
+/// Where that one log write fails, each result of a raised key answers the log's error, the refused one among them,
+/// the held page's result returns its value, the log keeps what it held and the client is withdrawn (the second
+/// row). A read that returns no value is shown to the caller as any result is: the caller refuses it, the two keys
+/// behind it receive no request, the error returns in its place, and with no mark raised no log write is made (the
+/// third row).
+#[test]
+fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_log_write() {
+    let log_error = Err(StoreError::Log);
+    let unavailable = Err(StoreError::Unavailable);
+    for (row, fails, faulted, answered, writes) in [
+        ("the log records", false, false, &[Ok(()); 3][..], 1),
+        (
+            "the log fails",
+            true,
+            false,
+            &[Ok(()), log_error, log_error],
+            1,
+        ),
+        (
+            "an error is refused",
+            false,
+            true,
+            &[Ok(()), unavailable],
+            0,
+        ),
+    ] {
+        let store = Shared::new();
+        let keys = paged(&store, 4);
+        let log = Counted::default();
+        let mut owner = Client::open(store.clone(), log.clone()).unwrap();
+        owner.read::<CoveragePage>(keys[0]).unwrap();
+        let (opened, held) = (log.writes.get(), log.log.held());
+        let asked = |key: &Key| store.0.borrow().requests(key);
+        let unread: Vec<u64> = keys.iter().map(asked).collect();
+        if faulted {
+            store.schedule(Arm::Pass);
+            store.schedule(Arm::Unavailable);
+        }
+        log.log.fail.set(fails);
+        let mut shown = 0;
+        let results = owner.read_until::<CoveragePage>(&keys, |read| {
+            shown += 1;
+            read.is_err() || shown == 3
+        });
+        log.log.fail.set(false);
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| result.as_ref().map(|_| ()).map_err(|&error| error))
+                .collect::<Vec<_>>(),
+            answered,
+            "{row}: the results of the keys read"
+        );
+        assert_eq!(
+            shown,
+            answered.len(),
+            "{row}: the results shown to the caller"
+        );
+        for at in shown..keys.len() {
+            assert_eq!(
+                asked(&keys[at]),
+                unread[at],
+                "{row}: key {at}, behind the refusal, receives no request"
+            );
+        }
+        assert_eq!(log.writes.get(), opened + writes, "{row}: the log writes");
+        if fails {
+            assert_eq!(log.log.held(), held, "{row}: the log keeps what it held");
+            withdrawn(&mut owner);
+        } else {
+            assert_eq!(&log.log.held(), owner.watermark(), "{row}");
+        }
+    }
+}
+
 /// A regression in the middle of a batched write withdraws the client: the earlier write returns with its mark
 /// durable, the regressed write returns the regression, and the later write returns [`StoreError::Withdrawn`]
 /// without reaching the store.
@@ -4604,6 +4682,48 @@ fn a_batch_read_that_unwinds_after_a_raise_withdraws_the_client() {
             later,
             Err(StoreError::Withdrawn),
             "the log does not hold the mark the unwound batch raised"
+        );
+    }
+}
+
+/// The step as the batch read above (WATERMARK): its first read raised a mark in memory and the caller it shows that
+/// result to unwinds, ahead of the log write, so once the unwind is caught the client is withdrawn and no later call
+/// returns the key's value. The sibling is shown the same results with no unwind: the log holds the raised marks and
+/// the later read returns the value.
+#[test]
+fn a_read_step_whose_caller_unwinds_after_a_raise_withdraws_the_client() {
+    for unwinds in [false, true] {
+        let store = Shared::new();
+        let keys = paged(&store, 2);
+        let log = MemLog::default();
+        let mut reader = Client::open(store.clone(), log.clone()).unwrap();
+        let held = log.held();
+        let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let shown = |read: Result<&CoveragePage, StoreError>| {
+                assert!(read.is_ok() && !unwinds, "the caller unwinds");
+                false
+            };
+            reader.read_until(&keys, shown).len()
+        }));
+        let later = reader.read::<CoveragePage>(keys[0]).map(drop);
+        if !unwinds {
+            assert_eq!(step.ok(), Some(2), "the step returned");
+            assert_ne!(log.held(), held, "the log holds the raised marks");
+            assert_eq!(later, Ok(()));
+            assert_eq!(reader.alarm(), super::store::Alarm::Clear);
+            continue;
+        }
+        assert!(step.is_err(), "the caller unwound on the first result");
+        assert_eq!(log.held(), held, "the unwound step recorded nothing");
+        assert_eq!(
+            reader.alarm(),
+            super::store::Alarm::Log,
+            "the unwound step withdraws the client"
+        );
+        assert_eq!(
+            later,
+            Err(StoreError::Withdrawn),
+            "the log does not hold the mark the unwound step raised"
         );
     }
 }
