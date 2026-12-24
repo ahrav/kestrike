@@ -70,7 +70,6 @@ pub(crate) fn published(
         if foreign {
             return io::Error::new(error.kind(), ForeignStaging(error));
         }
-        binding::unstaged(&target);
         error
     };
     match binding::written(&target, bytes) {

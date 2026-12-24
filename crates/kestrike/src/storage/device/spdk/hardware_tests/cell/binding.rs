@@ -917,8 +917,6 @@ pub(crate) fn records_refused(panic: &(dyn std::any::Any + Send)) -> bool {
     panic.is::<crate::soak::RecordsRefused>()
 }
 
-pub(crate) fn unstaged(_target: &Path) {}
-
 /// `written` writes `bytes` to `path` through the record writer and returns the written file beside the writer's
 /// answer behind its rename, so the file is handed back also where that answer is an error. An outer error
 /// precedes a completed rename and hands no file back.

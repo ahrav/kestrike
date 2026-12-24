@@ -849,8 +849,6 @@ pub(crate) fn records_refused(_panic: &(dyn std::any::Any + Send)) -> bool {
     false
 }
 
-pub(crate) fn unstaged(_target: &Path) {}
-
 /// `stepped` runs `call` as the step `at` of [`written`]. A test build first reads the record writer's script of
 /// the calling thread, as the start commit's writer does at each of its own steps: the script's observer runs,
 /// the step is recorded as reached with the outcome scripted for this occurrence, and a scripted errno fails
