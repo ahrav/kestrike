@@ -62,7 +62,7 @@ use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeI
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
-    Budget, Reason, Reclaim, Tick, Verdict, listing, records,
+    Budget, Reason, Reclaim, Tick, Verdict, listing, records, shown,
 };
 use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView};
@@ -458,9 +458,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(verdict) => return (verdict, None),
         };
         let (rows, listed) = match lookup {
-            None => (Vec::new(), &[][..]),
+            None => (Vec::new(), Vec::new()),
             Some(_) => {
-                let Some(listed) = listing(tick.view, volume) else {
+                let Some(listed) = shown(tick, volume) else {
                     self.unread(volume);
                     return (Verdict::Wait(Reason::Unlisted), None);
                 };
@@ -468,7 +468,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         };
         let ended =
-            (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, &rows, listed);
+            (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, &rows, &listed);
         if ended.is_ok() {
             self.confirmed.insert((volume, seq), shard);
         }

@@ -535,6 +535,16 @@ pub(super) fn listing(view: &ZoneView, volume: VolumeId) -> Option<&[String]> {
     view.listing(volume)
 }
 
+/// `shown` returns the survey's listing of `volume` followed by the attachment IDs of `tick.fresh` for `volume`.
+/// `shown` returns `None` when the survey holds no listing of `volume` or `InstanceId::new` rejects one of those IDs.
+pub(super) fn shown(tick: &Tick<'_>, volume: VolumeId) -> Option<Vec<String>> {
+    let listed = listing(tick.view, volume)?;
+    let fresh = tick.fresh.get(&volume).map(Vec::as_slice);
+    let fresh = fresh.unwrap_or_default();
+    let read = fresh.iter().all(|id| InstanceId::new(id).is_some());
+    read.then(|| listed.iter().chain(fresh).cloned().collect())
+}
+
 /// The attach and detach request times of each entry, keyed by its volume and its entry sequence number.
 pub(crate) type Requests = BTreeMap<(VolumeId, u32), Requested>;
 
@@ -1980,7 +1990,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Alarm(Reason::Era), false);
         }
         let volume = records.record.active;
-        let Some(listed) = listing(view, volume) else {
+        let Some(listed) = shown(tick, volume) else {
             return (Verdict::Wait(Reason::Unlisted), false);
         };
         if listed.iter().any(|id| id == entry.instance.as_str()) {
@@ -2008,7 +2018,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let binding = Binding {
             instance: entry.instance,
             unbound: &unbound,
-            listing: Some(listed),
+            listing: Some(&listed),
         };
         let bounds = self.bounds.bounds();
         *writes -= 1;
