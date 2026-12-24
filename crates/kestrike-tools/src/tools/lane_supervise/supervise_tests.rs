@@ -600,7 +600,11 @@ fn a_probe_whose_child_reads_as_running_is_refused_at_its_patience() {
         refused,
         Err("the state reading shows a child that exited as running 1s on".to_owned())
     );
-    assert!(began.elapsed() < HANG, "{:?}", began.elapsed());
+    let took = began.elapsed();
+    assert!(
+        took >= Duration::from_secs(1) && took < HANG,
+        "the probe refused {took:?} behind its start"
+    );
 }
 
 #[test]
