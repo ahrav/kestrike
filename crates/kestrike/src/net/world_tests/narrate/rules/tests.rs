@@ -4310,18 +4310,21 @@ fn a_parameter_rule_of_a_local_impl_function_fails_the_scan() {
 
 #[test]
 fn a_renamed_import_of_a_block_function_fails_the_scan() {
-    for import in [
-        "use {std::fmt::Debug, send as alias};",
-        "use send as alias;",
+    for body in [
+        "use {std::fmt::Debug, send as alias}; alias(\"actual\");",
+        "use send as alias; alias(\"actual\");",
+        "let send = 0; use {std::fmt::Debug, send as alias}; alias(\"actual\");",
+        "{ let send = 0; use {std::fmt::Debug, send as alias}; alias(\"actual\"); }",
+        "{ use crate::types::Kind as send; use {send as alias}; alias(\"actual\"); }",
     ] {
         let report = ast_scan(&format!(
-            r#"fn outer() {{ fn send(rule: &str) {{ Violation {{ rule }}; }} {import} alias("actual"); }}"#
+            r#"fn outer() {{ fn send(rule: &str) {{ Violation {{ rule }}; }} {body} }}"#
         ));
-        assert!(report.rules.is_empty(), "{import}: {report:?}");
-        assert_eq!(report.failures.len(), 1, "{import}: {report:?}");
+        assert!(report.rules.is_empty(), "{body}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{body}: {report:?}");
         assert!(
             report.failures[0].ends_with("send used other than as a call"),
-            "{import}: {report:?}"
+            "{body}: {report:?}"
         );
     }
     for source in [

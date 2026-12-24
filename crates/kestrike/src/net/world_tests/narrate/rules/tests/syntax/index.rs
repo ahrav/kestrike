@@ -2944,8 +2944,12 @@ impl Index {
                     .iter()
                     .rev()
                     .find_map(|scope| scope.items.get(&original));
+                let same = original == name(&alias.rename);
                 let local = match item {
                     Some(Binding::Callable(id, Callee::Item)) if prefix.is_empty() => Some(*id),
+                    Some(Binding::Undetermined(Some(id), _)) if prefix.is_empty() && !same => {
+                        Some(*id)
+                    }
                     _ => None,
                 };
                 let mut path = prefix.clone();
@@ -2955,7 +2959,6 @@ impl Index {
                 // An alias of its own spelling in a block records its uses
                 // where no binding holds the name, and names the block's
                 // own callable itself where that block declares one.
-                let same = original == name(&alias.rename);
                 let own = local.is_some()
                     && matches!(
                         self.scopes.last().and_then(|scope| scope.items.get(&original)),
