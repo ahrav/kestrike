@@ -6713,6 +6713,7 @@
       "required": {
         "kestrike_reconciler": {
           "modules": [
+            "cli::tests",
             "config::tests",
             "file::tests",
             "fixture_tests",

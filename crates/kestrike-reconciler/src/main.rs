@@ -16,7 +16,9 @@
 //! table and sends no request, so the schema an executable seals is read from that executable ahead of its
 //! start.
 
+use std::fs::File;
 use std::io::Write;
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -59,13 +61,19 @@ fn main() -> ExitCode {
 }
 
 /// Writes the schema line to standard output. A refused write is named on standard error and exits
-/// [`cli::EXIT_OPEN`], since the line is the command's whole result.
+/// [`cli::EXIT_OPEN`], since the line is the command's whole result. `schema` ignores `SIGXFSZ` so a write that
+/// must extend a file past the size limit returns `EFBIG`.
 fn schema() -> u8 {
-    match writeln!(
-        std::io::stdout(),
-        "{}",
-        kestrike_reconciler::status::schema_line()
-    ) {
+    if let Err(error) = kestrike::soak::limits_as_errors() {
+        cli::report(format_args!("signal handlers: {error}"));
+        return cli::EXIT_OPEN;
+    }
+    let line = format!("{}\n", kestrike_reconciler::status::schema_line());
+    let wrote = std::io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .and_then(|descriptor| File::from(descriptor).write_all(line.as_bytes()));
+    match wrote {
         Ok(()) => cli::EXIT_OK,
         Err(error) => {
             cli::report(format_args!("standard output: {error}"));

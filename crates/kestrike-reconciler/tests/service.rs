@@ -584,6 +584,62 @@ mod init {
             "kestrike-reconciler: standard output: No space left on device (os error 28)\n"
         );
     }
+
+    #[test]
+    fn schema_exits_1_when_the_file_size_limit_refuses_its_line() {
+        use std::os::unix::process::CommandExt;
+
+        let scratch = Scratch::new("schema-limited");
+        let path = scratch.path().join("out");
+        let out = fs::File::create(&path).unwrap();
+        let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+        limited.arg("schema").stdout(out);
+        // SAFETY: between `fork` and `exec` the closure calls `signal`, `getrlimit` and `setrlimit`, which change
+        // the child's SIGXFSZ disposition and soft file size limit.
+        unsafe {
+            limited.pre_exec(|| {
+                let mut limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
+                    || libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                limit.rlim_cur = 0;
+                match libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                }
+            })
+        };
+        let output = limited.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{:?}", output.status);
+        assert_eq!(
+            stderr(&output),
+            "kestrike-reconciler: standard output: File too large (os error 27)\n"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"");
+    }
+
+    #[test]
+    fn schema_exits_1_when_standard_output_is_open_for_reading_alone() {
+        let scratch = Scratch::new("schema-read-only");
+        let path = scratch.path().join("out");
+        fs::write(&path, b"kept\n").unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+            .arg("schema")
+            .stdout(fs::File::open(&path).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{:?}", output.status);
+        assert_eq!(
+            stderr(&output),
+            "kestrike-reconciler: standard output: Bad file descriptor (os error 9)\n"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"kept\n");
+    }
 }
 
 /// `run` through the binary, and over the fakes in the child process.

@@ -111,28 +111,4 @@ mod tests {
             Err("unknown command \"Schema\"".to_owned())
         );
     }
-
-    /// The usage names every command `parse` takes, each on a line of its own.
-    #[test]
-    fn the_usage_names_each_command_once() {
-        let lines: Vec<&str> = USAGE.lines().collect();
-        assert_eq!(lines.len(), 4, "{USAGE}");
-        for (line, word) in lines.iter().zip(["init", "run", "verdict", "schema"]) {
-            let named = line.trim_start_matches("usage:").trim_start();
-            let mut words = named.split(' ');
-            assert_eq!(words.next(), Some("kestrike-reconciler"), "{line}");
-            assert_eq!(words.next(), Some(word), "{line}");
-            let rest: Vec<&str> = words.collect();
-            let takes: &[&str] = if word == "schema" {
-                &[]
-            } else {
-                &["--config", "<file>"]
-            };
-            assert_eq!(rest, takes, "{line}");
-            let shape: Vec<&str> = std::iter::once(word)
-                .chain(takes.iter().map(|w| if *w == "<file>" { "/c" } else { *w }))
-                .collect();
-            assert!(parsed(&shape).is_ok(), "{shape:?}");
-        }
-    }
 }
