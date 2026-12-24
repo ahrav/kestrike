@@ -177,7 +177,10 @@ restarts the zone's dwells and error runs, as
 is the least spacing between tick starts: a tick runs its reads in series,
 two EC2 listings of up to 10 s each and store reads of up to 1 s each for
 every shard, so a large zone or a slow endpoint makes a tick longer than
-`tick_us`, and the next tick then starts at once. For `debt_max_us` from
+`tick_us`, and the next tick then starts at once. A tick makes one store
+read of the census and three for each listed shard, and
+[A tick that runs over](#a-tick-that-runs-over) states each added read,
+its condition and the greatest count for a shard, five. For `debt_max_us` from
 its first tick, a new loop adds the restart read of ATTACH-DEBT
 (`crates/kestrike/src/failover/zone_loop/plan.rs`) to each tick whose
 volume listing read and whose store reads all answered
@@ -259,9 +262,34 @@ A tick makes its reads in series: the directory file, the instance
 listing, the volume listing, then one store read of the census and three
 for each shard the directory lists (the shard record, the record of its
 active volume and its replacement receipt), so 3,001 store reads for 1,000
-shards. A shard that names a spare adds one read, a receipt of a later
-generation that names another volume adds one, and the lookups and the
-restart read of [Tick timing](#tick-timing) come on top. Each listing has
+shards. Each added read has its condition (`shard_records`, `look_up`,
+`count_unnamed` and `omitted` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`):
+
+- A shard whose record names a spare adds the read of the spare's volume
+  record.
+- A shard whose receipt is of a later generation and names a volume that
+  is neither its active volume nor its spare adds the read of that
+  volume's record. A shard therefore costs five store reads at most, and
+  one where the store holds no shard record.
+- On a tick where a read shard's active volume has an error run, or a read
+  shard of `Shared` reach holds a receipt of a later generation, the
+  lookups add one receipt read for each shard that the loop last read with
+  an open or issued receipt and that the directory no longer lists, and
+  one record read for each listed volume that reads impaired, lost or
+  without a value and that no shard's records named.
+- On any other tick whose volume listing, census and shard reads all
+  succeeded, the count of unnamed volumes adds one record read for each
+  listed volume that reads impaired or lost, that no shard's records named
+  and that no earlier lookup read retired.
+- For `debt_max_us` from a run's first tick, on each tick whose volume
+  listing and store reads all answered, the restart read adds one record
+  read for each due volume, one receipt read where that record names a
+  listed shard that the tick read beside one attach event, and at most
+  five reads for each shard the directory omits that such a record names
+  ([Tick timing](#tick-timing)).
+
+Each listing has
 a deadline of 10 s and each store read one of 1 s
 (`crates/kestrike-aws/src/config.rs`), and each is sent once. No deadline
 bounds the whole tick. A tick takes the two listings' time, the count of
@@ -340,7 +368,12 @@ Two rows of `crates/kestrike/src/failover/report/alarms.json` count time
 on the evaluator's receive clock and read a zone's status itself:
 
 - `status-late` fires on the first status, or the first evaluation
-  instant, more than 20 s behind the zone's last accepted status. 20 s is
+  instant, more than 20 s behind the zone's last accepted status. The row
+  reads `zones.tick`, the number of the tick whose survey the sealed
+  status holds: the run seals a tick's status behind its survey and ahead
+  of its publish, and `status.json` of the same publish carries that
+  number as `tick` and that tick's `overran`. The status that ends a
+  silence therefore names the tick that ran over, where one did. 20 s is
   `LISTING_GAP_TICKS` times the default `tick_us` of 10 s, and the row
   assumes that default. The row reads the spacing of accepted statuses on
   the evaluator's clock and no tick length. A tick longer than two tick

@@ -995,7 +995,9 @@
 ### A late status
 
 `status-late` fires on the first status, or the first evaluation instant, more than 20 s behind the zone's last
-accepted status on the evaluator's receive clock. The row shows that a status came late or has not come. A tick
+accepted status on the evaluator's receive clock. The row reads `zones.tick`, the number of the tick whose
+survey the sealed status holds, sealed ahead of that tick's publish; `tick` and `overran` of the `status.json`
+that the same publish wrote describe the same tick. The row shows that a status came late or has not come. A tick
 that ran over, a loop that stood still, a stopped or restarting unit and a status that did not reach the
 evaluator all read so. Two lines of the unit's journal tell an overrun from a gap. Both stand apart from the
 `status_schema=<n>` line, which a run prints once ahead of its first status line.
