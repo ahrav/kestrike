@@ -3667,6 +3667,8 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         state.join("cell-release/mappings"),
         state.join("cell-release/workload.json"),
         link.join("cell-release/bind.lock"),
+        state.join(state::aside_name("cell-record")),
+        state.join(state::aside_name("cell-samples")),
     ];
     for spelling in &spelled {
         let placed = std::fs::canonicalize(spelling.parent().unwrap()).unwrap();
@@ -3749,6 +3751,25 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         assert_eq!(refusal(name, &ended(&direct, "/")), None);
     }
     let state = std::fs::canonicalize(&state).unwrap();
+    // The sweep ahead of a run removes a file at this process's aside name of the record and of the samples,
+    // so an input there, or at its staging form, collides. The same names under another process's number are
+    // no names of this run, and an input there is admitted.
+    for name in ["cell-record", "cell-samples"] {
+        let own = state.join(state::aside_name(name));
+        let staged = state.join(format!("{}.tmp", state::aside_name(name)));
+        let other = state.join(format!("{name}.0.aside"));
+        for (path, collision) in [(&own, true), (&staged, true), (&other, false)] {
+            let read = collides(&state, path);
+            assert!(
+                matches!(read, Ok(read) if read == collision),
+                "{}: {read:?}",
+                path.display()
+            );
+        }
+        std::fs::write(&other, super::measure_tests::WORKLOAD).unwrap();
+        assert_eq!(refusal("WORKLOAD", &other), None, "{}", other.display());
+        std::fs::remove_file(&other).unwrap();
+    }
     for ending in ["", "/", "//", "/.", "/./", "/tail", "//tail", "/./tail"] {
         let crossed = collides(&state, &ended(&dangling, ending));
         assert!(matches!(crossed, Ok(true)), "{ending}: {crossed:?}");

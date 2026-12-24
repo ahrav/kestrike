@@ -2628,7 +2628,7 @@ fn located(path: &Path) -> io::Result<PathBuf> {
     Ok(fs::canonicalize(standing)?.join(below))
 }
 
-/// An owned top-level name reserves its entire subtree under `state`, including when the name carries a `.tmp` suffix.
+/// An owned top-level name reserves its entire subtree under `state`, including when the name carries a `.tmp` suffix. This process's aside names of the record and of the samples ([`state::aside_name`]) are owned as well: the sweep ahead of a run removes a file at either.
 pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
@@ -2643,11 +2643,14 @@ pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
         "bind.lock",
         binding::HANDOFF,
     ];
+    let asides = [super::record::RECORD, super::record::SAMPLES].map(state::aside_name);
     let below = entry.strip_prefix(state).ok();
     let first = below.and_then(|below| below.components().next());
     (first.and_then(|first| first.as_os_str().to_str())).is_some_and(|name| {
         let name = name.strip_suffix(".tmp").unwrap_or(name);
-        own.contains(&name) || name.split('.').next() == Some(crate::soak::STORE_DIR)
+        own.contains(&name)
+            || asides.iter().any(|aside| aside == name)
+            || name.split('.').next() == Some(crate::soak::STORE_DIR)
     })
 }
 
