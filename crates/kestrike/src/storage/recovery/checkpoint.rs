@@ -1031,8 +1031,8 @@ pub enum UnitDamage {
     /// The payload's chunk crc differs from the header's.
     Chunk { unit: u32 },
     /// A count, a reserved byte or a row is malformed, a data unit before the last is short, two intact units name
-    /// different forms, a compact slot's row count exceeds the slot's charged capacity, or the rows do not regroup
-    /// into the counted entries.
+    /// different forms, the slot's minimum row count exceeds its charged capacity, or the row grouping conflicts with
+    /// the counted entries.
     Content { unit: u32 },
     /// The unit count unit 0 records differs from the count the store names.
     Units { recorded: u32, named: u32 },
@@ -1783,7 +1783,7 @@ struct Context {
 }
 
 /// What decoded units add to a decode: unit 0's counts and whether it contradicts them or the named count, the data
-/// rows, the first short data unit before the last, the last unit's rows, and the row checks that need no other row:
+/// rows, the first short data unit before the last, and the checks the decoder can perform on each row independently:
 /// an entry's shape, an extent's or last record's bounds, a slot past the count, and the in-bounds extent total.
 #[derive(Debug, Clone, Copy, Default)]
 struct Tally {
@@ -1791,7 +1791,6 @@ struct Tally {
     unit_0: bool,
     rows: u64,
     short: Option<usize>,
-    last: Option<usize>,
     shape: bool,
     bounds: bool,
     /// A row's extent failed [`direct`], which selects `Saved` over `Limit` when `bounds` refuses.
@@ -1814,7 +1813,6 @@ impl Tally {
         self.unit_0 |= later.unit_0;
         self.rows += later.rows;
         self.short = self.short.or(later.short);
-        self.last = self.last.or(later.last);
         self.shape |= later.shape;
         self.bounds |= later.bounds;
         self.indirect |= later.indirect;
@@ -3057,9 +3055,6 @@ impl Context {
             if filled < form.rows(write).0 && unit + 1 < named {
                 tally.short.get_or_insert(unit as usize);
             }
-            if unit + 1 == named {
-                tally.last = Some(filled);
-            }
             Ok(filled)
         }
     }
@@ -3148,7 +3143,6 @@ impl SlotDecode {
         let Tally {
             rows,
             short,
-            last: tail_rows,
             counts,
             unit_0,
             ..
@@ -3160,6 +3154,7 @@ impl SlotDecode {
             cut,
             hidden,
             proven: (above, below),
+            witnessed,
             ..
         } = self.regroup;
         let Replayed {
@@ -3173,9 +3168,10 @@ impl SlotDecode {
         let content = |at: usize| UnitDamage::Content { unit: at as u32 };
         let mixed = self.tally.mixed().map(|unit| unit as usize);
         let compact = self.tally.has_compact();
-        let (fewest, most) = Form::Compact.rows(self.context.write);
-        // An undecoded data unit before the last holds `fewest` to `most` compact rows, and an undecoded last unit 1 to
-        // `most`, so unit 0's row count lies between `low` and `high`.
+        let form = if compact { Form::Compact } else { Form::Rows };
+        let (fewest, most) = form.rows(self.context.write);
+        // An undecoded data unit before the last holds `fewest` to `most` rows of the slot's form, and an undecoded last
+        // unit 1 to `most`, so the slot's total row count lies between `low` and `high`.
         let undecoded = (failed.iter().chain(&unread)).filter(|&&unit| unit > 0);
         let (low, high) = undecoded.fold((rows, rows), |(low, high), &unit| {
             let least = if unit as usize == last { 1 } else { fewest };
@@ -3184,27 +3180,24 @@ impl SlotDecode {
                 high.saturating_add(most as u64),
             )
         });
-        // When `cut` is present, the remaining entry rows beyond the trailing hidden units' minimum raise `low`.
-        let trail = cut.map_or(0, |(_, _, next, count)| {
-            let least = (hidden as u64).saturating_sub(1) * fewest as u64 + 1;
-            u64::from(count.saturating_sub(next)).saturating_sub(least)
+        // The `cut` entry needs `rest` more rows from the trailing hidden units; the rows beyond those units' minimum
+        // raise `low`.
+        let rest = cut.map_or(0, |(_, _, next, count)| {
+            u64::from(count.saturating_sub(next))
         });
+        let trail = rest.saturating_sub((hidden as u64).saturating_sub(1) * fewest as u64 + 1);
         let (low, high) = (
             low.saturating_add(above).saturating_add(trail),
             high.saturating_sub(below),
         );
         let contradicts = counts.is_some_and(|(counted, whole)| {
-            let rows_contradict = match compact {
-                false => tail_rows.is_some_and(|filled| {
-                    (last as u64 - 1) * ROWS as u64 + filled as u64 != counted
-                }),
-                true => !(low..=high).contains(&counted),
-            };
-            starts > whole
-                || whole.saturating_sub(found) > counted.saturating_sub(rows)
-                || rows_contradict
+            // The slot holds its decoded rows, the `witnessed` and `rest` rows of started entries on undecoded units,
+            // and at least one row for each counted entry that no decoded row started.
+            let started = rows.saturating_add(witnessed).saturating_add(rest);
+            let low = low.max(started.saturating_add(whole.saturating_sub(starts)));
+            starts > whole || !(low..=high).contains(&counted)
         });
-        let past_room = compact && low > self.context.charged_rows;
+        let past_room = low > self.context.charged_rows;
         let inconsistent =
             short.is_some() || mixed.is_some() || foreign || unit_0 || contradicts || past_room;
         let cleared = (self.tally).clears(self.context.charged_rows, self.context.past_charge);
@@ -3296,6 +3289,9 @@ struct Regroup {
     /// `proven.0` totals each judged gap's rows above `hidden * counts.fewest`, and `proven.1` each exact gap's room
     /// below `hidden * counts.most`.
     proven: (u64, u64),
+    /// The rows of started entries that the judged gaps hold: an exact gap's rows, or the rest of the cut entry and the
+    /// rows before the resuming row.
+    witnessed: u64,
     /// `counts[form as usize]` holds the [`Counts`] of that form under the slot's block-write encoding.
     counts: [Counts; 2],
     starts: u64,
@@ -3423,6 +3419,7 @@ impl Regroup {
             self.foreign |= held || hidden == 0 || !fits;
         }
         let rows = gap.unwrap_or(rest.saturating_add(index));
+        self.witnessed = self.witnessed.saturating_add(rows as u64);
         self.proven.0 = (self.proven.0).saturating_add(rows.saturating_sub(fewest) as u64);
         if continues {
             self.proven.1 = (self.proven.1).saturating_add(widest.saturating_sub(rows) as u64);
@@ -3454,6 +3451,7 @@ impl Regroup {
             (self.proven.0).saturating_add(later.proven.0),
             (self.proven.1).saturating_add(later.proven.1),
         );
+        self.witnessed = self.witnessed.saturating_add(later.witnessed);
         (self.open, self.orphan) = (later.open, later.orphan);
         (self.cut, self.hidden) = (later.cut, later.hidden);
     }

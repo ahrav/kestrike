@@ -41,7 +41,7 @@ fn row_len(mask: u8) -> usize {
     48 + stated(!mask & ALL)
 }
 
-fn capacity(write: BlockWrite, mask: u8) -> usize {
+pub(crate) fn capacity(write: BlockWrite, mask: u8) -> usize {
     (room(write) - 8 - stated(mask)) / row_len(mask)
 }
 
@@ -150,7 +150,7 @@ fn sealed(write: BlockWrite, capture: u32, at: usize, payload: &[u8]) -> Box<[u8
     sealed_under(write, checkpoint(capture), at, payload)
 }
 
-fn sealed_under(
+pub(crate) fn sealed_under(
     write: BlockWrite,
     checkpoint: Checkpoint,
     at: usize,
