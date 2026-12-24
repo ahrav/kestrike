@@ -5,9 +5,7 @@
 //!
 //! Argument parsing precedes the privilege check.
 //!
-//! The tool exits 0 where `--help` printed the help text or a bind or a
-//! release completed, 2 for a usage refusal, and 1 for every other refusal
-//! or failure, including a failed help write. A failed diagnostic or
+//! A failed diagnostic or
 //! verdict write preserves the exit status.
 //!
 #![doc = include_str!("../../help/kestrike-bind.md")]
@@ -1233,7 +1231,11 @@ fn room(stream: std::os::fd::BorrowedFd<'_>, wait: libc::c_int) -> std::io::Resu
     match unsafe { libc::poll(&raw mut descriptor, 1, wait) } {
         -1 => Err(std::io::Error::last_os_error()),
         0 => Ok(false),
-        _ => Ok(true),
+        _ if descriptor.revents & libc::POLLOUT != 0 => Ok(true),
+        _ => Err(std::io::Error::other(format!(
+            "poll reported the events {:#x} and no room for a write",
+            descriptor.revents
+        ))),
     }
 }
 
@@ -1541,10 +1543,8 @@ fn reported(
             slip: bind_slip(error, arguments, approved),
         }),
     };
-    match ended(outcome, kept, one_pipe) {
-        GO => GO,
-        _ => status,
-    }
+    ended(outcome, kept, one_pipe);
+    status
 }
 
 fn located<'a>(
@@ -4630,6 +4630,31 @@ mod tests {
             status.code(),
             Some(ENDED_AT_THE_POLL),
             "42: the poll's EINVAL; 3: another error, as the deadline's; 4: no error; 0: no case ran"
+        );
+    }
+
+    #[test]
+    fn a_poll_that_reports_an_error_event_and_no_room_is_an_error_of_the_wait() {
+        use std::os::fd::AsFd as _;
+        let (reader, sink) = full_pipe(false);
+        let full = room(sink.as_fd(), 0).map_err(|error| error.to_string());
+        drop(reader);
+        let closed = room(sink.as_fd(), 0).map_err(|error| error.to_string());
+        let (reader, writer) = pipe();
+        let writer = std::fs::File::from(writer);
+        let empty = room(writer.as_fd(), 0).map_err(|error| error.to_string());
+        drop(reader);
+        assert_eq!(
+            (full, closed, empty),
+            (
+                Ok(false),
+                Err(format!(
+                    "poll reported the events {:#x} and no room for a write",
+                    libc::POLLERR
+                )),
+                Ok(true)
+            ),
+            "(a full pipe with its reader open, the same pipe behind its reader's close, an empty pipe)"
         );
     }
 }
