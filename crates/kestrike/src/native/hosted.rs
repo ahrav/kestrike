@@ -2276,7 +2276,7 @@ pub(crate) fn admitted_on(
         false => Some(taken(&state, &words.state, "the state directory", wait)?),
         true => {
             // `taken` checked the mappings' path. Sharing its lock requires `words.state` to reach the same directory.
-            let reached = lock.reached_from(&words.state);
+            let reached = lock.is_at(&words.state);
             reached.map_err(|error| match OtherDirectory::of(&error) {
                 Some(other) => format!("the state directory: {}", elsewhere(&words.state, other)),
                 None => format!("the state directory: {error}"),

@@ -447,16 +447,9 @@ impl OwnerLock {
         let labelled = fs::symlink_metadata(&canonical)?;
         let held = directory.metadata()?;
         let reached = fs::metadata(given)?;
-        let place = |entry: &fs::Metadata| (entry.dev(), entry.ino());
-        // When both entries differ from `held`, the error reports `reached` because readers look up `given`.
-        let other = [&reached, &labelled]
-            .into_iter()
-            .find(|entry| place(entry) != place(&held));
-        if let Some(named) = other {
-            return Err(io::Error::other(OtherDirectory {
-                held: place(&held),
-                named: place(named),
-            }));
+        OtherDirectory::unless_same(&held, &reached)?;
+        if OtherDirectory::unless_same(&held, &labelled).is_err() {
+            return Err(io::Error::other(OTHER_DIRECTORY));
         }
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockLook");
@@ -494,20 +487,15 @@ impl OwnerLock {
         &self.directory
     }
 
-    /// `reached_from` checks that `path` resolves to the directory this lock holds.
+    /// `is_at` checks that `path` resolves to the directory this lock holds.
     ///
     /// # Errors
     ///
-    /// `reached_from` returns the lookup error of `path` or of the held directory, and an `Other` error
+    /// `is_at` returns the lookup error of `path` or of the held directory, and an `Other` error
     /// carrying [`OtherDirectory`] when `path` resolves to another entry.
-    pub(crate) fn reached_from(&self, path: &Path) -> io::Result<()> {
-        let place = |entry: fs::Metadata| (entry.dev(), entry.ino());
-        let named = fs::metadata(path).map(place)?;
-        let held = self.directory.metadata().map(place)?;
-        if named != held {
-            return Err(io::Error::other(OtherDirectory { held, named }));
-        }
-        Ok(())
+    pub(crate) fn is_at(&self, path: &Path) -> io::Result<()> {
+        let named = fs::metadata(path)?;
+        OtherDirectory::unless_same(&self.directory.metadata()?, &named)
     }
 
     /// The kernel releases the file lock when the last descriptor held by the `OwnerLock` or its shares closes.
@@ -555,7 +543,7 @@ pub(crate) struct OwnerLockShare {
 
 /// `OtherDirectory` reports a device or inode mismatch between a checked entry and the held directory.
 /// [`OwnerLock::acquire`] returns it inside an error of kind `Other`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OtherDirectory {
     /// The device and inode of the held directory.
     pub(crate) held: (u64, u64),
@@ -568,11 +556,30 @@ impl OtherDirectory {
     pub(crate) fn of(error: &io::Error) -> Option<Self> {
         error.get_ref()?.downcast_ref::<Self>().copied()
     }
+
+    fn unless_same(held: &fs::Metadata, named: &fs::Metadata) -> io::Result<()> {
+        let place = |entry: &fs::Metadata| (entry.dev(), entry.ino());
+        if place(held) == place(named) {
+            return Ok(());
+        }
+        Err(io::Error::other(Self {
+            held: place(held),
+            named: place(named),
+        }))
+    }
 }
+
+const OTHER_DIRECTORY: &str = "the state path names another directory than the one its lock holds";
 
 impl std::fmt::Display for OtherDirectory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the state path names another directory than the one its lock holds")
+        f.write_str(OTHER_DIRECTORY)
+    }
+}
+
+impl std::fmt::Debug for OtherDirectory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(OTHER_DIRECTORY, f)
     }
 }
 
