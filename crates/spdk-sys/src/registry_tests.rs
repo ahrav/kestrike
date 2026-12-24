@@ -140,6 +140,11 @@ fn probe(plain: Option<&str>) -> String {
             rustc.arg(format!("-ldylib={value}"));
             continue;
         }
+        // A system library's copy links by the link name that the plan holds for it.
+        if kind == "copy" {
+            rustc.arg(format!("-lstatic={value}"));
+            continue;
+        }
         let path = Path::new(value);
         let file = path.file_name().unwrap().to_str().unwrap();
         let name = file
