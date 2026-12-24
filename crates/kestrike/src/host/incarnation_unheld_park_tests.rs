@@ -120,7 +120,13 @@ pub(super) fn unheld_parked(holder: &Holder, run: Run) -> Status {
 fn a_restart_parked_for_want_of_a_holder_publishes_its_refusal_each_status_period() {
     const TURNS: usize = 90;
     assert!(TURNS as u64 * STATUS_US > RESTART_GRACE_US.max(STALE_US));
-    for (standby, second) in [(true, false), (false, false), (true, true)] {
+    for (standby, second, named) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+        (false, false, true),
+    ] {
         let world = match second {
             true => unheld_at_the_second_report(),
             false => unheld(),
@@ -147,12 +153,17 @@ fn a_restart_parked_for_want_of_a_holder_publishes_its_refusal_each_status_perio
             park_calls: 45,
             ..Drive::plain()
         };
+        let drive = match named {
+            true => named_behind_the_report(&world, drive),
+            false => drive,
+        };
         let ran = incarnation(&world, link, drive);
         let ending = ran.ending.expect("a restart role runs its sequence");
         let check = restart::Check::Unheld;
         assert_eq!(ending.exit, Exit::Refused(Refusal::Restart(check)));
         assert_eq!(ending.left, Some(Exit::Stopped));
         assert!(ending.unpublished.is_none(), "the cell took the status");
+        assert_eq!(names_another(&world.store), named, "standby {standby}");
         assert_eq!(ran.custody, Some(Handed::Driver));
         assert_eq!(ran.events[..3], ["told", "stop", "park"]);
         let starting = Status::idle(inputs().shard(), holder.volume, run(2), Phase::Starting);
@@ -228,6 +239,32 @@ fn names_another_shard(store: &Shared) {
     });
 }
 
+fn names_another(store: &Shared) -> bool {
+    use crate::failover::records::Record;
+    let key = Key::Volume(inputs().holder().volume);
+    let item = store.0.borrow().current(&key).cloned().unwrap();
+    let named = VolumeRecord::decode(&item.value).unwrap().shard;
+    named.is_some_and(|named| named != inputs().shard())
+}
+
+fn named_behind_the_report<'d>(world: &World, drive: Drive<'d>) -> Drive<'d> {
+    let store = world.store.clone();
+    let clock = Landing(Box::new(move || names_another_shard(&store)));
+    Drive {
+        clock: Box::new(clock),
+        ..drive
+    }
+}
+
+fn unheld_under_a_standby() -> World {
+    let world = unheld();
+    rewrite(&world.store, |record| ShardRecord {
+        standby: Some(c_host()),
+        ..record
+    });
+    world
+}
+
 fn suffix_only() -> World {
     use crate::failover::records::{Ancestry, Suffix};
     let world = World::warm(false);
@@ -299,22 +336,20 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
         });
         Drive { vet, ..drive }
     };
-    let named_behind_the_report: Customize = |world, drive| {
-        let store = world.store.clone();
-        let clock = Landing(Box::new(move || names_another_shard(&store)));
-        Drive {
-            clock: Box::new(clock),
-            ..drive
-        }
-    };
     let rows: [ParkRow; 10] = [
-        ("nobody holding", unheld, plain, "Unheld", UnheldParked),
+        (
+            "nobody holding",
+            unheld_under_a_standby,
+            plain,
+            "Unheld",
+            UnheldParked,
+        ),
         (
             "nobody holding, and another shard's name behind the Report",
-            unheld,
+            unheld_under_a_standby,
             named_behind_the_report,
             "Unheld",
-            EntrylessParked(Label::Refused),
+            UnheldParked,
         ),
         (
             "an ended attach",
@@ -374,12 +409,15 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
         ),
     ];
     let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let grace = (RESTART_GRACE_US / STATUS_US) as usize;
     for (name, world, customize, exit, publishes) in rows {
         let world = world();
         let link: &'static Link = Box::leak(Box::default());
         let (turn, turns) = watched(holder.host, &world.store, link);
+        let turn = Rc::new(RefCell::new(turn));
+        let in_park = Rc::clone(&turn);
         let drive = Drive {
-            park: Box::leak(Box::new(turn)),
+            park: Box::leak(Box::new(move || (in_park.borrow_mut())())),
             park_calls: 2,
             ..Drive::plain()
         };
@@ -416,6 +454,18 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
             !took.concat().iter().any(asks),
             "{name}: a flip or a target"
         );
+        if !carries {
+            continue;
+        }
+        let first = fired(&turns).get("hold-no-holder").copied();
+        assert_eq!(first, Some(("page", 1)), "{name}: the first report pages");
+        for _ in 0..grace + 2 {
+            (turn.borrow_mut())();
+        }
+        let bits: Vec<bool> = (turns.borrow().iter()).map(|turn| turn.healthy).collect();
+        let mut expected = vec![true; 4 + grace];
+        expected.extend([false, false]);
+        assert_eq!(bits, expected, "{name}: the bit behind the stopped park");
     }
 }
 

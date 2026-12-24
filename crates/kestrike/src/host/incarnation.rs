@@ -2028,8 +2028,10 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     held: Result<Held<'s, 'a, 'm, P, D, T>, T>,
     store: Kept<'l, S, L, P>,
     parks_on: Option<Status>,
-    /// After a restart ends ahead of a tenure, the park publishes this `Starting` status once its first role
-    /// read returns another shard's name ([`parked`]).
+    /// The status a park behind this end that began with none takes as its parked status at the one role read
+    /// it judges, its first, where that read returns another shard's name on the
+    /// volume this host still owns as active ([`parked`]): the `Starting` status for a restart's end ahead of a
+    /// tenure, whose sequence can meet a name that landed behind its role read. `None` for every other end.
     parks_named: Option<Status>,
     /// The role a park behind this end waits in. `None` for an end ahead of [`begin`] and for an end of [`begin`]
     /// that carries none ([`Unbegun::parking`]), whose exits do not park.
@@ -2128,10 +2130,10 @@ fn parked<S: Store, L: WatermarkLog>(
     let seen = |read: &Surveyed| {
         if let Some(named) = named.take()
             && let Ok((_, volume, record)) = read
+            && status.get().is_none()
             && named_elsewhere(holder, record, volume)
         {
             status.set(Some(named));
-            taken.set(false);
         }
     };
     let left = wait_seen(
