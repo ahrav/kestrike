@@ -710,11 +710,6 @@ fn a_second_successor_replaces_a_first_that_never_waits_beside_a_silent_standby(
     assert_eq!((named, slot), (Some(second), Some(second)));
 }
 
-/// The owner's report reads `Unhealthy` from the tick behind the successor's reservation, and the successor seals
-/// no wait entry for twenty ticks. The loop reads no standby silent beside such an owner, so the successor keeps
-/// the census slot and takes the designation on the tick its entry stands. A slot that returns to the named
-/// standby at the successor's bound leaves the shard `Protected` beside a standby with no waiting process, and
-/// the successor without the role once it waits.
 #[test]
 fn an_enrolled_successor_beside_an_unhealthy_owner_keeps_its_slot_and_is_designated_once_it_waits()
 {
@@ -736,10 +731,6 @@ fn an_enrolled_successor_beside_an_unhealthy_owner_keeps_its_slot_and_is_designa
     assert_eq!(take_over(&cell, 1), successor);
 }
 
-/// The instance listing fails on every eighth survey, which stands inside the bound of an enrolled successor that
-/// seals no wait entry beside a standby whose entry returned. Such a survey keeps the successor's bound, so the
-/// slot returns to the standby on the survey it returns on with every listing whole. A bound that starts again
-/// behind each failed listing keeps the slot with the successor.
 #[test]
 fn a_failed_instance_listing_keeps_the_bound_of_an_enrolled_successor_that_never_waits() {
     let (mut cell, silent, successor) = succeeding(6);
@@ -761,7 +752,6 @@ fn a_failed_instance_listing_keeps_the_bound_of_an_enrolled_successor_that_never
 
 /// The successor's host is lost behind its enrollment and ahead of its wait entry, in a zone with a third
 /// candidate. The plan ends the lost host's attach, reserves the third host and names it once its entry stands.
-/// A plan that keeps the lost host's slot, or returns it to the silent standby, names no waiting standby.
 #[test]
 fn a_successor_lost_ahead_of_its_wait_entry_is_replaced_by_a_second_successor() {
     let (mut cell, silent, first) = succeeding(9);
@@ -789,9 +779,9 @@ fn a_successor_lost_ahead_of_its_wait_entry_is_replaced_by_a_second_successor() 
     assert_eq!((named, slot), (Some(second), Some(second)));
 }
 
-/// A zone with no third candidate: the successor seals no wait entry past its own bound, so the row reads
-/// `StandbySilent` and the census slot stays with the successor, which no host can take it from. The successor
-/// takes the designation on the tick its entry stands. A mark that outlasts the entry leaves it without the role.
+/// The successor is the three-host zone's sole candidate. Past the successor's own bound the row reads
+/// `StandbySilent` and the census slot stays with the successor. The successor takes the designation on the tick
+/// its entry stands.
 #[test]
 fn a_successor_that_waits_behind_its_bound_in_a_zone_with_no_other_host_takes_the_designation() {
     let (mut cell, silent, successor) = succeeding(3);
