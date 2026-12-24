@@ -450,11 +450,11 @@ fn a_refused_tick_under_another_halt_notes_a_takeover_that_a_restart_s_report_al
     world.complete(&canary);
     world.entry(1).recovery.kind = Some(RecoveryKind::Takeover);
     world.omitted.clone_from(&extra);
-    let over = tick(&mut gate, &mut world, Vec::new());
+    let over = tick(&mut gate, &mut world, vec![Command::Resume]);
     assert_eq!(
-        read(&over),
-        standing,
-        "the refused tick keeps the store halt"
+        (read(&over), over.decisions),
+        (standing, vec![Decision::Refused(Reason::Inventory)]),
+        "the gate refuses the tick at its bound, so it refuses the resume and keeps the store halt"
     );
     world.entry(1).recovery.kind = None;
     world.omitted.clear();

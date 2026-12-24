@@ -3172,12 +3172,26 @@ fn a_gate_at_its_bound_of_handoff_receipts_refuses_a_new_handoff_and_answers_a_r
 #[test]
 fn a_rebuild_adds_no_handoff_receipt_past_the_bound() {
     use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let (mut world, below, first) = receipts(MAX_HOSTS - 1);
+    let mut full = below.clone();
+    let abandon = Command::Abandon {
+        id: receipt_id(MAX_HOSTS - 1),
+    };
+    let last = vec![receipt_command(&world, MAX_HOSTS - 1), abandon];
+    let taken = tick(&mut full, &mut world, last);
+    assert!(
+        matches!(
+            taken.decisions[..],
+            [Decision::Admitted(_), Decision::Accepted]
+        ),
+        "one more handoff, admitted and abandoned, brings the second gate to the bound: {:?}",
+        taken.decisions
+    );
     let rows = [
-        ("one below the bound", MAX_HOSTS - 1, Ok(())),
-        ("the bound", MAX_HOSTS, Err(RebuildError::Length)),
+        ("one below the bound", below.clone(), MAX_HOSTS - 1, Ok(())),
+        ("the bound", full, MAX_HOSTS, Err(RebuildError::Length)),
     ];
-    for (name, held, answer) in rows {
-        let (world, mut gate, first) = receipts(held);
+    for (name, mut gate, held, answer) in rows {
         let copy = gate.rebuild([first], [], [], None, world.now_us);
         assert_eq!(
             (copy, gate.rebuilt()),
@@ -3185,7 +3199,7 @@ fn a_rebuild_adds_no_handoff_receipt_past_the_bound() {
             "{name}: the state is a gate with {held} receipts, and a log row that repeats one adds none"
         );
         let new = Action {
-            id: receipt_id(held),
+            id: receipt_id(MAX_HOSTS),
             ..first
         };
         let added = gate.rebuild([new], [], [], None, world.now_us);
@@ -3195,6 +3209,17 @@ fn a_rebuild_adds_no_handoff_receipt_past_the_bound() {
             "{name}: the command is a rebuild whose log holds one handoff under an id the gate lacks"
         );
     }
+    let mut gate = below;
+    let two = [MAX_HOSTS, MAX_HOSTS + 1].map(|n| Action {
+        id: receipt_id(n),
+        ..first
+    });
+    let added = gate.rebuild(two, [], [], None, world.now_us);
+    assert_eq!(
+        (added, gate.rebuilt(), gate.unreleased().count()),
+        (Err(RebuildError::Length), false, 0),
+        "one below the bound, a log with two handoffs under ids the gate lacks is refused, and neither is kept"
+    );
 }
 
 #[test]
@@ -3273,6 +3298,20 @@ fn a_retry_that_resumed_in_place_refuses_a_rollback_of_another_release_until_it_
     assert_eq!(
         (resumed.state, resumed.reason, gate.halt()),
         (State::Halted, halted, halted)
+    );
+    let mut waiting = Gate::succeeding(bounds(), &gate);
+    let again = tick(&mut waiting, &mut world.clone(), vec![Command::Resume]);
+    assert_eq!(
+        (again.decisions, waiting.halt(), waiting.rebuilt()),
+        (vec![Decision::Accepted], halted, false),
+        "a resume in the rebuild wait of a reopen reads the retry's second resume and latches the halt again"
+    );
+    let commands = vec![Command::Abandon { id: retry.id }, Command::Resume];
+    let ended = tick(&mut waiting, &mut world.clone(), commands);
+    assert_eq!(
+        (ended.decisions, waiting.halt()),
+        (vec![Decision::Accepted; 2], None),
+        "behind an abandon of the retry one resume ends the halt in the rebuild wait"
     );
     world.later(1);
     let rollback = Command::Rollback {
