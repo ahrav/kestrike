@@ -177,6 +177,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 silent.insert((held.shard, standby));
             }
         }
+        let named = |host: Host, shard: Shard, volume: VolumeId| {
+            let at = (view.shards).binary_search_by_key(&shard, |held| held.shard);
+            at.is_ok_and(|at| match &view.shards[at].records {
+                Ok(Some(held)) => (held.record.standby, held.record.active) == (Some(host), volume),
+                Ok(None) => false,
+                Err(_) => true,
+            })
+        };
+        self.reports.retain_waits(named);
         silent
     }
 

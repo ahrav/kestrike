@@ -501,6 +501,12 @@ impl ReportMemory {
         }
     }
 
+    pub(crate) fn retain_waits(&mut self, kept: impl Fn(Host, Shard, VolumeId) -> bool) {
+        for (host, seen) in &mut self.hosts {
+            (seen.waits).retain(|&(shard, volume, _)| kept(*host, shard, volume));
+        }
+    }
+
     /// WAITS-SEEN: the loop time of the last report the memory recorded for `host`, `None` when it recorded none.
     pub(crate) fn taken_us(&self, host: Host) -> Option<u64> {
         self.hosts.get(&host)?.taken_us

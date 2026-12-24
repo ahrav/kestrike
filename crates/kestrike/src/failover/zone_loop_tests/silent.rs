@@ -712,3 +712,26 @@ fn a_standby_with_no_wait_entry_reads_silent_past_the_bound_on_a_host_whose_agen
         assert_eq!(row, expected, "{at}0 s");
     }
 }
+
+#[test]
+fn the_loop_keeps_the_wait_stamps_of_each_shard_s_named_standby_alone() {
+    let mut fixture = zone(1);
+    designate_all(&fixture);
+    let sealed = fixture.waits(3).remove(0);
+    assert_eq!(sealed.named, Some(true));
+    for number in 1..=fixture.hosts {
+        let entries = if number == 4 {
+            vec![sealed]
+        } else {
+            Vec::new()
+        };
+        fixture.publish(number, &entries);
+    }
+    let directory = Ok(fixture.directory());
+    fixture.zone.tick(directory, &mut fixture.world, NAMED);
+    let stamp = |number: u64| {
+        let reports = &fixture.zone.reports;
+        reports.waited(host(number), sealed.shard, sealed.volume)
+    };
+    assert_eq!((stamp(3), stamp(4)), (Some(NAMED), None));
+}
