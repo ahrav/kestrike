@@ -466,12 +466,12 @@ fn execute(
         Ok::<(), RunFailure>(())
     });
     check_interrupt(facts.interrupt)?;
+    #[cfg(test)]
+    tests::encoding();
     let count = results.len();
     summary.insert("results", Value::Array(results));
     let mut bytes = json::indented_in_order(&Value::Object(summary));
     bytes.push('\n');
-    #[cfg(test)]
-    tests::encoded();
     check_interrupt(facts.interrupt)?;
     #[cfg(test)]
     tests::checked();

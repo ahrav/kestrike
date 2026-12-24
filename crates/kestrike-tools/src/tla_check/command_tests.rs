@@ -1004,7 +1004,7 @@ impl Write for Interrupting<'_> {
 #[test]
 fn an_interrupt_behind_the_last_verdict_publishes_no_result_file() {
     let records = rows("command_recorded.json", DOCUMENT);
-    for at in [None, Some("PASS last "), Some("encoded")] {
+    for at in [None, Some("PASS last "), Some("encoding")] {
         let scratch = Scratch::new("tlc-publication-cutoff");
         let Invocation { args, env, output } = placed(&scratch.0, &records[0].arguments);
         let interrupt = std::sync::Arc::new(process::Interrupt::new());
@@ -1013,25 +1013,25 @@ fn an_interrupt_behind_the_last_verdict_publishes_no_result_file() {
             interrupt: Some(&interrupt),
             ..made_facts(&available, &env)
         };
-        let encoded = at == Some("encoded");
+        let encoding = at == Some("encoding");
         let behind = at == Some("PASS last ");
-        if encoded {
+        if encoding {
             let recorded = std::sync::Arc::clone(&interrupt);
-            ENCODED.with(|slot| {
+            ENCODING.with(|slot| {
                 *slot.borrow_mut() = Some(Box::new(move || recorded.record(libc::SIGINT)));
             });
         }
         if behind {
-            ENCODED.with(|slot| *slot.borrow_mut() = Some(Box::new(|| ())));
+            ENCODING.with(|slot| *slot.borrow_mut() = Some(Box::new(|| ())));
         }
         let mut out = Interrupting {
             written: Vec::new(),
-            at: at.filter(|_| !encoded),
+            at: at.filter(|_| !encoding),
             interrupt: &interrupt,
         };
         let mut err = Vec::new();
         let exit = command(&scratch.0, &args, &facts, &mut out, &mut err);
-        let pending = ENCODED.with(|slot| slot.borrow_mut().take()).is_some();
+        let pending = ENCODING.with(|slot| slot.borrow_mut().take()).is_some();
         assert_eq!(
             pending, behind,
             "{at:?}: an interrupt behind the last verdict stops the run ahead of the encode"
@@ -2330,12 +2330,12 @@ fn an_ancestor_that_stands_as_a_directory_is_accepted_and_a_failed_status_read_i
 }
 
 thread_local! {
-    static ENCODED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+    static ENCODING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn encoded() {
-    if let Some(hook) = ENCODED.with(|slot| slot.borrow_mut().take()) {
+pub(super) fn encoding() {
+    if let Some(hook) = ENCODING.with(|slot| slot.borrow_mut().take()) {
         hook();
     }
 }
