@@ -386,26 +386,30 @@ fn digest(file: &Path) -> String {
     digest.to_owned()
 }
 
-/// The shipped library as the cases read it, read on the first call of the
-/// process: what `nm -D --defined-only` and `readelf -d` list for it, taken
-/// between two digests of its file that are equal, so both listings are of
-/// the one object that SHA-256 names. Each call prints the digest.
-fn object() -> (&'static str, &'static str) {
-    static READ: OnceLock<[String; 3]> = OnceLock::new();
-    let [digest, symbols, dynamic] = READ.get_or_init(|| {
-        let library = shipped::library();
-        let ahead = digest(library);
-        let symbols = listing("nm", &["-D", "--defined-only"], library);
-        let dynamic = listing("readelf", &["-d"], library);
-        assert_eq!(
-            digest(library),
-            ahead,
-            "the library changed under its reads"
-        );
-        [ahead, symbols, dynamic]
-    });
-    println!("sha256 {digest} of the shipped library");
-    (symbols, dynamic)
+/// One reading of the shared object at `object`, taken from one copy of its
+/// file in a directory of the call's own: the copy's SHA-256, what `nm -D
+/// --defined-only` and `readelf -d` list for it, and what the C host prints
+/// of it. One object so stands behind the digest, both listings and the
+/// host's two loads, whatever is written at `object` meanwhile.
+fn reading(object: &Path) -> [String; 4] {
+    let own = shipped::own_dir("abi");
+    let copy = own.join("libkestrike_c.so");
+    fs::copy(object, &copy).expect("the object is copied");
+    let symbols = listing("nm", &["-D", "--defined-only"], &copy);
+    let dynamic = listing("readelf", &["-d"], &copy);
+    let read = [digest(&copy), symbols, dynamic, hosted(&copy)];
+    fs::remove_dir_all(&own).expect("the copy's directory is removed");
+    read
+}
+
+/// The shipped library's one reading, taken on the first call of the
+/// process: its digest, its two listings and the host's lines. Each call
+/// prints the digest.
+fn object() -> &'static [String; 4] {
+    static READ: OnceLock<[String; 4]> = OnceLock::new();
+    let read = READ.get_or_init(|| reading(shipped::library()));
+    println!("sha256 {} of the shipped library", read[0]);
+    read
 }
 
 /// Whether `dynamic`, `readelf -d`'s listing of a shared object, holds the
@@ -911,8 +915,8 @@ mod pins {
     use std::process::Command;
 
     use super::{
-        EXPORTS, LANGUAGES, LAYOUT, Row, STRICT, alike, compiled, declared, defined, exported,
-        header, hosted, kept, laid_out, listing, names, object, printed, probe, rows, rust,
+        EXPORTS, LANGUAGES, LAYOUT, Row, STRICT, alike, compiled, declared, defined, digest,
+        exported, header, kept, laid_out, names, object, printed, probe, reading, rows, rust,
         shipped, stated, written,
     };
 
@@ -1012,22 +1016,21 @@ mod pins {
     /// prints the SHA-256 of the object it read.
     #[test]
     fn the_shipped_library_defines_the_committed_names_and_no_other() {
-        let (symbols, _) = object();
+        let [_, symbols, ..] = object();
         let names = defined(symbols).unwrap_or_else(|other| panic!("nm printed {other}"));
         assert_eq!(exported(&names, &EXPORTS), Ok(()));
     }
 
     /// The dynamic section of the object whose symbols the pin read holds
     /// the flag that keeps the library loaded, under the same digest, which
-    /// the case prints. A C host that loads that file and closes its handle
-    /// finds the object still mapped, and its second load gives the first
-    /// one's handle and address.
+    /// the case prints. A C host that loads that one copy and closes its
+    /// handle finds the object still mapped, and its second load gives the
+    /// first one's handle and address.
     #[test]
     fn the_shipped_library_holds_the_flag_and_stays_mapped_behind_a_close() {
-        let (_, flags) = object();
+        let [_, _, flags, hosted] = object();
         assert!(kept(flags), "no NODELETE on a (FLAGS_1) line of: {flags}");
-        let library = shipped::library();
-        assert_eq!(hosted(library), "closed 0\nmapped 1\nsame 1\n");
+        assert_eq!(hosted, "closed 0\nmapped 1\nsame 1\n");
     }
 
     /// Each stored plant applies to the checkout under test or stands
@@ -1146,8 +1149,10 @@ mod pins {
 
     /// The flag's read is red on a listing whose `(FLAGS_1)` line holds
     /// other flags alone, and on an object linked without the flag, which a
-    /// close of its handle unmaps; the same object linked with the flag
-    /// reads green and stays mapped.
+    /// close of its handle unmaps; the same object linked with the flag at
+    /// the same path reads green and stays mapped. Each object's four
+    /// readings are one call's, of one copy: its digest is the object's
+    /// own, and its listings and the host's lines agree on the flag.
     #[test]
     fn control_the_flag_s_read_is_red_on_an_object_linked_without_it() {
         let flags = " 0x000000006ffffffb (FLAGS_1)            Flags: NOW";
@@ -1166,9 +1171,10 @@ mod pins {
             let mut link = Command::new(compiler);
             link.args(language).args(STRICT).args(["-shared", "-fPIC"]);
             shipped::output(link.arg(&source).arg("-o").arg(&object).args(flag));
-            let dynamic = listing("readelf", &["-d"], &object);
+            let [copied, symbols, dynamic, hosted] = reading(&object);
+            assert_eq!(copied, digest(&object), "the copy is the object");
+            assert!(symbols.ends_with(" T kestrike_version\n"), "{symbols}");
             assert_eq!(kept(&dynamic), flag.is_some(), "{flag:?}: {dynamic}");
-            let hosted = hosted(&object);
             assert!(hosted.contains(mapped), "{flag:?}: {hosted}");
         }
         fs::remove_dir_all(&own).expect("the planted object's directory is removed");
