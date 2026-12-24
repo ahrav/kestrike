@@ -2508,18 +2508,20 @@ fn a_composed_filling_loop_under_a_cutoff_cuts_at_a_refused_fill_and_starts_none
 
 #[test]
 fn a_composed_cycle_at_its_barren_second_ahead_of_a_maintenance_call_cuts_and_makes_no_call() {
-    struct Refusing;
-    impl Ops for Refusing {
+    struct Refusing<'c>(&'c Cell<u64>);
+    impl Ops for Refusing<'_> {
         fn start(&mut self, _id: u64, _request: Request) -> Option<Outcome> {
             Some(Outcome::Refused)
         }
 
-        fn settle(&mut self, _ended: &mut Vec<(u64, Outcome)>) {}
+        fn settle(&mut self, _ended: &mut Vec<(u64, Outcome)>) {
+            self.0.set(self.0.get() + 1);
+        }
     }
     let rows = [row(None, Op::Fill, 0)];
     let cycle = Mode::Cycle { until_us: u64::MAX };
     let run = |moved: Option<(u64, u64)>| {
-        let (now, read) = (Cell::new(1_000u64), Cell::new(0u64));
+        let (now, read, settles) = (Cell::new(1_000u64), Cell::new(0u64), Cell::new(0u64));
         let calls = std::cell::RefCell::new(Vec::new());
         let mut clock = || {
             read.set(read.get() + 1);
@@ -2531,7 +2533,7 @@ fn a_composed_cycle_at_its_barren_second_ahead_of_a_maintenance_call_cuts_and_ma
             Some(at)
         };
         let mut tended = Tended {
-            ops: Refusing,
+            ops: Refusing(&settles),
             spend: || calls.borrow_mut().push(read.get()),
         };
         let bounds = Bounds {
@@ -2543,15 +2545,16 @@ fn a_composed_cycle_at_its_barren_second_ahead_of_a_maintenance_call_cuts_and_ma
         let tape = (&rows[..], &CLASSES[..]);
         let ended = counted(&mut tended, &mut clock, tape, cycle, bounds, take);
         let ended = ended.map(drop).map_err(|cut| cut.what);
-        (ended, now.get(), calls.into_inner())
+        (ended, now.get(), calls.into_inner(), settles.get())
     };
     let cut = Err("starts-refused".to_owned());
-    let (ended, last_us, calls) = run(None);
+    let (ended, last_us, calls, _) = run(None);
     assert_eq!(ended, cut);
     assert!(calls.len() > 2, "{}", calls.len());
     let barren_us = last_us - 1_000_000;
     let ahead_of_the_second_call = calls[1];
-    let (ended, last_us, calls) = run(Some((ahead_of_the_second_call, barren_us + 1_000_000)));
+    let (ended, last_us, calls, settles) =
+        run(Some((ahead_of_the_second_call, barren_us + 1_000_000)));
     assert_eq!(ended, cut);
     assert_eq!(
         last_us,
@@ -2559,8 +2562,18 @@ fn a_composed_cycle_at_its_barren_second_ahead_of_a_maintenance_call_cuts_and_ma
         "the loop ends at that reading"
     );
     assert_eq!(
-        calls.len(),
-        1,
+        (calls.len(), settles),
+        (1, 2),
         "no call behind a reading at the barren second"
+    );
+    let behind_the_second_poll = ahead_of_the_second_call - 1;
+    let (ended, last_us, calls, settles) =
+        run(Some((behind_the_second_poll, barren_us + 1_000_000)));
+    assert_eq!(ended, cut);
+    assert_eq!(last_us, barren_us + 1_000_000);
+    assert_eq!(
+        (calls.len(), settles),
+        (1, 1),
+        "no settle and no call behind a poll's reading at the barren second"
     );
 }
