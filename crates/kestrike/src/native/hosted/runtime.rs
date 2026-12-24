@@ -8,7 +8,7 @@
 //! - ONE ANSWER A START, UNDER THE START'S KEY: the table hands each start out with its key, the entry and the entry's generation, and the polling side reports the admission, the terminal and the retirement of that start under that key, each once, and each terminal over the buffer its start came with, which the driver moves and never copies. Pairing each report with its own start's key is the polling side's to keep, and the table cannot check it for every report. What the table refuses is a terminal or a retirement whose key names no request its entry holds or that its entry does not owe, a second one among them, and a terminal over another buffer than its start's, which it hands back. An admission it cannot place it ignores, uncounted, and an admission or a retirement under the live key of another request that is with the polling side it takes as that request's. The turn adds the count of what the table refused to the shell's, which reads zero while this invariant holds; a count of zero does not show that each report bore its own start's key. A start the driver does not take goes back to the table under its key, to wait in its entry again; one the table then refuses is counted with the refused reports. A cancel reaches the driver only for the start whose key it carries.
 //! - A REFUSED REPORT ENDS WITH ITS TURN: the polling side reports a start under the one key it holds for it, so it has no other key to report a refused report under and reports it no second time. The turn counts the report and drops it outside the table's lock, a terminal with the buffer it carries and a start the table would not take back whole. What that costs is bounded. At the most, the request the report answered for gets no answer of the driver's, so its ticket reads the table's own `Expired` at its deadline, or the stop's outcome, and its entry stays occupied for the table's life, since the table frees an entry only behind the terminal and the retirement it took. The runtime goes on serving every other entry. No call of a service brings a refusal about: the count reads zero while ONE ANSWER A START holds.
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section and its last, and calls the driver between them; the stop ends the requests behind the thread's join.
-//! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them before it publishes what the driver decided, so a caller that holds a completion the driver decided reads counters that hold its turn, and never counters of a turn before it. A terminal the table wrote itself, in a turn's first section, at a take or a wait at the deadline, or at the stop, stands behind no such record.
+//! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters and each endpoint's row as it left them, in one report, before it publishes what the driver decided, so a caller that holds a completion the driver decided reads counters and rows that hold its turn, and never those of a turn before it. A terminal the table wrote itself, in a turn's first section, at a take or a wait at the deadline, or at the stop, stands behind no such record.
 //! - THE TRANSPORT IS ON LOAN: the body keeps the transport by a mutable borrow, [`OnLoan`], and the driver's transport is a shared borrow of that loan, so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
 //! - AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the port's burst recovers in place inside its reclaim, which each poll of the driver asks for last. The loan records that a poll asked, and the body's loop makes the reclaim once a turn, whatever the count of polls that asked, behind the turn's publication and outside the table's lock, ahead of the thread's wait and so of the next turn's sends. Of a reclaim that comes in two halves, as the burst's does, the loop makes the second, the service that reads a reset and recovers the port; the first, the cleanup that returns what the device finished, each poll's ask still makes at once, so a buffer returns between the poll's sends and the turn's offers, as it did when the poll made the whole reclaim. So a request whose outcome a turn published reads it through its wait whatever time that turn's recovery then takes. The driver decides nothing more until the recovery returns, and no deadline waits for it: a request the turn did not decide is ended at its deadline by its caller's take or wait, inside the recovery too, or is decided by a turn behind it. The loop makes its last reclaim behind the last turn that called the driver, since the turn that finds admission closed returns ahead of the driver's call; a frame the burst set aside then is settled where the burst hands its port back, behind a proven stop of the port alone, and what else the device holds returns at the ordered release's proven stop of the port and stays charged to its pools where that stop is not proven.
 //! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and reports the prefix ahead of it. The loan, [`OnLoan`], reports that frame to the driver as taken, so the engine offers it no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. The request behind such a frame waits for the owner's reply and ends at its deadline where the device never sent the frame.
@@ -479,8 +479,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// use std::time::Duration;
 ///
 /// use kestrike::native::hosted::{
-///     Config, ConfigError, Dataplane, Failure, Outcome, PrincipalKey, Runtime, Slot, Stage,
-///     StageRefusal, StartError, StopReport, Taken, start,
+///     Config, ConfigError, Dataplane, Failure, KeyFunction, Outcome, PrincipalKey, Runtime, Slot,
+///     Stage, StageRefusal, StartError, StopReport, Taken, start,
 /// };
 /// use kestrike::native::{self, DmaPolicy, ReleaseStage};
 /// use kestrike::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
@@ -594,6 +594,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     // One slot that holds endpoint 0 alone, the one client's index in `clients`. A service takes
 ///     // the shard number, from 1, from its deployment: the shard of the owner at the one peer.
 ///     slots: vec![Slot { shard: 1, endpoints: vec![0] }],
+///     // The closed set's one member. Every client of a service is given the same one.
+///     key_function: KeyFunction::KeyNumber,
 ///     // At least the client's request slots.
 ///     entries: 64,
 ///     metadata_cap: 1_024,
@@ -737,7 +739,8 @@ where
 {
     let HeldStart { valid, reservation } = held;
     let (table, charged) = valid.table();
-    let shell = Shell::new(table);
+    // NO ROW IS ALLOCATED BEHIND THE START: the rows of the endpoints are reserved here with the table, one row a client, ahead of the thread's spawn and of every stage.
+    let shell = Shell::new(table, charged.config.clients.len());
     spawn(shell, move |shell, tell| {
         polling(&charged, reservation, shell, tell, rig)
     })
@@ -1094,11 +1097,6 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
     }
 }
 
-/// The key function of a runtime with one slot: every key is the one owner's.
-fn one_slot(_: &[u8; 32], _: u32) -> u32 {
-    0
-}
-
 /// A transport no datagram crosses, in the place of a port: its receive hands in none, and its send takes none of what it is offered, which stays with the driver. A driver over it speaks to no peer and hears none, so its session never opens and each request it is given ends `OwnerUnavailable` or at its deadline. It reports the receive ring of the port it stands in for, so the engine's client holds the control reserve to that ring, as it does over the port itself: a start over the silent transport takes no reserve that a start over the port refuses. It is compiled for the cases alone.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy)]
@@ -1280,7 +1278,8 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
             limits: config.limits(),
             // THE SLOT'S SHARD IS DECLARED: the list is the configuration's, under its declared number.
             slots: &slots,
-            key_function: one_slot,
+            // The configuration's member of the closed set, read here once. Over the one slot it places every key in that slot.
+            key_function: config.key_function.function(),
             // The session policy is the configuration's own two values, which its checks judged ahead of every stage.
             policy: config.policy(),
         },
@@ -1357,6 +1356,8 @@ pub(crate) enum Plant {
     OtherBuffer,
     /// The body returns without running its driver's destructor.
     DriverKept,
+    /// The polling side reports each endpoint's row with no active session.
+    RowsIdle,
 }
 
 #[cfg(test)]
@@ -1369,6 +1370,15 @@ thread_local! {
 #[cfg(test)]
 fn planted(plant: Plant) -> bool {
     PLANT.get() == Some(plant)
+}
+
+/// `row` as the driver gives it, or, under the planted defect, with no active session.
+#[cfg(test)]
+fn observed(mut row: driver::PeerRow) -> driver::PeerRow {
+    if planted(Plant::RowsIdle) {
+        row.session.active = None;
+    }
+    row
 }
 
 /// `terminal` as the driver decided it, or, under the planted defect, stamped with its request's deadline.
@@ -1653,8 +1663,11 @@ impl Polling {
         self.outstanding.truncate(kept);
         #[cfg(test)]
         shell.visited(visited);
-        // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn.
-        shell.report(driver.counters(), unreturned);
+        // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters and each endpoint's row as this turn left them are recorded first, in one report, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters and rows that hold the turn.
+        let rows = driver.peers();
+        #[cfg(test)]
+        let rows = rows.map(observed);
+        shell.report(driver.counters(), rows, unreturned);
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
         let refused = shell.lock.publish(&mut self.reports);
         // A REFUSED REPORT ENDS WITH ITS TURN: the table handed each refused report back whole. This side reported it under its start's key and holds no other key to report it under, so the count is its record and the report is dropped here, outside the lock; its request ends at its deadline by the table's own write, and its entry stays occupied.

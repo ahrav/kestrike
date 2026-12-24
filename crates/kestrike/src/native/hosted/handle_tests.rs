@@ -1,14 +1,18 @@
 //! The public handle over a table with no engine: the cases turn the polling side by hand, so each answer is the case's own.
 //!
-//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan, and a write fills the loan's room and no more; a wait blocks to its request's deadline; a completion reads the driver's terminal as given, each value through its own accessor, absence never as zero; the counters join the table's with the engine's last report, which stays the last finished turn's; the table stands while a handle, a loan or a taken completion holds it; and a ticket is valid with the runtime that issued it alone.
+//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan, and a write fills the loan's room and no more; a wait blocks to its request's deadline; a completion reads the driver's terminal as given, each value through its own accessor, absence never as zero; the counters join the table's with the engine's last report, which stays the last finished turn's; a read of the endpoints' rows copies the last report's rows whole, in endpoint order, or none, and neither the report nor the read allocates; the table stands while a handle, a loan or a taken completion holds it; and a ticket is valid with the runtime that issued it alone.
 
 use std::sync::Arc;
 
-use super::handle::{Completion, Handle, Lent, Refusal, Shell, Submitted, Taken, Ticket};
+use super::handle::{Completion, Handle, Lent, PeerRow, Refusal, Shell, Submitted, Taken, Ticket};
 use super::lock::Report;
+use crate::failover::identity::Exhid;
 use crate::net::driver::table::{Started, Table, Work};
 use crate::net::driver::{self, Limits, Object, Outcome, Request, Submit, Terminal};
-use crate::net::{AdmissionRefusals, FetchReport, Status};
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
+use crate::net::{
+    ActiveSession, AdmissionRefusals, FetchReport, SessionObserved, SessionState, Status,
+};
 use crate::storage::CacheVersion;
 
 const LIMITS: Limits = Limits {
@@ -22,7 +26,7 @@ const KEY: [u8; 32] = [7; 32];
 const FAR_US: u64 = 60_000_000;
 
 fn shell(entries: u32) -> Arc<Shell> {
-    Shell::new(Table::new(entries, LIMITS))
+    Shell::new(Table::new(entries, LIMITS), 1)
 }
 
 /// A get whose deadline no case reaches.
@@ -561,7 +565,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         last_failure: None,
         strangers: 0,
     };
-    shell.report(engine, 0);
+    shell.report(engine, [], 0);
     assert_eq!(shell.refused_reports(), 0);
     late_result(&shell, &handle);
     let counters = handle.counters();
@@ -612,7 +616,7 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         last_failure: None,
         strangers: 0,
     };
-    shell.report(largest, 0);
+    shell.report(largest, [], 0);
     assert_eq!(
         handle.counters().late_results,
         u64::MAX,
@@ -707,11 +711,12 @@ fn the_last_handle_still_takes_an_unread_result() {
     assert!(table.upgrade().is_none());
 }
 
-/// The counters' two instants today: the engine's report is the last finished turn's and stays the same between two reads with no turn between them, while the table's two gauges are read at the call. On a table of one entry a loan and a refused second loan move `entries_in_use` and `busy` to one each, and the engine's report in the second read equals the first read's; another finished turn's report then replaces it.
+/// The counters' two instants today: the engine's report is the last finished turn's and stays the same between two reads with no turn between them, while the table's two gauges are read at the call. On a table of one entry a loan and a refused second loan move `entries_in_use` and `busy` to one each, and the engine's report in the second read equals the first read's; another finished turn's report then replaces it. The strangers are the report's too: zero with no turn finished, then the count of the last finished turn, which a later turn's count replaces. A snapshot that drops the count reads zero behind a report of seven, and one that adds the reports up reads nineteen behind the second.
 #[test]
 fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     let shell = shell(1);
     let handle = shell.handle();
+    assert_eq!(handle.counters().strangers, 0, "no turn has finished");
     let finished = |pressure: u64| driver::Counters {
         fetch: FetchReport::default(),
         refusals: AdmissionRefusals {
@@ -722,26 +727,138 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         late_results: 5,
         failed_polls: 0,
         last_failure: None,
-        strangers: 0,
+        strangers: pressure + 3,
     };
-    shell.report(finished(4), 0);
+    shell.report(finished(4), [], 0);
     let first = handle.counters();
     assert_eq!((first.entries_in_use, first.busy), (0, 0));
     assert_eq!(first.refusals, Some(finished(4).refusals));
+    assert_eq!(first.strangers, 7);
     let lent = handle.lend().expect("the one entry is free");
     assert_eq!(handle.lend().unwrap_err().cause, Refusal::Busy);
     let second = handle.counters();
     assert_eq!((second.entries_in_use, second.busy), (1, 1));
     assert_eq!(
-        (second.fetch, second.refusals, second.late_results),
-        (first.fetch, first.refusals, first.late_results),
+        (
+            second.fetch,
+            second.refusals,
+            second.late_results,
+            second.strangers
+        ),
+        (
+            first.fetch,
+            first.refusals,
+            first.late_results,
+            first.strangers
+        ),
         "no turn finished between the two reads"
     );
-    shell.report(finished(9), 0);
+    shell.report(finished(9), [], 0);
     let third = handle.counters();
     assert_eq!(third.refusals, Some(finished(9).refusals));
+    assert_eq!(third.strangers, 12, "the last turn's count, no sum");
     assert_eq!((third.entries_in_use, third.busy), (1, 1));
     drop(lent);
+}
+
+/// One endpoint's row whose every value follows from `seed` and differs from the same value of a row of another seed: the slot, the admission, the fault, the count of activating READYs and the active session's nonce, shard and tenure. A row copied into another's place, and a row that lost a value, shows by any of them.
+fn row(seed: u8) -> PeerRow {
+    let number = u32::from(seed);
+    let active = ActiveSession {
+        owner_nonce: [seed; 16],
+        shard: Shard::new(number + 1).expect("premise: a shard number"),
+        tenure: Tenure {
+            generation: ShardGeneration::new(u64::from(seed) + 2).expect("premise: a generation"),
+            epoch: ActivatedEpoch::new(2 * number).expect("premise: an activated epoch"),
+            host: Exhid::new([seed + 1; 16]).expect("premise: a host identifier"),
+        },
+    };
+    PeerRow {
+        slot: number,
+        admitted: seed.is_multiple_of(2),
+        fault: Shard::new(number + 3),
+        session: SessionObserved {
+            state: SessionState::Active,
+            activations: u64::from(seed) + 4,
+            active: Some(active),
+        },
+    }
+}
+
+/// A finished turn's counters with nothing counted.
+fn quiet() -> driver::Counters {
+    driver::Counters {
+        fetch: FetchReport::default(),
+        refusals: AdmissionRefusals::default(),
+        entries_in_use: 0,
+        late_results: 0,
+        failed_polls: 0,
+        last_failure: None,
+        strangers: 0,
+    }
+}
+
+/// A shell of one entry made for three endpoints: storage alone, with no runtime and no driver behind it. The cases hand it the rows a polling side would.
+fn three_endpoints() -> Arc<Shell> {
+    Shell::new(Table::new(1, LIMITS), 3)
+}
+
+/// A read of the rows copies the last report's rows, in endpoint order, into a slice that holds them all, and nothing into a shorter one. Ahead of the first report the call returns 0 and leaves the slice as it stood. Behind a report of three rows a slice of three holds them in order, a slice of four holds them with its fourth row as it stood, and a slice of two and one of no row are left as they stood while the call still returns 3. A second report replaces every row.
+///
+/// The case rejects a copy of a prefix into a short slice, a write in another order, rows appended to an earlier report's, and a read that answers the room of the storage in place of the rows a report wrote.
+#[test]
+fn a_read_of_the_rows_copies_the_last_report_s_rows_in_endpoint_order_or_none() {
+    let shell = three_endpoints();
+    let handle = shell.handle();
+    let stood = row(90);
+    let mut read = [stood; 4];
+    assert_eq!(handle.peers(&mut read), 0, "no turn has finished");
+    assert_eq!(read, [stood; 4]);
+    shell.report(quiet(), [row(1), row(2), row(3)], 0);
+    assert_eq!(handle.peers(&mut read[..3]), 3);
+    assert_eq!(read, [row(1), row(2), row(3), stood]);
+    let mut longer = [stood; 4];
+    assert_eq!(handle.peers(&mut longer), 3);
+    assert_eq!(longer, [row(1), row(2), row(3), stood]);
+    let mut short = [stood; 2];
+    assert_eq!(
+        handle.peers(&mut short),
+        3,
+        "the count, also where no row is written"
+    );
+    assert_eq!(short, [stood; 2]);
+    assert_eq!(handle.peers(&mut []), 3);
+    shell.report(quiet(), [row(4), row(5), row(6)], 0);
+    assert_eq!(handle.peers(&mut read[..3]), 3);
+    assert_eq!(read, [row(4), row(5), row(6), stood]);
+}
+
+/// Neither a turn's report nor a read of the rows allocates: the rows stand in the storage the shell was made with. The case counts this thread's allocations around two reports and a read, behind one allocation of its own that shows the counter counts. The reports hand the shell one row more than it was made for, which a write that grew the storage would take with an allocation; the read then finds the three rows the storage holds.
+///
+/// The case rejects a report that collects its rows into a fresh vector, one that grows the storage, and a read that returns owned rows.
+#[test]
+fn a_report_and_a_read_of_the_rows_allocate_nothing() {
+    let shell = three_endpoints();
+    let handle = shell.handle();
+    let rows = [row(1), row(2), row(3), row(4)];
+    let mut read = [row(90); 3];
+    let counted = crate::instrument::allocations();
+    drop(std::hint::black_box(Vec::<u8>::with_capacity(1)));
+    assert_eq!(
+        crate::instrument::allocations(),
+        counted + 1,
+        "the counter counts this thread's allocations"
+    );
+    let before = crate::instrument::allocations();
+    shell.report(quiet(), rows, 0);
+    shell.report(quiet(), rows, 0);
+    let count = handle.peers(&mut read);
+    assert_eq!(
+        crate::instrument::allocations(),
+        before,
+        "two reports and a read allocated"
+    );
+    assert_eq!((count, read), (3, [row(1), row(2), row(3)]));
 }
 
 /// Two runtimes' shells, each with one get at entry 0: the first shell's entry was used once before, so its ticket names generation 2, and the second shell's names generation 1, a table's first.

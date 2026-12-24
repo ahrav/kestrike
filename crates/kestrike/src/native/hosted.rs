@@ -303,9 +303,10 @@ mod words;
 #[cfg(test)]
 pub(crate) use words::ACCEPTS;
 
-pub use config::{Config, ConfigError, Dataplane, PrincipalKey, Slot};
+pub use config::{Config, ConfigError, Dataplane, KeyFunction, PrincipalKey, Slot};
 pub use handle::{
-    Completion, Counters, Handle, Lent, Outcome, Refusal, Refused, Submitted, Taken, Ticket,
+    Completion, Counters, Handle, Lent, Outcome, PeerRow, Refusal, Refused, Submitted, Taken,
+    Ticket,
 };
 pub use runtime::{
     Failure, OUTSTANDING_PERIOD_US, PORT_READ_INTERVAL_US, Runtime, Stage, StageRefusal,
@@ -644,6 +645,8 @@ impl Start {
                 shard: self.shard,
                 endpoints: vec![0],
             }],
+            // The closed set's one member: the program has no word for it.
+            key_function: KeyFunction::KeyNumber,
             entries: words::ENTRIES.max(self.slots),
             metadata_cap: words::METADATA,
             body_cap: words::BODY_CAP,

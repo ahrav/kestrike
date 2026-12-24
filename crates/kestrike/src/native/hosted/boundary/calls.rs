@@ -231,6 +231,8 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         entries_in_use,
         busy,
         late_results,
+        // The datagrams of no configured endpoint: the record has no member for the count.
+        strangers: _,
         // The client port's six counts and the instant of their read: the record maps none of the seven and has no member for them. A C mapping of them is a change of its own, with a test of the record's layout and of the exported symbols.
         bw_in_allowance_exceeded: _,
         bw_out_allowance_exceeded: _,

@@ -100,7 +100,10 @@ fn bare(
     turn: impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static,
     at_close: impl FnOnce() + Send + 'static,
 ) -> Result<Runtime, StartError> {
-    let shell = Shell::new(Table::new(config.entries, config.limits()));
+    let shell = Shell::new(
+        Table::new(config.entries, config.limits()),
+        config.clients.len(),
+    );
     polled(shell, release, turn, at_close)
 }
 
@@ -1041,7 +1044,10 @@ fn a_runtime_stopped_with_no_handle_given_keeps_nothing_behind_its_stop() {
         let stated = stated(&config());
         let mut result = sentinel::<StartResult>();
         let start = |config: Config| {
-            let shell = Shell::new(Table::new(config.entries, config.limits()));
+            let shell = Shell::new(
+                Table::new(config.entries, config.limits()),
+                config.clients.len(),
+            );
             shells.push(Arc::downgrade(&shell));
             polled(shell, proven(), |_, _, _| {}, || {})
         };
@@ -1080,7 +1086,10 @@ fn the_boundary_s_counters_call_writes_its_record_and_leaves_no_note_and_the_han
     let stated = stated(&config());
     let mut result = sentinel::<StartResult>();
     let start = |config: Config| {
-        let shell = Shell::new(Table::new(config.entries, config.limits()));
+        let shell = Shell::new(
+            Table::new(config.entries, config.limits()),
+            config.clients.len(),
+        );
         made = Some(Arc::clone(&shell));
         polled(shell, proven(), |_, _, _| {}, || {})
     };
@@ -1330,6 +1339,7 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         entries_in_use: WIDE + 1,
         busy: WIDE + 2,
         late_results: WIDE + 3,
+        strangers: WIDE + 31,
         bw_in_allowance_exceeded: Some(WIDE + 24),
         bw_out_allowance_exceeded: Some(WIDE + 25),
         pps_allowance_exceeded: Some(WIDE + 26),
