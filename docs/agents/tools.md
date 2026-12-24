@@ -2701,7 +2701,8 @@ in the hold of the directory a nonempty `PEAK_RSS_HOLD` names, waits for it, and
 `ru_maxrss` of the runner's `wait4`: the largest resident set among BINARY and the descendants it waited
 for, so a compiler that a test case starts and waits for reads there. `run` also makes a directory of
 mode 0700 under a fresh name in the temporary directory, `TMPDIR` where it is set and not empty and
-`/tmp` otherwise, taken as an absolute path, and an empty file `own` of mode 0600 in it. It sets both
+`/tmp` otherwise, resolved to its canonical path, so that the path names one directory in the runner and in
+BINARY whatever BINARY's working directory, and an empty file `own` of mode 0600 in it. It sets both
 modes through the made entries, so the caller's umask narrows neither. It gives BINARY the file's path
 in `PEAK_RSS_OWN` and the runner's process ID in `PEAK_RSS_RUNNER`, in place of the values an outer
 runner gave. A BINARY that
@@ -2711,8 +2712,9 @@ crate write it from an exit handler, as the `ru_maxrss` of `getrusage(RUSAGE_SEL
 child, where the runner is their parent (`crates/kestrike/src/own_peak.rs`); a child that inherits the
 two variables has another parent and writes nothing. The figure is the process's own statement of its
 high-water mark when the handler runs: memory it takes behind the handler shows in the first figure
-alone, and the runner holds no second reading of the process without its children. A BINARY that ends
-without running its exit handlers or that carries no such handler leaves the file empty and gets a row
+alone, and the runner holds no second reading of the process without its children. A BINARY that
+writes nothing there, as one that ends ahead of its exit handlers or that carries no writer does, leaves
+the file empty and gets a row
 of three fields, and a BINARY that a signal ends gets a row of three fields whatever the file holds.
 `run` reads the file through the descriptor it made it with and removes the file and the directory;
 content of another form, or a figure above the wait's, gives a row of three fields behind one line on

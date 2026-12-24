@@ -59,7 +59,15 @@ Pull requests and pushes to `main` run, in dependency order:
    handler does, or when the record holds no row of one of the five, and
    the message names that process's figures; credit refuses the same
    records, and a lane script that declares no `LIBRARY_TREE_PEAK_MIB`
-   is a gap of a completed workspace receipt. The two bounds sum to
+   is a gap of a completed workspace receipt. Credit also holds the
+   rows of the five patterns to the run: a row whose executable no
+   `Running` line of the bound `run.txt` names, an executable of those
+   lines that one of the patterns matches and no row names, and a
+   receipt that binds no `run.txt` are each such a gap, and so is an
+   empty `UNIT_TEST_PROCESSES`. Credit reads the lane's four settings
+   for the workspace job alone, and a setting that the script assigns
+   on two lines, at any place of a line, is a fault of that job's
+   credit. The two bounds sum to
    11264 MiB, 1024 MiB under the 12288 MiB at which a build runner's
    service ends a step, so a full test process and the largest process
    it starts fit a runner together. The tree's figure also holds each
@@ -71,8 +79,10 @@ Pull requests and pushes to `main` run, in dependency order:
    an aarch64 host on 2026-12-22, where the test process itself read
    2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
    "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
-   A test executable of the `kestrike` crate that the runner started
-   fixes glibc's trim threshold at 128 KiB at its start, behind which
+   A test executable of the `kestrike` crate fixes glibc's trim
+   threshold at 128 KiB at its start where `PEAK_RSS_OWN` and
+   `PEAK_RSS_RUNNER` are set, the process that `PEAK_RSS_RUNNER` names
+   is its parent and its C library is glibc, behind which
    the process of `net_unit` read 2,257 and 2,357 MiB in two runs of
    the whole executable, which the entry of 2026-12-23 under "Tests"
    holds, and 2,518 MiB, 1,578 MiB under the bound, in one whole run
