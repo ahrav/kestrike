@@ -9,8 +9,8 @@ use super::super::device::sim::{Media, SimControl, sim_attached};
 use super::super::device::{BufferArena, BufferConfigError, Operation, PoolKind, PoolSpec};
 use super::super::ledger::EngineBudget;
 use super::super::placement::PlacementConfig;
-use super::super::portable::PhysicalClock;
-use super::super::portable::scripted::ScriptedClock;
+use super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+use super::super::portable::{ClockScale, PhysicalClock};
 use super::super::publish_tests::PAGE;
 use super::super::recovery::session_at;
 use super::super::test_platform::TestPlatform;
@@ -149,6 +149,13 @@ fn serving<'s, 'a>(
     .expect("the fixture's composition attaches")
 }
 
+/// `clock_on` returns a provider on `scale` whose every reading is trusted.
+fn clock_on(scale: ClockScale) -> Box<dyn PhysicalClock> {
+    let (clock, script) = ScriptedClock::on(scale);
+    script.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+    clock
+}
+
 fn started(composition: &Composition, written: &Written) -> Result<(), StartRefusal> {
     let next = composition.start();
     let config = next.storage.validate().map_err(StartRefusal::Config)?;
@@ -171,7 +178,7 @@ fn started(composition: &Composition, written: &Written) -> Result<(), StartRefu
         &storage,
         &arena,
         disk,
-        ScriptedClock::trusted(),
+        clock_on(next.clock.scale()),
         authority,
         next.depth,
         next.tick,
@@ -455,6 +462,41 @@ fn an_entry_cap_one_below_the_bound_layout_s_is_refused_and_the_bound_cap_is_adm
     assert_eq!(refused, short(PlanMember::Entries, entries.0, entries.1));
     let admitted = volume.admit_start(&fixture.start(), Some(sourced(&written, &bound)));
     assert_eq!(admitted, Ok(()));
+}
+
+#[test]
+fn a_chunk_length_below_or_above_the_serving_one_is_refused_where_its_own_attach_admits_it() {
+    let written = written();
+    let serving = u64::from(config_changed(|_| {}).volume.record.chunk_len);
+    for chunk in [4096, 16384] {
+        let changed = Composition::fixture(POOLS, BUDGET)
+            .changed(|c| c.storage.volume.record.chunk_len = chunk);
+        assert_eq!(started(&changed, &written), Ok(()), "{chunk}");
+        let refused = short(PlanMember::ChunkLen, serving, u64::from(chunk));
+        assert_eq!(admitted(&changed, &written), refused, "{chunk}");
+    }
+}
+
+#[test]
+fn a_clock_scale_other_than_the_serving_one_is_refused_where_its_own_attach_admits_it() {
+    let written = written();
+    let (serving, next) = (ClockScale::UtcSmeared, ClockScale::UtcStepped);
+    let both = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        c.storage.volume.clock.scale = next;
+        c.clock = clock_on(next);
+    });
+    assert_eq!(started(&both, &written), Ok(()));
+    let refused = StartRefusal::Scale { serving, next };
+    assert_eq!(admitted(&both, &written), Err(refused));
+    assert_eq!(refused.stage(), "plan");
+
+    let provider = Composition::fixture(POOLS, BUDGET).changed(|c| c.clock = clock_on(next));
+    let attach = StartRefusal::Attach(AttachError::ClockScale {
+        provider: next,
+        contract: serving,
+    });
+    assert_eq!(admitted(&provider, &written), Err(attach));
+    assert_eq!(started(&provider, &written), Err(attach));
 }
 
 fn capped(config: &mut StorageConfig, metadata: usize, body: usize) {

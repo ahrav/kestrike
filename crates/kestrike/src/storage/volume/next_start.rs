@@ -12,7 +12,10 @@
 //!   on a copy of `next.budget`.
 //! - PLAN-KEPT: `admit_start` returns [`StartRefusal::Plan`], with the member and both values, when the start's
 //!   load limits hold fewer object slots, fewer payload units, a lower entry cap or a larger clean reserve than
-//!   the serving volume's. `Composed::load_limits` derives both sides.
+//!   the serving volume's, or a record chunk length different from the serving volume's.
+//!   `Composed::load_limits` derives both sides.
+//! - SCALE-KEPT: `admit_start` returns [`StartRefusal::Scale`], with both scales, when the start's clock scale
+//!   differs from the serving storage's clock scale.
 //! - UNWIND-REFUSES: `admit_start` returns [`StartRefusal::Unwound`] when the driver's or the clock's code
 //!   unwinds inside a check.
 
@@ -20,7 +23,7 @@ use super::super::config::{ConfigError, StorageConfig};
 use super::super::device::{BufferConfig, BufferConfigError, Disk};
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
-use super::super::portable::PhysicalClock;
+use super::super::portable::{ClockScale, PhysicalClock};
 use super::super::recovery::LoadLimits;
 use super::attach::{Lent, Volume};
 use super::composed::{Composed, Pooled};
@@ -51,6 +54,8 @@ pub enum PlanMember {
     Entries,
     /// `VolumeConfig::reserve_units`.
     Reserve,
+    /// `RecordConfig::chunk_len`.
+    ChunkLen,
 }
 
 /// `serving` and `next` give the values of `member` for the serving volume's storage and the proposed start,
@@ -80,6 +85,10 @@ impl PlanShort {
             (payload(serving), payload(next)),
             (serving.reserve_units, next.reserve_units),
         );
+        let chunk = (
+            serving.record_chunk_len as u64,
+            next.record_chunk_len as u64,
+        );
         short(PlanMember::Slots, slots.0, slots.1, slots.1 >= slots.0)
             .or_else(|| {
                 short(
@@ -105,6 +114,7 @@ impl PlanShort {
                     reserve.1 <= reserve.0,
                 )
             })
+            .or_else(|| short(PlanMember::ChunkLen, chunk.0, chunk.1, chunk.1 == chunk.0))
     }
 }
 
@@ -129,6 +139,10 @@ pub enum StartRefusal {
     Buffers(BufferConfigError),
     Attach(AttachError),
     Plan(PlanShort),
+    Scale {
+        serving: ClockScale,
+        next: ClockScale,
+    },
     Record(RecordShort),
     /// Warm-read admission requires a coverage size.
     Unsized,
@@ -143,7 +157,7 @@ impl StartRefusal {
         match self {
             Self::Config(_) | Self::Index(_) | Self::Fills | Self::Buffers(_) => "validate",
             Self::Attach(_) | Self::Unsized | Self::Stopped | Self::Unwound => "attach",
-            Self::Plan(_) => "plan",
+            Self::Plan(_) | Self::Scale { .. } => "plan",
             Self::Record(_) => "record",
         }
     }
@@ -179,8 +193,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// The first refusing step: `Config`, `Index`, `Fills`, `Buffers`, then `Attach` with the first failing check
-    /// of [`Volume::attach`] from `MissingKind` on, then `Plan` (PLAN-KEPT). `Unwound` when the driver's or the
-    /// clock's code unwinds inside a check.
+    /// of [`Volume::attach`] from `MissingKind` on, then `Plan` (PLAN-KEPT), `Scale` (SCALE-KEPT) and `Record`.
+    /// `Stopped` when the command table reaches its stop. `Unwound` when the driver's or the clock's code unwinds
+    /// inside a check.
     pub(crate) fn admit_start(
         &self,
         next: &NextStart<'_>,
@@ -222,9 +237,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let bound = authority.bound_layout().map_or(0, |layout| layout.entries);
         let entries = source.map_or(bound, |source| source.layout.entries);
-        let serving = Composed::of(self.storage).load_limits(bound);
-        if let Some(short) = PlanShort::between(&serving, &composed.load_limits(entries)) {
+        let serving = Composed::of(self.storage);
+        let limits = serving.load_limits(bound);
+        if let Some(short) = PlanShort::between(&limits, &composed.load_limits(entries)) {
             return Err(StartRefusal::Plan(short));
+        }
+        if serving.clock_scale != composed.clock_scale {
+            return Err(StartRefusal::Scale {
+                serving: serving.clock_scale,
+                next: composed.clock_scale,
+            });
         }
         // `max_units` bounds the largest record the next start must accommodate.
         let next_units = composed.largest.units(0);
