@@ -154,9 +154,9 @@ impl Fleet<'_> {
         // Each cell's record, tenure and endpoint as this round reads them.
         let mut cells = Vec::new();
         let mut parts = Vec::new();
-        for cell in 0..self.cells.len() {
+        for (cell, serving) in live.iter().enumerate().take(self.cells.len()) {
             let record = self.record_now(cell);
-            let serving = live[cell].as_ref();
+            let serving = serving.as_ref();
             let stands = serving.is_some_and(|serving| serving.duty_exit.is_none());
             let ready = serving.is_some_and(|serving| {
                 serving.rising.is_none() && serving.owner.readiness() == Readiness::Live
