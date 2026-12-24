@@ -1244,6 +1244,7 @@ impl<'a> Zone<'a> {
             record.reach == Reach::Shared
                 && slot.target == Target::of(record)
                 && !self.slot_failed(records, slot.host)
+                && !self.unhealthy(slot.host)
                 && (record.standby != Some(slot.host) || enrolling(slot.host))
                 && !self.stalled(records)
                 && !(self.hosts.get(&slot.host))
@@ -1945,6 +1946,7 @@ impl<'a> Zone<'a> {
             Some(slot) => {
                 let view = self.hosts.get(&slot.host);
                 !self.moving.holds(slot.host)
+                    && !self.unhealthy(slot.host)
                     && !self.holds_device(slot.host, records)
                     && !view.is_some_and(|view| Self::unwithdrawn(view, records))
                     && Attach::reserving(

@@ -5184,6 +5184,45 @@ fn a_lone_candidate_whose_last_three_reports_read_unhealthy_takes_no_reservation
 }
 
 #[test]
+fn a_census_entry_host_at_the_unhealthy_count_holds_no_in_flight_unit_and_gets_no_capacity_end() {
+    let at_count = |scene: &Scene, count: u32, bounds: &ZoneBounds| {
+        let mut observation = scene.observation();
+        let hosts = &mut observation.zone.as_mut().unwrap().hosts;
+        let twelve = hosts.iter_mut().find(|view| view.entry.host == host(12));
+        twelve.unwrap().unhealthy = count;
+        plan_with(&observation, bounds)
+    };
+    let one = bounds_with(|config| config.enroll_inflight_max = 1);
+    let mut scene = Scene::new(vec![
+        records(1, OWNER, None, volume_record()),
+        records(2, OWNER, None, volume_record()),
+    ]);
+    scene.census = census_of(&[(scene.shards[0].record, 12)]);
+    let below = at_count(&scene, 2, &one);
+    assert_eq!((below.inflight, reserves(&below)), (1, vec![]));
+    let held = at_count(&scene, 3, &one);
+    assert_eq!(held.inflight, 0);
+    assert_eq!(reserves(&held).len(), 1, "{:?}", held.steps);
+    assert_eq!(reserves(&held)[0].0, 2);
+    assert_eq!(state_of(&held, 1).1, Some(Blocker::NoEligibleHost));
+
+    let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+    bind(&mut volume, c_host().get());
+    let mut slotted = Scene::new(vec![records(1, OWNER, None, volume)]);
+    slotted.census = census_of(&[(slotted.shards[0].record, 12)]);
+    let bounds = bounds_with(|_| {});
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    assert_eq!(at_count(&slotted, 2, &bounds).steps, [end]);
+    let kept = at_count(&slotted, 3, &bounds);
+    assert_eq!(kept.steps, []);
+    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
+    assert_eq!(state_of(&kept, 1), shut);
+}
+
+#[test]
 fn each_remaining_candidate_filter_excludes_its_host() {
     let blocker = |scene: &Scene| state_of(&scene.plan(), 1);
     let none = |blocker| (ShardState::NoCandidate, Some(blocker));
