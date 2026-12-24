@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -81,6 +81,26 @@ pub trait Kernel {
         stdout: usize,
     ) -> io::Result<String> {
         let _ = stdout;
+        self.run(program, args, input)
+    }
+
+    /// Runs `program` as [`run`](Self::run) does, for a caller that holds
+    /// the open file `held`: the route commands of a replay run through
+    /// this method with the file of the host's route-step lock. An
+    /// implementation that starts no process runs the program as `run`
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run).
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        held: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        let _ = held;
         self.run(program, args, input)
     }
 
@@ -432,6 +452,33 @@ impl SysfsKernel {
     /// `NotFound` for a program no directory of the path holds as an
     /// executable file, or the spawn error.
     fn spawn(program: &str, args: &[&str]) -> io::Result<Running> {
+        Ok(Running::new(Self::command(program, args)?.spawn()?))
+    }
+
+    /// Starts `program` as [`spawn`](Self::spawn) does, for a caller that
+    /// holds the open file `held`.
+    ///
+    /// # Errors
+    ///
+    /// As [`spawn`](Self::spawn).
+    pub(super) fn spawn_holding(
+        program: &str,
+        args: &[&str],
+        held: BorrowedFd<'_>,
+    ) -> io::Result<Running> {
+        let _ = held;
+        Ok(Running::new(Self::command(program, args)?.spawn()?))
+    }
+
+    /// The command that starts `program`, found on [`TOOL_PATH`], with
+    /// `args`, that path as its whole environment and a pipe at each of its
+    /// three standard streams.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a program no directory of the path holds as an
+    /// executable file.
+    fn command(program: &str, args: &[&str]) -> io::Result<Command> {
         let path = TOOL_PATH
             .split(':')
             .map(|directory| Path::new(directory).join(program))
@@ -439,15 +486,15 @@ impl SysfsKernel {
                 fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
             })
             .ok_or(io::ErrorKind::NotFound)?;
-        let child = Command::new(path)
+        let mut command = Command::new(path);
+        command
             .args(args)
             .env_clear()
             .env("PATH", TOOL_PATH)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        Ok(Running::new(child))
+            .stderr(Stdio::piped());
+        Ok(command)
     }
 }
 
@@ -470,6 +517,19 @@ impl Kernel for SysfsKernel {
         stdout: usize,
     ) -> io::Result<String> {
         let mut running = Self::spawn(program, args)?.within(stdout);
+        running.feed(input);
+        running.run()
+    }
+
+    /// The program is started by [`spawn_holding`](Self::spawn_holding).
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        held: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        let mut running = Self::spawn_holding(program, args, held)?;
         running.feed(input);
         running.run()
     }

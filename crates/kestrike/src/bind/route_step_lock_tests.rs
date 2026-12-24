@@ -20,6 +20,8 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io;
+use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
@@ -30,6 +32,7 @@ use super::binder_tests::{bind_eni, new_binder};
 use super::fixture::{
     Action, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, lock_requests,
 };
+use super::host::SysfsKernel;
 use super::lock::{DeviceLock, LOCK_NAME, ROUTE_STEP_LOCK, RouteStepLock};
 
 /// The listing of the ENI's addresses that a bind's capture reads.
@@ -49,6 +52,8 @@ const ROUTES: [&str; 3] = [
 /// The first command of a watched replay's first route batch.
 const FIRST_ROUTE: &str =
     "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6";
+/// The second command of a watched replay's first route batch.
+const NUMBERED_ROUTE: &str = "ip route replace 10.0.2.0/24 proto 250 scope link dev if6";
 /// The one command of a watched replay's second route batch: its last
 /// route command.
 const LAST_ROUTE: &str =
@@ -98,6 +103,16 @@ const STATE: &str = "the state directory";
 /// What [`locked`] calls the fixture's device lock directory.
 const DEVICE_LOCKS: &str = "the device lock directory";
 
+/// Scripts the fixture's kernel so that a bind of the ENI records two
+/// addresses and the routes [`ROUTES`], whose replay takes two route
+/// batches.
+fn two_route_batches(binder: &Binder<FakeKernel>) {
+    let second = "3: ens6    inet 10.0.3.5/24 brd 10.0.3.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
+    let mut outputs = binder.kernel.outputs.borrow_mut();
+    outputs.insert(SHOW_ADDR.into(), Some(format!("{ENS6_ADDRESS}{second}")));
+    outputs.insert(SHOW_ROUTE.into(), Some(ROUTES.join("\n") + "\n"));
+}
+
 /// Runs `replay` on a binder of a fresh fixture, whose ENI holds two
 /// addresses and the routes [`ROUTES`], and returns its answer with the
 /// fixture's locked entries at four instants: at the last address command,
@@ -119,11 +134,7 @@ const DEVICE_LOCKS: &str = "the device lock directory";
 fn watched<T>(replay: impl FnOnce(&Binder<FakeKernel>) -> T) -> (T, [Vec<String>; 4]) {
     let fixture = Rc::new(Fixture::new(4096));
     let binder = Rc::new(new_binder(&fixture));
-    let second = "3: ens6    inet 10.0.3.5/24 brd 10.0.3.255 scope global ens6\\       valid_lft forever preferred_lft forever\n";
-    let mut outputs = binder.kernel.outputs.borrow_mut();
-    outputs.insert(SHOW_ADDR.into(), Some(format!("{ENS6_ADDRESS}{second}")));
-    outputs.insert(SHOW_ROUTE.into(), Some(ROUTES.join("\n") + "\n"));
-    drop(outputs);
+    two_route_batches(&binder);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let look = {
         let (fixture, seen) = (Rc::clone(&fixture), Rc::clone(&seen));
@@ -360,5 +371,75 @@ fn a_route_step_entry_that_is_a_second_name_of_a_held_device_lock_is_refused_and
         (Ok(()), Ok(()), Some(Err(io::ErrorKind::PermissionDenied))),
         "(the device lock taken, its entry linked at the route-step lock's name, the route-step lock's \
          answer inside the bound)"
+    );
+}
+
+/// A program that the system's kernel starts holding the lock's open file
+/// keeps the lock behind its caller's guard, until it has exited. The case
+/// takes the lock, starts `sh` through the spawn and the runner a release's
+/// route batch goes through, holding the guard's file, and lets the guard
+/// go: a second open file is still refused the lock. The program waits for
+/// one line of input; the case feeds it that line and finishes the run,
+/// which reaps the program, and the lock is then free.
+#[test]
+fn a_program_started_holding_the_route_step_lock_s_file_keeps_the_lock_until_it_exits() {
+    let fixture = Fixture::new(4096);
+    let locks = fixture.device_locks();
+    let entry = locks.join(ROUTE_STEP_LOCK);
+    let held = || {
+        let refused = |file: fs::File| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock));
+        fs::File::open(&entry).is_ok_and(refused)
+    };
+    let guard = RouteStepLock::acquire(&locks).map_err(|error| error.kind());
+    let started = guard.as_ref().map_err(|kind| *kind).and_then(|guard| {
+        SysfsKernel::spawn_holding("sh", &["-c", "read line"], guard.as_fd())
+            .map_err(|error| error.kind())
+    });
+    drop(guard);
+    let behind_the_guard = held();
+    let ended = started.map(|mut running| {
+        running.feed("\n");
+        running.run().map_err(|error| error.kind())
+    });
+    let behind_the_exit = held();
+    assert_eq!(
+        (ended, behind_the_guard, behind_the_exit),
+        (Ok(Ok(String::new())), true, false),
+        "(the program's run, the lock held behind the guard's drop while the program lives, the lock held \
+         once the program was reaped)"
+    );
+}
+
+/// A release hands the lock's open file to each of its route batches and
+/// to no other run: over a record whose routes take two batches, the fake
+/// kernel is handed the inode of `route-step.lock` with each batch's
+/// input, and with no address command and no listing.
+#[test]
+fn a_release_starts_each_route_batch_holding_the_route_step_lock_s_file_and_no_other_run() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    two_route_batches(&binder);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
+    let released = binder.release(&[]).map_err(|error| format!("{error:?}"));
+    let entry = fs::metadata(fixture.device_locks().join(ROUTE_STEP_LOCK)).map(|entry| entry.ino());
+    let holding = binder.kernel.holding.borrow();
+    let handed: Vec<(Vec<String>, bool)> = (holding.iter())
+        .map(|(input, inode)| {
+            let commands = (input.lines()).map(|command| format!("ip {}", command.trim_end()));
+            (commands.collect(), entry.as_ref().ok() == Some(inode))
+        })
+        .collect();
+    let batch = |commands: &[&str]| {
+        let commands = commands.iter().map(|command| (*command).to_owned());
+        (commands.collect::<Vec<_>>(), true)
+    };
+    assert_eq!(
+        (released, handed),
+        (
+            Ok(()),
+            vec![batch(&[FIRST_ROUTE, NUMBERED_ROUTE]), batch(&[LAST_ROUTE])]
+        ),
+        "(the release's answer, each run that was started holding a file: its commands, and whether the \
+         file is the route-step lock's entry)"
     );
 }

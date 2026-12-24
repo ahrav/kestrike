@@ -18,7 +18,7 @@ use std::io;
 #[cfg(test)]
 use std::net::Ipv4Addr;
 #[cfg(test)]
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 #[cfg(test)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(test)]
@@ -1409,6 +1409,9 @@ pub(super) struct FakeKernel {
     /// An action run once, when the command line next runs and before its
     /// answer, modelling a change another actor makes while the command runs.
     pub(super) during_run: RefCell<Option<(String, Action)>>,
+    /// Each run that was started holding an open file
+    /// ([`Kernel::run_holding`]): its input, and the inode of that file.
+    pub(super) holding: RefCell<Vec<(String, u64)>>,
     /// An action run once, before the next write whose path or
     /// `<path>=<value>` ends with the pattern takes effect.
     pub(super) before_write: RefCell<Option<(&'static str, Action)>>,
@@ -1547,6 +1550,7 @@ impl FakeKernel {
             guarded_unbinds: RefCell::new(Vec::new()),
             after_write: RefCell::new(None),
             during_run: RefCell::new(None),
+            holding: RefCell::new(Vec::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
             disk: Disks::new(host),
@@ -1787,6 +1791,21 @@ impl Kernel for FakeKernel {
     ) -> io::Result<String> {
         let process = self.processes.borrow().len();
         self.wide.borrow_mut().push((process, stdout));
+        self.run(program, args, input)
+    }
+
+    /// The fake starts no process: it notes the run's input with the inode
+    /// of the file the run was handed, and runs the program as
+    /// [`run`](Kernel::run) does.
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        held: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        let inode = File::from(held.try_clone_to_owned()?).metadata()?.ino();
+        self.holding.borrow_mut().push((input.to_owned(), inode));
         self.run(program, args, input)
     }
 

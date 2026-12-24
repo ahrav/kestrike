@@ -1729,7 +1729,7 @@ impl<K: Kernel> Binder<K> {
         // until this replay returns or its process ends, and then reads the routes this replay wrote. Its
         // addresses stand by then: the address batch above runs ahead of the lock.
         let locks = self.host.under_root(Path::new(DEVICE_LOCKS));
-        let _route_step = RouteStepLock::acquire(&locks).map_err(|error| {
+        let route_step = RouteStepLock::acquire(&locks).map_err(|error| {
             // The step's line names what refused: a bare kind, as of a directory open to its group, names none.
             let named = format!("the route-step lock in {}: {error}", locks.display());
             failed(io::Error::new(error.kind(), named))
@@ -1761,10 +1761,18 @@ impl<K: Kernel> Binder<K> {
             words.extend(["dev", netdev]);
             Some(words)
         });
+        // ROUTE-STEP: each route batch is started holding the lock's open file.
+        let held = route_step.as_fd();
+        let hold = |input: &String| {
+            self.kernel
+                .run_holding("ip", &["-batch", "-"], input, held)
+                .map(drop)
+                .map_err(failed)
+        };
         inputs(routes)
             .ok_or_else(unpassable)?
             .iter()
-            .try_for_each(run)
+            .try_for_each(hold)
     }
 
     /// Returns `bdf` to its recorded driver and override.

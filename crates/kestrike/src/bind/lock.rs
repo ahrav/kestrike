@@ -131,7 +131,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -770,6 +770,14 @@ impl RouteStepLock {
         let owner = fs::metadata("/proc/thread-self")?.uid();
         let file = waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?)?;
         Ok(Self { _file: file })
+    }
+}
+
+/// ROUTE-STEP: the open file the lock is taken on, for the run of a route command that is started holding it
+/// (`Kernel::run_holding`).
+impl AsFd for RouteStepLock {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self._file.as_fd()
     }
 }
 
