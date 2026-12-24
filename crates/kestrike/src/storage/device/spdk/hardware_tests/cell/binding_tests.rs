@@ -3125,12 +3125,12 @@ fn the_overlay_case_s_git_reads_its_own_repository_under_git_variables_that_name
         repository(&other, &["other"]);
         let git_dir = other.join(".git");
         let env = [
-            ("GIT_DIR", git_dir.to_str().unwrap()),
-            ("GIT_WORK_TREE", other.to_str().unwrap()),
-            ("GIT_INDEX_FILE", "/nonexistent/index"),
-            ("GIT_CONFIG_COUNT", "1"),
-            ("GIT_CONFIG_KEY_0", "core.bare"),
-            ("GIT_CONFIG_VALUE_0", "true"),
+            ("GIT_DIR", git_dir.as_os_str()),
+            ("GIT_WORK_TREE", other.as_os_str()),
+            ("GIT_INDEX_FILE", os("/nonexistent/index")),
+            ("GIT_CONFIG_COUNT", os("1")),
+            ("GIT_CONFIG_KEY_0", os("core.bare")),
+            ("GIT_CONFIG_VALUE_0", os("true")),
         ];
         super::tools_tests::told_by_a_child_this_process_reaps(SCRUBBED, &env);
         return;
