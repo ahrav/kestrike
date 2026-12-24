@@ -37,8 +37,8 @@ this text on standard error and nothing on standard output for a usage fault. Ex
 line on standard error and nothing on standard output for a top that is no directory; for a
 workload file of more than 1048576 bytes or one that is no JSON object with an inputs array of
 such rows, an object key written twice, a constant outside JSON and a path stated twice among
-them; and for a file whose read fails, one that is no regular file or holds more than 67108864
-bytes among them.
+them; and for a file whose read fails, one that is no regular file or holds
+more than 67108864 bytes among them.
 With --commit, COMMIT is the full object id of a commit in the repository Git finds from the
 checkout, and WORKLOAD is the workload file's path from the top of that commit's tree. The tool
 reads the workload file and each row's file from the commit's tree, through one listing of the

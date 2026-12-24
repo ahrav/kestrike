@@ -1782,7 +1782,7 @@ fn each_manifest_form_that_enables_measure_is_a_gap_of_its_own() {
         let gaps: Vec<String> = lines.iter().map(|line| format!("other: {line}")).collect();
         assert_eq!(found, gaps, "{dependent}");
     }
-    let apart = "[package]\nname = \"kestrike-tools\"\nrepository = \"https://github.com/ahrav/kestrike\"\n# kestrike/measure\n\n[dependencies]\nkestrike = { path = \"../kestrike\" }\nkestrike_lab = \"1\"\n";
+    let apart = "[package]\nname = \"kestrike-tools\"\nrepository = \"https://github.com/ahrav/kestrike\"\n# kestrike/measure\n\n[dependencies]\nkestrike = { path = \"../kestrike\" }\nkestrike_sys = \"1\"\n";
     assert_eq!(measure_gaps(OWN, &[("apart", apart)]), Vec::<String>::new());
     let own = format!(
         "{OWN}\n[dev-dependencies]\nkestrike = {{ path = \".\", features = [\"measure\"] }}\n"

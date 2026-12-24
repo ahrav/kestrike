@@ -110,7 +110,7 @@ fn a_listing_that_repeats_a_path_or_breaks_git_s_order_has_no_verdict() {
     let head = repo.git(&["rev-parse", "HEAD"]);
     let listed = repo
         .command("git")
-        .args(["ls-tree", "-r", "-z", "--full-tree", "HEAD"])
+        .args(["ls-tree", "-r", "-t", "-z", "--full-tree", "HEAD"])
         .output()
         .expect("git starts");
     let ends = listed.stdout.len() - 1;
