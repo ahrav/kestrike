@@ -528,8 +528,10 @@ impl Book {
         if self.failed {
             return Err("the ledger's earlier write or sync failed".to_owned());
         }
-        if op == Op::Get {
-            return Err("the ledger holds no line for a read".to_owned());
+        match op {
+            Op::Fill | Op::Invalidate => {}
+            Op::Get => return Err("the ledger holds no line for a read".to_owned()),
+            Op::Replace => return Err("the ledger holds no line for a replace".to_owned()),
         }
         let line = Line {
             seq: self.next,

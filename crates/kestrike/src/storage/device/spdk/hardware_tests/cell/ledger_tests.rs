@@ -382,6 +382,21 @@ fn a_books_room_for_a_row_is_read_with_the_ledgers_bytes_unchanged() {
     let mut roomy = Book::unlocked(file(), &path, 12, row);
     assert_eq!(roomy.append(Op::Fill, 4, 1, SESSION + 2).unwrap().seq, 0);
     assert_eq!(roomy.room(Op::Fill, 5, 1, SESSION + 2), Ok(()));
+    let replace = "the ledger holds no line for a replace";
+    let written = std::fs::read(&path).unwrap();
+    assert_eq!(
+        roomy.room(Op::Replace, 5, 2, SESSION + 2),
+        Err(replace.to_owned())
+    );
+    assert_eq!(
+        roomy.append(Op::Replace, 5, 2, SESSION + 2),
+        Err(replace.to_owned())
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        written,
+        "a refused replace writes no byte, in a book with room"
+    );
     let lower = roomy.room(Op::Fill, 5, 1, SESSION).unwrap_err();
     assert!(
         lower.contains("session below"),
