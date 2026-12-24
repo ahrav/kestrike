@@ -1525,8 +1525,8 @@ fn a_withdrawal_with_a_slot_read_in_flight_ends_the_read_helpers() {
 /// Closing the volume, losing the device, or withdrawing authority while the slot reads are in flight leaves zero
 /// resident entries and preserves the media, and a later attach over the same media loads warm. Over four maintenance
 /// buffers each cut yields the same `(metadata_outcome, readiness)` as with one buffer: a close
-/// `(Bootstrapping, Closed)` and a device loss `(Bootstrapping, Withheld)`, each with every cell empty, and a
-/// withdrawal `(Bootstrapping, Loading)`, after which the device's accepted read count stays constant.
+/// `(Bootstrapping, Closed)` and a device loss `(Bootstrapping, Withheld)`, each with every cell empty. After a
+/// withdrawal the device's accepted read count stays constant.
 #[test]
 fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_installs_nothing() {
     use super::super::super::checkpoint::{COPIES, FAILED_READS};
@@ -1567,7 +1567,7 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
         (Cut::Close, false, State::Closed),
         (Cut::Gone, false, State::Withheld),
         (Cut::Gone, true, State::Withheld),
-        (Cut::Withdraw, false, State::Loading),
+        (Cut::Withdraw, false, State::Withheld),
     ];
     for (cut, late, readiness) in ends {
         for maintenance in [1, 4] {
@@ -1604,6 +1604,31 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                     let submitted = control.accepted(Operation::Read);
                     let before = refused(control);
                     let copies = COPIES.get();
+                    if cut == Cut::Withdraw {
+                        let held = |cells: &[Option<super::super::metadata::Command<'_>>]| {
+                            (cells.iter().flatten())
+                                .filter(|command| command.outstanding())
+                                .count()
+                        };
+                        let beside_root = super::super::metadata::ROOT + 1;
+                        assert_eq!(
+                            held(&volume.metadata.commands[beside_root..]),
+                            if maintenance == 1 { 0 } else { flight },
+                            "{cut:?} over {maintenance} buffers: premise: over one buffer the device holds \
+                             the root cell's read, and over four it holds reads of cells beside the root cell"
+                        );
+                        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                        assert_eq!(
+                            (
+                                volume.readiness(),
+                                held(&volume.metadata.commands),
+                                control.outstanding()
+                            ),
+                            (State::Loading, flight, flight),
+                            "{cut:?} over {maintenance} buffers: a turn of the withdrawn tenure keeps the \
+                             {flight} slot reads the device holds in their cells and the bootstrap loading"
+                        );
+                    }
                     if late && staged > 0 {
                         let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
                         assert_eq!(
@@ -1647,13 +1672,11 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                         u64::from(late),
                         "{cut:?}, late {late}, buffers {maintenance}: no further submit reaches the command table"
                     );
-                    if cut != Cut::Withdraw {
-                        let cells = volume.metadata.commands.iter();
-                        assert!(
-                            cells.flatten().next().is_none(),
-                            "{cut:?}: a cell holds a read"
-                        );
-                    }
+                    let cells = volume.metadata.commands.iter();
+                    assert!(
+                        cells.flatten().next().is_none(),
+                        "{cut:?}: a cell holds a read"
+                    );
                     assert_eq!(resident(storage), 0, "{cut:?}: nothing installed");
                     assert_eq!(
                         FAILED_READS.get(),
