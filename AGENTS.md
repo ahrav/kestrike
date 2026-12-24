@@ -83,7 +83,7 @@ Beside the section, three rules hold:
   `docs/agents/design.md`. Search for existing functionality before
   adding types or helpers. Name the safety invariant each protocol change preserves.
 - After Rust changes, run
-  `git ls-files -z --cached --others --exclude-standard '*.rs' | xargs -0 -P 0 -n 64 rustfmt --config skip_children=true && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
+  `git ls-files -z --deduplicate --cached --others --exclude-standard '*.rs' | xargs -0 -P 0 -n 64 rustfmt --config skip_children=true && cargo check --workspace && cargo clippy --workspace --all-targets -- -D warnings`,
   then only the tests for the changed code and `/doc-rigor`, the documentation
   step: a session with no skill of that name reads the change against
   `docs/agents/comments.md` and `docs/agents/writing.md`. Select tests by

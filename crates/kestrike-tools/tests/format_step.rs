@@ -45,30 +45,40 @@ const PLAIN: [&str; 4] = ["xargs", "-0", "rustfmt", "--check"];
 /// The words that end a guide's list of Rust files and open its format step.
 const LIST_END: &str = "'*.rs' | ";
 
-/// `step` returns the format step that `guide`, a file of the repository's root, states: the words that
-/// open with `xargs` behind the guide's list of Rust files, up to the end of their code span or to the
-/// ` && ` that chains the next command.
+/// `stated` returns the two halves of the format step that `guide`, a file of the repository's root,
+/// states in one code span: the words of the list in front of the pipe, and the words that open with
+/// `xargs` behind it, up to the end of the span or to the ` && ` that chains the next command.
 ///
 /// # Panics
 ///
-/// `step` panics where `guide` cannot be read, where words that open with `xargs` stand behind a list of
-/// Rust files at no place of the guide or at more than one, or where no backquote closes the step.
-fn step(guide: &str) -> Vec<String> {
+/// `stated` panics where `guide` cannot be read, where words that open with `xargs` stand behind a list
+/// of Rust files at no place of the guide or at more than one, or where no backquote opens or closes
+/// the step.
+fn stated(guide: &str) -> (Vec<String>, Vec<String>) {
     let path = top().join(guide);
     let text =
         fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let mut steps = text
-        .split(LIST_END)
-        .skip(1)
-        .filter(|behind| behind.starts_with("xargs "));
-    let (Some(step), None) = (steps.next(), steps.next()) else {
+        .match_indices(LIST_END)
+        .filter(|(at, end)| text[at + end.len()..].starts_with("xargs "));
+    let (Some((at, end)), None) = (steps.next(), steps.next()) else {
         panic!("{guide} hands one list of Rust files to a format step");
     };
-    let (span, _) = step
+    let (front, behind) = text.split_at(at + end.len());
+    let (_, list) = front
+        .rsplit_once('`')
+        .unwrap_or_else(|| panic!("{guide} opens its format step"));
+    let (span, _) = behind
         .split_once('`')
         .unwrap_or_else(|| panic!("{guide} closes its format step"));
     let step = span.split_once(" && ").map_or(span, |(step, _)| step);
-    step.split_whitespace().map(str::to_owned).collect()
+    let words = |text: &str| text.split_whitespace().map(str::to_owned).collect();
+    (words(list.trim_end_matches(" | ")), words(step))
+}
+
+/// `step` returns the words of `guide`'s format step behind its list, as [`stated`] reads them.
+fn step(guide: &str) -> Vec<String> {
+    stated(guide).1
 }
 
 /// `run` starts `words` in `tree` and hands it the list of the tree's Rust files, a NUL byte behind each
@@ -181,4 +191,50 @@ fn each_guide_s_format_step_gives_the_plain_call_s_verdict_and_reports_a_planted
         writer, review,
         "the review's words are the writer's with `--check`"
     );
+}
+
+/// The list that `AGENTS.md` hands its format step names a path once while the index holds several
+/// stages of it, as it does for a conflicted path of a merge. The step's calls run side by side, so a
+/// list that names such a path once for each stage can hand one file to two calls that write it. The
+/// repository's index holds three stages of one path; the list without `--deduplicate` prints the path
+/// three times there, and the guide's list prints it once.
+#[test]
+fn the_writer_s_list_names_a_path_once_while_the_index_holds_several_stages_of_it() {
+    let own = Own::new();
+    let repository = own.0.as_path();
+    let git = |args: &[&str], input: &str| {
+        let mut command = Command::new("git");
+        command
+            .args(args)
+            .current_dir(repository)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", repository)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let ran = finished(spawn_with_input(&mut command, input));
+        assert_eq!(ran.code, Some(0), "git {args:?}: {ran:?}");
+        ran.stdout
+    };
+    git(&["init", "--quiet"], "");
+    let blob = git(&["hash-object", "-w", "--stdin"], "fn staged() {}\n");
+    let blob = blob.trim_end();
+    let stages: String = (1..=3)
+        .map(|stage| format!("100644 {blob} {stage}\tstaged.rs\n"))
+        .collect();
+    git(&["update-index", "--index-info"], &stages);
+    let every_stage = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "*.rs",
+    ];
+    assert_eq!(git(&every_stage, ""), "staged.rs\0".repeat(3));
+
+    let (list, _) = stated("AGENTS.md");
+    let list: Vec<&str> = list.iter().map(|word| word.trim_matches('\'')).collect();
+    assert_eq!(list.first(), Some(&"git"), "{list:?}");
+    assert_eq!(git(&list[1..], ""), "staged.rs\0", "{list:?}");
 }
