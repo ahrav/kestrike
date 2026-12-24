@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -638,15 +638,28 @@
       reads `active` under another `InvocationID` than the ended run's.
     - `active (running)` with no new line: the branch below for a running unit that prints no line.
   - 1, or a stop: where the ended run's line reads `store table ...: DescribeTable call failed` with
-    `stage: Connect`, read the line's `step` ahead of any start and make the two reads of
+    `stage: Connect`, read the line's `step` and `kind` ahead of any start. A `step` of `lookup` with the
+    `kind` `WouldBlock` names the service and no fault of the name service: the run could start no helper
+    thread for its lookup and asked the name service nothing. Escalate it to `{escalation_owner}` with the
+    line and the unit's limits (`systemctl show -p TasksMax -p TasksCurrent -p LimitNPROC kestrike-reconciler`),
+    and go on to the read ahead of the start below. For a line of any other `step` or `kind`, make the two
+    reads of
     [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) on `{reconciler_host}`, a few
     times each: `time getent ahosts dynamodb.{region}.amazonaws.com` and the `openssl s_client` read of
-    [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path). A `step` of `lookup`, or
+    [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path). A `step` of `lookup`
+    with another `kind`, or
     a lookup of a second or more or with no address, names the host's name service. A `step` of
     `unknown-issuer`, an issuer that is no public authority, or an `openssl` read that does not connect names
     the host's network path. Escalate either to `{escalation_network}` with the line and the two readings, tell
     `{escalation_owner}`, and issue no start while either is named: a start ends the same way while the fault
-    stands. Change no resolver file and no trust store under this runbook. In every other case:
+    stands. Change no resolver file and no trust store under this runbook. In every other case read the unit
+    again directly ahead of the start, in one reply:
+    `systemctl show -p ActiveState -p SubState -p InvocationID -p ExecMainStatus kestrike-reconciler`. The
+    unit restarts by itself after 75 s, so a run that started behind the first read can have ended by another
+    exit status. Where the reply reads `activating` with `auto-restart`, issue no start: the unit waits for
+    its own restart, and the run that then starts is read from the journal. Where it reads `active`, issue no
+    start: the unit runs. Where its `InvocationID` or its exit status differs from the ended run's, take the
+    branch of the exit status that it then reads. Where the unit reads stopped behind the same run:
     `sudo systemctl start kestrike-reconciler` (the unit restarts by itself after 75 s).
   - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
     line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
@@ -972,7 +985,9 @@
   - Any other exit status, or a death by a signal (`systemctl status kestrike-reconciler` reads `code=killed`
     or `code=dumped`; a Rust panic exits 101): record the status and the journal's last lines
     (`journalctl -u kestrike-reconciler -n 50`). The unit restarts by itself after 75 s; when it is stopped,
-    start it once. When the next run also ends by exit 1, by another status of this branch or by a signal, the
+    start it once. Read that directly ahead of the start, by the one reply of the branch for exit 1 or a stop,
+    and give no start to a unit that waits for its restart. When the next run also ends by exit 1, by another
+    status of this branch or by a signal, the
     same one or another (a panic after a kill, say), stop the unit (`sudo systemctl stop kestrike-reconciler`) so that it does not
     restart every 75 s, and escalate to `{escalation_owner}` with both runs' journal lines.
 - **Expected invariant:** the service reloads the recorded watermark before its first request, prints its
