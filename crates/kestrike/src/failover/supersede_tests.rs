@@ -2271,7 +2271,6 @@ fn unknown_over_wide(arm: Arm) -> (Shared, ShardRecord, Result<Supersession, Rec
     unknown_over_wide_behind(move |store| store.schedule(arm))
 }
 
-/// The supersession over the format 7 predecessor, with `first` run ahead of the successor write's forwarding.
 fn unknown_over_wide_behind(
     first: impl FnOnce(&Shared) + 'static,
 ) -> (Shared, ShardRecord, Result<Supersession, ReconcileError>) {
@@ -2285,7 +2284,6 @@ fn unknown_over_wide_behind(
     (store, wide, ended)
 }
 
-/// Another writer's write of `bytes` over the stored shard record, at the version the store holds.
 fn overwrite(store: &Shared, bytes: Vec<u8>) {
     let key = Key::Shard(shard());
     let mut raw = store.clone();
