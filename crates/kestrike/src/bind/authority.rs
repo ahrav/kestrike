@@ -1061,11 +1061,18 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
             return Err(AdmissionError::Binding);
         }
         let name = refusal_name(record.binding(), record.pair().key.incarnation());
-        let retained = self.lock.check_authority_directory().and_then(|owner| {
+        let stands = || {
+            let owner = self.lock.check_authority_directory()?;
             self.lock
-                .retained_refusal(owner, record.binding(), record.pair().key.incarnation())?;
-            self.lock.write_record_file(&name, record)
-        });
+                .retained_refusal(owner, record.binding(), record.pair().key.incarnation())
+        };
+        let write = || stands().and_then(|_| self.lock.write_record_file(&name, record));
+        let mut retained = write();
+        // A directory open or sync can fail after the rename makes the marker visible. If the marker is still
+        // present, retry the full write once.
+        if retained.is_err() && stands() == Ok(true) {
+            retained = write();
+        }
         // The cleanup acts in the directory the lock holds, also where the directory check refused the path, and
         // an absent record counts as removed only behind that directory's sync.
         if retained.is_err()
@@ -1074,31 +1081,6 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
             return Err(AdmissionError::DurableWrite);
         }
         retained
-    }
-
-    fn release_refusal(&mut self, record: &LocalRecord) -> Result<(), AdmissionError> {
-        if record.binding() != &self.binding
-            || record.pair().key.incarnation() != self.key.incarnation()
-        {
-            return Err(AdmissionError::Binding);
-        }
-        let owner = self.lock.check_authority_directory()?;
-        let name = refusal_name(record.binding(), record.pair().key.incarnation());
-        if Mappings::remove_in(self.lock.directory(), OsStr::new(&name)).is_err() {
-            // `remove_in` also fails after its unlink, at the directory open or sync. The caller requests a
-            // flip on this error and RetainedRefusal keeps the retention behind that refusal, so a marker
-            // that is gone is recorded again; `retain_refusal` removes the local record when it cannot be.
-            let kept = self.lock.retained_refusal(
-                owner,
-                record.binding(),
-                record.pair().key.incarnation(),
-            );
-            if !matches!(kept, Ok(true)) {
-                let _ = self.retain_refusal(record);
-            }
-            return Err(AdmissionError::DurableWrite);
-        }
-        Ok(())
     }
 }
 
