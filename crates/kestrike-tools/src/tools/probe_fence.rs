@@ -10,9 +10,12 @@
 //! resolves to the `chaos` directory of the top's resolved form, and the tool reads the file at
 //! that place. The row is the one row of the ledger's list of fences that holds the fence's id.
 //! Ahead of the removal, and again ahead of the write, the tool holds the receipt's directory to
-//! its place: under `chaos/receipts/` of the top, with no link on the way down to it. The removal
-//! and the write take the receipt by its name, and the removal is synced through the directory
-//! that judgment opened, so that a crash of the host does not bring the earlier receipt back.
+//! its place: under `chaos/receipts/` of the top, with no link on the way down to it. Ahead of
+//! the write it also holds the directory at that place to the one its first judgment opened, by
+//! device and inode. The removal and the write take the receipt by its name, so a link put on
+//! the way between a judgment and its act is followed, and the removal is synced through the
+//! directory that judgment opened, so that a crash of the host does not bring the earlier
+//! receipt back.
 //!
 //! Behind the removal the tool starts the row's `probe.identity` and its `probe.command`, in
 //! that order. Each string is split into words by `split` of the crate's module `shell`, whose
@@ -50,8 +53,9 @@
 //! handlers the tool cannot install, a start with SIGCHLD ignored, a receipts' directory that is
 //! absent or that stands outside its place or behind a link, a signal recorded by then, and a
 //! receipt the tool cannot remove. The judgment of the receipts'
-//! directory comes a second time, ahead of the write: where the directory was moved or put
-//! behind a link while the commands ran, the tool ends there with exit 2, behind both commands,
+//! directory comes a second time, ahead of the write: where the directory was moved, replaced by
+//! another directory or put behind a link while the commands ran, the tool ends there with exit
+//! 2, behind both commands,
 //! with the earlier receipt gone and none written. The tool compares no receipt with a row:
 //! whether a stored receipt is stale is the validator's judgment.
 //!
@@ -102,6 +106,7 @@ mod recorder {
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::io::ErrorKind;
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -338,15 +343,24 @@ mod recorder {
         members.insert("ran", Value::String(Text::from(stamp_now())));
         members.insert("refused", Value::Bool(true));
         let written = json::indented_by_nonfinite(&Value::Object(members), 2) + "\n";
-        placed()?;
-        INTERRUPT.check().map_err(|stop| {
-            let shown = receipt.display();
-            signalled(stop, &format!("ahead of its write of {shown}"))
-        })?;
-        replace_file(&receipt, &written).map_err(|fault| {
-            let shown = receipt.display();
-            unrecorded(format!("cannot write {shown}: {}", fault.words()))
-        })?;
+        let shown = receipt.display();
+        // The write takes the receipt by its name, so the directory at that name is held to the
+        // one the removal was synced through: a command can move that one aside and leave
+        // another at its name.
+        let entry = |folder: &fs::File| {
+            let read = folder.metadata().map(|found| (found.dev(), found.ino()));
+            read.map_err(|error| unrecorded(format!("cannot place {shown}: {error}")))
+        };
+        if entry(&folder)? != entry(&placed()?)? {
+            return Err(unrecorded(format!(
+                "cannot place {shown}: another directory stands at its place than at the removal"
+            )));
+        }
+        INTERRUPT
+            .check()
+            .map_err(|stop| signalled(stop, &format!("ahead of its write of {shown}")))?;
+        replace_file(&receipt, &written)
+            .map_err(|fault| unrecorded(format!("cannot write {shown}: {}", fault.words())))?;
         Ok(format!(
             "{fence}: refused as {} (exit {status})\n",
             who.repr()

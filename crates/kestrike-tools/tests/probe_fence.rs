@@ -960,3 +960,26 @@ fn a_ledger_named_by_its_whole_path_in_another_tree_or_a_nested_checkout_ends_th
         assert_eq!(made(top), NONE);
     }
 }
+
+/// The tool writes into the directory its removal was synced through and into no other. The
+/// stand-in probe moves the fences' directory aside, makes an empty directory at its name,
+/// writes the row's expected text and exits 3. The tool ends with status 2 and one line, and
+/// neither directory holds an entry, where a receipt of an earlier attempt stood ahead of the
+/// run. A tool whose second judgment holds the name to its place alone finds a directory there
+/// with no link on the way, writes the receipt into it and ends with status 0.
+#[test]
+fn a_fences_directory_replaced_while_the_probe_runs_takes_no_receipt() {
+    let tree = tree(IDENTITY, "/bin/sh  replacing.sh", EXPECT);
+    let (fences, aside) = ("chaos/receipts/fences", "chaos/receipts/aside");
+    let script = format!(
+        "/bin/mv {fences} {aside} && /bin/mkdir {fences} || exit 9\n\
+         echo 'stand-in: the caller {EXPECT}' >&2\nexit 3\n"
+    );
+    stand_in(&tree.0, "replacing.sh", &script);
+    earlier(&tree.0);
+    let name = "another directory put at the fences' directory while the probe runs";
+    stopped(&probed(&tree.0, FENCE), 2, name);
+    for folder in [fences, aside] {
+        assert_eq!(listing_top(&tree.0.join(folder)), NONE, "{folder}");
+    }
+}
