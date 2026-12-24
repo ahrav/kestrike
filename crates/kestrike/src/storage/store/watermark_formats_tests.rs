@@ -2435,7 +2435,7 @@ fn a_failed_header_read_of_a_log_past_the_longest_read_file_is_a_read_failure_an
         let failure = Err((false, carried, (None, false)));
         assert_eq!(
             (read, loaded, reloaded, length),
-            (true, failure.clone(), failure, LOAD_LIMIT + 1),
+            (true, failure, failure, LOAD_LIMIT + 1),
             "(the load read the header, the load, the reload, the file's length): errno {errno}"
         );
     }
