@@ -42,7 +42,9 @@ use crate::failover::report::{
 use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
-use crate::failover::takeover::tests::{c_host, c_pair, holder_of, instance_of, stored_c};
+use crate::failover::takeover::tests::{
+    c_host, c_pair, fence_owner, holder_of, instance_of, stored_c,
+};
 use crate::host::time_namespace::Source;
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::ServingClock;
@@ -426,6 +428,7 @@ fn a_lost_owners_standby_takes_over_and_serves_the_retained_set() {
     let (registry, media, exit, _, mut standby) = serve_beside(volume, &store);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(standby.nominations.get(), 0, "A's heartbeats kept it alive");
+    fence_owner(&store);
     let succeeded = succeed(&store, &media, &registry, &mut standby);
     assert_eq!(succeeded.exit, Exit::Stopped);
     assert!(succeeded.nominations >= 1);
@@ -472,6 +475,7 @@ fn a_held_owners_standby_takes_it_over_on_one_class_and_serves_the_retained_set(
     let (registry, media, exit, mut owner, mut standby) = serve_beside(volume, &store);
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(standby.nominations.get(), 0, "A's heartbeats kept it alive");
+    fence_owner(&store);
     standby.reading = DECLARED;
     let unhealthy = Cell::new(true);
     let succeeded = succeed_beside(&store, &media, &registry, &mut standby, &mut |now, c| {
@@ -636,6 +640,7 @@ fn isolated(c_registry: fn(&Control) -> Control) -> Isolated {
                 let isolated = turns.get() > 20;
                 exchange(&mut owner, &mut standby, now, isolated);
                 if succeeded.borrow().is_none() && standby.nominations.get() > 0 {
+                    fence_owner(&store);
                     let taken = succeed(&store, &media, &registry, &mut standby);
                     *succeeded.borrow_mut() = Some(taken);
                 }
@@ -830,6 +835,7 @@ fn a_restart_held_after_an_unanswered_bump_is_taken_over_by_its_named_standby() 
         let (registry, media, exit, mut owner, mut standby) = serve_beside(volume, &store);
         assert_eq!(exit, Exit::Stopped);
         let held = held_restart(&store, &registry, commit, &owner);
+        fence_owner(&store);
         let now = standby.now.get() + H;
         resync(&mut owner.agent, &store, now);
         resync(&mut standby.agent, &store, now);
@@ -883,6 +889,7 @@ fn a_restart_held_on_a_bump_that_was_not_sent_is_reported_and_taken_over_by_its_
     );
     let held = built.unwrap();
     assert!(super::recover::hand_over(&owner.link.status, held, 8).is_ok());
+    fence_owner(&store);
     let now = standby.now.get() + H;
     resync(&mut owner.agent, &store, now);
     resync(&mut standby.agent, &store, now);
@@ -1165,6 +1172,7 @@ fn denied_takeover() -> DeniedTakeover {
     let (registry, media, exit, mut owner, mut standby) = serve_beside(volume, &store);
     assert_eq!(exit, Exit::Stopped);
     let denied = denied_restart(&store, &registry, &mut owner, &mut standby);
+    fence_owner(&store);
     owner.agent.set_restart_grace(SHORT_GRACE_US);
     standby.reading = DECLARED;
     let mut health = Vec::new();
@@ -1250,4 +1258,84 @@ fn the_control_whose_held_restart_takes_every_store_class_reports_the_denied_bum
             "the planted predicate turns A unhealthy inside the restart grace: {health:?}"
         );
     }
+}
+
+type Sealed = Vec<(bool, Vec<(Option<crate::failover::serving::State>, bool)>)>;
+
+fn sealed_beside(volume: (Shared, Media), stops: bool) -> Sealed {
+    let store = volume.0.clone();
+    staged_over(volume, |mut stage| {
+        let mut owner = Owner {
+            agent: agent_of(a_host(), &store),
+            link: Box::leak(Box::default()),
+        };
+        let mut duties = linked_duties(&stage, records(), owner.link);
+        let record = shard_now(&store);
+        let tenure = crate::failover::report::held_tenure(Target::of(&record));
+        let mut reader = Reader::default();
+        let sealed = RefCell::new(Sealed::new());
+        let (mut stopped, mut behind) = (false, false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                let sealed = sealed.borrow();
+                if sealed.iter().filter(|(behind, _)| *behind == stops).count() >= 4 {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |a: &mut TestOwner<'_>, now| {
+                let exit = duties.turn(a, now);
+                let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
+                behind |= stopped && !statuses.is_empty();
+                stopped = duties.observed().spent;
+                let out = owner.agent.turn(
+                    now,
+                    Inputs {
+                        statuses: &statuses,
+                        clock: clock(now),
+                        ..Inputs::NONE
+                    },
+                );
+                if let Some(bytes) = &out.report {
+                    let report = reader.accept(bytes, reader_key);
+                    let report = report.expect("the reader accepts the sealed report");
+                    let own = (report.entries.iter())
+                        .filter(|entry| entry.shard == shard())
+                        .map(|entry| {
+                            assert_eq!(
+                                (entry.volume, entry.tenure),
+                                (record.active, tenure),
+                                "the entry names the record's active volume and the tenure's (g, 2E)"
+                            );
+                            (entry.serving, entry.spent)
+                        })
+                        .collect();
+                    sealed.borrow_mut().push((behind, own));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        sealed.into_inner()
+    })
+}
+
+#[test]
+fn a_spent_stop_reaches_the_report_the_owners_agent_seals_from_the_linked_status() {
+    use crate::failover::serving::State;
+    let serving = |spent| vec![(Some(State::Serving), spent)];
+    let spent = sealed_beside(crate::host::duties::spent_tests::spent_volume(), true);
+    let behind: Vec<_> = spent.iter().filter(|(behind, _)| *behind).collect();
+    assert!(
+        behind.len() >= 4 && behind.iter().all(|(_, own)| *own == serving(true)),
+        "each report sealed from a status built behind the stop holds the tenure's entry with the spent flag: \
+         {spent:?}"
+    );
+    let unspent = sealed_beside(warm_volume_certified(0), false);
+    assert!(
+        unspent.len() >= 4
+            && unspent
+                .iter()
+                .all(|sealed| *sealed == (false, serving(false))),
+        "a tenure whose record leaves LSNs seals the entry with no spent flag: {unspent:?}"
+    );
 }

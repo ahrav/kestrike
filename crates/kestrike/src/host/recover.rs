@@ -28,8 +28,8 @@
 //!   a command or beside a lent closure whose drop unwound, leave the attempt running. The status confers nothing:
 //!   no sequence, exit or authority reads it
 //!   (`ReportsConferNoAuthority`).
-//! - NAMED-STANDBY, DETECTION-CARRIES-NO-SAFETY: [`stand_by`] starts a takeover only from a witness that names its
-//!   shard and has yet to expire, and the takeover's own step 1 and compare-and-swap decide.
+//! - NAMED-STANDBY, DETECTION-CARRIES-NO-SAFETY: the takeover's own step 1 and compare-and-swap decide each takeover
+//!   [`stand_by`] starts.
 //! - ENROLL-BEFORE-REGISTER: [`stand_by`] makes an attached unnamed host's local record durable before its one
 //!   enrollment write. Its wait and its enrollment issue no Register; a standby's pair is registered at the
 //!   device only by its takeover, at the takeover's own step, when the first Report lists none.
@@ -1060,9 +1060,10 @@ where
     // A takeover's refusal that ends the incarnation leaves the wait as its exit with the refusal's class.
     let act = |read: Surveyed, client: &mut Client<S, L>| {
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
-            let attempt = recovery.takeover(now());
+            let read_us = now();
+            let attempt = recovery.takeover(read_us);
             let standing = standing((&holder, inputs.shard(), run), (volume, shard), attempt);
-            publisher.publish(standing, now());
+            publisher.publish(standing, read_us);
         }
         match read {
             Err(_) => {
@@ -1088,11 +1089,40 @@ where
             }
             Ok((Role::Unnamed, ..)) => None,
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
-            Ok((Role::Standby { .. }, volume, _)) => {
-                let witness = witness()?;
+            Ok((Role::Standby { .. }, volume, shard)) => {
+                let target = Target::of(&shard);
+                let kept = recovery.takeover(now()).filter(|(part, at)| {
+                    part.outcome == Some(RecoveryOutcome::Refused) && *at == target
+                });
+                #[cfg(test)]
+                let kept = kept.filter(|_| !NO_RETRY.with(Cell::get));
+                let armed = kept.map(|(_, at)| at);
+                let marked = kept
+                    .filter(|(_, target)| volume.deposed(target.owner).is_some())
+                    .map(|(_, target)| Revalidated {
+                        shard: inputs.shard(),
+                        target,
+                        until_us: 0,
+                    });
+                let newer = |fresh: &Revalidated, at: Target| {
+                    (fresh.target.generation, fresh.target.attempts) > (at.generation, at.attempts)
+                };
+                let fresh = witness()
+                    .filter(|fresh| armed.is_none_or(|at| fresh.target == at || newer(fresh, at)));
+                if fresh.is_none() && marked.is_none() {
+                    return None;
+                }
                 let peers = inputs::peers(&holder, &volume, instance)?;
                 let accepted_us = now();
-                let takeover = inputs::takeover(inputs, &peers, &witness, accepted_us)?;
+                let nominated = fresh.and_then(|fresh| {
+                    let takeover = inputs::takeover(inputs, &peers, &fresh, accepted_us)?;
+                    Some((fresh, takeover))
+                });
+                let retried = || {
+                    let kept = marked?;
+                    Some((kept, inputs::at_mark(inputs, &peers, &kept)?))
+                };
+                let (witness, takeover) = nominated.or_else(retried)?;
                 recovery.start_takeover(witness.target, accepted_us);
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
                 match contain(|| takeover.run(client, local, &mut fencer)) {
@@ -1163,8 +1193,8 @@ where
 /// The status a waiting host publishes for one view period's role read: phase `Standby` at the shard record's
 /// `(g, owner, E)`, and an entry whose role is `Standby` while the volume read lists this host's enrolled pair for a
 /// live attach that binds this host's instance or none (INSTANCE-BOUND, `restart::enrolled`), on an active volume the
-/// shard record names active, whose volume record names that shard or leaves its shard unset, and `Unrecorded`
-/// otherwise. The entry's `named` and `volume_state` come from the same
+/// shard record names active, whose volume record names that shard or leaves its shard unset, and for which
+/// [`ShardRecord::storable`] holds, and `Unrecorded` otherwise. The entry's `named` and `volume_state` come from the same
 /// two records. `attempt` is [`RecoveryStatus::takeover`]'s value: the last takeover's recovery part and the
 /// `(g, owner, E)` its nomination named. The entry carries that part and, as its tenure, the `(g, 2E)` that
 /// [`held_tenure`] gives that target (WAITING-TARGET in `failover::report`). When `attempt` is `None`, the entry
@@ -1179,7 +1209,7 @@ pub(crate) fn standing(
     let current = matches!(volume_state(record, volume), Ok(VolumeState::Active));
     let enrolled = (volume.enrolled(holder.host))
         .is_some_and(|pair| restart::enrolled(holder, volume, pair).is_ok());
-    let role = match active && current && enrolled {
+    let role = match active && current && enrolled && record.storable() {
         true => RecordedRole::Standby,
         false => RecordedRole::Unrecorded,
     };
@@ -1451,7 +1481,13 @@ impl Publisher<'_> {
         };
         let due = published.is_none_or(|at| now.saturating_sub(at) >= STATUS_US);
         if due && now.saturating_sub(read_at) < STALE_US {
-            let published = self.cell.publish(status).then_some(now).or(published);
+            let mut aged = status;
+            if let Some(entry) = aged.entry.as_mut() {
+                let held = now.saturating_sub(read_at);
+                let age = entry.recovery.age_us;
+                entry.recovery.age_us = age.and_then(|age| age.checked_add(held));
+            }
+            let published = self.cell.publish(aged).then_some(now).or(published);
             self.last.set(Some((status, read_at, published)));
         }
     }
@@ -1691,4 +1727,27 @@ pub(crate) fn single_exit(
     };
     let refusal = RecoveryRefusal::of_single_reach(refused, next);
     (exit, Some(refusal))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static NO_RETRY: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) struct NoRetry;
+
+#[cfg(test)]
+impl NoRetry {
+    pub(crate) fn set() -> Self {
+        NO_RETRY.with(|planted| planted.set(true));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for NoRetry {
+    fn drop(&mut self) {
+        NO_RETRY.with(|planted| planted.set(false));
+    }
 }
