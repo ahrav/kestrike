@@ -75,6 +75,9 @@ pub(super) struct Scene {
     /// The loop time of a host's last report advance; a host absent from the map stamps its advance in the survey
     /// that plans.
     advanced: BTreeMap<u64, Option<u64>>,
+    /// The loop time of a host's last answered report read ahead of that advance; a host absent from the map
+    /// answered in the survey that plans.
+    preceded: BTreeMap<u64, Option<u64>>,
     shards: Vec<ShardRecords>,
     census: Census,
     volumes: Vec<ListedVolume>,
@@ -219,6 +222,7 @@ impl Scene {
             verdicts: numbers.clone().map(|n| (n, HostEvidence::Live)).collect(),
             reports: numbers.map(|n| (n, plenty(n))).collect(),
             advanced: BTreeMap::new(),
+            preceded: BTreeMap::new(),
             listing,
             shards,
             census: Census::empty(ZONE),
@@ -249,7 +253,8 @@ impl Scene {
                 report: self.reports.get(&entry.host.get()).cloned().map(Arc::new),
                 advanced_us: (self.advanced.get(&entry.host.get()).copied())
                     .unwrap_or(Some(u64::MAX)),
-                preceded_us: Some(u64::MAX),
+                preceded_us: (self.preceded.get(&entry.host.get()).copied())
+                    .unwrap_or(Some(u64::MAX)),
                 // A scene's lost host stands for one whose instance ended.
                 down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
             })
@@ -4526,17 +4531,16 @@ fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_ope
     exposure.observe(shard(2), false, START);
     let unowned = exposure.clone();
     exposure.own(shard(1), Target::of(&scene.shards[0].record), START);
-    let planned = |scene: &Scene, exposure: &Exposure| plan_exposed(scene, &bounds, exposure);
     let reserved = |plan: &Plan| -> Vec<u32> { reserves(plan).iter().map(|&(n, _)| n).collect() };
     scene.advanced.insert(12, Some(START));
-    let opening = planned(&scene, &exposure);
+    let opening = plan_exposed(&scene, &bounds, &exposure);
     assert_eq!(opening.shards[0].unit, Unit::Held);
     assert!(reserved(&opening).is_empty(), "{:?}", opening.steps);
-    let changed = planned(&scene, &unowned);
+    let changed = plan_exposed(&scene, &bounds, &unowned);
     assert_eq!(changed.shards[0].unit, Unit::Absent);
     assert_eq!(reserved(&changed), [2]);
     scene.advanced.insert(12, Some(START - 1));
-    let older = planned(&scene, &exposure);
+    let older = plan_exposed(&scene, &bounds, &exposure);
     assert_eq!(older.shards[0].unit, Unit::Absent);
     assert_eq!(reserved(&older), [2]);
 }
@@ -4553,23 +4557,47 @@ fn a_census_slot_reads_its_host_s_report_against_a_clock_that_opened_behind_the_
     exposure.own(shard(1), Target::of(&scene.shards[0].record), read);
     exposure.observe(shard(1), false, opened);
     exposure.observe(shard(2), false, opened);
-    let reserved = |plan: &Plan| -> Vec<u32> { reserves(plan).iter().map(|&(n, _)| n).collect() };
+    let designate = Step::Designate {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&scene.shards[0].record),
+    };
+    // The steps of a plan that starts the other shard and takes no step of the slot's: one reservation of shard 2.
+    let starts = |plan: &Plan| {
+        let reserved: Vec<u32> = reserves(plan).iter().map(|&(n, _)| n).collect();
+        (reserved, plan.steps.len())
+    };
     scene.advanced.insert(12, Some(opened));
     let opening = plan_exposed(&scene, &bounds, &exposure);
     assert_eq!(
-        opening.shards[0].unit,
-        Unit::Held,
-        "an advance stamped in the survey that opened the clock counts"
+        (opening.shards[0].unit, &opening.steps[..]),
+        (Unit::Held, &[designate][..]),
+        "an advance stamped in the survey that opened the clock counts: the slot holds its unit and takes its \
+         designation, and the other shard starts nothing"
     );
-    assert!(reserved(&opening).is_empty(), "{:?}", opening.steps);
     scene.advanced.insert(12, Some(read + 2 * S));
     let between = plan_exposed(&scene, &bounds, &exposure);
     assert_eq!(
-        between.shards[0].unit,
-        Unit::Absent,
-        "an advance behind the tenure's first read and ahead of the clock's opening is older than the exposure"
+        (between.shards[0].unit, starts(&between)),
+        (Unit::Absent, (vec![2], 1)),
+        "an advance behind the tenure's first read and ahead of the clock's opening is older than the exposure: \
+         the slot holds no unit and takes no step, and the other shard starts"
     );
-    assert_eq!(reserved(&between), [2]);
+    scene.advanced.insert(12, Some(opened + 2 * S));
+    scene.preceded.insert(12, Some(read + 2 * S));
+    let unanswered = plan_exposed(&scene, &bounds, &exposure);
+    assert_eq!(
+        (unanswered.shards[0].unit, starts(&unanswered)),
+        (Unit::Absent, (vec![2], 1)),
+        "an advance behind the opening whose last answered read lies ahead of the opening is a baseline"
+    );
+    scene.preceded.insert(12, Some(opened));
+    let answered = plan_exposed(&scene, &bounds, &exposure);
+    assert_eq!(
+        (answered.shards[0].unit, &answered.steps[..]),
+        (Unit::Held, &[designate][..]),
+        "the same advance behind a read that answered in the survey that opened the clock counts"
+    );
 }
 
 #[test]
@@ -4652,16 +4680,17 @@ fn a_census_slot_host_that_shows_a_standing_machine_takes_no_attach_record_and_n
             assert_eq!(plan.steps, [], "{arm}, {state:?}");
             let held = (enrolling, Some(Blocker::NoEligibleHost));
             assert_eq!(state_of(&plan, 1), held, "{arm}, {state:?}");
-            let listed = std::mem::take(&mut scene.volumes);
-            let unread = scene.plan();
-            assert_eq!(unread.steps, [], "{arm}, {state:?}");
+            let rows = std::mem::replace(&mut scene.volumes, vec![listed(volume(2), &[])]);
+            let unlisted = scene.plan();
+            assert_eq!(unlisted.steps, [], "{arm}, {state:?}");
             let earlier = (enrolling, Some(Blocker::ControlPlaneUnavailable));
             assert_eq!(
-                state_of(&unread, 1),
+                state_of(&unlisted, 1),
                 earlier,
-                "{arm}, {state:?}: the blocker of an unreadable volume listing stands ahead of the held-back host's"
+                "{arm}, {state:?}: the blocker of a listing that holds no row of the active volume stands ahead of \
+                 the held-back host's"
             );
-            scene.volumes = listed;
+            scene.volumes = rows;
             scene.reports.get_mut(&12).unwrap().entries.pop();
         }
     }
