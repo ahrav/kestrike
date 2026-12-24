@@ -20,8 +20,9 @@ The comment at the head of each program's source file states what the program
 takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 `kestrike-client`, `kestrike-inspect`, `kestrike-record`, `kestrike-soak` and
 `kestrike-measure`, and `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
-is the file of `kestrike-owner`. Of these programs, `kestrike-record` and
-`kestrike-soak` answer `--help`, with the texts of
+is the file of `kestrike-owner`. Of these programs, `kestrike-bind`,
+`kestrike-record` and `kestrike-soak` answer `--help`, with the texts of
+`crates/kestrike/help/kestrike-bind.md`,
 `crates/kestrike/help/kestrike-record.txt` and
 `crates/kestrike/help/kestrike-soak.txt`.
 Run with `--help` as its only argument, each of the others prints one line or
@@ -134,8 +135,8 @@ build wrote, read the entry conditions of
 A start of the hosted client needs a device. `kestrike-client serve` runs as
 root on a host with reserved hugepages and a network interface (ENI) that
 `kestrike-bind` has bound. The head comment of `kestrike-client` states each
-argument of a start, and the head comment of `kestrike-bind` describes the
-bind of an ENI.
+argument of a start, and the help file of `kestrike-bind`,
+`crates/kestrike/help/kestrike-bind.md`, describes the bind of an ENI.
 [The runbook of the bind](docs/runbooks/failover/RB-bind-volume.md) covers the
 bind of a volume. A client's requests also need an owner. A default build of
 `kestrike-owner` refuses every invocation and serves no volume: it constructs

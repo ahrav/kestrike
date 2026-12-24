@@ -37,13 +37,16 @@ kestrike-reconciler build
   `watermark`, writes its bytes back and syncs it. The open
   refuses with exit 4 and a line that names the entry and its directory
   where another `watermark.tmp` stands: one in another layout, or a whole one
-  that holds marks beside a `watermark` that is missing, fails to load, or
+  that holds marks beside a `watermark` that is missing, stands on another
+  mount than the state directory, fails to load, or
   fails its write-back or its sync. Both commands ignore `SIGXFSZ` before the
   open, so a write-back past the process's file size limit returns `EFBIG`
   and the open refuses with that line. With the service stopped, the operator
   moves that entry aside by hand and puts no staging entry in the place of
   `watermark`; a missing or damaged `watermark` is restored as
-  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states.
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
+  line whose cause is the `watermark`'s mount gives no such step
+  ([State directory](#state-directory)).
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it and starts a
@@ -354,6 +357,50 @@ other names, and start once `stat -c %h` on the file prints 1.
 the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
 file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a
 second name.
+
+The `watermark` stands on the state directory's own mount. Each open of
+the file, by the sweep of a `watermark.tmp` that holds marks, by `run`'s
+load and by the store client's reload, compares the mount ID of the opened
+file with the mount ID of the directory that holds it, both read by `statx`
+on open descriptors. A `watermark` that a mount covers, as a bind mount of
+another file at that name does, is refused ahead of every read, write and
+sync of the mounted file. Where the cover stands at `run`'s load, `run`
+exits 4 with
+`state directory: the file watermark stands on another mount than its directory`
+ahead of the store table's open. Where a `watermark.tmp` that holds marks
+in a layout the sweep proves stands beside the covered file, the open of the
+directory exits 4 with the line that names that kept entry; the line's cause
+holds the same text, and the line gives no step. A `watermark.tmp` that the
+sweep keeps for its layout alone is refused with no look at `watermark`:
+its line names the entry's bytes and the move-aside step and shows nothing
+of where `watermark` stands, so the unit stays stopped until the placement
+of `watermark` is known.
+A cover placed behind the load fails the store client's reload or the next
+raise, whichever comes first. At the reload, once the table is open, the run
+exits 4 with the same line. At a raise the name holds another file than the
+one the service writes: the store client withdraws under `Log`, the run
+exits 3, and the next start exits 4 with the line above. A bind of the
+`watermark` at its own name keeps the file's device and inode, so it passes
+a raise that writes in place. A raise that writes the whole file is refused,
+since the rename of the new file over the bound name fails with `EBUSY`, and
+the next open of the file is refused with exit 4 and the line above. Keep
+the unit stopped and follow
+step 3 of
+[RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service).
+The line alone does not show which file holds every raise: the entry
+beneath the mount holds them only where no run wrote the mounted file, and
+a build before this check read, wrote back and raised a mounted file in
+place. A state directory that is itself a
+mount point passes, since its files stand on its mount. The comparison needs
+a kernel that reports a mount ID, Linux 5.8 or later: on an earlier kernel
+`run` exits 4 with
+`state directory: the kernel reports no mount ID for the file watermark or for its directory`.
+Where a read of a mount ID or the comparison of the opened file with the
+entry it pinned fails, `run` exits 4 with
+`state directory: the mount of the file watermark or of its directory could not be read`
+and that failure behind it. The open of the directory gives the same text
+for the file `watermark.tmp` where it reads a staged file. The same step of
+RB-control-plane holds both lines.
 
 ## Status output
 

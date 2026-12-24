@@ -38,7 +38,7 @@
 //!   identifier its reset left until the install. Ahead of the install the driver sends no reservation command,
 //!   a Report included, no read or write, and no command that formats, sanitizes or manages a namespace. It
 //!   reads no canary and holds no canary buffer. The driver binds no controller reset, no subsystem reset and
-//!   no reconnect (`withheld_tests::the_driver_resets_a_controller_at_its_stop_alone`), and its stop disables
+//!   no reconnect (`withheld_tests::the_driver_binds_one_disconnect_as_its_only_reset`), and its stop disables
 //!   the controller once more, on every role, whether or not this host holds the volume's reservation.
 //! - PENDING-REFUSES: until the install, the attached driver refuses every read and every write `NotVerified`,
 //!   refuses every reservation command `NotVerified` ahead of the native layer, since it holds no pair, and
@@ -78,11 +78,6 @@
 //!   handle itself: the handle of an unused connect is then still the stage's, for its stop.
 //!   A fencer takes the driver of a refused install and drops the refusal's reason, so the caller's connect
 //!   closure records the refusal before returning it.
-//!
-//! Limit: the controller keeps the identifier an install set until its reset, and SPDK sends none again behind a
-//! reset where the connect's options held none. The driver resets a controller at its stop alone (`Disk::quiesce`
-//! starts the one disable), and binds no reset or reconnect, so the confirmed identifier holds for every
-//! reservation command of the driver.
 
 use std::time::{Duration, Instant};
 
