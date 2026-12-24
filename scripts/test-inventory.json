@@ -2463,6 +2463,7 @@
             "failover::zone_loop::tests::turns::two_replace_steps_whose_writes_fail_on_every_tick_leave_a_third_its_write_on_the_third_tick",
             "failover::zone_loop::tests::unhealthy::a_census_entry_s_host_that_reads_unhealthy_takes_no_step_until_a_report_reads_healthy",
             "failover::zone_loop::tests::unhealthy::a_shard_whose_standby_is_one_of_the_two_gets_another_standby_that_takes_it_over_when_its_owner_ends",
+            "failover::zone_loop::tests::unhealthy::a_standby_at_the_count_whose_host_stops_reporting_reads_unknown_and_yields_nothing",
             "failover::zone_loop::tests::unhealthy::a_zone_whose_every_host_reads_unhealthy_names_the_reason_and_moves_no_role",
             "failover::zone_loop::tests::unhealthy::an_owner_lost_beside_a_standby_that_reads_unhealthy_yields_nothing",
             "failover::zone_loop::tests::unhealthy::one_quiet_process_moves_its_shard_and_no_standby_role_of_its_host",

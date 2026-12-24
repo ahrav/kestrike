@@ -1849,6 +1849,29 @@ fn the_unhealthy_count_runs_over_promoted_reports_of_one_boot_and_ends_at_one_th
     rebooted.writer.boot = [0x6d; 16];
     reports.accepted(rebooted, BootAdmission::New { slot: 2 }, START + 11 * S);
     assert_eq!(count(&reports), 1, "a new boot");
+    let of_boot = |boot: u8, sequence: u64| {
+        let mut report = sealed(sequence, unhealthy);
+        report.writer.boot = [boot; 16];
+        report
+    };
+    reports.accepted(
+        of_boot(0x6d, 2),
+        BootAdmission::Kept { slot: 2 },
+        START + 12 * S,
+    );
+    assert_eq!(count(&reports), 2);
+    reports.accepted(
+        of_boot(0x5c, 2),
+        BootAdmission::Kept { slot: 1 },
+        START + 13 * S,
+    );
+    assert_eq!(count(&reports), 2, "a kept boot's first rise");
+    reports.accepted(
+        of_boot(0x5c, 3),
+        BootAdmission::Kept { slot: 1 },
+        START + 14 * S,
+    );
+    assert_eq!(count(&reports), 1, "a kept boot that becomes current");
     assert_eq!(reports.unhealthy(host(2)), 0, "an untracked host");
 }
 

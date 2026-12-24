@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::failover::records::Host;
 use crate::failover::report::Health;
 use crate::failover::sim::host;
-use crate::failover::zone_loop::plan::{Step, Survey};
+use crate::failover::zone_loop::plan::{Step, Survey, Unit};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 
 use super::actuate::{Cell, take_over};
@@ -244,5 +244,32 @@ fn the_successor_of_a_standby_that_yields_as_unhealthy_is_designated_once_its_ow
     let designates =
         |step: &Step| matches!(step, Step::Designate { host, .. } if *host == successor);
     assert!(survey.plan().steps.iter().any(designates));
+    assert_eq!(survey.plan().shards[0].unit, Unit::Held);
     assert_eq!(cell.shard(1).standby, Some(successor));
+}
+
+#[test]
+fn a_standby_at_the_count_whose_host_stops_reporting_reads_unknown_and_yields_nothing() {
+    let mut cell = ring(2);
+    declare(&mut cell, &[1, 2, 3, 4, 5, 6], Health::Unhealthy);
+    for _ in 0..3 {
+        cell.tick();
+    }
+    cell.silent.push(3);
+    let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
+    for at in 0..12 {
+        let (survey, _) = cell.tick();
+        let silent: Vec<u32> = survey.silent().iter().map(|shard| shard.get()).collect();
+        let expected = match at < 3 {
+            true => ([UNHEALTHY; 2], vec![1, 2]),
+            false => ([unknown, PROTECTED], vec![]),
+        };
+        assert_eq!(
+            (rows(&survey, 2), silent),
+            (expected.0.to_vec(), expected.1),
+            "tick {at}"
+        );
+        assert_eq!(steps(&survey), [0u32; 0], "tick {at}");
+        assert_eq!(standbys(&cell), [Some(3), Some(2)], "tick {at}");
+    }
 }
