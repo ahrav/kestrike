@@ -42,7 +42,7 @@
 //!   a gone entry at the next standby attach. Until its end, an attach whose request failed for good stays live with
 //!   no enrolled pair and is admitted through its entry's instance, or through `peers`
 //!   (`failover::poll::Reads::peers`) for a format-2 entry. A live, enrolled, attached host stays a designation
-//!   candidate, so a deposed owner designated again keeps its attach and its key; a host that attaches again
+//!   candidate and keeps its attach and its key when designated again; a host that attaches again
 //!   after its entry went takes a new key. Recorded pairs stay within [`Bounds::pair_cap`]: an ended pair leaves only
 //!   by the owner's drop, so successors that each enroll and end with no owner past its fencing boundary fill the
 //!   pair cap and the next attach refuses `Closed`. The chain-depth statement of SUPERSEDED-TENURE-PREEMPT in

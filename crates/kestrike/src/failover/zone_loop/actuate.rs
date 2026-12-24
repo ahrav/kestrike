@@ -518,7 +518,7 @@ fn report(view: &ZoneView, host: Host) -> Option<&HostReport> {
     found.report.as_deref()
 }
 
-fn lost(view: &ZoneView, host: Host) -> bool {
+pub(super) fn lost(view: &ZoneView, host: Host) -> bool {
     let found = view.hosts.iter().find(|held| held.entry.host == host);
     found.is_some_and(|held| held.verdict == HostEvidence::Lost)
 }

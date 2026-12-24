@@ -16976,9 +16976,9 @@ fn window_step(tenure: Windowed, fails: bool) -> bool {
             Windowed::Fenced | Windowed::Unfenced => {
                 let serving = live[at].as_mut().expect("the boot tenure");
                 let own = serving.own;
+                serving.fence(tenure == Windowed::Fenced);
                 let mut table = serving.reservation.borrow_mut();
                 table.entries.retain(|entry| entry.pair != own);
-                serving.scripts_conflict = tenure == Windowed::Fenced;
             }
         }
         fleet.cells[at].erroring = 1;

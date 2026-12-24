@@ -2526,7 +2526,7 @@ pub(crate) fn flip_awaits(records: &ShardRecords) -> bool {
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or
 /// spare record shows it. The flip names that host the shard's owner, so the plan counts it as holding a role
 /// while that record reads short of retired (`retired`).
-fn attacher(records: &ShardRecords) -> Option<Host> {
+pub(crate) fn attacher(records: &ShardRecords) -> Option<Host> {
     let volume = created(records, made(records)?)?;
     volume.events.first().map(|event| event.host)
 }

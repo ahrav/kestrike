@@ -846,6 +846,29 @@ fn step_1_refuses_unfenced_while_one_displaced_host_is_unmarked_and_passes_a_gon
 }
 
 #[test]
+fn a_record_format_2_expresses_refuses_unfenced_and_the_fence_s_end_writes_a_later_format() {
+    use crate::failover::records::{ENTRY_VERSION, Unmarked, VOLUME_VERSION};
+    let version = |record: &VolumeRecord| {
+        let bytes = record.encode();
+        u16::from_be_bytes([bytes[4], bytes[5]])
+    };
+    let store = restart_tests::store(shard_record(), with_c());
+    let legacy = volume_now(&store);
+    assert_eq!((legacy.shard, version(&legacy)), (None, VOLUME_VERSION));
+    assert_eq!(legacy.fenced_beside(c_host()), Err(Unmarked::Legacy));
+    unfenced_at_step_1(&store);
+    fence_owner(&store);
+    let fenced = volume_now(&store);
+    assert_eq!(version(&fenced), ENTRY_VERSION);
+    assert_eq!(fenced.fenced_beside(c_host()), Ok(()));
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    takeover_of(&store, c_host())
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap();
+    assert_eq!(card.log, FULL);
+}
+
+#[test]
 fn a_standby_whose_local_record_refuses_refuses_local_ahead_of_unfenced() {
     let store = restart_tests::store(shard_record(), with_c());
     let before = (stored(&store), volume_now(&store));
@@ -928,14 +951,24 @@ fn a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair() {
 
 #[test]
 fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own_tenure() {
-    for second in [false, true] {
+    for (second, rebound) in [(false, false), (true, false), (false, true), (true, true)] {
+        let at = format!("second: {second}, rebound: {rebound}");
         let store = restart_tests::store(shard_record(), with_c());
         fence_owner(&store);
+        let (seq, read) = volume_now(&store).deposed(owner_host()).unwrap();
+        let other = instance_of(b_host());
+        assert_ne!(read, other, "{at}");
         let reservation = a_holds_c_registered();
         let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
         let st = store.clone();
         let hook: Box<dyn FnOnce()> = Box::new(move || {
             rewrite_volume(&st, |volume| {
+                if rebound {
+                    let mut entries = volume.events.iter_mut();
+                    let ended = entries.find(|event| event.seq == seq).unwrap();
+                    ended.instance = Some(other);
+                    return;
+                }
                 let unmarked = |event: &crate::failover::records::AttachmentEvent| {
                     !(event.host == owner_host() && event.kind == EventKind::Detach)
                 };
@@ -954,19 +987,24 @@ fn a_mark_moved_between_step_1_and_a_report_reread_refuses_unfenced_with_the_own
         assert_eq!(
             (refused.check.clone(), refused.recovery),
             (Check::Unfenced, Some(own_target())),
-            "second: {second}"
+            "{at}"
         );
         let log = if second {
             FULL.to_vec()
         } else {
             TO_REPORT.to_vec()
         };
-        assert_eq!(card.log, log, "second: {second}");
+        assert_eq!(card.log, log, "{at}");
         assert!(matches!(path.next(&refused), Next::Restart(_)));
-        let unmarked = volume_now(&store);
-        assert_eq!(unmarked.deposed(owner_host()), None, "second: {second}");
-        let (_, ended) = unmarked.latest(owner_host()).unwrap();
-        assert_eq!(ended.kind, EventKind::Ended, "second: {second}");
+        let moved = volume_now(&store);
+        let (_, latest) = moved.latest(owner_host()).unwrap();
+        if rebound {
+            assert_eq!(moved.deposed(owner_host()), Some((seq, other)), "{at}");
+            assert_eq!(latest.kind, EventKind::Detach, "{at}");
+        } else {
+            assert_eq!(moved.deposed(owner_host()), None, "{at}");
+            assert_eq!(latest.kind, EventKind::Ended, "{at}");
+        }
     }
 }
 

@@ -249,6 +249,34 @@ fn a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts
     }
 }
 
+#[test]
+fn a_fence_detach_ahead_of_the_owners_end_fails_the_order_check() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    let (volume, bound) = (cell.shard(1).active, instance(owner.get()));
+    assert!(cell.volume(1).live(owner).is_some());
+    cell.fixture.world.check_deposed(volume, bound);
+    let breaks = std::mem::take(&mut cell.fixture.world.breaks);
+    assert_eq!(breaks.len(), 1, "a fence detach of a live entry");
+    assert!(
+        breaks[0].contains("outside a takeover's fence"),
+        "{breaks:?}"
+    );
+    cell.lose(owner.get());
+    run(&mut cell, standby, TICKS, |cell| {
+        cell.volume(1).ended(owner)
+    });
+    let held = cell.volume(1);
+    let (seq, ended) = held.latest(owner).unwrap();
+    assert_eq!(
+        (ended.kind, ended.instance),
+        (EventKind::Ended, Some(bound))
+    );
+    assert!(held.pinned(owner, seq).is_some());
+    cell.fixture.world.check_deposed(volume, bound);
+    cell.clean();
+}
+
 /// Planning the owner's End requires the active volume's survey listing to include the nominated standby's
 /// instance. Until then, the owner stays attached whether live or lost; the End and the mark follow once the listing
 /// shows it.
@@ -822,7 +850,7 @@ fn a_nomination_whose_takeover_fails_leaves_the_shard_at_a_named_blocker_then_a_
     cell.clean();
 }
 
-fn ticks_to(
+pub(super) fn ticks_to(
     cell: &mut Cell,
     standby: Host,
     entry: impl Fn(&Cell) -> VolumeEntry,
@@ -2550,7 +2578,7 @@ fn the_fleet_tick_log_holds_each_alarm_only_step_actuate_reports() {
     cell.clean();
 }
 
-fn fence_steps(survey: &Survey, owner: Host) -> (bool, bool) {
+pub(super) fn fence_steps(survey: &Survey, owner: Host) -> (bool, bool) {
     let of = |step: &&Step| step.shard().get() == 1;
     let mut steps = survey.plan().steps.iter().filter(of);
     let end = steps
@@ -2563,7 +2591,7 @@ fn fence_steps(survey: &Survey, owner: Host) -> (bool, bool) {
 
 /// `awaits_flip` samples shard 1 before the tick so the test can pair the next survey's plan with the records it
 /// read.
-fn awaits_flip(cell: &Cell) -> bool {
+pub(super) fn awaits_flip(cell: &Cell) -> bool {
     use super::replace::receipt;
     use crate::failover::loss::Phase;
     let record = cell.shard(1);
@@ -2575,7 +2603,7 @@ fn awaits_flip(cell: &Cell) -> bool {
     named && (!held.held || held.fence.is_some())
 }
 
-fn nominated_step(cell: &mut Cell, owner: Host) -> ((bool, bool), bool, Vec<Outcome>) {
+pub(super) fn nominated_step(cell: &mut Cell, owner: Host) -> ((bool, bool), bool, Vec<Outcome>) {
     let awaits = awaits_flip(cell);
     let (survey, outcomes) = match cell.shard(1).standby {
         Some(standby) => nominated_tick(cell, standby, FRESH_US),

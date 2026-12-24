@@ -263,7 +263,7 @@ impl Fleet<'_> {
             self.planted = true;
         }
         if self.config.planted(Plant::StaleDeviceEffect) {
-            serving.scripts_conflict = false;
+            serving.fence(false);
             self.planted = true;
         }
         // The first deposed tenure holds its INVALIDATE before its FILL, while its authority still reads Serving: over
