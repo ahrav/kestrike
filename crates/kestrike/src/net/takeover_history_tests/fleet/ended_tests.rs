@@ -497,6 +497,7 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         let severity = read.first("hold-no-holder").map(|(severity, _)| severity);
         assert_eq!(severity, Some(PAGE));
         assert_eq!(paged.case.not_live, [0, 0, 600, 0, 0, 0]);
+        assert_eq!(parked_series(&paged), paged_series(&paged));
         assert_eq!(unheld_parks(&paged), [(3, H5)]);
         still(&paged);
 
