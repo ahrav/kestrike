@@ -243,7 +243,8 @@ fn a_failed_worker_has_the_first_key_that_applies() {
         ("timeout-ab", "libfuzzer: timeout"),
         ("oom-ab", "libfuzzer: oom"),
         ("crash-ab", "libfuzzer: crash"),
-        ("leak-ab", "libfuzzer: other artifact"),
+        ("leak-ab", "libfuzzer: leak"),
+        ("other-ab", "libfuzzer: other artifact"),
     ] {
         assert_eq!(
             key(&[(file, "i"), ("slow-unit-0", "s")], true, true),
@@ -910,10 +911,7 @@ fn a_killed_runs_failure_files_are_filed_at_the_next_start() {
     assert!(plan.root.join("runs/0/w5.stderr").is_file());
     assert_eq!(count(&plan.root, "worker: ended without an input"), None);
     let record = |key: &str| json(&plan.root.join("failures").join(id(key)).join("record.json"));
-    let leak = plan
-        .root
-        .join("failures")
-        .join(id("libfuzzer: other artifact"));
+    let leak = plan.root.join("failures").join(id("libfuzzer: leak"));
     assert_eq!(std::fs::read(leak.join("input")).unwrap(), b"the leak");
     assert_eq!(record("claim: worker: ended without an input")["run"], 0);
     assert_eq!(names(&outside), ["first-failure.claim"]);
@@ -2851,10 +2849,6 @@ fn a_pen_killed_for_memory_is_keyed_out_of_memory() {
     );
 }
 
-/// An input with no claim file, a pen the run killed at a bound and a
-/// libFuzzer file with another prefix each give their own key. Worker 0
-/// keeps an input alone, worker 1 writes past the output bound of 1 MiB
-/// and worker 2 writes a `leak-` file and exits 1.
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn an_unclaimed_input_a_bound_kill_and_another_artifact_have_their_own_keys() {
@@ -2867,7 +2861,7 @@ fn an_unclaimed_input_a_bound_kill_and_another_artifact_have_their_own_keys() {
         "case $artifacts in\n\
          */w0) printf i > \"$artifacts/first-failure.input\"; exit 1;;\n\
          */w1) head -c 2000000 /dev/zero >&2; sleep 60;;\n\
-         */w2) printf l > \"$artifacts/leak-0\"; exit 1;;\n\
+         */w2) printf l > \"$artifacts/other-0\"; exit 1;;\n\
          esac\n{PASSING}"
     );
     let worker = worker_with(&case, "worker.sh", &fuzz, COPYING, "exit 1");
@@ -5566,6 +5560,58 @@ fn keys(root: &Path) -> Vec<String> {
     let keys = findings(root).into_iter();
     keys.map(|line| line["key"].as_str().unwrap().to_owned())
         .collect()
+}
+
+/// `leaked` builds a LeakSanitizer report for the input file `file`, with `place` as the allocation
+/// trace's first caller outside the runtimes.
+fn leaked(place: &str, file: &str) -> String {
+    let allocator = [
+        "in malloc (/worker+0x1c373d8) (BuildId: 135de15e)",
+        "in <kestrike::instrument::CountingAlloc as core::alloc::global::GlobalAlloc>::alloc \
+         /src/instrument.rs:200:37",
+        "in __rustc::__rust_alloc /src/instrument.rs:182:16",
+        "in alloc::alloc::alloc /rustc/library/alloc/src/alloc.rs:124:9",
+        "in alloc::vec::from_elem::<u8> /rustc/library/alloc/src/vec/mod.rs:3778:5",
+    ];
+    let callers = [
+        format!("in {place} /src/leak.rs:253:26"),
+        "in kestrike::sim::fuzz::one_input /src/sim/fuzz.rs:313:17".to_owned(),
+    ];
+    let frames = allocator.iter().map(|frame| (*frame).to_owned());
+    let trace: String = frames
+        .chain(callers)
+        .enumerate()
+        .map(|(number, frame)| format!("    #{number} 0xaaaabe5b{number:04x} {frame}\n"))
+        .collect();
+    format!(
+        "INFO: Seed: 2828382039\n\n==1155031==ERROR: LeakSanitizer: detected memory leaks\n\nDirect \
+         leak of 4096 byte(s) in 1 object(s) allocated from:\n{trace}\nSUMMARY: AddressSanitizer: \
+         4096 byte(s) leaked in 1 allocation(s).\n\nINFO: to ignore leaks on libFuzzer side use \
+         -detect_leaks=0.\n\nMS: 0 ; base unit: 0000000000000000000000000000000000000000\n\
+         artifact_prefix='./'; Test unit written to ./{file}\n"
+    )
+}
+
+#[test]
+fn leaks_at_two_places_are_two_keys_each_with_its_input() {
+    session!(case, plan, worker, session);
+    let places = ["kestrike::a::first", "kestrike::b::second"];
+    let filed: Vec<Filed> = (places.iter().enumerate())
+        .map(|(number, place)| {
+            let (name, file) = (format!("w{number}"), format!("leak-{}", number + 1));
+            crashed(&session, &name, &file, Some(&leaked(place, &file)))
+        })
+        .collect();
+    assert_ne!(
+        filed[0].key, filed[1].key,
+        "the leak at the second place is counted under the first leak's key"
+    );
+    let placed = places
+        .map(|place| format!("libfuzzer: leak in {place}: LeakSanitizer: detected memory leaks"));
+    assert_eq!([&filed[0].key, &filed[1].key], [&placed[0], &placed[1]]);
+    assert_eq!(keys(&plan.root), placed);
+    assert_eq!(input(&plan.root, &filed[0].key), "w0");
+    assert_eq!(input(&plan.root, &filed[1].key), "w1");
 }
 
 #[test]

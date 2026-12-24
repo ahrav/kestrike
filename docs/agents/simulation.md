@@ -971,7 +971,7 @@ under a `libfuzzer:` or `worker:` key of
 [the key table](../../crates/campaign-supervisor/README.md#findings), is
 a process end that the driver did not judge; read its `stderr.tail`.
 A key `libfuzzer: crash in <place>: <error type>`, or the same form
-under `libfuzzer: timeout`, names the first function outside the
+under `libfuzzer: timeout` or `libfuzzer: leak`, names the first function outside the
 runtimes of the report that names the finding's input file, and that
 report's error type, as the
 key table states: the place is the innermost function of the failing

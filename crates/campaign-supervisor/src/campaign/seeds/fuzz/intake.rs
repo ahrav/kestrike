@@ -341,9 +341,9 @@ struct Evidence {
     read: Vec<(OsString, Option<Identity>)>,
 }
 
-/// Crash and timeout reports can identify the stack location and error
-/// type for the failure key.
-const PLACED: [&str; 2] = ["libfuzzer: crash", "libfuzzer: timeout"];
+/// Crash, timeout and leak reports can identify the stack location and
+/// error type for the failure key.
+const PLACED: [&str; 3] = ["libfuzzer: crash", "libfuzzer: timeout", "libfuzzer: leak"];
 
 impl Evidence {
     fn placed(&mut self, failure: &Failure<'_>) {
@@ -483,7 +483,7 @@ fn claimed(claim: &str) -> String {
 
 /// The kinds of file libFuzzer writes for an input that ends its process
 /// and that have a key of their own.
-const KINDS: [&str; 3] = ["timeout", "oom", "crash"];
+const KINDS: [&str; 4] = ["timeout", "oom", "crash", "leak"];
 
 /// The one key of a failed process, the first that applies: its claim's
 /// text; an input kept without a claim; the kind of file libFuzzer wrote,

@@ -1692,7 +1692,8 @@ A failed worker is filed under one key, the first of these that applies:
 | `worker: input without a claim` | `first-failure.input` and no claim |
 | `libfuzzer: crash in <place>: <error type>`, held to 256 bytes of its JSON form by a cut of the place, so the error type stays whole | a `crash-` file that libFuzzer wrote, and a report in the process's output that names that file, a place and an error type |
 | `libfuzzer: timeout in <place>: <error type>`, cut alike | a `timeout-` file that libFuzzer wrote, and such a report |
-| `libfuzzer: timeout`, `libfuzzer: oom`, `libfuzzer: crash` | a `timeout-`, `oom-` or `crash-` file that libFuzzer wrote |
+| `libfuzzer: leak in <place>: <error type>`, cut alike | a `leak-` file that libFuzzer wrote, and such a report |
+| `libfuzzer: timeout`, `libfuzzer: oom`, `libfuzzer: crash`, `libfuzzer: leak` | a `timeout-`, `oom-`, `crash-` or `leak-` file that libFuzzer wrote |
 | `libfuzzer: other artifact` | another file that libFuzzer wrote, other than a `slow-unit-` file |
 | `worker: killed at a bound` | nothing; the run killed it at the output or time bound |
 | `worker: out of memory` | nothing; the kernel killed a process of its cgroup for memory |
@@ -1736,11 +1737,12 @@ as `sim_worker::net::...`. The sanitizer names a frame through
 none there every frame is unnamed. A report with no named frame outside
 the runtimes, or with no error type, keeps the kind key. So does an
 `oom-` file, whose report prints a heap profile in place of the failing
-stack, and a `crash-` or `timeout-` file that no report in the bytes
-read names, whichever file of its directory it is. A root that an
+stack, and a `crash-`, `timeout-` or `leak-` file that no report in the
+bytes read names, whichever file of its directory it is. A root that an
 earlier `campaign` wrote keeps its `libfuzzer: crash` key with its count
 and directory, and a later crash whose report names a place files beside
-it.
+it. Such a root holds a leak under `libfuzzer: other artifact`, and a
+later leak files under its own key.
 
 A worker that the run's stop signal ended is no failure. One memory cause
 can appear as `libfuzzer: oom` or as `worker: out of memory`. The
