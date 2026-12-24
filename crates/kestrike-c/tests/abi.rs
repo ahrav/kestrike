@@ -9,20 +9,22 @@
 //! `abi/layout.aarch64`; on another target it compares Rust with the two
 //! compilers alone. A coverage case reads the header's text and requires a
 //! committed row for every struct and member, each member's under its type,
-//! on every target. The symbol pin reads `nm -D
-//! --defined-only` of the library [`shipped::library`] builds and holds the
-//! names equal to [`EXPORTS`] in both directions, each under [`PREFIX`]. It
-//! prints the SHA-256 of the object it read, and the flag's case reads the
-//! `(FLAGS_1)` line of `readelf -d` of that same object, loads it from a C
-//! host, closes the handle and finds it still mapped.
+//! on every target. The symbol pin reads `nm -D --defined-only` of one copy
+//! of the library [`shipped::library`] builds and holds the names equal to
+//! [`EXPORTS`] in both directions, each under [`PREFIX`]. It prints the
+//! SHA-256 of that copy, and the flag's case reads the `(FLAGS_1)` line of
+//! `readelf -d` of the same copy, loads it from a C host, closes the handle
+//! and finds it still mapped.
 //!
 //! Beside the pins stands the table of values: every number the header
-//! defines, [`VALUES`], and every call's types, [`CALLS`], each read by Rust
-//! and by both compilers. The interface's generation, the table's
-//! `KESTRIKE_ABI_VERSION`, moves in every change that moves a committed row,
-//! a row of the table or the list. The controls plant a defect for each
-//! check and show that it then fails, and [`pins::PLANTS`] names three
-//! stored patches, each beside the case that reads it red.
+//! defines, [`VALUES`], and every call's types, [`CALLS`], each read by both
+//! compilers and, but for the rows of [`LITERAL`], by Rust. The interface's
+//! generation, the table's `KESTRIKE_ABI_VERSION`, moves in every change
+//! that moves a committed row, a row of the table or the list. No case here
+//! enforces that rule: through the interface's first set of changes the
+//! number stays 1. The controls plant a defect for each check and show that
+//! it then fails, and [`pins::PLANTS`] names three stored patches, each
+//! beside the case that reads it red.
 //!
 //! The header, the probe, the committed rows and the plants are read from
 //! the checkout under test at run time. The Rust readings are the ones
@@ -118,9 +120,9 @@ fn rows(table: &str) -> Result<(Vec<Row>, Structs), String> {
     Ok((rows, structs))
 }
 
-/// The width of the member that `read` borrows from its record and the
-/// header's spelling of its type: the member's own, with no type named
-/// beside it.
+/// The width of the member that the given function borrows from its record
+/// and the header's spelling of its type: the member's own, with no type
+/// named beside it.
 fn own<Record, Member: Spelled>(_: fn(&Record) -> &Member) -> (usize, String) {
     (size_of::<Member>(), Member::spelled())
 }
@@ -471,7 +473,7 @@ fn stage(stage: Stage) -> i32 {
     boundary::start_error(&StartError::Stage(Box::new(refusal)))
 }
 
-/// The number a start returns for a refusal at `stage` of the bring-up.
+/// The number a start returns for a refusal at the stage `of` the bring-up.
 fn up(of: Up) -> i32 {
     stage(Stage::Dataplane(of))
 }
@@ -630,8 +632,9 @@ const READINGS: [&str; 2] = ["config.version", "kestrike_version()"];
 const LITERAL: [&str; 2] = ["KESTRIKE_OUTCOME_CONTAINED", "KESTRIKE_CAUSE_CONTAINED"];
 
 /// Names every outcome and every cause with no catch-all arm, so the
-/// enumerator a later change adds stops the build here until its row of
-/// [`VALUES`] gains its Rust reading and leaves [`LITERAL`].
+/// enumerator a later change adds stops the build here until the match
+/// names it. The match forces no reading: that change gives the row of
+/// [`VALUES`] its Rust reading and takes it out of [`LITERAL`].
 const fn every_member_has_its_reading(outcome: Outcome, cause: Refusal) {
     use Outcome as O;
     match outcome {
@@ -813,12 +816,12 @@ fn table<Call: AsRef<str>>(values: &[Value], calls: &[Call]) -> String {
     text
 }
 
-/// Writes `text`, a probe of the table, into a directory of this call's own
-/// and gives `read` its path.
+/// Writes `text`, a probe's source, into a directory of this call's own and
+/// gives `read` its path.
 fn written<Read>(text: &str, read: impl FnOnce(&Path) -> Read) -> Read {
     let own = shipped::own_dir("abi");
-    let source = own.join("table.c");
-    fs::write(&source, text).expect("the table's probe is written");
+    let source = own.join("probe.c");
+    fs::write(&source, text).expect("the probe is written");
     let read = read(&source);
     fs::remove_dir_all(&own).expect("the probe's directory is removed");
     read
@@ -1169,7 +1172,7 @@ mod pins {
         assert!(!kept(flags) && kept(&format!("{flags} NODELETE")));
         assert!(!kept(" 0x000000000000001e (FLAGS)              NODELETE"));
         assert!(!kept(
-            " 0x000000000000001d (RUNPATH)  Library runpath: [/a (FLAGS_1) NODELETE]"
+            " 0x1d (RUNPATH) Library runpath: [(FLAGS_1) NODELETE]"
         ));
         let own = shipped::own_dir("abi");
         let source = own.join("planted.c");
