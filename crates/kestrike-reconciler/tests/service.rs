@@ -1721,6 +1721,7 @@ mod long_ticks {
     use std::cell::Cell;
 
     use kestrike::failover::records::{CreationSource, Layout, Lineage, VolumeRecord, VolumeState};
+    use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
 
     use super::*;
 

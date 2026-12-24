@@ -1818,6 +1818,16 @@
             "failover::zone_loop::tests::loss::a_call_without_lookups_judges_no_view_complete_beside_an_unnamed_volume",
             "failover::zone_loop::tests::loss::a_census_slot_without_its_shard_record_breaks_the_run",
             "failover::zone_loop::tests::loss::a_change_of_active_volume_restarts_the_run",
+            "failover::zone_loop::tests::long_tick::a_tick_that_ran_over_keeps_its_listing_inside_the_gap_for_one_tick_period_behind_its_end",
+            "failover::zone_loop::tests::long_tick::a_tick_that_ended_inside_its_period_keeps_the_bound_of_two_tick_periods",
+            "failover::zone_loop::tests::long_tick::a_listing_read_ahead_of_the_previous_one_restarts_behind_a_reported_end",
+            "failover::zone_loop::tests::long_tick::a_failed_or_two_form_listing_behind_a_reported_end_restarts_the_run_and_the_count",
+            "failover::zone_loop::tests::long_tick::a_dwell_over_ticks_that_ran_over_grows_by_two_tick_periods_a_pair_of_listings",
+            "failover::zone_loop::tests::long_tick::a_zone_of_1000_shards_at_7_ms_a_read_reads_its_error_volume_lost_on_the_second_listing",
+            "failover::zone_loop::tests::long_tick::two_shards_at_400_ms_a_read_read_their_error_volume_lost_on_the_second_listing",
+            "failover::zone_loop::tests::long_tick::a_silent_host_reads_lost_behind_its_silent_window_under_ticks_that_ran_over",
+            "failover::zone_loop::tests::long_tick::a_loop_that_stood_still_past_the_bound_between_ticks_restarts_the_error_run",
+            "failover::zone_loop::tests::long_tick::the_end_of_a_tick_whose_listing_failed_leaves_the_next_listing_the_first_of_its_run",
             "failover::zone_loop::tests::loss::a_confirmed_hold_ends_when_its_only_counted_neighbor_s_record_stops_decoding",
             "failover::zone_loop::tests::loss::a_confirmed_hold_stands_beside_an_unnamed_volume_whose_record_does_not_decode",
             "failover::zone_loop::tests::loss::a_confirmed_loss_whose_only_impaired_neighbor_reads_unvalued_takes_the_isolated_rule",
@@ -6735,13 +6745,15 @@
             "verdicts"
           ],
           "tests": [
+            "long_ticks",
             "runs::a_fixed_run_writes_nothing_and_exits_0_after_the_tick_a_stop_signal_interrupts",
             "runs::each_tick_rereads_the_directory_and_reports_a_refused_one_unobserved",
             "runs::a_store_regression_withdraws_the_client_and_exits_3",
             "runs::run_on_an_uninitialized_state_directory_exits_4",
             "runs::a_run_that_ends_publishes_no_later_status_and_a_running_one_publishes_each_tick",
             "verdicts::a_complete_read_prints_its_lines_on_standard_output_alone_exits_0_and_leaves_no_entry",
-            "verdicts::an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5"
+            "verdicts::an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5",
+            "long_ticks::ticks_longer_than_two_tick_periods_read_an_error_volume_lost_on_its_second_listing"
           ]
         }
       }
