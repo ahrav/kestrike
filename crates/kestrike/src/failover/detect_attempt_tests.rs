@@ -209,38 +209,72 @@ fn an_admitted_reboot_behind_a_rise_opens_the_observation_anew() {
     assert_eq!(readings, [None, None, Some(Failure::Declared)]);
 }
 
-#[test]
-fn a_rise_of_the_attempt_count_keeps_the_brake_on_the_other_declared_owners() {
+#[derive(Clone, Copy)]
+struct Braked {
+    rounds: u32,
+    declared_through: u64,
+    rises: &'static [u64],
+    beats: &'static [(u64, bool)],
+    answers_from: u64,
+    until: u64,
+}
+
+fn braked(run: Braked) -> Vec<(u64, Vec<u32>)> {
+    let mut b = bounds();
+    b.arbiter.rounds = run.rounds;
     let mut records = vec![record(1, 11, 2), record(2, 12, 2), record(3, 23, 2)];
-    let mut w = watch(&records);
+    let mut w = watch_with(&records, b);
+    let windows = run.declared_through / H;
     let three = |n: u64| vec![held(11, n), held(12, n), held(23, n)];
-    let (shards, repair) = run_one_class(&mut w, 5, &three, &|_| DECLARED);
+    let (shards, repair) = run_one_class(&mut w, windows, &three, &|_| DECLARED);
     assert_eq!(repair, None);
     assert!(shards.is_empty(), "three declarations brake: {shards:?}");
 
-    records[0] = record(1, 11, 3);
-    w.sync(&records, &placement(), 52).unwrap();
+    let (mut attempts, mut sequence) = (2, windows);
     let mut published = Vec::new();
-    for t in 53..=90 {
+    for t in run.declared_through + 1..=run.until {
+        if run.rises.contains(&t) {
+            attempts += 1;
+            records[0] = record(1, 11, attempts);
+            w.sync(&records, &placement(), t).unwrap();
+        }
         if t % H == 5 {
             for owner in [12, 23] {
                 w.heartbeat(&held(owner, t / H + 1), key, t).unwrap();
             }
         }
-        match t {
-            57 | 67 => w.heartbeat(&held(11, t / H + 1), key, t).unwrap(),
-            77 => w.heartbeat(&beat(11, 7, 8, &[]), key, t).unwrap(),
-            _ => {}
+        if let Some(&(_, healthy)) = run.beats.iter().find(|(at, _)| *at == t) {
+            sequence += 1;
+            let bytes = match healthy {
+                true => beat(11, 7, sequence, &[]),
+                false => held(11, sequence),
+            };
+            w.heartbeat(&bytes, key, t).unwrap();
         }
         if w.deadline() == Some(t) {
-            answer_one_class(&mut w, t, &|_| DECLARED);
+            if t >= run.answers_from {
+                answer_one_class(&mut w, t, &|_| DECLARED);
+            }
             assert_eq!(tick(&mut w, t), None, "{t}: no repair demand");
             let mut shards: Vec<_> = w.published().iter().map(|n| n.shard.get()).collect();
             shards.sort_unstable();
             published.push((t, shards));
         }
     }
+    published
+}
+
+#[test]
+fn a_rise_of_the_attempt_count_keeps_the_brake_on_the_other_declared_owners() {
     let none = Vec::new;
+    let one_rise = Braked {
+        rounds: 3,
+        declared_through: 50,
+        rises: &[52],
+        beats: &[(57, false), (67, false), (77, true)],
+        answers_from: 0,
+        until: 90,
+    };
     let expected = [
         (60, none()),
         (62, none()),
@@ -250,7 +284,99 @@ fn a_rise_of_the_attempt_count_keeps_the_brake_on_the_other_declared_owners() {
         (82, vec![2, 3]),
         (90, none()),
     ];
-    assert_eq!(published, expected);
+    assert_eq!(braked(one_rise), expected);
+
+    let two_rises = Braked {
+        rises: &[52, 55],
+        beats: &[],
+        until: 60,
+        ..one_rise
+    };
+    assert_eq!(
+        braked(two_rises),
+        [(60, none())],
+        "a second rise ahead of the first close behind the first"
+    );
+    let healthy_between = Braked {
+        beats: &[(53, true)],
+        ..two_rises
+    };
+    assert_eq!(
+        braked(healthy_between),
+        [(60, vec![2, 3])],
+        "a healthy heartbeat between the two rises"
+    );
+}
+
+#[test]
+fn a_silent_owner_s_kept_declaration_ends_at_its_third_empty_window_across_rises() {
+    let none = Vec::new;
+    let one_rise = Braked {
+        rounds: 8,
+        declared_through: 50,
+        rises: &[52],
+        beats: &[],
+        answers_from: 0,
+        until: 82,
+    };
+    let expected = [
+        (60, none()),
+        (62, none()),
+        (70, none()),
+        (72, none()),
+        (80, none()),
+        (82, vec![2, 3]),
+    ];
+    assert_eq!(braked(one_rise), expected, "empty closes at 62, 72 and 82");
+
+    let two_rises = Braked {
+        rises: &[52, 67],
+        until: 87,
+        ..one_rise
+    };
+    let expected = [
+        (60, none()),
+        (62, none()),
+        (70, none()),
+        (77, none()),
+        (80, none()),
+        (87, vec![2, 3]),
+    ];
+    assert_eq!(braked(two_rises), expected, "empty closes at 62, 77 and 87");
+}
+
+#[test]
+fn a_rise_under_a_suspended_declaration_leaves_it_suspended_until_the_next_heartbeat() {
+    let silent = Braked {
+        rounds: 8,
+        declared_through: 30,
+        rises: &[61],
+        beats: &[],
+        answers_from: 61,
+        until: 70,
+    };
+    let none = Vec::new;
+    let quiet = [(40, none()), (50, none()), (60, none()), (70, vec![2, 3])];
+    assert_eq!(
+        braked(silent),
+        quiet,
+        "empty closes at 40, 50 and 60 suspend the declaration, and the rise at 61 leaves it so"
+    );
+    let speaks = Braked {
+        beats: &[(65, false)],
+        ..silent
+    };
+    let braked_again = [(40, none()), (50, none()), (60, none()), (70, none())];
+    assert_eq!(
+        braked(speaks),
+        braked_again,
+        "the unhealthy heartbeat at 65 ends the suspension ahead of the tick at 70"
+    );
+    let recovers = Braked {
+        beats: &[(65, true)],
+        ..silent
+    };
+    assert_eq!(braked(recovers), quiet, "a healthy heartbeat at 65");
 }
 
 fn nominated_under_restarts(period: u64) -> Vec<u32> {

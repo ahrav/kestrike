@@ -442,6 +442,8 @@
             "failover::detect::tests::attempt::a_kept_count_reads_declared_only_at_a_declaring_window_behind_the_rise",
             "failover::detect::tests::attempt::a_rise_of_the_attempt_count_alone_keeps_the_declared_count_and_both_graces",
             "failover::detect::tests::attempt::a_rise_of_the_attempt_count_keeps_the_brake_on_the_other_declared_owners",
+            "failover::detect::tests::attempt::a_rise_under_a_suspended_declaration_leaves_it_suspended_until_the_next_heartbeat",
+            "failover::detect::tests::attempt::a_silent_owner_s_kept_declaration_ends_at_its_third_empty_window_across_rises",
             "failover::detect::tests::attempt::an_admitted_reboot_behind_a_rise_opens_the_observation_anew",
             "failover::detect::tests::attempt::an_owner_that_restarts_less_often_than_every_two_windows_is_nominated_at_each_attempt_count",
             "failover::detect::tests::attempt::every_other_change_opens_the_observation_anew_alone_and_beside_a_rise",
