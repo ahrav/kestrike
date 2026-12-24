@@ -555,7 +555,10 @@ impl Totals {
 
     fn counts_agree(&self) -> bool {
         self.covered <= self.pass
-            && self.pass <= self.runs
+            && self
+                .pass
+                .checked_add(self.caught)
+                .is_some_and(|credited| credited <= self.runs)
             && self.reached.values().all(|event| {
                 event.runs <= self.covered
                     && event.runs <= event.total
@@ -2293,7 +2296,7 @@ fn outside_archive(root: &Path, archive: &Path) -> Result<(), Error> {
 /// [`Error::Rejected`] for a root marked with a failed closing
 /// verification; [`Error::Unreadable`] for a `sweep.json` that cannot be
 /// read and [`Error::Held`] for a parse error, a profile name longer than
-/// [`NAME_BOUND`] bytes or inconsistent reach counts.
+/// [`NAME_BOUND`] bytes or a profile's inconsistent outcome or reach counts.
 /// A healthy profile marked as a control also holds the root.
 fn read(root: &Path) -> Result<Option<Progress>, Error> {
     let Some(bytes) = crate::store::read_host(&root.join("sweep.json"), CHECKPOINT_BOUND)? else {
@@ -2316,7 +2319,7 @@ fn read(root: &Path) -> Result<Option<Progress>, Error> {
         }
         if !totals.counts_agree() {
             return Err(Error::Held(format!(
-                "sweep.json: inconsistent reach counts for {profile:?}"
+                "sweep.json: inconsistent counts for {profile:?}"
             )));
         }
         if totals.control && controls::HEALTHY.contains(&profile.as_str()) {
