@@ -49,7 +49,7 @@ The arena takes nine pages of the `--page` size on `--node`. The native
 environment takes more, from the pool of the `--hugepage-dir` mount, and
 this page states no figure for it. One device run read 2,112 free 2 MiB
 pages ahead of a start and 2,101 with the dataplane up: a drop of eleven on
-the host, nine of them the arena's. That is one run on one host and no peak. A start
+the host. That is one run on one host and no peak. A start
 records the drop across its environment's stage as `share` in its `end`
 record.
 
@@ -117,9 +117,10 @@ takes `O_TMPFILE`, with procfs mounted at `/proc`.
 `READY`, `END` and `RESULT` go to standard output. Lines that open with
 `kestrike-client:` or `kestrike:` go to the error stream. A start writes its
 last lines as a best effort, so its exit status and its records hold the
-verdict. The table holds the lines of a start that reached its first count
-and of `check`. The head comment of `kestrike-client.rs` gives the lines of
-`stop` and of a start refused ahead of its first count. A line that ends
+verdict. The table holds the common lines of a start that reached its first
+count and of `check`, and it is no full list. The head comment of
+`kestrike-client.rs` states the rule of `stop` and of a start refused ahead
+of its first count. A line that ends
 `see RB-bind-volume step 3` goes to that step's item on a kept staging
 entry, behind the rule of "The stop timeout": an unresolved stop stands
 ahead of that item's restart. A line of `check` that names a `run` speaks of
@@ -132,10 +133,10 @@ ran.
 | `END ... run=<id> ... ok=true` | Read the unit's exit status. `ok=true` states the start's and the release's facts. The status is 0 only where the `end` record's publication was confirmed as well. With status 1 the record may be absent or may stand unconfirmed, and a line `the end record: <error>`, where it went out, says why. |
 | `END ... ok=false`, behind `the start ended otherwise than at 0: <fact>` | Read the fact. Where the lines name a release that held, the stop is unresolved (see "The stop timeout"). Run `check` once the process has exited. |
 | `check: ok: the end record names run=<id> word=<word> ok=<bool> ...` | `check` judged the record that stands, with the host's count in the third count's place, and exits 0 for either answer once `RESULT` went out. Hold `run` against the `READY` or `END` line of the start you ran. With another `run`, or with no such line to hold it against, the answer says nothing of your start: read the lines that start printed. `ok=false (<fact>)` is the record's own verdict, which the start's exit status keeps. The answer is about pages and does not show the device contained. |
-| `check:record: no end record stands, and the ready record names run=<id>` | No `end` record stands for that run: its process was killed, it parked, its record's publication failed, or a later start was cut short while it removed the records. Read the unit's journal. The stop is unresolved unless the journal holds that run's `END` line. |
-| `check:record: no end record and no ready record stand` | No record stands: no start reached ready, or a later start that was refused under its locks removed the records. Read the lines of the start you ran. Where it printed none and its process is gone, its stop is unresolved. |
+| `check:record: no end record stands, and the ready record names run=<id>` | No `end` record stands for that run, and the records do not say why. Read the unit's journal. The stop is unresolved unless the journal holds that run's `END` line with no held stage. |
+| `check:record: no end record and no ready record stand` | No record stands, and that does not say why: a start refused under its locks removes an earlier start's records. Read the lines of the start you ran. Where its process is gone with neither an `END` line nor a refusal, its stop is unresolved. |
 | `check:record: the end record ...`, `check:record: no end record stands, and the ready record is ...` | The entry is no record the program wrote, and the line names the rule it fails. Leave the entry for whoever reads the fault, and read the journal of the start you ran. |
-| `check:running ...` | Another process holds the state directory's lock: a start that has not exited, a parked one among them, or another `check` at that moment. Run one `check` at a time. Stop no unit to free the lock (see "The stop timeout"). |
+| `check:running ...` | Another process holds the state directory's lock, and the line does not say which: a start that has not exited holds it, a parked one among them, and so does another `check` at that moment. Run one `check` at a time. Stop no unit to free the lock (see "The stop timeout"). |
 | `check:state: --state: <path> <check>` | Correct what the line names: the entry's owner, its mode, its file system or the path itself. |
 | ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
 | `check:state: --state: this thread's user: ...`, `... the rule of owner: ...`, `... the mount table: ...` | The step could not read the host. No entry of the state directory is at fault. |

@@ -1731,7 +1731,7 @@ fn failed_at(refused: &StartError) -> String {
 fn file_fault(error: &MappingsError) -> String {
     match error {
         MappingsError::Io(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            "the file is no regular file, is longer than a mappings file may be, or holds bytes that are no UTF-8"
+            "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8"
                 .to_owned()
         }
         MappingsError::Io(error) => format!("the file cannot be read: {error}"),

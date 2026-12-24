@@ -1890,6 +1890,30 @@ fn check_states_the_cause_of_each_reason_code_it_decides() {
             ),
         ),
         (
+            other(
+                &format!("run={RUN}"),
+                &format!("run={}", RUN.replacen('7', "g", 1)),
+            ),
+            format!(
+                "holds run={:?}, a value the writer does not write",
+                RUN.replacen('7', "g", 1)
+            ),
+        ),
+        (
+            other(&format!("run={RUN}"), &format!("run={RUN}0")),
+            format!("holds run=\"{RUN}0\", a value the writer does not write"),
+        ),
+        (
+            other(
+                &format!("run={RUN}"),
+                &format!("run={}", RUN.replacen('7', "-", 1)),
+            ),
+            format!(
+                "holds run={:?}, a value the writer does not write",
+                RUN.replacen('7', "-", 1)
+            ),
+        ),
+        (
             other(&format!("run={RUN}"), &format!("run={}", "r".repeat(60))),
             format!(
                 "holds run=\"{}\"..., a value the writer does not write",

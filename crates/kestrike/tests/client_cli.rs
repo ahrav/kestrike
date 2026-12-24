@@ -703,6 +703,11 @@ fn check_names_the_start_it_judges_on_the_error_stream() {
         refused.stdout.is_empty() && !unsaid.contains("run="),
         "{unsaid}"
     );
+    let unbound_directory = format!(
+        "kestrike-client: the mappings' directory: {:?} names no entry\n",
+        root.join("unbound")
+    );
+    assert_eq!(unsaid, unbound_directory);
     assert_eq!(files(&dir), stood, "the refused start left the records");
     let (line, said) = check_of(&dir);
     let earlier = match met {
@@ -1241,7 +1246,7 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
             assert_eq!(entries(&state), ["bind.lock"], "{step}");
         }
         // The state directory is the mappings' own: one lock, which the start does not refuse itself.
-        refused(step, &bound, &bound.join("mappings"), "the mappings: ");
+        refused(step, &bound, &record, &absent_file);
         assert_eq!(entries(&bound), ["bind.lock"], "{step}");
         // A mappings file another user can write is refused by its mode, ahead of its read; the same file with that bit clear is read, and here refused as no record.
         written(&record, "no record\n");
@@ -1257,7 +1262,7 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         );
         refused(step, &state, &record, &unversioned);
         let unformed = format!(
-            "kestrike-client: the mappings: {record:?}: the file is no regular file, is longer than a mappings file may be, or holds bytes that are no UTF-8\n"
+            "kestrike-client: the mappings: {record:?}: the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8\n"
         );
         fs::write(&record, [b'f', 0xff, b'\n']).unwrap();
         refused(step, &state, &record, &unformed);
