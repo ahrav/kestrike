@@ -220,7 +220,8 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// that does not open beneath the resolved prefix with no link followed, as
 /// where a name of its resolved path was exchanged for a link behind the
 /// resolution or the build host's `/proc` is not mounted; a build on a host
-/// other than Linux on AArch64 or x86-64, which opens no file beneath a
+/// other than Linux on AArch64 or x86-64, or on one whose C library is
+/// musl, which opens no file beneath a
 /// directory; a record of more than
 /// 1 MiB or without the one line of that form; a record whose `Archive: `
 /// lines are other than the ones the lane that started the build measured

@@ -68,7 +68,8 @@
 //! directory, in `share` or in the prefix itself reruns the script at the
 //! next build; the library directory has a line of its own, since Cargo
 //! reads a prefix that the build's user may search and not list by the
-//! prefix's own time. On a host other than Linux on AArch64 or x86-64 the build
+//! prefix's own time. On a host other than Linux on AArch64 or x86-64,
+//! and on one whose C library is musl, the build
 //! opens no file beneath a directory, and an install gives no digest. The prefix
 //! is resolved once, ahead of the record's read, and the directory at the
 //! resolved path is opened and held: the record's file is

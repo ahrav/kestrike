@@ -64,10 +64,11 @@ const RECORD_BYTES_MAX: usize = 1 << 20;
 const O_NONBLOCK: i32 = 0o4000;
 /// Linux's `O_NOFOLLOW`, under which an open refuses a link at the last name of its path, or
 /// under `O_PATH` gives the link itself. The two architectures the crate's install records name
-/// give it two values, and [`entry`] opens by it on a Linux host of either.
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+/// give it two values, and [`entry`] opens by it on a Linux host of either whose C library is
+/// not musl.
+#[cfg(all(target_os = "linux", target_arch = "aarch64", not(target_env = "musl")))]
 const O_NOFOLLOW: i32 = 0o100_000;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64", not(target_env = "musl")))]
 const O_NOFOLLOW: i32 = 0o400_000;
 
 /// The controlled native build's record of an install's source and patch
@@ -233,7 +234,8 @@ pub fn created(path: &Path, like: &fs::Metadata) -> io::Result<fs::File> {
 /// link followed, and opens the directory at the resolved path; [`Held::record`] and
 /// [`Held::archive`] resolve a file's name and open the resolved file beneath that directory,
 /// which stays the one opened whatever is renamed over its path. On a host other than Linux on
-/// AArch64 or x86-64 nothing is opened beneath a directory, [`Held::open`] gives `None`, and
+/// AArch64 or x86-64, and on one whose C library is musl, nothing is opened beneath a
+/// directory, [`Held::open`] gives `None`, and
 /// an install gives no digest.
 pub struct Held {
     root: PathBuf,
@@ -247,9 +249,15 @@ pub struct Held {
 /// and asks no leave to read or list it, and else for reading without a wait. A directory
 /// opened by its path is handed on only where its own name, read through its descriptor, is
 /// that path: an ancestor exchanged for a link behind the path's resolution is refused.
+///
+/// The function is built for a C library other than musl. The standard library clears the bits
+/// of the access mode from the flags it is handed, and musl's access mode holds the bit of
+/// `O_PATH`: under musl an open with `named` set is an open for reading, which waits at a FIFO
+/// that stands under the name.
 #[cfg(all(
     target_os = "linux",
-    any(target_arch = "aarch64", target_arch = "x86_64")
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    not(target_env = "musl")
 ))]
 fn entry(directory: Option<&fs::File>, name: &Path, named: bool) -> io::Result<fs::File> {
     use std::os::fd::AsRawFd as _;
@@ -270,7 +278,8 @@ fn entry(directory: Option<&fs::File>, name: &Path, named: bool) -> io::Result<f
 /// On every other host no entry is opened.
 #[cfg(not(all(
     target_os = "linux",
-    any(target_arch = "aarch64", target_arch = "x86_64")
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    not(target_env = "musl")
 )))]
 fn entry(_: Option<&fs::File>, _: &Path, _: bool) -> io::Result<fs::File> {
     Err(io::ErrorKind::Unsupported.into())
