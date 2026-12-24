@@ -46,10 +46,11 @@
 //!
 //! The plan sets no maintenance watermarks and the owner's caps fund no maintenance work, so nothing services
 //! a fill's record behind its fill. An owner started from these caps takes four PUT BEGINs a tenure, one for
-//! each fill record of its shard. A later BEGIN of a key that one of the four named is answered `InProgress`,
-//! and every other `StoragePressure`. No object is evicted, no expired object is removed and no retired slot
-//! returns to use, until the storage closes; a lookup still answers an object at or past its deadline as
-//! expired. The maintenance terms are the composition's to set.
+//! each fill record of its shard. A later BEGIN that reaches the fill table is answered `InProgress` for a key
+//! that one of the four named and `StoragePressure` for every other; ahead of the table a BEGIN is refused as
+//! before, for a missing permit, as `RequestPressure` or as `Contended`. No object is evicted, no expired
+//! object is removed and no retired slot returns to use, until the storage closes; a lookup still answers an
+//! object at or past its deadline as expired. The maintenance terms are the composition's to set.
 
 use std::fmt;
 use std::net::Ipv4Addr;
