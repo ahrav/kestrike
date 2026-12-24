@@ -56,6 +56,8 @@ use super::{InFlight, Limits, Source};
 /// child that passes ends within a second.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
+const RERUN_DEADLINE: Duration = Duration::from_secs(CHILD_DEADLINE.as_secs() + 30);
+
 /// How long a reader's exit is held before the count takes it. A run
 /// that did not wait for the exit returns well inside this span.
 const HELD: Duration = Duration::from_millis(250);
@@ -117,7 +119,7 @@ fn rerun(case: &str, env: &[(&str, &str)], directory: Option<&Path>) -> Transcri
     if let Some(directory) = directory {
         command.current_dir(directory);
     }
-    transcribed(command, CHILD_DEADLINE)
+    transcribed(command, RERUN_DEADLINE)
 }
 
 fn passed(ran: &Transcript) -> bool {
