@@ -593,9 +593,9 @@ A tick names on standard error each source whose reads failed in it, one
 line a source, behind the tick's publish and ahead of its status line:
 
 ```text
-kestrike-reconciler: tick 4: store: GetItem of shard#7 returned Transport; 5 reads of this source failed in the tick
 kestrike-reconciler: tick 4: instances: DescribeInstanceStatus answered HTTP 403 with the code UnauthorizedOperation
-kestrike-reconciler: tick 4: volumes: DescribeVolumeStatus failed at Exchange after 10.000312s: timed out
+kestrike-reconciler: tick 4: volumes: DescribeVolumes failed at Exchange after 10.000312s: timed out
+kestrike-reconciler: tick 4: store: GetItem of shard#7 returned Transport; 5 reads of this source failed in the tick
 ```
 
 The source is `store`, `instances` or `volumes`, the words of the status
@@ -609,29 +609,30 @@ in it. A tick whose reads all answered prints no such line.
   the error code of a 4xx reply without its `#` namespace, such as
   `AccessDeniedException` for a role without `dynamodb:GetItem`,
   `ProvisionedThroughputExceededException` or `ThrottlingException` for a
-  throttle, `ResourceNotFoundException` for a table that is gone and
-  `ExpiredTokenException` for credentials that ran out; or `Unsent`, a
+  throttle, `ResourceNotFoundException` for a name under which the store
+  found no table at that read and `ExpiredTokenException` for credentials
+  the store read as expired; or `Unsent`, a
   call that ended before its first request byte, at the credential read or
   at the connect; or `Transport`, a call that may have reached the store
   and ended at its 1 s deadline, in transport, or with a 5xx or another
   reply the client cannot use. `Unsent` and `Transport` name no further
-  cause. The tick's duration separates two of them: a store that answers
-  nothing holds each failed read for its whole deadline, so the tick lasts
-  at least one second for each read the line counts, and a refusal or a
-  reset returns at once.
+  cause. The tick's duration gives one bound: a tick shorter than one
+  second for each read the line counts rules out that every counted read
+  ran to its deadline. A longer tick shows neither a silent store nor a
+  slow one, and the count holds the failed reads of every fault.
 - `instances` and `volumes`: the first failure the zone listing met, in
   the forms [Verdict output](#verdict-output) lists, with
   `DescribeInstanceStatus` as the action of the instance listing. A
-  listing that returned its rows and that the loop's read then refused
-  names no cause, and its line reads
-  `the listing failed and names no cause`.
+  source that returned `Unlisted` and kept no failure reads
+  `the listing failed and names no cause`. A listing that returned its
+  rows and that the loop's read then refused prints no line.
 
 A line holds a key, an action and a fault, and no record value and no
 reply body. The loop's decisions read a failed store read as `Unavailable`
 and a failed listing as `Unlisted`, with or without the line. `status.json`
 carries the store's fault in the `error` of each row that reads
-`Unavailable` ([Status output](#status-output)); the sealed status carries
-no fault.
+`Unavailable`, where the tick's failed store reads returned one fault
+([Status output](#status-output)); the sealed status carries no fault.
 
 ## Verdict output
 
@@ -697,7 +698,7 @@ further page:
 
 | `<failure>` | What ended the listing |
 | --- | --- |
-| `<action> failed at Credentials after <time>: <kind>` | The read of the instance role's credentials failed ahead of the action's first request, and no request went to EC2. [Credential read](#credential-read) lists the kinds. |
+| `<action> failed at Credentials after <time>: <kind>` | The read of the instance role's credentials failed ahead of that page's request, which did not go to EC2; an earlier page of the listing can have. [Credential read](#credential-read) lists the kinds. |
 | `<action> failed at Connect after <time>: <kind>` | The call ended ahead of its first request byte: a name lookup, a connect or a TLS handshake failed, or the listing's deadline had passed. |
 | `<action> failed at Exchange after <time>: <kind>` | The request may have reached EC2 and no whole reply arrived. `timed out` is the listing's deadline; `connection reset` and `unexpected end of file` are a reply that broke off. |
 | `<action> answered HTTP <status> with the code <code>` | EC2 refused the request. `<code>` is the error code of its reply, such as `UnauthorizedOperation` for an action the role lacks, `RequestLimitExceeded` for a throttle, `AuthFailure` for credentials EC2 could not validate and `RequestExpired` for a request time outside the window EC2 accepts. |
@@ -724,11 +725,12 @@ The command has two limits:
   two at the least, and the command keeps no count from one run to the
   next: a kept count would be a write. A volume in state `error` therefore
   prints `Impaired`, or `none` under `InsufficientData`, and no run prints
-  `Lost`. The count that reaches `Lost` runs in the service's loop alone:
-  whether the loop judged a volume lost stands in the shard's row of
-  `status.json`, read as
+  `Lost`. The count that reaches `Lost` runs in the service's loop alone.
+  The shard's row of `status.json` shows the plan the loop made, which can
+  stand ahead of a loss: read it as
   [RB-route-device](../runbooks/failover/RB-route-device.md#decision-table)
-  reads it.
+  reads it, beside that guide's joined volume listings and the shard's
+  record.
 - `InsufficientData` covers two cases. The volume listing returns one result
   for both describe actions, and a listed volume that the status listing
   leaves out reads `InsufficientData` as a volume the provider reports so

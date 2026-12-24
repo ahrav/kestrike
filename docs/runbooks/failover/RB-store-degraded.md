@@ -9,12 +9,12 @@
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table while a process that opened it runs. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
 | Decision authority | `{oncall}` for the outage; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
 | Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record, or its raw item and `ver` where it cannot be read or decoded, reads as step L1 read it; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and that is no failed verification. On each branch the escalation is acknowledged. |
-| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2) and for a restore (steps R2 and R3). |
+| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a restore (steps R2 and R3), and for a denial, an expired token or a failed credential read of the role the service signs as (step 1). |
 | Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
 | Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record or its raw item and its `ver` (step L1), and the escalation record (step L2). |
 
@@ -65,9 +65,12 @@
   store's own answer. `Unsent` is a call that ended before its first request byte, at the read of the
   instance role's credentials or at the connect. `Transport` is a call that may have reached the store, and
   the tick's duration is the separating read under it,
-  `jq '(.ended_us - .observed_us) / 1000000'` on the document: a store that answers nothing holds each failed
-  read for its 1 s deadline, so the tick lasts at least one second for each read the line counts, while a
-  reset, a cut reply or a 5xx returns at once. The unit does not restart after
+  `jq '(.ended_us - .observed_us) / 1000000'` on the document whose `tick` is the line's, of the same
+  invocation: a tick shorter than one second for each read the line counts rules out that every counted read
+  ran to its 1 s deadline. A longer tick shows neither a silent store nor a slow one, the count holds the
+  failed reads of every fault, and where a later tick replaced that document the reading is unread. A
+  journal that was not read leaves the fault unread beyond the row's `error`, and an empty reply of
+  `journalctl` shows no absence of a line. The unit does not restart after
   exit 3, and a unit that stopped on exit 3 withdrew its store client whatever `client` reads: a withdrawing tick
   whose publish failed leaves the document of the tick before it. Read the hosts' `entries.store.unknown`,
   `entries.store.unavailable`, `entries.store.refused`, `entries.invalidations`, `entries.withheld` and
@@ -84,14 +87,17 @@
     the service signs as lacks `dynamodb:GetItem`, and a role that holds `dynamodb:DescribeTable` alone starts
     and then fails every read; it goes to the role's owner: escalate to `{escalation_owner}` with the line, as
     [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-    sends an EC2 denial. `ResourceNotFoundException`: the name holds no table; go to
-    [the restore section](#store-restore). A throttling code: escalate to `{escalation_store}` with the line
-    and its count, and go on to step 2. `ExpiredTokenException`: the store read the service's credentials as
-    expired where the host's clock read them unexpired; escalate to `{escalation_owner}` with the line and a
-    reading of the host's clock. `Unsent`: read the tick's
-    `instances:` and `volumes:` lines, whose `failed at Credentials` names the credential read
-    ([the reconciler guide](../../agents/reconciler.md#credential-read)); with or without one, go on to
-    step 2.
+    sends an EC2 denial. `ResourceNotFoundException`: the store found no table under the name at that read;
+    escalate to `{escalation_store}` at once with the line and the provider's check of this step, go on to
+    step 2, and enter [the restore section](#store-restore) only on its own entry conditions. A throttling
+    code, and every code this list does not name: escalate to `{escalation_store}` with the line and its
+    count, and go on to step 2. `ExpiredTokenException`: the store read the service's credentials as expired;
+    escalate to `{escalation_owner}` with the line and the time `date -u` prints on `{reconciler_host}`
+    beside a reference clock's. `Unsent`: read the tick's `instances:` and `volumes:` lines. Where one reads `failed at Credentials`
+    ([the reconciler guide](../../agents/reconciler.md#credential-read)), escalate to `{escalation_owner}`
+    with the lines; such a line is another call's of the same tick, and its absence rules no credential
+    failure out. In both cases go on to step 2 for an outage that the hosts' entries or the provider's check
+    show.
   - The reconciler's: `client` reads `ClientWithdrawn`, or the unit stopped on exit 3. Read its alarm in the last
     line `ClientWithdrawn: the store client's alarm reads ...` of that run
     (`journalctl -u kestrike-reconciler -n 50`), since `status.json` can hold an earlier tick. `Regression`,
@@ -142,7 +148,9 @@
     - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
       service answered with an error code, or with a table that fails the open checks. A code that ends in
       `AccessDeniedException` is a denial for the role the service signs as and goes to the role's owner:
-      escalate to `{escalation_owner}` with the line, as RB-control-plane step 2 sends an EC2 denial. For
+      escalate to `{escalation_owner}` with the line, as RB-control-plane step 2 sends an EC2 denial. A code
+      that ends in `ExpiredTokenException` goes to `{escalation_owner}` as well, with the line and the time
+      `date -u` prints on `{reconciler_host}` beside a reference clock's. For
       every other code escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
       hosts.
