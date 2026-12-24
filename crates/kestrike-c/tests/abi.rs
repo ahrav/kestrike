@@ -44,7 +44,8 @@ use std::sync::OnceLock;
 
 use kestrike::native::hosted::boundary;
 use kestrike::native::hosted::{
-    ConfigError as Field, Failure, Outcome, Refusal, Stage, StageRefusal, StartError,
+    ConfigError as Field, Failure, Handle, Outcome, PrincipalKey, Refusal, Stage, StageRefusal,
+    StartError,
 };
 use kestrike::native::{ReleaseReport, ReleaseStage, Stage as Up};
 use kestrike::net::{EndpointConfigError, FetchConfig, FetchLadderError, PacketPoolError};
@@ -477,6 +478,11 @@ fn up(of: Up) -> i32 {
     stage(Stage::Dataplane(of))
 }
 
+/// The length of the object key that `_`, the hosted handle's get, takes.
+fn keyed<Answer, const LEN: usize>(_: fn(&Handle, [u8; LEN], u64, u64) -> Answer) -> usize {
+    LEN
+}
+
 /// A budget's refusal no number reads.
 const SHORT: EngineBudgetExceeded = EngineBudgetExceeded {
     limit: 0,
@@ -577,7 +583,7 @@ const VALUES: &[Value] = values! {
     KESTRIKE_TAKEN_GONE = 3, boundary::TAKEN_GONE;
     KESTRIKE_CANCEL_NOTHING = 1, boundary::cancelled(false);
     KESTRIKE_CANCEL_ENDED = 2, boundary::cancelled(true);
-    KESTRIKE_OBJECT_KEY_LEN = 32;
+    KESTRIKE_OBJECT_KEY_LEN = 32, keyed(Handle::get);
     KESTRIKE_RELEASE_PORT_BACK = 1, boundary::release_stage(ReleaseStage::PortBack);
     KESTRIKE_RELEASE_CALLER_STOP = 2, boundary::release_stage(ReleaseStage::CallerStop);
     KESTRIKE_RELEASE_PORT_STOP = 3, boundary::release_stage(ReleaseStage::PortStop);
@@ -603,7 +609,7 @@ const VALUES: &[Value] = values! {
     KESTRIKE_NO_IOMMU_ALLOWED = 2, boundary::no_iommu(true);
     KESTRIKE_LIST_CAP = 65535, boundary::LIST_CAP;
     KESTRIKE_PATH_CAP = 4096, boundary::PATH_CAP;
-    KESTRIKE_KEY_LEN = 32;
+    KESTRIKE_KEY_LEN = 32, size_of::<PrincipalKey>();
     KESTRIKE_FETCH_RETRY_US_MIN = 1000, FetchConfig::MIN_RETRY_US;
     KESTRIKE_FETCH_RETRY_US_DEFAULT = 3000, FetchConfig::DEFAULT_RETRY_US;
     KESTRIKE_FETCH_ATTEMPTS_MIN = 3, FetchConfig::MIN_ATTEMPTS;
@@ -621,15 +627,9 @@ const GENERATION: &str = "KESTRIKE_ABI_VERSION";
 const READINGS: [&str; 2] = ["config.version", "kestrike_version()"];
 
 /// The rows no Rust item reads: the containment's outcome and its cause,
-/// which no enumerator holds yet, and the two key lengths, which the
-/// boundary writes as an array's length. A row joins or leaves this list
-/// in the change that writes it.
-const LITERAL: [&str; 4] = [
-    "KESTRIKE_OUTCOME_CONTAINED",
-    "KESTRIKE_CAUSE_CONTAINED",
-    "KESTRIKE_OBJECT_KEY_LEN",
-    "KESTRIKE_KEY_LEN",
-];
+/// which no enumerator holds yet. A row joins or leaves this list in the
+/// change that writes it.
+const LITERAL: [&str; 2] = ["KESTRIKE_OUTCOME_CONTAINED", "KESTRIKE_CAUSE_CONTAINED"];
 
 /// Names every outcome and every cause with no catch-all arm, so the
 /// enumerator a later change adds stops the build here until its row of
