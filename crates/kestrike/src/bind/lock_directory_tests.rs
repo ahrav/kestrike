@@ -756,6 +756,8 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
         });
         (read.unwrap(), opened.checked_sub(pin))
     });
+    let device = overflow_uid_at(Path::new("/dev/null"))
+        .map_err(|error| super::OverflowUserRefusal::of(&error).map(|refusal| refusal.to_string()));
     fs::remove_dir_all(&base).unwrap();
     assert_eq!(
         control, 1,
@@ -767,6 +769,12 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
         [(Ok(65534), Some(1)), (refused, Some(0)), (refused, Some(0))],
         "(the read, the events of its opens beyond those the kernel raises for an `O_PATH` open of the same \
          path) for [a regular file, a FIFO, a directory]"
+    );
+    assert_eq!(
+        device,
+        Err(Some("path=/dev/null unread error=InvalidData".to_owned())),
+        "the read of a character device: a read that opened it for data would answer its empty text as \
+         malformed"
     );
 }
 

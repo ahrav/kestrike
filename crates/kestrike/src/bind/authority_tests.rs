@@ -5505,10 +5505,14 @@ fn the_authority_rule_refuses_a_state_directory_whose_owner_reads_as_the_overflo
     };
     let refused = Err(AdmissionError::StateDirectory);
     assert_eq!(
-        [judged(u32::MAX), judged(owner)],
-        [(Ok(owner), Ok(owner)), (refused, refused)],
+        [judged(u32::MAX), judged(owner), judged(0)],
+        [
+            (Ok(owner), Ok(owner)),
+            (refused, refused),
+            (refused, refused)
+        ],
         "(authority_directory, check_authority_directory) with the overflow user ID no file carries, then with \
-         the state directory's owner"
+         the state directory's owner, then with root's, which the walk refuses at `/`"
     );
 }
 
