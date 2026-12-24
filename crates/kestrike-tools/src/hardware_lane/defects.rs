@@ -53,7 +53,8 @@ static NO_CASES: Value = Value::Array(Vec::new());
 ///   other than an object of strings; declared inputs the recorded `inputs` lack; the
 ///   [`declared_inputs_differ`] of the role's `env`; recorded inputs that neither the case nor the
 ///   role's `env` declares, sorted; where the case's `inputs` holds a name of [`PATH_INPUTS`], no
-///   [`mappings_identity`] and then the [`function_gap`] of the row; where it holds `CHANNEL[0]`, no
+///   [`mappings_identity`] or, where that identity holds, a `mappings_after` other than the recorded
+///   `mappings.sha256`, and then the [`function_gap`] of the row; where it holds `CHANNEL[0]`, no
 ///   [`acknowledged_exchange`]; where the role's `after` is truthy, a falsy `ack`; a present `stop`;
 ///   the duration; a truthy `closed`; in a role that holds `kill`, a `killed` other than an object of
 ///   kind `killed` with an ordinal, or an `exit` other than -9, and in another role an `exit` other
@@ -65,6 +66,15 @@ static NO_CASES: Value = Value::Array(Vec::new());
 /// The missing and undeclared inputs iterate the case's `inputs`, by key, item or code point. The
 /// tests for a name of [`PATH_INPUTS`] and for `CHANNEL[0]` are membership in `inputs` as it stands: a
 /// key of an object, an equal item of an array, or a substring of a string.
+///
+/// The lane reads a case's mappings file ahead of the case, for `mappings`, and again behind it, for
+/// `mappings_after`: the digest it then finds, or null where it reads no file. A role that follows
+/// another waits for that role's readiness between the first read and the case's start, and a bind
+/// inside that wait leaves another file at the same path, on which the case runs. So a
+/// `mappings_after` other than the recorded `mappings.sha256` is the defect, an absent one reading
+/// as null. One null is no defect: a case whose `inputs` hold no `KESTRIKE_MAPPINGS` names its file
+/// by `KESTRIKE_RELEASE_STATE_DIR` alone and releases that binding, and a release that restores
+/// every device unlinks the file.
 ///
 /// A case's duration limit is its `deadline` plus the poll of 0.05 plus [`OBSERVER_SECONDS`], plus its
 /// `grace` in a role that holds `kill`, summed in that order as doubles. A recorded `seconds` that is a
@@ -392,13 +402,24 @@ impl Context<'_> {
             ));
         }
         let holds = |name: &str| shape::contains(names, name).map_err(|fault| shaped(at, &fault));
-        let names_path = PATH_INPUTS
-            .iter()
-            .try_fold(false, |found, input| Ok::<_, Text>(found || holds(input)?))?;
-        if names_path && !mappings_identity(entry)? {
+        let [mappings, state_directory] = PATH_INPUTS;
+        let names_mappings = holds(mappings)?;
+        let names_path = names_mappings || holds(state_directory)?;
+        let identified = names_path && mappings_identity(entry)?;
+        if names_path && !identified {
             say(text!(
                 "records no mappings identity for the mappings file its inputs name"
             ));
+        }
+        if identified {
+            let before = keyed(shape::object(read("mappings")).ok(), "sha256");
+            let after = read("mappings_after");
+            let released = !names_mappings && matches!(after, Value::Null);
+            if !released && !equal(after, before) {
+                say(text!(
+                    "names a mappings file that has another digest at the case's end than before it, or none"
+                ));
+            }
         }
         if names_path && let Some(gap) = function_gap(self.name, self.row, entry)? {
             say(gap);
