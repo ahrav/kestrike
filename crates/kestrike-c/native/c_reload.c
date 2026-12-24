@@ -5,13 +5,14 @@
  *
  *   c_reload serve <the words of `c_client serve`>
  *
- * The program names no library at link time. It loads `libkestrike_c.so`
- * through dlopen, which finds the file on the program's run path, starts the
- * runtime, closes the loader's handle, loads the library again and asks a
- * second start of that load. The library is linked so that the loader keeps it
- * mapped behind its last handle, so the second load is the first one's image
- * and its start answers KESTRIKE_START_STARTED, the number of a process whose
- * one start is taken. The program then stops the runtime and prints one line:
+ * The program names no library at link time. It loads the `libkestrike_c.so`
+ * of its own directory through dlopen, by a name with a separator, which the
+ * loader takes with no search of any path, starts the runtime, closes the
+ * loader's handle, loads the library again and asks a second start of that
+ * load. The library is linked so that the loader keeps it mapped behind its
+ * last handle, so the second load is the first one's image and its start
+ * answers KESTRIKE_START_STARTED, the number of a process whose one start is
+ * taken. The program then stops the runtime and prints one line:
  *
  *   RELOAD first=<n> reload=ok|failed second=<n>|none stop=<n>|none held=<n>|none
  *
@@ -23,9 +24,9 @@
  * runtime that is up: the first start's where the second gave no cause to
  * stay alive, or the second's where the first was refused and the second came
  * up, which the line then shows as a failed probe. The program ends at 0 only
- * where the line reads `first=0 reload=ok second=3 stop=0 held=none`, at 2
- * with its usage line for words it refuses, ahead of any effect, and at 1
- * otherwise.
+ * where the line reads `first=0 reload=ok second=3 stop=0 held=none` and
+ * standard output took it whole, at 2 with its usage line for words it
+ * refuses, ahead of any effect, and at 1 otherwise.
  *
  * Behind an answer for which the header's table "When the process may end"
  * reads "stays alive" the program keeps itself alive: a first or a second
@@ -58,7 +59,7 @@ struct calls {
  */
 static void *loaded(struct calls *calls)
 {
-	void *library = dlopen("libkestrike_c.so", RTLD_NOW | RTLD_LOCAL);
+	void *library = dlopen("$ORIGIN/libkestrike_c.so", RTLD_NOW | RTLD_LOCAL);
 	void *start = library == NULL ? NULL : dlsym(library, "kestrike_start");
 	void *stop = start == NULL ? NULL : dlsym(library, "kestrike_stop");
 
@@ -91,7 +92,7 @@ int main(int argc, char **argv)
 	const char *why;
 	char texts[3][12];
 	void *library;
-	int reloaded, holds;
+	int reloaded, holds, printed;
 
 	if (argc < 2 || strcmp(argv[1], "serve") != 0 || !start_read(argc - 2, argv + 2, &start)) {
 		fputs("usage: c_reload serve " START_USAGE "\n", stderr);
@@ -137,12 +138,11 @@ int main(int argc, char **argv)
 		if (report.held_present == KESTRIKE_PRESENT)
 			held = (int32_t)report.held;
 	}
-	printf("RELOAD first=%" PRId32 " reload=%s second=%s stop=%s held=%s\n", first,
-	       reloaded ? "ok" : "failed", shown(texts[0], second), shown(texts[1], stopped),
-	       shown(texts[2], held));
-	fflush(stdout);
+	printed = printf("RELOAD first=%" PRId32 " reload=%s second=%s stop=%s held=%s\n", first,
+			 reloaded ? "ok" : "failed", shown(texts[0], second), shown(texts[1], stopped),
+			 shown(texts[2], held)) > 0 && fflush(stdout) == 0;
 	if (holds)
 		stay_alive();
-	return first == KESTRIKE_OK && second == KESTRIKE_START_STARTED && stopped == KESTRIKE_OK &&
-			       held < 0 ? 0 : 1;
+	return printed && first == KESTRIKE_OK && second == KESTRIKE_START_STARTED &&
+			       stopped == KESTRIKE_OK && held < 0 ? 0 : 1;
 }

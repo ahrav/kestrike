@@ -956,7 +956,8 @@ static int notified(void)
 
 	if (name == NULL)
 		return 1;
-	if ((name[0] != '/' && (name[0] != '@' || length < 2)) || length >= sizeof address.sun_path)
+	if ((name[0] != '/' && (name[0] != '@' || length < 2)) ||
+	    length > sizeof address.sun_path - (name[0] == '/'))
 		return 0;
 	memcpy(address.sun_path, name, length);
 	if (name[0] == '@')
@@ -1232,8 +1233,9 @@ static int64_t count_of(const char *text, uint64_t *kilobytes)
  * Ahead of the words it notes the run that a whole `ready` record names, a
  * `serve`'s with each pair once as its writer spells it, and whether an `end`
  * record stands; only a lookup that finds the entry absent counts as absent.
- * The words run whatever the state directory reads, and the step holds no
- * runtime, so its child is no copy of a process that holds one. A stop that
+ * The words run whatever the state directory reads, as a child whose exit this
+ * process reaps under the default action of SIGCHLD, and the step never calls
+ * kestrike_start, so its child is no copy of a process that did. A stop that
  * found no run has no start to bind the `end` record to. A whole `end` record
  * is the writer's as well: each pair once, in its order and spelling, with the
  * verdict that the start's own rule gives again over the record's facts.
@@ -1261,8 +1263,12 @@ static int stop(const char *path, char **words)
 			 "\nformat=c1\nword=serve\nrun=%s\nfirst=%s\nsecond=%s\nstart_us=%s\n", run,
 			 pair[0], pair[1], pair[2]) > 0 &&
 		strcmp(again, ready) == 0;
-	if (posix_spawnp(&child, words[0], NULL, NULL, words, environ) != 0 ||
-	    waitpid(child, &ended, 0) != child || !WIFEXITED(ended) || WEXITSTATUS(ended) != 0)
+	(void)signal(SIGCHLD, SIG_DFL);
+	if (posix_spawnp(&child, words[0], NULL, NULL, words, environ) != 0)
+		child = -1;
+	while (child > 0 && waitpid(child, &ended, 0) < 0 && errno == EINTR)
+		;
+	if (child < 0 || !WIFEXITED(ended) || WEXITSTATUS(ended) != 0)
 		return failed("the stop's words did not run to an exit at 0", "");
 	if (state < 0)
 		return failed("--state: ", why);

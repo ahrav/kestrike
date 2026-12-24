@@ -38,8 +38,9 @@ use std::process::{Command, Output};
 use std::sync::OnceLock;
 
 /// The words each program compiles and links under: C11, pedantic, each
-/// warning an error, `-O2`, and a run path of the program's own directory.
-const BUILD: &str = "-std=c11 -pedantic -Wall -Wextra -Werror -O2 -Wl,-rpath,$ORIGIN";
+/// warning an error, `-O2`, a run path of the program's own directory, and
+/// every symbol bound at the load, where a first call cannot fail.
+const BUILD: &str = "-std=c11 -pedantic -Wall -Wextra -Werror -O2 -Wl,-rpath,$ORIGIN -Wl,-z,now";
 
 /// Compiles `native/<name>.c` against the header with `link`'s words and
 /// places the program beside the shipped library, under `name`. The
@@ -240,8 +241,9 @@ mod program {
 
     /// Both programs compile under [`BUILD`] against the one header and
     /// stand beside the shipped library. The service needs that library, by
-    /// its bare file name, and the reload host needs none; the loader keeps
-    /// the library mapped behind its last handle, which the reload host's
+    /// its bare file name, and the reload host needs none; each binds every
+    /// symbol at its load; the loader keeps the library mapped behind its
+    /// last handle, which the reload host's
     /// close rests on. The service loads: started with no word, it reaches
     /// its own refusal, which a process whose library the loader did not
     /// find never does.
@@ -260,9 +262,11 @@ mod program {
             assert_eq!(entry("PATH)", "[$ORIGIN]"), 1, "the run path of: {dynamic}");
             let needs = entry("(NEEDED)", "[libkestrike_c.so]");
             assert_eq!(needs, needed, "the library in: {dynamic}");
+            assert_eq!(entry("(FLAGS)", "BIND_NOW"), 1, "the binding of: {dynamic}");
         }
         let library = dynamic(shipped::library());
-        assert!(library.contains("NODELETE"), "the flags of: {library}");
+        let kept = |line: &str| line.contains("(FLAGS_1)") && line.contains("NODELETE");
+        assert!(library.lines().any(kept), "the flags of: {library}");
         assert_eq!(ran(client(), &[]).0, Some(2));
     }
 
@@ -438,6 +442,7 @@ mod program {
             (at("wide/key"), mode),
             (at("linked/key"), link),
             (at("link"), link),
+            (format!("{}/", scene.key.display()).into(), link),
             ("/proc/self/status".into(), proc),
             ("/sys/kernel/mm/hugepages/key".into(), OTHER),
             (at("other"), line),

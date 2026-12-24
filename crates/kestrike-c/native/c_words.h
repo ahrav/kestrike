@@ -161,24 +161,19 @@ static int number(const char *text, uint64_t most, uint64_t *read)
 	return 1;
 }
 
-/* Reads a pool as `<kind>:<count>x<bytes>`. */
-static int pool_read(const char *word, kestrike_pool *pool)
+/* Reads a pool as `<kind>:<count>x<bytes>`, cutting `word` at its two marks. */
+static int pool_read(char *word, kestrike_pool *pool)
 {
-	char text[64];
-	char *count, *bytes;
+	char *count = strchr(word, ':');
+	char *bytes = count == NULL ? NULL : strchr(count, 'x');
 	uint64_t counted, length;
 	unsigned kind = 0;
 
-	if (strlen(word) >= sizeof text)
-		return 0;
-	strcpy(text, word);
-	count = strchr(text, ':');
-	bytes = count == NULL ? NULL : strchr(count, 'x');
 	if (bytes == NULL)
 		return 0;
 	*count++ = '\0';
 	*bytes++ = '\0';
-	while (kind < POOLS && strcmp(text, KIND[kind].name) != 0)
+	while (kind < POOLS && strcmp(word, KIND[kind].name) != 0)
 		kind++;
 	if (kind == POOLS || !number(count, UINT32_MAX, &counted) ||
 	    !number(bytes, UINT32_MAX, &length))
@@ -384,8 +379,9 @@ static const char *refused(int entry, uid_t overflow, mode_t kind, mode_t closed
  * closed to the writes of its group and of others, and the entry to `closed`,
  * judged on the descriptor this returns. A caller that cannot read the
  * overflow user ID, or that reads as it, is refused. The last name's kind is
- * read ahead of its open, so no special file is opened. Returns -1 with the
- * refusal's reason in `why`.
+ * read ahead of its open, so no special file is opened, and a separator behind
+ * a regular file's name refuses it. Returns -1 with the refusal's reason in
+ * `why`.
  */
 static int private_open(const char *path, mode_t kind, mode_t closed, const char **why)
 {
@@ -422,7 +418,7 @@ static int private_open(const char *path, mode_t kind, mode_t closed, const char
 			continue;
 		}
 		if (fstatat(above, name, &last, AT_SYMLINK_NOFOLLOW) == 0 &&
-		    (last.st_mode & S_IFMT) == kind)
+		    (last.st_mode & S_IFMT) == kind && (kind == S_IFDIR || *path == '\0'))
 			entry = openat(above, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
 		if (entry >= 0)
 			*why = refused(entry, (uid_t)overflow, kind, closed);
