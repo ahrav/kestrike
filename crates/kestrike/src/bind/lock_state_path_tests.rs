@@ -583,6 +583,87 @@ fn a_refused_acquire_unlocks_the_lock_file_a_forked_copy_holds_open() {
     );
 }
 
+#[test]
+fn a_refused_directory_lock_unlocks_the_lock_file_a_forked_copy_holds_open() {
+    exact_child::run(
+        "bind::lock_state_path_tests::a_refused_directory_lock_unlocks_the_lock_file_a_forked_copy_holds_open",
+        CHILD_DEADLINE,
+        || {
+            let scene = Scene::new("forked-directory");
+            let acted = Rc::new(RefCell::new((None, None)));
+            let (ran, state) = (Rc::clone(&acted), scene.state.clone());
+            let ahead = ahead_of("ownerLockDirectory", move || {
+                let copy = Sleeper::forked();
+                let reader = fs::File::open(&state).ok();
+                let reader = reader.filter(|reader| reader.try_lock().is_ok());
+                *ran.borrow_mut() = (copy, reader);
+            });
+            let outcome = OwnerLock::acquire(&scene.state)
+                .map(drop)
+                .map_err(|error| error.kind());
+            drop(ahead);
+            let (copy, reader) = acted.take();
+            let entry = probed(&scene.state);
+            let lock_file = scene.state.join("bind.lock");
+            let holds = copy.as_ref().is_some_and(|copy| copy.holds(&lock_file));
+            let killed = copy.is_some_and(Sleeper::killed);
+            fs::remove_dir_all(&scene.dir).unwrap();
+            assert_eq!(
+                (reader.is_some(), outcome, entry, holds, killed),
+                (
+                    true,
+                    Err(io::ErrorKind::WouldBlock),
+                    Entry::Free,
+                    true,
+                    true
+                ),
+                "(another descriptor took the directory's lock, acquire, the entry, the copy has the lock file \
+                 open after the entry's probe, the kill ended the copy)"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_forked_copy_keeps_both_locks_of_a_share_behind_its_parent_s_drop_of_the_lock_and_the_share() {
+    exact_child::run(
+        "bind::lock_state_path_tests::a_forked_copy_keeps_both_locks_of_a_share_behind_its_parent_s_drop_of_the_lock_and_the_share",
+        CHILD_DEADLINE,
+        || {
+            let scene = Scene::new("forked-share");
+            let lock = OwnerLock::acquire(&scene.state).unwrap();
+            let share = lock.share().unwrap();
+            let copy = Sleeper::forked();
+            drop(lock);
+            drop(share);
+            let file = probed(&scene.state);
+            let removed = fs::remove_file(scene.state.join("bind.lock")).is_ok();
+            let beside = OwnerLock::acquire(&scene.state)
+                .map(drop)
+                .map_err(|error| error.kind());
+            let forked = copy.is_some();
+            let killed = copy.is_some_and(Sleeper::killed);
+            let behind = OwnerLock::acquire(&scene.state)
+                .map(drop)
+                .map_err(|error| error.kind());
+            fs::remove_dir_all(&scene.dir).unwrap();
+            assert_eq!(
+                (forked, file, removed, beside, killed, behind),
+                (
+                    true,
+                    Entry::Locked,
+                    true,
+                    Err(io::ErrorKind::WouldBlock),
+                    true,
+                    Ok(())
+                ),
+                "(a copy was forked, the lock file behind the parent's drops, the lock file removed, an acquire \
+                 beside the copy, the kill ended the copy, an acquire behind the copy's end)"
+            );
+        },
+    );
+}
+
 /// `Sleeper::forked` sets `SIGCHLD` to its default action, so the copy keeps its process ID after it ends
 /// until the guard reaps it.
 #[test]

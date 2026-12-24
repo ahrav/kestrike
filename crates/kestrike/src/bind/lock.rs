@@ -210,6 +210,7 @@ fn locked(file: File) -> io::Result<File> {
 #[derive(Debug)]
 pub struct OwnerLock {
     _file: File,
+    _held: File,
     directory: HeldDirectory,
     state_dir: PathBuf,
     named: PathBuf,
@@ -358,9 +359,19 @@ impl OwnerLock {
                 None => {}
             }
         };
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockDirectory");
+        let held = match Self::held(&directory) {
+            Ok(held) => held,
+            Err(error) => {
+                let _ = file.unlock();
+                return Err(error);
+            }
+        };
         let kept = sweep(&directory, &OWNER_RECORDS);
         Ok(Self {
             _file: file,
+            _held: held,
             directory,
             state_dir: canonical,
             named,
@@ -471,6 +482,18 @@ impl OwnerLock {
         Ok(path_still_names(file, &entry)?.then_some(canonical))
     }
 
+    fn held(directory: &HeldDirectory) -> io::Result<File> {
+        let held = directory.readable()?;
+        match held.try_lock() {
+            Ok(()) => Ok(held),
+            Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                DirectoryLockRefusal,
+            )),
+            Err(fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+
     /// [`acquire`](Self::acquire) saves `fs::canonicalize(state_dir)` and returns the lock when that path
     /// names the held directory by device and inode. `fs::canonicalize` of the same `state_dir` gives the
     /// same text while the directory and its ancestors keep their names and each link of the path keeps its
@@ -499,9 +522,10 @@ impl OwnerLock {
 
     /// The kernel releases the file lock when the last descriptor held by the `OwnerLock` or its shares closes.
     pub(crate) fn share(&self) -> io::Result<OwnerLockShare> {
-        self._file
-            .try_clone()
-            .map(|file| OwnerLockShare { _file: file })
+        Ok(OwnerLockShare {
+            _file: self._file.try_clone()?,
+            _held: self._held.try_clone()?,
+        })
     }
 
     /// `take_kept` returns the staging entries the acquisition sweep retained, and leaves the lock holding none.
@@ -538,7 +562,27 @@ impl OwnerLock {
 #[derive(Debug)]
 pub(crate) struct OwnerLockShare {
     _file: File,
+    _held: File,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectoryLockRefusal;
+
+impl DirectoryLockRefusal {
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+}
+
+impl std::fmt::Display for DirectoryLockRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the state directory's own lock is held through another descriptor of the directory",
+        )
+    }
+}
+
+impl std::error::Error for DirectoryLockRefusal {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LockNameRefusal {

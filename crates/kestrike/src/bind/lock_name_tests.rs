@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::fixture::{Live, temp_base};
-use super::lock::{LockNameRefusal, OwnerLock, path_still_names};
+use super::lock::{DirectoryLockRefusal, LockNameRefusal, OwnerLock, path_still_names};
 use super::lock_link_tests::locked;
 use super::replay_control::{Ahead, ahead_of};
 
@@ -20,6 +20,115 @@ fn inode(path: &Path) -> Option<u64> {
 
 fn kind<T>(result: io::Result<T>) -> Result<(), io::ErrorKind> {
     result.map(drop).map_err(|error| error.kind())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Beside {
+    entry_named_the_holder_s_file_ahead_of_the_act: bool,
+    entry_names_another_file_or_none_behind_the_act: bool,
+    second_acquire: Result<(), io::ErrorKind>,
+    entry_names_another_file_behind_the_second_acquire: bool,
+    acquire_behind_the_holder_s_drop: Result<(), io::ErrorKind>,
+}
+
+const REFUSED: Beside = Beside {
+    entry_named_the_holder_s_file_ahead_of_the_act: true,
+    entry_names_another_file_or_none_behind_the_act: true,
+    second_acquire: Err(io::ErrorKind::WouldBlock),
+    entry_names_another_file_behind_the_second_acquire: true,
+    acquire_behind_the_holder_s_drop: Ok(()),
+};
+
+fn beside(name: &str, act: impl FnOnce(&Path, &Path)) -> Beside {
+    let dir = scratch(name);
+    let _live = Live::enter();
+    let (entry, aside) = (dir.join("bind.lock"), dir.join("bind.lock.aside"));
+    let holder = OwnerLock::acquire(&dir).unwrap();
+    let own = inode(&entry);
+    act(&entry, &aside);
+    let moved = inode(&entry) != own;
+    let second = kind(OwnerLock::acquire(&dir));
+    let another = inode(&entry).is_some_and(|found| Some(found) != own);
+    drop(holder);
+    let later = kind(OwnerLock::acquire(&dir));
+    let _ = fs::remove_dir_all(&dir);
+    Beside {
+        entry_named_the_holder_s_file_ahead_of_the_act: own.is_some(),
+        entry_names_another_file_or_none_behind_the_act: moved,
+        second_acquire: second,
+        entry_names_another_file_behind_the_second_acquire: another,
+        acquire_behind_the_holder_s_drop: later,
+    }
+}
+
+#[test]
+fn a_lock_file_removed_under_a_live_holder_admits_no_second_holder() {
+    let seen = beside("removed", |entry, _| fs::remove_file(entry).unwrap());
+    assert_eq!(seen, REFUSED);
+}
+
+#[test]
+fn a_lock_file_moved_aside_under_a_live_holder_admits_no_second_holder() {
+    let seen = beside("moved", |entry, aside| fs::rename(entry, aside).unwrap());
+    assert_eq!(seen, REFUSED);
+}
+
+#[test]
+fn a_lock_file_replaced_under_a_live_holder_admits_no_second_holder() {
+    let seen = beside("replaced", |entry, aside| {
+        fs::write(aside, "").unwrap();
+        fs::rename(aside, entry).unwrap();
+    });
+    assert_eq!(seen, REFUSED);
+}
+
+#[test]
+fn a_share_refuses_a_second_acquisition_behind_its_owner_lock_s_drop_and_its_lock_file_s_removal() {
+    let dir = scratch("share");
+    let _live = Live::enter();
+    let holder = OwnerLock::acquire(&dir).unwrap();
+    let share = holder.share();
+    drop(holder);
+    let removed = fs::remove_file(dir.join("bind.lock")).is_ok();
+    let second = kind(OwnerLock::acquire(&dir));
+    let shared = share.is_ok();
+    drop(share);
+    let later = kind(OwnerLock::acquire(&dir));
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        (shared, removed, second, later),
+        (true, true, Err(io::ErrorKind::WouldBlock), Ok(())),
+        "(a share was taken, the lock file removed, a second acquire beside the share, an acquire behind the \
+         share's drop)"
+    );
+}
+
+#[test]
+fn a_directory_lock_held_through_another_descriptor_refuses_the_acquisition_with_would_block() {
+    let dir = scratch("directory");
+    let _live = Live::enter();
+    let reader = File::open(&dir).unwrap();
+    reader.try_lock().unwrap();
+    let refused = OwnerLock::acquire(&dir).map(drop);
+    let named = refused.as_ref().err().and_then(DirectoryLockRefusal::of);
+    let refused = kind(refused);
+    let made = inode(&dir.join("bind.lock")).is_some();
+    let file_locked = locked(&dir.join("bind.lock"));
+    drop(reader);
+    let later = kind(OwnerLock::acquire(&dir));
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        (refused, named, made, file_locked, later),
+        (
+            Err(io::ErrorKind::WouldBlock),
+            Some(DirectoryLockRefusal),
+            true,
+            false,
+            Ok(())
+        ),
+        "(acquire beside the directory's lock, its named refusal, a lock file was made, the lock file's lock is held behind the \
+         refusal, an acquire behind the descriptor's close)"
+    );
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -105,9 +214,11 @@ fn a_holder_of_the_file_lock_alone_on_the_name_refuses_an_acquisition_whose_file
         fresh.try_lock().unwrap();
         *holder.borrow_mut() = Some(fresh);
     });
-    let second = kind(OwnerLock::acquire(&dir));
+    let second = OwnerLock::acquire(&dir).map(drop);
+    let by_directory = second.as_ref().err().and_then(DirectoryLockRefusal::of);
+    let second = kind(second);
     drop(ahead);
-    let acted = stood.borrow().is_some();
+    let acted = stood.borrow().is_some() && by_directory.is_none();
     let first_file_locked = locked(&aside);
     drop(stood.take());
     let later = kind(OwnerLock::acquire(&dir));
