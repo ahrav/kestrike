@@ -1799,6 +1799,64 @@ fn a_log_replayed_behind_the_install_of_another_release_id_restores_its_verified
 }
 
 #[test]
+fn a_restart_of_another_release_that_a_rebuild_restores_counts_in_the_installed_wave_s_host_cap() {
+    for cap in [1, 2] {
+        let mut world = World::new();
+        world.records.remove(&shard(5));
+        world.put(shard_record(2, 2, Some(3)));
+        world.put(shard_record(4, 4, Some(3)));
+        let mut gate = gate_with(cap, cap);
+        let canary = tick(&mut gate, &mut world, vec![start(A, release(2, NEW))]).admitted;
+        assert_eq!(
+            pairs(&canary),
+            [(1, 1)],
+            "tick 1, cap {cap}: the state is release 2's wave of color A, with its canary admitted"
+        );
+        world.later(20);
+        world.complete(&canary[0]);
+        let other = logged(&world, 7, 4);
+        let restored = gate.rebuild([other], [], [], None, world.now_us);
+        assert_eq!(
+            (restored, unreleased_ids(&gate)),
+            (Ok(()), vec![canary[0].id, other.id]),
+            "cap {cap}: the command is a rebuild whose log holds release 1's restart of shard 4 on host 4"
+        );
+        let beside = tick(&mut gate, &mut world, Vec::new());
+        let (admitted, flying): (&[(u64, u32)], &[u64]) = match cap {
+            1 => (&[], &[4]),
+            _ => (&[(2, 2)], &[2, 4]),
+        };
+        let flight = gate.flight(&world.observation());
+        assert_eq!(
+            (admitted_pairs(&beside), flight.hosts),
+            (
+                admitted.to_vec(),
+                flying.iter().map(|&at| host(at)).collect()
+            ),
+            "tick 2, cap {cap}: the canary verifies, and the wave admits host 2 only where the cap has room \
+             beside host 4: {beside:?}"
+        );
+        assert_eq!(
+            gate.deliverable(other.id, &world.observation()),
+            Err(Reason::Authorization),
+            "cap {cap}: the gate sends no request for a restart of another release than the installed one"
+        );
+        world.later(20);
+        world.complete(&other);
+        for action in &beside.admitted {
+            world.complete(action);
+        }
+        let released = tick(&mut gate, &mut world, Vec::new());
+        let next: &[(u64, u32)] = if cap == 1 { &[(2, 2)] } else { &[] };
+        assert_eq!(
+            (admitted_pairs(&released), gate.halt()),
+            (next.to_vec(), None),
+            "tick 3, cap {cap}: release 1's restart verifies on its evidence and frees host 4's place"
+        );
+    }
+}
+
+#[test]
 fn a_log_replayed_behind_an_install_that_restarts_its_verified_row_s_shard_is_refused() {
     let mut world = solo();
     let row = logged(&world, 7, 1);
