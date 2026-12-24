@@ -327,6 +327,10 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
             }
         };
         let stands = fs::read(&watermark).unwrap() == planted;
+        let shard = state.join("soak-store/shard-1");
+        fs::remove_file(&shard).unwrap();
+        let first_run = volume_session(&mut lock, "vol-0a").unwrap_err();
+        let unseeded = (fs::read(&watermark).unwrap() == planted, !shard.exists());
         drop(lock);
         remove(&state);
         let expected = match found {
@@ -342,8 +346,14 @@ fn a_whole_watermark_of_an_unread_version_names_the_version_and_its_writer_and_a
         let removal_answers = if found.is_some() { "other" } else { "records" };
         assert_eq!(
             (refused, class, stands),
-            (expected, removal_answers, true),
+            (expected.clone(), removal_answers, true),
             "{case}: (the refusal, the class a draw's reset reads, the log holds its bytes)"
+        );
+        assert_eq!(
+            (first_run, unseeded),
+            (expected, (true, true)),
+            "{case}: with no shard record (the first run's refusal, (the log holds its bytes, no shard record \
+             stands))"
         );
     }
 }

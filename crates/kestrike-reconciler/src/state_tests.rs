@@ -196,7 +196,7 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
     let state = State::create(&path).unwrap();
     state.init().unwrap();
     let mut log = state.log().unwrap();
-    let text = |error| crate::run::Exit::State(StateError::Io(error)).to_string();
+    let text = |error| crate::run::Exit::State(StateError::log(error)).to_string();
     let second = scratch.path().join("second");
     fs::hard_link(path.join(WATERMARK), &second).unwrap();
     assert_eq!(
@@ -214,6 +214,24 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
         text(log.reload().unwrap_err()),
         "state directory: invalid data",
         "control: a watermark under one name that does not decode"
+    );
+    // `sha256sum` prints this digest for the 32 header bytes of an empty watermark under version 4.
+    let digest = "23e922103897cf5e4d46eebadbbbb7305370013ddb553a9828dc9d6c4c8c15d6";
+    let mut later = Watermark::default().encode().unwrap();
+    later[5] = 4;
+    for (byte, pair) in later[32..64].iter_mut().zip(digest.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    }
+    fs::write(path.join(WATERMARK), &later).unwrap();
+    assert_eq!(
+        text(log.reload().unwrap_err()),
+        "state directory: watermark: format version 4, this build reads versions 2 and 3; run the binary that \
+         wrote it; the watermark stands as it was written",
+        "the reload of a watermark under a header of version 4"
+    );
+    assert!(
+        fs::read(path.join(WATERMARK)).unwrap() == later,
+        "the refused reload leaves the watermark's bytes"
     );
 }
 
