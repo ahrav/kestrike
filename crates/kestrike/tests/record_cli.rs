@@ -15,6 +15,10 @@ mod scratch;
 #[path = "../src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "support/file_size_limit.rs"]
+mod file_size_limit;
+
+use file_size_limit::capped;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::evidence::Pair;
 use kestrike::failover::identity::{Exhid, Incarnation, Key};
@@ -891,8 +895,6 @@ fn a_read_only_standard_output_exits_2_with_the_usage() {
     }
 }
 
-/// A test's own directory under the scratch base. `Scratch` attempts to remove it on normal return and during
-/// panic unwinding.
 /// [`scratch`] creates the test directory; `Scratch` removes it on drop. This `Scratch` stays apart from the tools
 /// crate's checked helper: the tools crate builds that helper for its own tests alone, so this crate's test target
 /// defines its own guard.
@@ -921,38 +923,6 @@ fn scratch(name: &str) -> Scratch {
         &format!("kestrike-record-cli-{name}"),
         0o700,
     ))
-}
-
-/// Between the fork and the exec, the child sets `SIGXFSZ` to its default action, unblocks it and lowers its soft
-/// file size limit to `limit` bytes. A write that crosses `limit` can succeed partially. A write that must extend
-/// the file when its size equals `limit` generates `SIGXFSZ` and fails with `EFBIG` if the binary ignores the
-/// signal.
-fn capped(command: &mut Command, limit: u64) -> &mut Command {
-    use std::os::unix::process::CommandExt;
-    let cap = move || {
-        let done = |done: bool| match done {
-            true => Ok(()),
-            false => Err(std::io::Error::last_os_error()),
-        };
-        // SAFETY: `SIG_DFL` selects the default signal action. `signal` is a zeroed set that `sigemptyset` and
-        // `sigaddset` fill before `sigprocmask` reads it, and a null old mask is valid. `held` is writable storage
-        // for one `rlimit`, which `getrlimit` fills before `setrlimit` reads the lowered copy.
-        unsafe {
-            let mut signal: libc::sigset_t = std::mem::zeroed();
-            done(libc::sigemptyset(&mut signal) == 0)?;
-            done(libc::sigaddset(&mut signal, libc::SIGXFSZ) == 0)?;
-            done(libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR)?;
-            done(libc::sigprocmask(libc::SIG_UNBLOCK, &signal, std::ptr::null_mut()) == 0)?;
-            let mut held: libc::rlimit = std::mem::zeroed();
-            done(libc::getrlimit(libc::RLIMIT_FSIZE, &mut held) == 0)?;
-            held.rlim_cur = limit;
-            done(libc::setrlimit(libc::RLIMIT_FSIZE, &held) == 0)
-        }
-    };
-    // SAFETY: Between fork and exec, `cap` makes system calls on its own stack, takes no lock and allocates
-    // nothing: glibc documents `getrlimit` and `setrlimit` as AS-Safe, the signal calls are async-signal-safe, and
-    // `last_os_error` reads `errno` alone.
-    unsafe { command.pre_exec(cap) }
 }
 
 #[test]
@@ -1074,20 +1044,25 @@ fn versioned(ver: &str) -> String {
 }
 
 const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
-     [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\neval \"$REPLY_TEXT\"\n";
+     [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
+     [ \"$LC_ALL\" = C ] || exit 96\neval \"$REPLY_TEXT\"\n";
+
+fn stand_in(dir: &Path, name: &str, script: &str) {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(dir.join("bin").join(name))
+        .unwrap();
+    file.write_all(script.as_bytes()).unwrap();
+}
 
 fn example_dir(name: &str) -> Scratch {
     let dir = scratch(name);
     fs::write(dir.join("record"), shard_record().encode()).unwrap();
     fs::create_dir(dir.join("tmp")).unwrap();
     fs::create_dir(dir.join("bin")).unwrap();
-    let mut stand_in = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(dir.join("bin").join("aws"))
-        .unwrap();
-    stand_in.write_all(STAND_IN.as_bytes()).unwrap();
+    stand_in(&dir, "aws", STAND_IN);
     dir
 }
 
@@ -1180,6 +1155,12 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
     );
     let late = "base64() { command base64 \"$@\" || return; \
                 [ ! -e \"$TRACE.b64\" ] || return 1; : > \"$TRACE.b64\"; }";
+    // `bin/ended` forwards the `x` probe to `$REAL`. For payloads, it kills itself with `SIGKILL` when `$END` is
+    // `signal`; otherwise it exits with status 2.
+    let ended = "#!/bin/bash\nvalue=$(base64 -w0)\n\
+                 [ \"$value\" != eA== ] || { printf x | \"$REAL\" \"$@\"; exit; }\n\
+                 echo 'shard: 7'\n[ \"$END\" != signal ] || kill -KILL $$\nexit 2\n";
+    stand_in(&dir, "ended", ended);
     let top = "18446744073709551615";
     let nineteen = "1000000000000000000";
     let mut cases = vec![
@@ -1248,6 +1229,20 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
             "shard#7",
             VALID.to_owned(),
             1,
+            format!("ver: 5\nval: {b64}\n"),
+        ),
+        (
+            "export REAL=$DECODER END=exit; DECODER=$PWD/bin/ended",
+            "shard#7",
+            VALID.to_owned(),
+            2,
+            format!("ver: 5\nval: {b64}\n"),
+        ),
+        (
+            "export REAL=$DECODER END=signal; DECODER=$PWD/bin/ended",
+            "shard#7",
+            VALID.to_owned(),
+            137,
             format!("ver: 5\nval: {b64}\n"),
         ),
         (
@@ -1340,6 +1335,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(status), "{case}: {stderr}");
         let unasked = matches!(outcome.as_str(), "key refused\n" | "no decoder\n");
+        let payload_runs = usize::from(outcome.starts_with("ver: "));
         let (printed, read) = match unasked {
             true => (outcome, String::new()),
             false => (format!("pk: {pk}\n{outcome}"), request(pk)),
@@ -1349,7 +1345,7 @@ fn the_help_s_example_decodes_a_reply_and_stops_on_each_unread_one() {
         assert_eq!(asked(&stderr), read, "{case}");
         let _ = fs::remove_file(dir.join("trace.b64"));
         let probes = usize::from(prefix != "set -r");
-        assert_eq!(decodes(&dir), probes + usize::from(status < 2), "{case}");
+        assert_eq!(decodes(&dir), probes + payload_runs, "{case}");
         let left = fs::read_dir(dir.join("tmp")).unwrap().count();
         assert_eq!(left, 0, "{case}");
     }
@@ -1415,6 +1411,185 @@ fn readme_s_store_read_is_the_help_s_example_under_the_operator_file_s_names() {
     let block = &readme[opened..];
     let block = &block[..block.find("\n```\n").unwrap()];
     assert_eq!(block, expected);
+}
+
+const LISTINGS: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
+     [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
+     case $2 in describe-volumes) eval \"$VOLUMES\";; describe-volume-status) eval \"$STATUSES\";; \
+     *) exit 98;; esac\n";
+
+fn listing_request(action: &str, query: &str) -> String {
+    [
+        "ec2",
+        action,
+        "--profile",
+        "read",
+        "--region",
+        "r",
+        "--filters",
+        "Name=availability-zone,Values=z",
+        "--query",
+        query,
+        "--output",
+        "text",
+    ]
+    .iter()
+    .map(|arg| format!("arg {arg}\n"))
+    .collect()
+}
+
+#[test]
+fn readme_s_listing_join_prints_one_line_a_volume_and_fails_on_a_listing_it_cannot_judge() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
+    let readme = fs::read_to_string(path).unwrap();
+    let mut sections = readme.split("\n### Joining the zone's two volume listings\n");
+    let section = sections.nth(1).unwrap();
+    assert!(sections.next().is_none());
+    let section = section.split("\n## ").next().unwrap();
+    let section = section.split("\n### ").next().unwrap();
+    let mut blocks = section.split("```bash\n").skip(1);
+    let form = blocks.next().unwrap().split("\n```\n").next().unwrap();
+    assert!(blocks.next().is_none());
+    let form = form
+        .replace("{ec2_read_profile}", "read")
+        .replace("{region}", "r")
+        .replace("{zone_name}", "z");
+    let dir = scratch("listing-join");
+    fs::create_dir(dir.join("tmp")).unwrap();
+    fs::create_dir(dir.join("bin")).unwrap();
+    stand_in(&dir, "aws", LISTINGS);
+    let asked_both = format!(
+        "{}{}",
+        listing_request("describe-volumes", "Volumes[].[VolumeId, State]"),
+        listing_request(
+            "describe-volume-status",
+            "VolumeStatuses[].[VolumeId, VolumeStatus.Status]"
+        )
+    );
+    let volumes = "vol-0d\\tcreating\\nvol-0b\\terror\\nvol-0c\\tavailable\\nvol-0a\\tin-use\\n";
+    let statuses = "vol-0e\\tok\\nvol-0c\\tinsufficient-data\\nvol-0a\\tok\\nvol-0b\\timpaired\\n";
+    let joined = "vol-0a\tin-use\tok\nvol-0b\terror\timpaired\n\
+                  vol-0c\tavailable\tinsufficient-data\nvol-0d\tcreating\tnone\n";
+    let listed = |rows: &str| format!("printf '{rows}'");
+    let failed = (2, "listing failed\n");
+    let cases = [
+        ("", listed(volumes), listed(statuses), (0, joined)),
+        (
+            "",
+            listed(&format!("{volumes}vol-0a\\tin-use\\n")),
+            listed(&format!("{statuses}vol-0a\\tok\\n")),
+            (0, joined),
+        ),
+        ("", "true".to_owned(), "true".to_owned(), (0, "")),
+        (
+            "",
+            listed(&format!("{volumes}vol-0a\\terror\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(volumes),
+            listed(&format!("{statuses}vol-0a\\timpaired\\n")),
+            failed,
+        ),
+        (
+            "",
+            listed(&format!("{volumes}vol-0f\\tgone\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(volumes),
+            listed(&format!("{statuses}vol-0d\\tunknown\\n")),
+            failed,
+        ),
+        (
+            "",
+            listed(&format!("{volumes}None\\tin-use\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(&format!("{volumes}vol-0f\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(&format!("{volumes}vol-0f\\tin-use\\tin-use\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            format!("{}; exit 254", listed(volumes)),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "",
+            listed(volumes),
+            format!("{}; exit 254", listed(statuses)),
+            failed,
+        ),
+        (
+            "join() { echo vol-0a; return 1; }",
+            listed(volumes),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "declare -u rows",
+            listed(&format!("{volumes}vol-0f\\tgone\\n")),
+            listed(statuses),
+            failed,
+        ),
+        (
+            "declare -l rows",
+            listed(volumes),
+            listed(&format!("{statuses}vol-0d\\tunknown\\n")),
+            failed,
+        ),
+        (
+            "declare -u rows",
+            listed(volumes),
+            listed(statuses),
+            (0, joined),
+        ),
+        (
+            "declare -n dir=HOME rows=PATH",
+            listed(volumes),
+            listed(statuses),
+            (0, joined),
+        ),
+        ("readonly rows", listed(volumes), listed(statuses), failed),
+        ("readonly dir", listed(volumes), listed(statuses), failed),
+    ];
+    for (shadow, volumes, statuses, (status, printed)) in cases {
+        let prefix = format!(
+            "export VOLUMES=\"$1\" STATUSES=\"$2\" AWS_ENDPOINT_URL_EC2=http://127.0.0.1:9\n{shadow}"
+        );
+        let case = format!("{shadow} {volumes} {statuses}");
+        let script = format!("set -- {volumes:?} {statuses:?}\n{prefix}");
+        let output = run_script(&dir, &script, &form, b"", "exit 97");
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{case}: {stderr}");
+        assert_eq!(text(&output.stdout), printed, "{case}: {stderr}");
+        let both = !volumes.ends_with("exit 254");
+        let wanted = match both {
+            _ if shadow.starts_with("readonly ") => "",
+            true => asked_both.as_str(),
+            false => {
+                &asked_both[..asked_both
+                    .find("arg ec2\narg describe-volume-status")
+                    .unwrap()]
+            }
+        };
+        assert_eq!(asked(&stderr), wanted, "{case}");
+    }
 }
 
 /// The two bash forms of RB-unknown-write's section on capturing a shard-record read, the capture and the check,
@@ -1488,7 +1663,8 @@ fn line_of(printed: &str, name: &str) -> String {
 
 const CAPACITY: &str = "\"ConsumedCapacity\":{\"TableName\":\"t\",\"CapacityUnits\":1.0}";
 
-const WIDE: &str = "wide() { local e=$'\\xc3\\xa9'; [ ${#e} -eq 2 ] || echo wide >> \"$TRACE.wide\"; }\n\
+const WIDE: &str = "wide() { local e=$'\\xc3\\xa9'; [ ${#e} -eq 2 ] || echo wide >> \"$TRACE.wide\"; \
+     [ \"$(command printenv LC_ALL)\" = C ] || echo child >> \"$TRACE.wide\"; }\n\
      date() { wide; command date \"$@\"; }\nsed() { wide; command sed \"$@\"; }";
 
 fn zeros(bytes: usize) -> String {
@@ -1601,13 +1777,14 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
     let under =
         ["declare -n LC_ALL=other", "declare -l LC_ALL"].map(|state| format!("{WIDE}\n{state}"));
     let mut stated = Vec::new();
-    if marked == "wide\nwide\n" {
+    if marked == "wide\nchild\nwide\nchild\n" {
         stated.extend(
             under
                 .iter()
                 .map(|prefix| (prefix.as_str(), cases[0].clone())),
         );
     } else {
+        assert_eq!(marked, "child\nchild\n");
         let reason = "this host holds no en_US.UTF-8 locale for the cases that hold LC_ALL under a name \
                       reference or the lowercase attribute";
         assert!(
@@ -1621,7 +1798,7 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
     let aliased = ("declare -n pk=base", cases[0].clone());
     let cases = cases
         .into_iter()
-        .map(|case| ("", case))
+        .map(|case| (WIDE, case))
         .chain(stated)
         .chain([aliased]);
     for (prefix, (reply, (status, outcome))) in cases {
@@ -1675,7 +1852,7 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
         assert_eq!(saved("read"), read, "{reply}");
         assert!(
             !dir.join("trace.wide").exists(),
-            "{prefix}: a form ran under another locale than C"
+            "{prefix}: a form ran, or started a program, under another locale than C"
         );
     }
     let kept = captures(&dir);

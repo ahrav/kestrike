@@ -38,6 +38,12 @@ the guide's decision table, which names that procedure's index id.
   Stop at such a step and escalate to the contact the runbook's Escalation row
   names, with the evidence read so far: the procedure cannot run past it, and a
   game-day package that exercises it cannot run.
+- **A blocked shared read blocks the step.** A step whose target proof or
+  action needs a read that a section of [the shared observations](#shared-observations)
+  marks `TBD - BLOCKS EXECUTION` stops at that read, as a step that carries the
+  mark itself does, and escalates the same way. On this tree one shared read
+  carries the mark: the tool that shows a host report
+  ([reading a host report](#reading-a-host-report)).
 - **An unknown ownership write is read, never retried.** After a shard-record
   write whose outcome is unknown, read the shard record before any other act,
   and act on what it names ([RB-unknown-write](RB-unknown-write.md)).
@@ -61,7 +67,7 @@ Each runbook starts with its title, then a header table with these rows:
 | --- | --- |
 | Owner | The owning role, a parameter. |
 | Revision | The runbook's revision, raised on every change. |
-| Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status. |
+| Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status. Write the cell as the plain word: `readiness check` refuses a cell that is, whole, `DRAFT`, `VERIFIED` or `VERIFIED WITH LIMITATIONS` and is not the entry's status, and compares no other cell. |
 | Outcome | The state the procedure ends in. |
 | Applies to / excludes | The conditions it covers, and the nearby ones it hands to another runbook. |
 | Entry conditions | What must hold before step 1. |
@@ -337,7 +343,7 @@ and prints one status line, as
 document holds the zone's fields, among them `tick`, `observed_us`,
 `observed_at_us`, `directory_version`, `client`,
 `store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `holds`, `verdicts`,
-`complete`, `unnamed_volumes` and `gate`, and one row per shard under `shards`
+`complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `closed`, `target`,
 `exposure_us`, `overdue`, `class`). The state and blocker names are those of
 `ShardState` and `Blocker` in
@@ -357,11 +363,13 @@ names a value in the form of the field it reads.
 sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq .
 sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '.shards[] | select(.shard == <shard>)'
 sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '{format, zone, tick, observed_at_us, blocked: [.shards[] | select(.class == "Blocked")]}'
+sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '{format, zone, tick, observed_at_us, part}'
 journalctl -u kestrike-reconciler --since '{since}'
 ```
 
 The third line selects rows of class `Blocked` with their document's `format`, `zone`, `tick` and
-`observed_at_us`; below format 4 its list is empty. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
+`observed_at_us`; below format 4 its list is empty. The fourth line prints the zone part with the same four
+members; below format 5 its `part` reads `null`. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
 use the first line once per document for the list, the rows' states, any named row outside the list and the
 document's identity. Below format 4 take `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed` by state.
 A second read can meet the next tick's document.
@@ -372,13 +380,37 @@ stay unreadable to it. Judge liveness by whether new documents keep arriving:
 `status.json` stays after the service stops, and after a tick whose publish
 failed it still holds the previous tick. The alarm evaluator reads the sealed status under the
 labels of `crates/kestrike/src/failover/report/status_contract.json`
-(`zones.blockers.<label>`, `zones.flags.<flag>`). Some fields live only in
-`status.sealed` (`zones.stale_serving`, `zones.stale_oldest_us`,
-`zones.budgets.*`, `zones.hosts.silent`, `zones.hosts.self_suspect`,
-`zones.events.*`); `status.json` prints the four counts of
-`zones.hosts.verdicts` as `verdicts`. The command that shows an operator a
-field of the sealed status: `TBD - BLOCKS EXECUTION`. An absent field there
-does not mean its condition ended.
+(`zones.blockers.<label>`, `zones.flags.<flag>`). `status.json` holds the zone part
+the same tick seals as its member `part`, under those field names and
+labels: a field the contract names `zones.<path>` stands at `part.<path>`,
+so `zones.stale_serving` reads `jq .part.stale_serving`, `zones.budgets.lsn`
+reads `jq .part.budgets.lsn` and `zones.events.refused.tag` reads
+`jq .part.events.refused.tag`. A label that holds a hyphen takes the
+bracket form, as `jq '.part.blockers["store-unavailable"]'` does. Each count table holds one member per label,
+a gauge reads `used` and `limit` or `null` while it is unavailable, and
+`part.rows` names at most 32 shards outside the served class or served with
+no standby past their target, each with its `class`, `standby` and
+`age_us`, with `part.omitted` for the shards the rows leave out. A document
+carries `part` from `"format": 5` on: between an upgrade and the new run's
+first publish the document of a lower format stands, so read `format` first
+and take the next tick's document for a field of `part`. `part` carries no
+tag, and a verifier accepts `status.sealed` alone. A tick whose seal failed
+still writes `status.json` with its `part`. An absent or `null` member of
+`part` does not mean its condition ended. Three rules bound what a member
+shows. A document that prints no `part`, on a zone that runs an earlier
+executable or whose unit stopped before its first publish of format 5 as
+well as in the upgrade gap, leaves the member unread: where no document of
+format 5 arrives inside the step's timeout, record the member as unread,
+and never as zero or unchanged. A member that reads zero, lower or `null`
+beside `complete.store` false in the same document is no end of a condition
+whose alarm row guards on `zones.flags.store`: such a record is held, so
+read a document whose `complete.store` reads true, and go on with the
+step's other reads meanwhile. A count under `part.events` rises from zero
+in each run of the service, so compare it only across two documents of one
+run, by the unit's `InvocationID` as
+[RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+reads it; a count that fell is a new run's count and shows nothing of the
+events between.
 
 ### Reading a host report
 
@@ -424,7 +456,7 @@ escalation owner.
   shopt -u nocasematch
   unset -n LC_ALL pk probe refusal expected reply row ver val fields s &&
   unset -v LC_ALL pk probe refusal expected reply row ver val fields s &&
-    LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
+    export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
@@ -456,7 +488,7 @@ escalation owner.
 
 The commands print `pk:` and the key they read, then `ver:`, then the
 decoder's `key:` line, its `format:` line,
-the format version the value carries, and the record's fields one a line, each
+the format version the value carries, and labeled lines for the record's fields, each
 under its name: volumes and instances by their IDs, hosts by their fleet
 numbers. `kestrike-record --help` lists each kind's lines. A shard record
 prints `shard:`, `generation:` (`g`), `active:`, `owner:`, `attempts:` (`E`),
@@ -523,10 +555,10 @@ the endpoint and authenticates no table. The commands check the item's `ver`,
 decoder under `pipefail`, so a conversion that fails there ends the commands
 with a status other than 0. They call `command aws`, so the read runs the AWS
 CLI on `PATH` whatever alias or function the shell defines under that name.
-They unset `LC_ALL` with their own names and then set `LC_ALL=C`, with
+They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with
 `nocasematch` off, so the checks of the reply match ASCII characters alone and
-in their case, whatever value, attribute or reference the shell holds under
-`LC_ALL`.
+in their case, and each program the commands start runs under the C locale,
+whatever value, attribute or reference the shell holds under `LC_ALL`.
 Build the decoder in a clean checkout of `main`'s head with
 `cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
 the native SPDK install the crate links (the build stops and names it where it
@@ -540,6 +572,17 @@ branch for a refused value; a refusal from a build of `main`'s head takes that
 branch. A coverage page holds no shard or page number of its own, so a page
 value read under another page's key decodes and prints as that key's page:
 only the key says which page the value is.
+
+A step takes each outcome of the read by its own text first. Where the step names no other act, it takes these.
+A decoded record: the step's branches. `no item:` and the key: the step's rule for that absence, and where it
+states none, the act for a record that cannot be read. `key refused`: read the key again from
+its source and read once more. `no decoder`: correct the decoder's build or its place on `PATH`, or remove an
+alias or a function that the shell holds under `kestrike-record`, and read once
+more. Where either outcome stands, escalate with the printed lines. `read failed` and
+`item unreadable`: escalate with the output, behind the one further read that a corrected fault of the
+operator's side allows. A `ver:` line with a `val:` line and no field: escalate with the output; the decoder
+refused the value or ended on another status or a signal, and its message, where it printed one, says why.
+Each escalation goes to the runbook's escalation owner, and the step takes nothing from the record.
 
 ### Reading the clock probe
 
@@ -598,6 +641,79 @@ with the refusal's line, read 1 for the segment and read 2 for the marker device
 as blocked with it, since the run reports none.
 The text of the module `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states these lines and statuses.
 
+### Joining the zone's two volume listings
+
+A step that judges the zone's volumes reads two listings: `describe-volumes` gives each volume's state, and
+`describe-volume-status` its status checks. The form below makes both listings under the zone filter, in bash,
+and prints one line a volume: the volume's id, its state and its status, with a tab between them, in the byte
+order of the ids.
+
+```bash
+(
+  umask 077; set -C
+  unset -n dir rows && unset -v dir rows && dir=$(mktemp -d) && cd "$dir" ||
+    { echo 'listing failed'; exit 2; }
+  echo "listings: $dir" >&2
+  rows='NF != 2 || $1 !~ /^vol-[0-9a-f]+$/ || $2 !~ words || $1 == last {
+    print "refused row: " $0 > "/dev/stderr"; bad = 1 } { last = $1 } END { exit bad }'
+  AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws ec2 describe-volumes \
+      --profile {ec2_read_profile} --region {region} \
+      --filters Name=availability-zone,Values={zone_name} \
+      --query 'Volumes[].[VolumeId, State]' --output text > volumes &&
+    AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws ec2 describe-volume-status \
+      --profile {ec2_read_profile} --region {region} \
+      --filters Name=availability-zone,Values={zone_name} \
+      --query 'VolumeStatuses[].[VolumeId, VolumeStatus.Status]' --output text > statuses &&
+    LC_ALL=C sort -u volumes > volumes.sorted && LC_ALL=C sort -u statuses > statuses.sorted &&
+    LC_ALL=C awk -F '\t' -v words='^(creating|available|in-use|deleting|deleted|error)$' \
+      "$rows" volumes.sorted &&
+    LC_ALL=C awk -F '\t' -v words='^(ok|warning|impaired|insufficient-data)$' \
+      "$rows" statuses.sorted &&
+    LC_ALL=C join -t $'\t' -a 1 -e none -o 0,1.2,2.2 volumes.sorted statuses.sorted > joined ||
+    { echo 'listing failed'; exit 2; }
+  cat joined || { echo 'listing failed'; exit 2; }
+)
+```
+
+Enter the form whole and add no option to it: an option that limits a listing leaves the joined lines
+incomplete, and the lines do not show it. The form unsets its two names, `dir` and `rows`, as a name
+reference and then as a variable ahead of their first use, so no attribute and no reference to another name
+that the shell holds under one of them reaches the directory or the row check; a name of the two that the
+shell holds read-only ends the form with `listing failed` ahead of both calls. The form works in a new
+directory that `mktemp -d` makes and
+names it on standard error; with `set -C` each of its files is written new, and the two listings, their
+sorted copies and the joined lines stay there for the step's evidence. Both calls ignore the endpoint URLs
+that the shell's environment and the profile's configuration set and run the AWS CLI on `PATH`, whatever
+alias or function the shell defines under `aws`, as the store read does; that selects the endpoint of
+`{region}` and authenticates no account. Each listing is sorted with equal rows read once, and a row passes
+only as one volume id with one state (`creating`, `available`, `in-use`, `deleting`, `deleted`, `error`) or
+one status (`ok`, `warning`, `impaired`, `insufficient-data`), the words the reconciler's listing takes: a
+row of another shape, and an id that stands twice with two words, is printed on standard error as
+`refused row:` and fails the form. The check reads the id, the state and the status alone. A
+volume that the status listing leaves out prints `none` in the place of its status, and a step reads `none`
+as it reads `insufficient-data`: the volume has no health value. A status row for a volume that the first
+listing lacks prints no line. `listing failed`, with exit status 2, means that the unset of the form's names,
+the directory, a listing, a
+sort, a row's check, the join or the print of the joined lines failed, which the message on standard error
+names. A step takes the lines only where the form exits 0. Behind `listing failed` the step holds no joined
+listing and no volume's health from it: it takes its own path for a listing that fails, and where it names
+none it corrects a fault of the operator's side where standard error names one, lists once more, and behind a
+second failure, or a named fault that it cannot correct, stops and escalates to its runbook's escalation owner
+with the messages. The two sorts, the two checks and the join run under `LC_ALL=C`, written ahead of each
+command, so they agree on one byte order whatever locale the shell holds.
+
+The form ran 5 times against a stand-in endpoint, a local server that answers the two EC2 actions with fixed
+replies, under AWS CLI 2.38.0, bash 5.2, GNU Awk 5.1.0 and GNU coreutils 8.32 on an aarch64 host. A stand-in `aws` first on
+`PATH` gave the AWS CLI that endpoint on its command line, since the form ignores a configured one. The
+replies held four volumes on two pages, in another order than their ids', with a status row for three of
+them and a status row for a fifth volume. Each run printed the same four lines in id order, with `none` for
+the volume that had no status row, and exited 0. One further run for each listing, answered with an error,
+printed `listing failed` and exited 2. A case of the record decoder's command-line tests runs the block as
+it stands here against a stand-in `aws` that prints fixed rows: it holds both calls' arguments, the alias,
+the function and the endpoint variable the form passes by, equal rows read once, each refused row, a
+join that fails, and a case attribute, a name reference and a read-only attribute that the shell holds
+under one of the form's two names. Neither is a run against EC2: the form has not run there.
+
 ## Parameters
 
 Every name in braces is a parameter, resolved from the operator file outside
@@ -626,17 +742,55 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
   operators never edit one zone's file at once.
 - Target proof: the latest `status.json` comes from a tick whose `observed_at_us`
   is later than the file's last modification, its `directory_version` equals the
-  file's `version`, no shard reads `Unobserved` with source `Succession` or
+  file's `version`, `{directory_file}` is the path that the running unit loaded,
+  no shard reads `Unobserved` with source `Succession` or
   `Directory`, and the change from the current file holds only this step's edit
-  and the `version` raised by one. This proof does not cover a writer that
-  ignores `{directory_lock}`, or the first directory a restarted run admits.
+  and the `version` raised by one. Hold the times as counts of whole seconds
+  since the Unix epoch, which read the same in every time zone.
+  `observed_at_us` counts microseconds since that epoch, and
+  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a
+  document's `tick`, its whole seconds and its time in UTC, a line each. Take
+  those lines from the read of the document that gives the proof's other
+  parts, since a second read can meet a later tick's document.
+  `stat -c '%F %Y' -- {directory_file}` and `stat -L -c %Y -- {directory_file}`
+  print the last modification of the name and of the file it resolves to. The
+  tick is later only where its whole seconds read above both counts. The three
+  counts are readings of one clock, the wall clock of `{reconciler_host}`,
+  where that host's kernel stamped each file time at a write: a time that a
+  tool set or a file server stamped is no such reading and shows no order.
+  Record each count with its time in UTC, which `date -u -d @<seconds>` prints
+  for a count of `stat`. This
+  proof does not cover a writer that
+  ignores `{directory_lock}`, or the first directory a restarted run admits. The
+  path is shown where `{directory_file}` is the `directory` that `{config}`
+  names and `{config}` has not changed since the unit's start, by the comparison
+  that
+  [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+  makes: each tick rereads the directory file at the path that the unit loaded
+  at its start ([the reconciler guide](../../agents/reconciler.md#commands)), and
+  `status.json` prints no path. Where `{config}` changed since the start, or the
+  change cannot be read, stop.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
   ([the reconciler guide](../../agents/reconciler.md#directory-file)).
 - Expected result: the next document reads the new `directory_version`. A file
   the loop refuses leaves the shards `Unobserved` with source `Succession` (a
   succession refusal) or `Directory` (a failed check), and the journal names the
-  check; restore the previous content at a version above both and stop.
+  check. With `{directory_lock}` held, and behind the rename where this edit
+  made one, read `date -u +%s` on `{reconciler_host}`. A refusal is one of this
+  file only on a document whose whole seconds read above that reading and above
+  both counts of `stat`, as the target proof takes them: no rename follows the
+  reading under the lock, and the loop takes a tick's time ahead of its read of
+  the file. Every other refusal changes nothing: read the next tick's document.
+  The wait for such a document ends with the timeout of the step that called
+  for this proof, or behind two ticks where that step gives no time of its own:
+  then release `{directory_lock}`, change nothing, and escalate to the contact
+  that the runbook's Escalation row names, with the counts and the last
+  document. The document reads the same for a file that the loop could not
+  read, and the journal's line for that tick names the cause: where it names a
+  failed read, or cannot be read, keep the file as it is and escalate the same
+  way. Only where the journal names a check that this file failed, restore the
+  previous content at a version above both and stop.
 
 ## Production reach on this tree
 

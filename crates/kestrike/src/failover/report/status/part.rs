@@ -150,6 +150,11 @@ labels! {
     StoreAlarm, pub STORE_ALARMS, [Clear, Regression, Checkpoint, Log, Namespace]
 }
 
+labels! {
+    /// The status counts zone loop step alarms by reason.
+    Alarmed, pub ALARMS, [Foreign, Fence]
+}
+
 /// The highest generation a replacement can activate, the limit of the generation budget.
 pub const GENERATION_MAX: u64 = u32::MAX as u64 - 1;
 
@@ -288,8 +293,8 @@ pub struct Budgets {
     /// The highest next LSN, with the limit [`LSN_END_MAX`]. A shard record's next LSN is
     /// [`suffix_start`](crate::storage::checkpoint::suffix_start): the end of its last suffix, or its cut when it
     /// holds no suffix. A record that holds neither a checkpoint nor a suffix reads 0, and a chain that ends at
-    /// `LSN_LIMIT + 1` reads the limit. The shard record codec holds every recorded end and cut at or below
-    /// `LSN_LIMIT + 1` (BOUNDED-MANIFEST), so every record's next LSN lies within [`LSN_END_MAX`].
+    /// `LSN_LIMIT + 1` reads the limit. A wide shard record can hold an end or a cut past `LSN_LIMIT + 1`
+    /// (BOUNDED-MANIFEST), and the builder reports the limit for it.
     pub lsn: Members,
 }
 
@@ -312,6 +317,7 @@ pub struct Events {
     pub creates: [u32; CREATES.len()],
     pub attaches: [u32; ATTACHES.len()],
     pub reclaims: [u32; RECLAIMS.len()],
+    pub alarms: [u32; ALARMS.len()],
 }
 
 /// One shard outside the served class, or one served shard with no standby past its target: its class, its standby

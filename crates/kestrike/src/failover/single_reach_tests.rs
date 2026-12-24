@@ -1754,6 +1754,71 @@ fn each_pair_of_reach_and_statement_ends_with_the_sequences_code() {
     }
 }
 
+struct Unmapped<'s>(&'s mut Script);
+
+impl Device for Unmapped<'_> {
+    fn built(&self) -> Statement {
+        self.0.built()
+    }
+
+    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
+        self.0.admit(reach)
+    }
+
+    fn start(&mut self, reach: Reach) -> Result<(), Start> {
+        self.0.start(reach)
+    }
+
+    fn ready(&mut self, own: Pair) -> Result<(Statement, Option<Reach>), Failed> {
+        let (statement, _) = self.0.ready(own)?;
+        Ok((statement, None))
+    }
+
+    fn mint(&self, session: &Session, own: Pair, reach: Reach) -> Option<Fenced> {
+        self.0.mint(session, own, reach)
+    }
+}
+
+#[test]
+fn a_single_reach_statement_that_maps_no_reach_ends_each_sequence_with_neither() {
+    let neither = SingleReachCheck::Statement(Statement::Neither);
+    let record = single(restart_fixture::shard_record(3), instance());
+    let store = restart_store(record);
+    let mut script = restart_script();
+    let refused = restart_for(restart_holder(), instance())
+        .run(
+            &mut client(&store),
+            &restart_fixture::sample(),
+            &mut Unmapped(&mut script),
+        )
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(refused.check, neither);
+    assert_eq!(
+        shard_now(&store),
+        record,
+        "the restart refuses ahead of its bump"
+    );
+    assert_eq!(script.calls(), ["start", "ready"]);
+    let live = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+    let mut script = fresh_script();
+    let refused = fresh_for(instance())
+        .run(
+            &mut client(&live),
+            &mut Locals::default(),
+            &mut Unmapped(&mut script),
+        )
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(refused.check, neither);
+    assert_eq!(
+        shard_now(&live).attempts,
+        1,
+        "the live statement refuses at E = 1"
+    );
+    assert_eq!(script.calls(), ["start", "ready"]);
+}
+
 fn restart_refuses(store: &Shared, local: &impl HoldSource) -> (Refused, Vec<&'static str>) {
     let mut script = restart_script();
     let refused = restart_for(restart_holder(), instance())
