@@ -534,6 +534,7 @@ impl Drop for Lease {
 
 #[test]
 fn a_stop_during_a_launch_held_in_execve_kills_the_child_and_writes_one_status_line() {
+    own_proc();
     for leg in ["close", "signal", "group"] {
         let case = Case::new();
         let leased = case.path("leased");
@@ -1594,6 +1595,7 @@ fn cut(case: &Case, err: Stdio, prepare: impl FnOnce(&mut Command)) -> (Hold, Le
 /// would fail under the filter of `cut`, hold the answer to the drain's deadline and add a line.
 #[test]
 fn a_cut_launch_whose_group_sigkill_fails_reads_125() {
+    own_proc();
     let case = Case::new();
     let err = File::create(case.path("err")).expect("the log");
     let (mut hold, lease, leader) = cut(&case, err.into(), |_| {});
@@ -1918,9 +1920,10 @@ impl Traced {
         unsafe { libc::ptrace(libc::PTRACE_DETACH, self.0, none, none) == 0 }
     }
 
-    /// On `true`, the thread stays stopped at its entry into the system call `number` whose first
-    /// argument is `first`, so the caller acts before the kernel runs that call. A
-    /// signal-delivery stop on the way passes its signal to the thread.
+    /// On `Some(index)`, the thread remains stopped at entry to the system call matching
+    /// `calls[index]`, so the caller acts before the kernel runs that call. On `None`, the thread
+    /// is stopped, running or gone. A signal-delivery stop on the way passes its signal to the
+    /// thread.
     fn entered(&self, calls: &[(libc::c_long, libc::pid_t)], bound: Duration) -> Option<usize> {
         let none = std::ptr::null_mut::<libc::c_void>();
         let marked = usize::try_from(libc::PTRACE_O_TRACESYSGOOD).unwrap_or_default();
@@ -2082,9 +2085,9 @@ fn a_child_that_a_tracer_holds_as_a_zombie_reads_125_at_the_reap_bound() {
     assert_eq!(code, Some(125), "{log}");
 }
 
-/// The scanner pauses at `getpgid(member)` after the pass lists `/proc`, while the member starts a
-/// child and exits. Even though the child starts after the listing, the child must end before the
-/// status line.
+/// The scanner pauses at `getpgid(member)`, inside the pass's reading of `/proc`, while the member
+/// starts a child and exits. `late_child` returns `true` when the pass finishes having missed the
+/// running child.
 fn late_child() -> bool {
     let case = Case::new();
     let (pid, gate, started) = (case.path("pid"), case.path("gate"), case.path("started"));
