@@ -112,10 +112,6 @@ impl LocalRecords for OwnerLocal {
     fn retain_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         Ok(())
     }
-
-    fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        Ok(())
-    }
 }
 
 impl HoldSource for OwnerLocal {
