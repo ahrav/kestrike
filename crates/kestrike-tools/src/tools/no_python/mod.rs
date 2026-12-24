@@ -119,8 +119,8 @@ fn help() -> String {
          commit with no parent is read by its tree alone.\n\n\
          The tool reads the repository Git finds from the working directory. From a working\n\
          directory at or below the checkout's top, Git's search ends at that top, and the tool\n\
-         exits 2 where the top stands below another repository's top level, as a copy of the\n\
-         tree that holds no .git entry inside another checkout does.\n\n\
+         exits 2 where Git then finds no repository, as in a copy of the tree that holds no\n\
+         .git entry inside another checkout.\n\n\
          Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails\n\
          or gives no sign for {} seconds, where a reply of Git has another form than the tool\n\

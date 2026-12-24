@@ -265,9 +265,9 @@ another repository or index; a checkout whose `Cargo.lock` is missing, a link or
 that names no executable; a work directory inside the checkout, under an
 ancestor another user can write, or one that cannot be created; an
 invoking directory outside a Git checkout; or an invoking directory at or
-below the checkout's top where that top stands below another repository's top
-level, as in a copy of the tree that holds no `.git` entry inside another
-checkout, or where Git prints a top level outside that top. Exits 0, 1 and 3 write the score
+below the checkout's top where no directory from it up to that top holds a
+`.git` entry and a repository stands above that top, as in a copy of the tree
+inside another checkout, or where Git prints a top level outside that top. Exits 0, 1 and 3 write the score
 and print its sentence and one `ID: RESULT (REASON)` line a plant. On
 SIGINT, SIGTERM or SIGHUP the run records the first signal and ignores
 further ones, starts no further child, sends the running `campaign` command

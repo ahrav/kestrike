@@ -206,9 +206,10 @@ SIGCHLD ignored, under which no child's exit can be read; a set `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` or
 `GIT_OBJECT_DIRECTORY`; an inherited variable that step 4 refuses; a
 directory outside a Git checkout; a directory at or below the checkout's top
-where that top stands below another repository's top level, as in a copy of
-the tree that holds no `.git` entry inside another checkout, or where Git
-prints a top level outside that top; an unknown revision; a head or a named base
+where no directory from it up to that top holds a `.git` entry and a
+repository stands above that top, as in a copy of the tree inside another
+checkout, or where Git prints a top level outside that top; an unknown
+revision; a head or a named base
 for which Git prints anything but one full lowercase object ID and one line
 feed, the base's of the head's length, as Git does for a negated revision
 `^REV`; without `--base`, a

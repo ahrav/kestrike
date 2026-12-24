@@ -10,8 +10,9 @@ const USAGE: &str = "usage: scan-research-artifacts [-h] [--head HEAD]\n";
 const HELP: &str = "usage: scan-research-artifacts [-h] [--head HEAD]\n\nRefuse a commit whose tree holds \
                     a benchmark target or a profiler's output.\nThe tool reads the repository Git \
                     finds from the working directory. From a\nworking directory at or below the \
-                    checkout's top, Git's search ends at that\ntop, and the tool exits 2 where the \
-                    top stands below another repository's top\nlevel.\n\noptional arguments:\n  \
+                    checkout's top, Git's search ends at that\ntop, and the tool exits 2 where Git \
+                    then finds no repository, as in a copy of\nthe tree that holds no .git entry \
+                    inside another checkout.\n\noptional arguments:\n  \
                     -h, --help   show this help message and exit\n  --head HEAD\n";
 
 /// The file-size cases fill the standard output file to this many bytes.
