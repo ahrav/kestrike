@@ -24,6 +24,7 @@ use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::{DeviceKind, DeviceRequest};
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{MAPPINGS_BYTES, Mappings, MappingsError};
+use super::mappings_tests::replaced_once;
 use super::record_step::{RecordStep, SCRIPT, Script};
 use super::wc::WcError;
 
@@ -2718,18 +2719,9 @@ fn a_release_refuses_a_record_whose_original_driver_no_bind_writes_and_keeps_the
     );
 }
 
-/// `text` with its one `from` replaced by `to`.
-fn replaced_once(text: &str, from: &str, to: &str) -> String {
-    assert_eq!(
-        text.matches(from).count(),
-        1,
-        "premise: the record holds {from:?} once: {text}"
-    );
-    text.replace(from, to)
-}
-
-/// A release reads its record through the owner lock's read as its first step, ahead of every check and
-/// restore, so a record that the read refuses is returned with the field's name: no driver file is written, no
+/// Behind the owner lock and its sweep, a release reads its record through the lock's read ahead of the checks
+/// of the record, the host and the devices and of every restore, so a record that the read refuses is
+/// returned with the field's name: no driver file is written, no
 /// `ip` command runs, the ENI stays on `vfio-pci` and the record keeps its bytes. Each row replaces one text of
 /// the record a bind of the ENI wrote: a next hop's MAC by the same MAC with its group bit set; the ENI's
 /// address by `198.51.100.5`, outside the record's `10.0.1.0/24`; and the ENI's MAC by all zeros, by the group
@@ -2765,7 +2757,7 @@ fn a_release_over_a_record_the_read_refuses_returns_the_field_s_name_and_changes
             "eni.mac",
         ),
     ];
-    let mut seen = Vec::new();
+    let mut wrong = Vec::new();
     for (row, from, to, field) in rows {
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
@@ -2785,28 +2777,14 @@ fn a_release_over_a_record_the_read_refuses_returns_the_field_s_name_and_changes
         let kept = fs::read_to_string(&path).ok().as_ref() == Some(&edited);
         fs::write(&path, &text).unwrap();
         let restored = binder.release(&[]).is_ok();
-        seen.push((
-            row,
-            (refused, written != writes, ran != runs, on_vfio, kept),
-            restored,
-            format!("{released:?}"),
-        ));
+        let answer = (refused, written != writes, ran != runs, on_vfio, kept);
+        if answer != (true, false, false, true, true) || !restored {
+            wrong.push((row, answer, restored, format!("{released:?}")));
+        }
     }
-    let shown: Vec<_> = seen
-        .iter()
-        .map(|(row, answer, restored, _)| (*row, *answer, *restored))
-        .collect();
-    let refusal = (true, false, false, true, true);
-    assert_eq!(
-        shown,
-        [
-            ("a next hop under a group MAC", refusal, true),
-            ("an address outside the subnet", refusal, true),
-            ("the all-zero MAC", refusal, true),
-            ("a group MAC", refusal, true),
-            ("the broadcast MAC", refusal, true),
-        ],
-        "(row, (the refusal names the field, a driver write, an `ip` run, the ENI on vfio-pci, the record kept), the bind's own record releases): {seen:?}"
+    assert!(
+        wrong.is_empty(),
+        "(row, (the refusal names the field, a driver write, an `ip` run, the ENI on vfio-pci, the record kept), the bind's own record releases): {wrong:?}"
     );
 }
 

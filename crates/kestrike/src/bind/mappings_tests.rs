@@ -77,6 +77,16 @@ pub(crate) fn eni(next_hops: usize) -> EniBinding {
     }
 }
 
+/// `text` with its one `from` replaced by `to`.
+pub(crate) fn replaced_once(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(
+        text.matches(from).count(),
+        1,
+        "premise: the record holds {from:?} once: {text}"
+    );
+    text.replace(from, to)
+}
+
 /// Owner and client files round-trip: the controller with the ENI, the ENI alone with no or several next hops, and empty network lists.
 #[test]
 fn owner_and_client_files_round_trip() {
@@ -381,24 +391,12 @@ fn read_by_both(
     record.write(&path).unwrap();
     let mut text = fs::read_to_string(&path).unwrap();
     for (line, replacement) in edits {
-        assert_eq!(
-            text.matches(line).count(),
-            1,
-            "premise: the writer's text holds {line:?} once: {text}"
-        );
-        text = text.replace(line, replacement);
+        text = replaced_once(&text, line, replacement);
     }
     fs::write(&path, &text).unwrap();
     let answer = |read: Result<Mappings, MappingsError>| match read {
         Ok(read) if read == *written => "as written".to_owned(),
-        Ok(read) => {
-            let eni = &read.eni.as_ref().expect("the file records its ENI").eni;
-            let (network, prefix) = eni.cidr;
-            format!(
-                "admitted with {} in {network}/{prefix} under {:02x?}",
-                eni.ipv4, eni.mac
-            )
-        }
+        Ok(read) => format!("admitted as {read:?}"),
         Err(MappingsError::Format(field)) => field.to_owned(),
         Err(other) => format!("{other:?}"),
     };
@@ -1174,18 +1172,14 @@ fn a_record_the_writer_admits_reads_back_as_itself() {
 /// one with both peers moved behind the router, each under the MAC it had.
 #[test]
 fn a_write_of_a_record_with_a_refused_next_hop_is_refused_and_the_standing_record_stays() {
-    let dir = scratch("refused-hop-write");
-    let path = dir.join("mappings");
     let mut owner = sample(None);
     owner.eni = Some(eni(2));
-    owner.write(&path).unwrap();
-    let stood = fs::read(&path).unwrap();
     let change = |edit: fn(&mut Vec<(std::net::Ipv4Addr, [u8; 6])>)| {
         let mut mappings = owner.clone();
         edit(&mut mappings.eni.as_mut().unwrap().next_hops);
         mappings
     };
-    let refused = [
+    let refused = vec![
         ("the all-zero MAC", change(|hops| hops[1].1 = [0; 6])),
         ("a group MAC", change(|hops| hops[1].1[0] |= 1)),
         (
@@ -1200,50 +1194,40 @@ fn a_write_of_a_record_with_a_refused_next_hop_is_refused_and_the_standing_recor
             }),
         ),
     ];
-    let mut seen = Vec::new();
-    for (name, mappings) in refused {
-        let written = mappings.write(&path).map_err(|error| error.kind());
-        seen.push((name, written, fs::read(&path).unwrap() == stood));
-    }
-    fs::remove_dir_all(dir).unwrap();
-    let refusal = Err(std::io::ErrorKind::InvalidInput);
-    assert_eq!(
-        seen,
-        [
-            ("the all-zero MAC", refusal, true),
-            ("a group MAC", refusal, true),
-            ("a peer address under two MACs", refusal, true),
-            ("two peers behind the router under two MACs", refusal, true),
-        ],
-        "(the changed next hop, the write's answer, the standing record's bytes as they stood)"
+    let wrong = not_refused_over(&owner, refused);
+    assert!(
+        wrong.is_empty(),
+        "(the changed next hop, the write's answer, the standing record's bytes as they stood): {wrong:?}"
     );
 }
 
-/// The answer of `Mappings::write` for each record of `refused`, written over `control`: (the row, the write's
-/// answer, whether the standing record's bytes stayed). Ahead of each row `control` is written afresh and read
-/// back as itself, and its bytes are the standing record's, so a row's answer turns on no row before it.
-fn written_over(
+/// The rows of `refused` that `Mappings::write` does not refuse over `control` as it must: (the row, the write's
+/// answer, whether the standing record's bytes stayed) for each row whose answer is not `InvalidInput` or whose
+/// write changed the standing record. Ahead of each row `control` is written afresh and read back as itself,
+/// and its bytes are the standing record's, so a row's answer turns on no row before it.
+fn not_refused_over(
     control: &Mappings,
     refused: Vec<(&'static str, Mappings)>,
 ) -> Vec<(&'static str, Result<(), std::io::ErrorKind>, bool)> {
-    let dir = scratch("refused-eni-write");
+    let dir = scratch("refused-write");
     let path = dir.join("mappings");
-    let seen = refused
-        .into_iter()
-        .map(|(row, mappings)| {
-            control.write(&path).unwrap();
-            assert_eq!(
-                Mappings::read(&path).unwrap(),
-                *control,
-                "the control reads back as written"
-            );
-            let stood = fs::read(&path).unwrap();
-            let written = mappings.write(&path).map_err(|error| error.kind());
-            (row, written, fs::read(&path).unwrap() == stood)
-        })
-        .collect();
+    let mut wrong = Vec::new();
+    for (row, mappings) in refused {
+        control.write(&path).unwrap();
+        assert_eq!(
+            Mappings::read(&path).unwrap(),
+            *control,
+            "the control reads back as written"
+        );
+        let stood = fs::read(&path).unwrap();
+        let written = mappings.write(&path).map_err(|error| error.kind());
+        let kept = fs::read(&path).unwrap() == stood;
+        if written != Err(std::io::ErrorKind::InvalidInput) || !kept {
+            wrong.push((row, written, kept));
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
-    seen
+    wrong
 }
 
 /// A write of a record whose ENI address the read refuses returns `InvalidInput` and leaves the record that
@@ -1254,7 +1238,7 @@ fn written_over(
 /// `192.0.2.0/24`.
 #[test]
 fn a_write_of_a_record_with_a_refused_eni_address_is_refused_and_the_standing_record_stays() {
-    let mut seen = Vec::new();
+    let mut wrong = Vec::new();
     for (layout, record) in layouts() {
         let addressed = |ipv4: [u8; 4], network: [u8; 4]| {
             let mut mappings = record.clone();
@@ -1263,7 +1247,7 @@ fn a_write_of_a_record_with_a_refused_eni_address_is_refused_and_the_standing_re
             eni.cidr = (network.into(), 24);
             mappings
         };
-        let written = written_over(
+        let written = not_refused_over(
             &addressed([192, 0, 2, 5], [192, 0, 2, 0]),
             vec![
                 ("0.0.0.0 in 0.0.0.0/24", addressed([0; 4], [0; 4])),
@@ -1277,21 +1261,11 @@ fn a_write_of_a_record_with_a_refused_eni_address_is_refused_and_the_standing_re
                 ),
             ],
         );
-        seen.push((layout, written));
+        wrong.extend(written.into_iter().map(|row| (layout, row)));
     }
-    let refusal = Err(std::io::ErrorKind::InvalidInput);
-    let refused = vec![
-        ("0.0.0.0 in 0.0.0.0/24", refusal, true),
-        ("233.252.0.1 in 233.252.0.0/24", refusal, true),
-        ("198.51.100.5 beside 192.0.2.0/24", refusal, true),
-    ];
-    assert_eq!(
-        seen,
-        [
-            ("a client's record", refused.clone()),
-            ("an owner's record", refused),
-        ],
-        "(the layout, (the address in its CIDR, the write's answer, the standing record's bytes as they stood))"
+    assert!(
+        wrong.is_empty(),
+        "(the layout, (the address in its CIDR, the write's answer, the standing record's bytes as they stood)): {wrong:?}"
     );
 }
 
@@ -1301,14 +1275,14 @@ fn a_write_of_a_record_with_a_refused_eni_address_is_refused_and_the_standing_re
 /// from it in the MAC alone: all zeros, the group MAC `01:00:5e:90:10:01`, and broadcast.
 #[test]
 fn a_write_of_a_record_with_a_refused_eni_mac_is_refused_and_the_standing_record_stays() {
-    let mut seen = Vec::new();
+    let mut wrong = Vec::new();
     for (layout, record) in layouts() {
         let under = |mac: [u8; 6]| {
             let mut mappings = record.clone();
             mappings.eni.as_mut().unwrap().eni.mac = mac;
             mappings
         };
-        let written = written_over(
+        let written = not_refused_over(
             &under([0x00, 0x00, 0x5e, 0x00, 0x53, 0x01]),
             vec![
                 ("00:00:00:00:00:00", under([0; 6])),
@@ -1319,21 +1293,11 @@ fn a_write_of_a_record_with_a_refused_eni_mac_is_refused_and_the_standing_record
                 ("ff:ff:ff:ff:ff:ff", under([0xff; 6])),
             ],
         );
-        seen.push((layout, written));
+        wrong.extend(written.into_iter().map(|row| (layout, row)));
     }
-    let refusal = Err(std::io::ErrorKind::InvalidInput);
-    let refused = vec![
-        ("00:00:00:00:00:00", refusal, true),
-        ("01:00:5e:90:10:01", refusal, true),
-        ("ff:ff:ff:ff:ff:ff", refusal, true),
-    ];
-    assert_eq!(
-        seen,
-        [
-            ("a client's record", refused.clone()),
-            ("an owner's record", refused),
-        ],
-        "(the layout, (the MAC, the write's answer, the standing record's bytes as they stood))"
+    assert!(
+        wrong.is_empty(),
+        "(the layout, (the MAC, the write's answer, the standing record's bytes as they stood)): {wrong:?}"
     );
 }
 

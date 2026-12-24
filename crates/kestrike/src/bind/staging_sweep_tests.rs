@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::held_directory::HeldDirectory;
 use super::lock::{OWNER_RECORDS, OwnerLock};
 use super::mappings::{KeptStaging, Mappings, swept};
-use super::mappings_tests::{eni, sample};
+use super::mappings_tests::{eni, replaced_once, sample};
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
 use crate::failover::assignment_tests::record;
 
@@ -62,12 +62,7 @@ fn eni_bytes(edit: Option<(&str, &str)>) -> Vec<u8> {
     let Some((written, refused)) = edit else {
         return text.into_bytes();
     };
-    assert_eq!(
-        text.matches(written).count(),
-        1,
-        "premise: the record holds {written:?} once: {text}"
-    );
-    text.replace(written, refused).into_bytes()
+    replaced_once(&text, written, refused).into_bytes()
 }
 
 fn listed(dir: &Path) -> Vec<String> {
