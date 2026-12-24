@@ -41,6 +41,15 @@ pub(crate) enum Outcome {
 impl Op {
     pub(crate) const ALL: [Self; 4] = [Self::Get, Self::Fill, Self::Invalidate, Self::Replace];
 
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Get => 0,
+            Self::Fill => 1,
+            Self::Invalidate => 2,
+            Self::Replace => 3,
+        }
+    }
+
     pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Get => "get",
@@ -60,6 +69,17 @@ impl Outcome {
         Self::Error,
         Self::Mismatched,
     ];
+
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Hit => 0,
+            Self::Miss => 1,
+            Self::Acked => 2,
+            Self::Refused => 3,
+            Self::Error => 4,
+            Self::Mismatched => 5,
+        }
+    }
 
     pub(crate) fn word(self) -> &'static str {
         match self {
@@ -114,6 +134,19 @@ pub(crate) fn overstaged(slots: usize, records: impl Iterator<Item = usize>) -> 
     let largest = records.max().unwrap_or(0);
     (slots.saturating_mul(largest) > STAGED_LIMIT).then_some(largest)
 }
+
+const _: () = {
+    let mut at = 0;
+    while at < Op::ALL.len() {
+        assert!(Op::ALL[at].index() == at);
+        at += 1;
+    }
+    let mut at = 0;
+    while at < Outcome::ALL.len() {
+        assert!(Outcome::ALL[at].index() == at);
+        at += 1;
+    }
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Request {
@@ -862,7 +895,7 @@ impl<'a, R: Rig<'a>> Ops for Composed<'_, '_, '_, 'a, R> {
 
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
         if let Some(tally) = &mut self.0.tally {
-            let count = &mut tally.issued[request.op as usize];
+            let count = &mut tally.issued[request.op.index()];
             *count = count.saturating_add(1);
         }
         self.0.start(id, request)

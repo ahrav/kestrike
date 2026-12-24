@@ -290,7 +290,7 @@ fn composition(composed: &Composed) -> Value {
         let ops = Op::ALL.map(Op::word);
         let ended = |op: &Op| {
             counted(
-                &phased.outcomes[*op as usize],
+                &phased.outcomes[op.index()],
                 &Outcome::ALL.map(Outcome::word),
             )
         };

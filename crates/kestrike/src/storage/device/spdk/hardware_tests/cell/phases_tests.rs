@@ -4710,7 +4710,7 @@ fn outcome(phased: &super::phases::Phased, op: &str, outcome: &str) -> u64 {
 }
 
 fn issued(phased: &super::phases::Phased, op: super::ops::Op) -> u64 {
-    phased.tally.issued[op as usize]
+    phased.tally.issued[op.index()]
 }
 
 fn phased<'r>(ran: &'r Ran, phase: &str) -> &'r super::phases::Phased {

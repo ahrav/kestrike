@@ -324,29 +324,39 @@ in the phase's timed loop and the segments they carried, as commands and members
 Optional member of the workload file: composition, an object of exactly retired_units (a whole number of
 4096-byte units from 1 to 4294967295), invalidate_share and replace_share (each a decimal from 0 to below 1 in
 0 to 9 digits, the two summing to at most 1) and attach_budget_bytes (a power of two from 268435456 to
-4294967296). A file with the member runs a full volume. Each tenure's plan sets the volume's watermarks: one
-free slot, retired_units as the retired allowance, and a low mark of the reserve plus rates.concurrency times
-the largest class's units plus retired_units; the plan is refused where retired_units is below the largest
-class's units or the low mark passes the volume. Each attach takes attach_budget_bytes as its budget. The input
+4294967296). With the member a run plans the volume's watermarks and makes a maintenance call a turn, so its
+load can fill the volume. The tape writer draws the two shares for each open row that is no miss: such a row
+is an invalidate with the first share's chance and a replace with the second's, so a tape holds about those
+shares of such rows and no exact count; the cell checks the member's form and reads the rows of its tape.
+Each tenure's plan sets the volume's watermarks: one free slot, retired_units as the retired allowance, and a
+low mark of the reserve plus rates.concurrency times the largest object's units plus retired_units, where the
+largest object holds the largest body and the largest metadata of the classes, of any weight, and its units
+count its record's header; the plan is refused where retired_units is below those units or the low mark is
+above the units an empty payload can place. Each attach takes attach_budget_bytes as its budget. The input
 check holds sizes.population_objects to the largest count whose weighted mean charge fits a tenure's payload
-less its reserve, and a tape's rows may charge more than the payload offers. The tape's open section may hold
+less its reserve, the payload of a tenure planned for the population's keys alone: the new keys of a tape's
+open section take metadata units from the payload of the tenure that runs, and a tape's rows may charge more
+than the payload offers. The tape's open section may hold
 invalidate and replace rows of loaded keys in their class, a replace at version 2 or more and each other row at
 version 1; the owner starts a replace as a fill at its version, and the samples file states each of the two
 words acked, refused or error in steady and restart. Each turn of a timed loop ends with one call of the
 storage's maintenance between two readings of the run's clock, behind the readings of the operations that
 ended in the turn; a reading there at or past the limit or the refill's cap cuts the run, and a busy turn's
-length leaves the span between the two readings out. A fill of load that ends refused is written as a row and
-started again behind the turn's maintenance call, as a row of its own, until it ends otherwise or the limit
-cuts the run. A fill that an invalidation of its key revoked reads refused. RECORD states under composition
+length leaves the span between the two readings out. A phase's timed loop ends at the reading behind its last
+call, which is the phase's end_us. A fill of load that ends refused is written as a row and may start again,
+as a row of its own, once the rig's next poll and that turn's maintenance call stand behind its refusal; it
+starts again until it ends otherwise or the limit cuts the run. A fill that an invalidation of its key revoked
+reads refused. RECORD states under composition
 retired_units, reserve_units, low_units and attach_budget_bytes as planned and, under phases, for each phase
 whose timed loop ran: open, the index of its open in opens; issued, the rows started by word; outcomes, the
 rows ended by word and outcome; refused, the refusals by the refusing call and its error; history, the fills,
 replaces and invalidations refused because the tenure's history must record them, which a warm tenure of this
 cell cannot; absent, the acknowledged invalidations of a key the tenure held no object of; evicted, the
 evictions of the phase's storage; maintained, the maintenance calls by result; maintain_us, the summed spans
-of those calls, null where the phase was cut; and elapsed_us, the phase's end_us less its begin_us, null where
-the phase did not close. A file without the member makes no maintenance call and none of those readings, starts
-no fill again, and its RECORD holds no composition.
+of those calls, null where the phase's timed loop was cut; and elapsed_us, the phase's end_us less its
+begin_us, null where the phase did not close. A run that is refused ahead of its phases, as at the bind or at
+the tape, writes no composition. A file without the member makes no maintenance call and none of those
+readings, starts no fill again, and its RECORD holds no composition.
 Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge
 exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands.
 Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no
