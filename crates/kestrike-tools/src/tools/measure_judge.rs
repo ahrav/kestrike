@@ -164,11 +164,13 @@ ran its seconds less 1 ms. A section's window is its run time, counted up to its
 One job's limit is seconds * 1000 + 1 ms with its driven side's longest request (lat_ns.max), for
 write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds. fio
 runs the final sync of end_fsync=1 behind a last write that no sync followed, inside the job's
-job_runtime and its write side's runtime, and counts it in no total_ios and no lat_ns. Where
+job_runtime and its write side's runtime, and neither counts nor times it: it stands in no
+total_ios and no lat_ns, and no figure of the output bounds it. Where
 write-rate under raw_flush reports fewer syncs than the most its writes and passes give, one job's
-limit therefore takes the sync's longest latency (sync.lat_ns.max, in nanoseconds) a second time,
-as the allowance of that final sync; at that most every sync of the job is counted and the limit
-takes it once. A run whose final sync outlasts the allowance is refused.
+limit therefore takes a further 1 percent of its seconds (seconds * 10 ms) as the allowance of
+that final sync; at that most every sync of the job is counted and the limit stands as stated.
+The allowance is a cutoff of the judge and no measure of a flush: a run whose final sync outlasts
+it is refused, though fio completed it.
 measure-judge fio refuses, each by one rule:
 - a rated section that moved more than its rate plus 1 percent and its slack over its window, and
   one that moved less than its rate less 1 percent and its

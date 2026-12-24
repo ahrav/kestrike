@@ -1039,13 +1039,15 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
              (lat_ns.max), for write-rate under raw_flush the sync's longest latency as well, and \
              1 percent of its seconds.",
             "fio runs the final sync of end_fsync=1 behind a last write that no sync followed, \
-             inside the job's job_runtime and its write side's runtime, and counts it in no \
-             total_ios and no lat_ns.",
+             inside the job's job_runtime and its write side's runtime, and neither counts nor \
+             times it: it stands in no total_ios and no lat_ns, and no figure of the output \
+             bounds it.",
             "Where write-rate under raw_flush reports fewer syncs than the most its writes and \
-             passes give, one job's limit therefore takes the sync's longest latency \
-             (sync.lat_ns.max, in nanoseconds) a second time, as the allowance of that final \
-             sync; at that most every sync of the job is counted and the limit takes it once.",
-            "A run whose final sync outlasts the allowance is refused.",
+             passes give, one job's limit therefore takes a further 1 percent of its seconds \
+             (seconds * 10 ms) as the allowance of that final sync; at that most every sync of \
+             the job is counted and the limit stands as stated.",
+            "The allowance is a cutoff of the judge and no measure of a flush: a run whose final \
+             sync outlasts it is refused, though fio completed it.",
             "a split block above 1/1024 of the span",
             "could hold more than 1 in 100 of a size the span's end forced",
             "a span above 2^63 - 1 bytes, the largest size fio reads, and a block above 2,147,418,112 bytes",

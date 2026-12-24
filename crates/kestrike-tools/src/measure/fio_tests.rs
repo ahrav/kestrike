@@ -2813,9 +2813,8 @@ fn the_percentiles_of_one_latency_sample_are_one_value_in_each_job_that_can_hold
     }
 }
 
-#[test]
-fn a_section_of_one_job_a_size_takes_two_blocks_of_each_size_of_slack_on_both_sides() {
-    let workload = workload_with(&[
+fn paced() -> Workload {
+    workload_with(&[
         (
             "\"large_object_bytes\": 1048576",
             "\"large_object_bytes\": 12288",
@@ -2823,7 +2822,12 @@ fn a_section_of_one_job_a_size_takes_two_blocks_of_each_size_of_slack_on_both_si
         ("[4096, 1048576]", "[8192, 12288]"),
         ("[0, 1]", "[1, 4]"),
         ("\"raw_flush\": false", "\"raw_flush\": true"),
-    ]);
+    ])
+}
+
+#[test]
+fn a_section_of_one_job_a_size_takes_two_blocks_of_each_size_of_slack_on_both_sides() {
+    let workload = paced();
     let rates = ["write", "write-12288"].map(|name| option_of(&workload, name, "rate"));
     let stated = ["1639", "9831"].map(|rate| Some(rate.to_owned()));
     assert_eq!(rates, stated, "0.2 and 0.8 writes a second, rounded up");
@@ -3543,15 +3547,14 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     }
     assert_eq!(
         Refusal::Overtime("read".to_owned()).to_string(),
-        "job read: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, for write-rate under raw_flush the sync's longest latency as well, twice where its syncs are below the most its writes and passes give, and 1 percent of its seconds"
+        "job read: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, for write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds, twice where its syncs are below the most its writes and passes give"
     );
 }
 
 const MARK: u128 = 987_654_321_987_654_321;
 
 #[test]
-fn a_write_rate_job_whose_syncs_leave_room_for_an_uncounted_final_sync_takes_its_longest_sync_twice()
- {
+fn a_write_rate_job_whose_syncs_leave_room_for_an_uncounted_final_sync_takes_1_percent_more() {
     let first = latency(FLUSHED, "write-rate", "write", "max", 1_500_000);
     let first = latency(&first, "write-rate", "sync", "max", 2_500_000);
     let again = moved(RESTARTED, "write-rate", "write", 8788, 3_237_888_000);
@@ -3561,17 +3564,31 @@ fn a_write_rate_job_whose_syncs_leave_room_for_an_uncounted_final_sync_takes_its
     );
     let again = latency(&again, "write-rate", "write", "max", 11_500_000);
     let again = latency(&again, "write-rate", "sync", "max", 18_500_000);
+    let recorded = moved(PACED, "write-rate", "write", 935, 10_706_944);
+    let recorded = synced(&recorded, "write-rate", 934);
+    assert_eq!(recorded, PACED, "the recording ends on a write");
+    let longest = |side: &str| &PACED[figure(PACED, "write-rate", side, "max")];
+    assert_eq!(
+        (longest("write"), longest("sync")),
+        ("10615017", "10618924"),
+        "the recorded maxima: 1,031 ms without the final sync's 10 ms"
+    );
     for (workload, output, syncs, total, held) in [
         (flushed_mixed(), &first, 949u128, 1014u128, true),
         (flushed_mixed(), &first, 949, 1015, false),
-        (flushed_mixed(), &first, 948, 1016, true),
-        (flushed_mixed(), &first, 948, 1017, false),
+        (flushed_mixed(), &first, 948, 1024, true),
+        (flushed_mixed(), &first, 948, 1025, false),
         (restarted(), &again, 8791, 30_330, true),
         (restarted(), &again, 8791, 30_331, false),
-        (restarted(), &again, 8790, 30_348, true),
-        (restarted(), &again, 8790, 30_349, false),
-        (restarted(), &again, 8788, 30_348, true),
-        (restarted(), &again, 8788, 30_349, false),
+        (restarted(), &again, 8790, 30_630, true),
+        (restarted(), &again, 8790, 30_631, false),
+        (restarted(), &again, 8788, 30_630, true),
+        (restarted(), &again, 8788, 30_631, false),
+        (paced(), &recorded, 935, 1031, true),
+        (paced(), &recorded, 935, 1032, false),
+        (paced(), &recorded, 934, 1032, true),
+        (paced(), &recorded, 934, 1041, true),
+        (paced(), &recorded, 934, 1042, false),
     ] {
         let output = synced(output, "write-rate", syncs);
         let output = whole(&output, "write-rate", "job_runtime", total);

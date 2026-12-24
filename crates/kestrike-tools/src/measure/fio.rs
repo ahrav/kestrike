@@ -651,7 +651,7 @@ impl fmt::Display for Refusal {
             ),
             Refusal::Overtime(job) => write!(
                 f,
-                "job {job}: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, for write-rate under raw_flush the sync's longest latency as well, twice where its syncs are below the most its writes and passes give, and 1 percent of its seconds"
+                "job {job}: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, for write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds, twice where its syncs are below the most its writes and passes give"
             ),
             Refusal::Behind(job) => write!(
                 f,
@@ -1246,7 +1246,8 @@ fn judged(
                 )),
             }
         };
-        let mut grace = longest(driven(job))? + seconds * 10_000_000;
+        let percent = seconds * 10_000_000;
+        let mut grace = longest(driven(job))? + percent;
         let mut counted = None;
         if syncing(job) {
             let (sync, path) = side(&job.name, "sync")?;
@@ -1256,12 +1257,11 @@ fn judged(
                 false => bytes / (span - least + 1),
             };
             let most_syncs = requests + pass_syncs;
-            let longest_sync = longest("sync")?;
+            grace += longest("sync")?;
             let final_sync_uncounted = syncs < most_syncs;
-            grace += match final_sync_uncounted {
-                true => 2 * longest_sync,
-                false => longest_sync,
-            };
+            if final_sync_uncounted {
+                grace += percent;
+            }
             counted = Some((syncs, most_syncs));
         }
         let one_job = seconds * 1_000_000_000 + grace;
