@@ -483,6 +483,11 @@ statements, and what does not:
   repository lacks; and, in a partial clone that lacks the commit's trees, an error line and the file's one line
   with no object fetched. The reads ran 0 times as
   root, 0 times on a host with a bound volume and 0 times ahead of a bind.
+- Step 3's read of the inspector's revision, `kestrike-inspect --version`: it ran once on one aarch64 host
+  (Linux 6.12) as an unprivileged user, on a `kestrike-inspect` and a `kestrike-bind` of one build by the build
+  command of the tool's help, its build line naming both. Each printed its name and the checkout's commit in its
+  first line and exited 0. The inspector's cases hold its answer, that of a build given no value among them:
+  `unrecorded` in the commit's place and exit 1. The read ran 0 times as root and 0 times behind a bind.
 - The Timeout's read, `kestrike-inspect bind-record`, which holds the reads that revision 17 wrote into step 3's
   Timeout: its code stands under `bind/` with its cases, which run it over a planted root and a record that the
   tool's own writer wrote. In those cases a record of the root's boot and instance that names the volume and the
@@ -1271,7 +1276,10 @@ What the read does not see:
   address that step 1 printed: the command takes the manifest and the volume from the shell, and the operator
   types neither.
 - **Expected invariant:** the tool prints `bound` with the mappings and exits 0, and the read of the record and its
-  devices, made as root in this shell with the inspector of the build that the bind runs,
+  devices, made as root in this shell with the inspector of the build that the bind runs (the first line of
+  `kestrike-inspect --version` holds, behind the program's name, the revision that step 2's revision read printed
+  behind `kestrike-bind`; an inspector that prints another revision is of another build, and this read is made
+  with the bind's; `unrecorded` in both lines shows nothing of either build),
   `kestrike-inspect bind-record --state-dir {bind_state_dir} --volume "$id" --address "$bdf"`, with `--eni` and the
   command's `--eni` value where it gave one, exits 0 and prints four lines and no other: a `record:` line, a
   `boot now:` line, and for step 1's address a `driver:` line that ends in `/vfio-pci` and an `override:` line. For
