@@ -82,6 +82,12 @@ pub(super) struct WriteRecord<'s> {
     pub(super) serial: FillSerial,
 }
 
+impl WriteRecord<'_> {
+    fn writes_one_extent_object(&self) -> bool {
+        self.extent_units == self.progress.len_units
+    }
+}
+
 // The saved refusal's code lies in room the record already has, so the record keeps the size it has without it and the write-set array charges the same bytes an entry at every `write_join`.
 const _: () = assert!(size_of::<WriteRecord<'static>>() == 120);
 
@@ -970,6 +976,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }) {
             return None;
         }
+        let mut failed = 0;
         let written = match ending {
             Ending::Written => self
                 .authority
@@ -981,7 +988,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             Ending::Device => {
                 record.device_failed = true;
-                record_failed_write(self.storage, span_of(first_unit, units));
+                failed = if record.writes_one_extent_object() {
+                    word::WRITE_FAILED
+                } else {
+                    record_failed_write(self.storage, span_of(first_unit, units))
+                };
                 false
             }
             Ending::Refused => false,
@@ -989,9 +1000,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         record.progress.outstanding_commands -= 1;
         record.progress.outstanding_units -= units;
         self.write_ends += 1;
-        let failed = ending == Ending::Device;
         let last = record.progress.outstanding_commands == 0;
-        if failed || last {
+        if failed != 0 || last {
             end_write(self.storage, record.id, failed, last);
         }
         if written {
