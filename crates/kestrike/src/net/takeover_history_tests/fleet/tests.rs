@@ -1578,6 +1578,30 @@ fn misread_of_a_drop_behind_a_warm_boot() -> Vec<(String, Judgment)> {
                 failed.clone(),
             ),
             (
+                "the one history row of a shard that holds a recovery above a recorded drop taken out of the report",
+                &|report| {
+                    report.evidence.histories.remove(at);
+                },
+                failed.clone(),
+            ),
+            (
+                "the one history row of a shard with no recorded drop taken out of the report",
+                &|report| {
+                    report.evidence.histories.remove(0);
+                },
+                passed.clone(),
+            ),
+            (
+                "the one history row of a shard whose recovery above its recorded drop is left out, with its sweep, of a row that counts one activation fewer",
+                &|report| {
+                    report.shards[at].recoveries.remove(1);
+                    report.evidence.retention[at].sweeps.remove(1);
+                    report.evidence.retention[at].activations -= 1;
+                    report.evidence.histories.remove(at);
+                },
+                passed.clone(),
+            ),
+            (
                 "a second history row of a shard with no recorded drop",
                 &|report| {
                     let again = report.evidence.histories[0].clone();

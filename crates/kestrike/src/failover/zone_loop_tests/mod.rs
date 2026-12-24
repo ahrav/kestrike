@@ -33,4 +33,5 @@ mod unhealthy;
 mod units;
 mod unnamed_spare;
 mod unserved;
+mod wide_record;
 pub(crate) mod world;

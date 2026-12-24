@@ -319,8 +319,8 @@ use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
-    self, ReconcileError, bind_listed, detach_ready, end_binds, end_ready, end_refused, foreign,
-    relist_ready, reservable,
+    self, ReconcileError, bind_listed, bindings_hold, bound, detach_ready, end_binds, end_ready,
+    end_refused, foreign, relist_ready, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
@@ -1135,27 +1135,45 @@ impl<'a> Zone<'a> {
         self.shows(records, instance)
     }
 
+    fn records_next(&self, records: &ShardRecords, host: Host) -> bool {
+        let Some(row) = self.view.directory.host(host) else {
+            return true;
+        };
+        let listing = self.view.listing(records.record.active);
+        let omits = |ids: &[String]| ids.iter().all(|id| id != row.instance.as_str());
+        listing.is_some_and(omits) && !self.unlisted(records, host)
+    }
+
     fn unlisted(&self, records: &ShardRecords, host: Host) -> bool {
         let volume = &records.active;
         let reported = (self.hosts.get(&host)).is_some_and(|view| view.report.is_some());
-        let listing = self.view.listing(volume.volume);
-        let row = self.view.directory.host(host);
-        let omitted = listing.zip(row).is_some_and(|(ids, row)| {
-            let instance = row.instance.as_str();
-            ids.iter().all(|id| id != instance)
-        });
-        let refused = || {
-            let rows = peers(self.view.directory.hosts().iter());
-            match bind_listed(volume, &rows, listing) {
-                Ok(_) => false,
-                Err(ReconcileError::RowUnlisted) => true,
-                Err(_) => {
-                    let owner = records.record.owner;
-                    Closed::reserving(volume, owner, host, self.bounds.bounds()).is_none()
-                }
-            }
+        if !reported || volume.live(host).is_some() {
+            return false;
+        }
+        let Some(row) = self.view.directory.host(host) else {
+            return false;
         };
-        reported && volume.live(host).is_none() && omitted && refused()
+        let Some(listing) = self.view.listing(volume.volume) else {
+            return false;
+        };
+        if listing.iter().any(|id| id == row.instance.as_str()) {
+            return false;
+        }
+        let unbound = |(seq, _): (u32, Host)| {
+            (volume.event(seq)).is_some_and(|event| event.instance.is_none())
+        };
+        if !volume.live_attaches().any(unbound) && bindings_hold(volume) {
+            return bound(volume, row.instance);
+        }
+        let rows = peers(self.view.directory.hosts().iter());
+        match bind_listed(volume, &rows, Some(listing)) {
+            Ok(filled) => bound(&filled, row.instance),
+            Err(ReconcileError::RowUnlisted) => true,
+            Err(_) => {
+                let owner = records.record.owner;
+                Closed::reserving(volume, owner, host, self.bounds.bounds()).is_none()
+            }
+        }
     }
 
     /// BIND-LISTED for the `End` of `host`, over every directory row, which `ZoneLoop::end` hands
@@ -1326,7 +1344,7 @@ impl<'a> Zone<'a> {
                 && !self.slot_failed(records, slot.host)
                 && (record.standby != Some(slot.host) || enrolling(slot.host))
                 && !self.stalled(records)
-                && !self.unlisted(records, slot.host)
+                && (volume.live(slot.host).is_some() || self.records_next(records, slot.host))
                 && !(self.hosts.get(&slot.host))
                     .is_some_and(|view| Self::unwithdrawn(view, records))
                 && !(self.hosts.get(&slot.host)).is_some_and(|view| self.undated(view, records))
@@ -1492,6 +1510,50 @@ impl<'a> Zone<'a> {
         view.advanced_us.is_some_and(|advanced_us| {
             advanced_us < opened_us || (advanced_us > opened_us && !answered)
         })
+    }
+
+    fn unwritten(&self, records: &'a ShardRecords) -> ShardPlan {
+        let record = &records.record;
+        let shard = record.shard;
+        let listed = |standby: Host| {
+            let report = (self.hosts.get(&standby)).and_then(|view| view.report.as_ref());
+            report.is_some_and(|report| lists_standby(report, shard.get(), record.active))
+        };
+        let protected = self.protected(records)
+            && (record.reach != Reach::Shared || record.standby.is_some_and(listed));
+        let (assessed, _, _) = self.assess(records, &[]);
+        let read = matches!(
+            assessed.state,
+            ShardState::RetirementRequested
+                | ShardState::ReplacementHeld
+                | ShardState::Replacing { .. }
+                | ShardState::ReplacementExhausted
+                | ShardState::LossUnconfirmed
+                | ShardState::VolumeImpaired
+        );
+        let (state, blocker) = match (read, record.attempts) {
+            (true, _) => (assessed.state, assessed.blocker),
+            (false, 0) => (ShardState::Initial, None),
+            (false, _) => {
+                let host_side = self.host_side(records, Self::owner_entry(records));
+                match protected {
+                    true => (
+                        ShardState::Protected,
+                        self.protected_blocker(records, host_side),
+                    ),
+                    false => (ShardState::NoCandidate, host_side),
+                }
+            }
+        };
+        ShardPlan {
+            shard,
+            state,
+            blocker,
+            target: self.census.slot(shard).map(|slot| slot.target),
+            protected,
+            closed: None,
+            unit: Unit::Absent,
+        }
     }
 
     fn assess(&self, records: &'a ShardRecords, ends: &[Host]) -> (ShardPlan, Work<'a>, bool) {
@@ -2229,6 +2291,9 @@ impl<'a> Zone<'a> {
             let Ok(Some(records)) = &shard.records else {
                 continue;
             };
+            if !records.record.storable() {
+                continue;
+            }
             let judged = &records.judgement;
             let receipt = pending(records);
             let advances = match (plan.state, receipt) {
@@ -2543,7 +2608,9 @@ impl<'a> Zone<'a> {
     fn releasing(&self, records: &ShardRecords) -> bool {
         let active = &records.active;
         let stays = |host| !self.lost(host) && !standbys::own_entry_closed(active, host);
-        records.record.reach == Reach::Shared && self.census.releases(&records.record, stays)
+        records.record.reach == Reach::Shared
+            && records.record.storable()
+            && self.census.releases(&records.record, stays)
     }
 
     /// The releases of the shards outside `reserving` and outside the withheld shards whose entry
@@ -3106,6 +3173,10 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 closed: None,
                 unit: Unit::Absent,
             }),
+            Ok(Some(records)) if !records.record.storable() => {
+                shards.push(zone.unwritten(records));
+                zone.sightings(records, None);
+            }
             Ok(Some(records)) => {
                 let ends = zone.ends(records);
                 let waits = |host: Host| zone.end_waits(&records.active, host);

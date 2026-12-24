@@ -16,21 +16,20 @@ use super::cuts::cut_all;
 use super::held::{document_in, held_in};
 use super::read::{Form, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk};
-use super::{Cut, Region, Row, Step, cut, document, hand, held, table, top};
-use crate::scratch_support::scratch_root;
+use super::{Cut, Region, Row, Step, cut, document, hand, held, table, top, written};
+use crate::scratch_support::{Held, scratch_root};
 
-/// A directory of mode 0700 that the case made under a fresh name in the scratch root, with the
-/// device and inode numbers it had when it was made; drop removes it while its name holds that
+/// `Tree` holds a newly created mode-0700 directory open under a fresh name in the scratch root.
+/// On drop, `Tree` removes the directory tree only if its name still identifies the held
 /// directory.
-pub(super) struct Tree(PathBuf, (u64, u64));
+pub(super) struct Tree(PathBuf, Held);
 
 impl Tree {
     pub(super) fn new() -> Self {
         let made = make_temp_dir("readiness-words-", scratch_root())
             .expect("the scratch directory is made");
-        let status =
-            std::fs::symlink_metadata(&made).expect("the scratch directory's status reads");
-        Self(made, (status.dev(), status.ino()))
+        let held = Held::open(&made).expect("the scratch directory opens");
+        Self(made, held)
     }
 
     pub(super) fn write(&self, path: &str, bytes: &[u8]) -> PathBuf {
@@ -80,42 +79,50 @@ impl Tree {
 
 impl Drop for Tree {
     fn drop(&mut self) {
-        let removed = removed_if_made(&self.0, self.1);
+        let removed = self.1.removed(&self.0);
         if !std::thread::panicking() {
             removed.expect("the case's directory is removed");
         }
     }
 }
 
-/// `removed_if_made` removes the directory at `at` where the entry at that name has the device and
-/// inode numbers `made`, and returns an error with the entry left as it stands otherwise.
-fn removed_if_made(at: &Path, made: (u64, u64)) -> io::Result<()> {
-    let status = std::fs::symlink_metadata(at)?;
-    if (status.dev(), status.ino()) != made {
-        return Err(io::Error::other(
-            "another entry stands at the directory's name",
-        ));
-    }
-    std::fs::remove_dir_all(at)
-}
-
+/// Dropping `Tree` panics and preserves the replacement directory and its contents, both after
+/// the original moves aside and after its removal. The open handle prevents reuse of the
+/// original directory's device-and-inode pair.
 #[test]
 fn a_tree_leaves_an_entry_that_took_its_directory_s_name_as_it_stands() {
-    let (tree, holder) = (Tree::new(), Tree::new());
-    let (at, aside) = (tree.0.clone(), holder.0.join("aside"));
-    std::fs::rename(&at, &aside).expect("the case's directory moves aside");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&at)
-        .expect("another directory takes the name");
-    tree.write("kept", b"kept");
-    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(tree)));
-    let refused = dropped.expect_err("the drop refuses the entry that took the name");
-    let refused = refused.downcast_ref::<String>().map(String::as_str);
-    let named = |text: &str| text.contains("another entry stands at the directory's name");
-    assert!(refused.is_some_and(named), "{refused:?}");
-    assert_eq!(std::fs::read(at.join("kept")).ok(), Some(b"kept".to_vec()));
-    std::fs::remove_dir_all(&at).expect("the other directory is removed");
+    let numbers = |at: &Path| {
+        let status = std::fs::symlink_metadata(at).expect("the entry's status reads");
+        (status.dev(), status.ino())
+    };
+    let holder = Tree::new();
+    for aside in [Some(holder.0.join("aside")), None] {
+        let tree = Tree::new();
+        let at = tree.0.clone();
+        let held = tree.1.numbers().expect("the handle's status reads");
+        assert_eq!(
+            numbers(&at),
+            held,
+            "the handle holds the directory that was made"
+        );
+        match &aside {
+            Some(aside) => std::fs::rename(&at, aside).expect("the case's directory moves aside"),
+            None => std::fs::remove_dir(&at).expect("the case's directory is removed"),
+        }
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&at)
+            .expect("another directory takes the name");
+        assert_ne!(numbers(&at), held, "{aside:?}");
+        tree.write("kept", b"kept");
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(tree)));
+        let refused = dropped.expect_err("the drop refuses the entry that took the name");
+        let refused = refused.downcast_ref::<String>().map(String::as_str);
+        let named = |text: &str| text.contains("another entry stands at the directory's name");
+        assert!(refused.is_some_and(named), "{refused:?}");
+        assert_eq!(std::fs::read(at.join("kept")).ok(), Some(b"kept".to_vec()));
+        std::fs::remove_dir_all(&at).expect("the other directory is removed");
+    }
 }
 
 /// `os` is the text the standard library writes for the system error `code`.
@@ -240,6 +247,8 @@ fn a_step_ends_at_a_section_or_a_step_and_its_items_open_with_a_hyphen_and_one_b
         " - sign.",
         "+\tsign.",
         "10) sign.",
+        "1. sign.",
+        "1) sign.",
     ] {
         assert_eq!(
             refused(cut_all(&planted(line), &[field("7", "Target proof")])),
@@ -359,6 +368,93 @@ fn a_field_ends_at_a_separator_line_ahead_of_text_that_stands_outside_its_item()
     );
     let evidence = text(cut_all(&page(" ", ""), &[field("3", "Evidence")]));
     assert_eq!(evidence, "the tick.");
+}
+
+#[test]
+fn a_field_ends_at_a_line_left_of_its_item_that_opens_a_block_of_its_own() {
+    let page = |line: &str| {
+        format!(
+            "### Step 3: Watch\n- **Action:** read the gate\n  each tick.\n{line}\nThe order stands \
+             here.\n- **Evidence:** the tick.\n"
+        )
+    };
+    let action = |page: &str| text(cut_all(page, &[field("3", "Action")]));
+    for line in [
+        "> The order",
+        " > The order",
+        "- The order",
+        "---",
+        "```",
+        " ~~~text",
+        "-",
+        " *",
+        "+",
+        "1.",
+        " 7)",
+    ] {
+        assert_eq!(
+            action(&page(line)),
+            "read the gate each tick.",
+            "the line {line:?} opens a block outside the item, with no separator line ahead of it"
+        );
+    }
+    for line in [
+        "  > The order",
+        "  - The order",
+        "\t```",
+        "The order",
+        "-The order",
+        "1.5 s",
+    ] {
+        let kept = format!(
+            "read the gate each tick. {} The order stands here.",
+            line.trim()
+        );
+        assert_eq!(
+            action(&page(line)),
+            kept,
+            "the line {line:?} continues the item"
+        );
+    }
+}
+
+#[test]
+fn a_field_ends_at_text_left_of_its_item_behind_a_nested_block_that_closed() {
+    let tree = Tree::new();
+    let region = r#"[{"step": "3", "field": "Action"}]"#;
+    let order = "The order stands here.";
+    let blocks = [
+        ("fence", "  ```\n  gate\n  ```"),
+        ("heading", "  #### Order"),
+        ("break", "  * * *"),
+        ("marker", "  -"),
+    ];
+    for (name, block) in blocks {
+        for (lead, kept) in [("", false), ("  ", true)] {
+            let page = format!(
+                "### Step 3: Watch\n- **Action:** read the gate\n  each tick.\n{block}\n{lead}{order}\n- \
+                 **Evidence:** the tick.\n"
+            );
+            let document = format!("{name}-{}.md", lead.len());
+            tree.write(&document, page.as_bytes());
+            let lines = tree.row(&row_on(&document, region, &within(order)));
+            match kept {
+                true => assert_eq!(lines, NONE, "{name}: the indented text stays in the item"),
+                false => failed_on(
+                    &document,
+                    lines,
+                    &["key in \"The order stands here.\": absent from the region"],
+                ),
+            }
+        }
+    }
+    let open = "### Step 3: Watch\n- **Action:** read the gate\n  > each tick.\nThe order stands \
+                here.\n";
+    assert_eq!(
+        text(cut_all(open, &[field("3", "Action")])),
+        "read the gate > each tick. The order stands here.",
+        "text left of the item continues a paragraph that a nested quote left open"
+    );
 }
 
 #[test]
@@ -1379,22 +1475,8 @@ fn below(path: &str) -> bool {
         .all(|part| matches!(part, Component::Normal(_)))
 }
 
-/// `placed` is `path` with its `.` components dropped and its names joined by `/`, the one place of a
-/// document that rows spell in several ways. A path from the root or through `..` has no place.
-fn placed(path: &str) -> Option<String> {
-    let mut names = Vec::new();
-    for part in Path::new(path).components() {
-        match part {
-            Component::Normal(name) => names.push(name.to_str()?),
-            Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    Some(names.join("/"))
-}
-
 /// `copied` holds the committed table under `tables` and, under `documents`, the raw bytes of each
-/// document its rows name, each at its place.
+/// document, using the path named by the referencing row.
 fn copied() -> Tree {
     let tree = Tree::new();
     let read = |root: &Path, path: &Path| {
@@ -1405,16 +1487,13 @@ fn copied() -> Tree {
         .rows()
         .iter()
         .filter_map(|row| match &row.form {
-            Form::Words { document, .. } | Form::Entries { document, .. } => Some(document),
+            Form::Words { document, .. } | Form::Entries { document, .. } => Some(document.clone()),
             Form::Hand { .. } => None,
-        })
-        .map(|document| {
-            placed(document)
-                .unwrap_or_else(|| panic!("{document:?} names no path below the tree's top"))
         })
         .collect();
     assert!(documents.contains(RECORD_PATH));
     for path in &documents {
+        assert!(below(path), "{path:?} names no path below the tree's top");
         tree.write(
             &format!("documents/{path}"),
             read(&top(), Path::new(path)).as_bytes(),
@@ -1459,9 +1538,6 @@ fn edited(edit: Option<(&str, &str)>) -> Tree {
 
 #[test]
 fn the_walking_cases_hold_a_copy_of_the_committed_tree_and_fail_on_a_record_that_changes_a_word() {
-    assert_eq!(placed("./docs/./a.md").as_deref(), Some("docs/a.md"));
-    assert_eq!(placed("/docs/a.md"), None);
-    assert_eq!(placed("docs/../a.md"), None);
     let same = copied();
     assert_eq!(same.walk(Kind::Words), [] as [String; 0]);
     assert_eq!(same.walk(Kind::Entries), [] as [String; 0]);
@@ -1904,6 +1980,13 @@ fn a_row_fails_on_a_runbook_behind_a_link_over_the_input_limit_or_of_no_utf_8() 
             [format!(
                 "tables/t.json row 0 case c: document {spelled}: the path holds an empty or `.` component"
             )]
+        );
+    }
+    for spelled in ["crates/./x.rs", "crates//x.rs"] {
+        assert_eq!(
+            written(spelled),
+            Err("the path holds an empty or `.` component".to_owned()),
+            "{spelled}"
         );
     }
 }

@@ -3,9 +3,9 @@
  "version": 1,
  "pins": {
   "acceptance_sha256": "a5937e64c35df6aced4f0b3c0456420e914cefba47e8ff1782839f93dc08748a",
-  "hardware_profiles_sha256": "c38e09b9767eb748f5bff7bdcdf31ce9b3bee590a1ed4b9313d108f467e55a8e",
+  "hardware_profiles_sha256": "735990d42d5d3fc9e3161917234455b3c938502ef1f7fe362d91d999daba26ae",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "f4834bcdb3fc9dc02bf8ab3326eb1334c190e6c56a0d2839b15859f9e506b28d",
+  "gamedays_sha256": "308a41093a6d94a6d3b8595337841aeccfb8cac911c08d8e4c0681aea4654653",
   "runbooks_sha256": "5a4183a69d8981130976f961f2bf813350cbdce6edd8bf14980c8ef36ce1a422",
   "alarms_sha256": null
  },
@@ -515,7 +515,7 @@
    "kind": "review", "source": "review", "applicability": "applicable", "invalidators": ["policy"],
    "max_age_days": null, "floor": null, "gap_owner": "the owner (O-6)"},
   {"id": "clock-prerequisite", "domain": "dependencies", "class": null, "requirement": "R3",
-   "criterion": "on each host that can run an owner process the bounded-clock daemon starts ahead of the owner's reader, the activation guide's three-read preflight passes, and on x86-64 the record holds the daemon's package, version and build, or the words that no package is deployed, the running daemon executable's digest is that of an executable whose writer a reading in machine order showed in the order that check 12.13 of RB-activation states, and each owner executable is built from a revision that holds the reader's repair commit",
+   "criterion": "on each host that can run an owner process, each check of step 12 of RB-activation reads pass, among them check 12.13 on the bounded-clock daemon's running executable and check 12.14 on the executable of each owner process and on each build its supervisor would start there",
    "kind": "review", "source": "review", "applicability": "applicable", "invalidators": ["revision", "runbook", "policy"],
    "max_age_days": null, "floor": null, "gap_owner": "the owner of the bounded-clock reader"},
   {"id": "route-monotonic", "domain": "overload-and-client-behavior", "class": null, "requirement": "R1",

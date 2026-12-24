@@ -11,20 +11,20 @@ use super::survey::{designate_all, designate_attached, warm};
 use super::world::Recording;
 
 /// The first tick after designation starts the standby's silence bound.
-const NAMED: u64 = START + 200 * S;
+pub(super) const NAMED: u64 = START + 200 * S;
 
 const PROTECTED: (ShardState, Option<Blocker>) = (ShardState::Protected, None);
 const SILENT: (ShardState, Option<Blocker>) =
     (ShardState::StandbySilent, Some(Blocker::StandbySilent));
 
-fn zone(shards: u32) -> Fixture {
+pub(super) fn zone(shards: u32) -> Fixture {
     let mut fixture = Fixture::new(6, shards);
     fixture.waiting = true;
     warm(&mut fixture, 12);
     fixture
 }
 
-fn tick(fixture: &mut Fixture, quiet: &[u64], now_us: u64) -> Tick {
+pub(super) fn tick(fixture: &mut Fixture, quiet: &[u64], now_us: u64) -> Tick {
     for number in (1..=fixture.hosts).filter(|number| !quiet.contains(number)) {
         fixture.publish(number, &[]);
     }
