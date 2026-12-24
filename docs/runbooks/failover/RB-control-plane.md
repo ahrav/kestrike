@@ -250,9 +250,10 @@
   access) and name it behind `2>` at the end of the command line, so that no run's standard error reaches the
   terminal. Read the capture of a run that exits 2 or 1 by its label, with commands that show no part of a
   line behind a label of `{config}`; in them `<capture>` stands for that file. The first,
-  `head -n 1 <capture> | grep -o -E '^kestrike-reconciler: [^:]+: (configuration file:|configuration field|zone configuration refused:|directory file:|status key file:)'`,
-  prints the opening words of the capture's first line where it opens so, the program's name, the path it was
-  given and one of the five labels, and no other part of the file. One of the first three labels is a
+  `grep -m 1 '^kestrike-reconciler: ' <capture> | grep -o -E '^kestrike-reconciler: [^:]+: (configuration file:|configuration field|zone configuration refused:|directory file:|status key file:)'`,
+  prints the opening words of the program's first line in the capture where that line opens so, the program's
+  name, the path it was given and one of the five labels, and no other part of the file; a line of `sudo`
+  ahead of the program's changes nothing of it. One of the first three labels is a
   refused `{config}`: read the file with no further command. `directory file:` or `status key file:` is a
   line this step reads whole. Where that command prints nothing, two reads that print their exit status and
   nothing else tell two other lines this step reads whole, each by a 0:
@@ -740,7 +741,8 @@
       behind the state directory's lock and carries no path of `{config}` ahead of it: an input file stands in
       `{state_dir}`, no change of `directory`, `status_key` or `state` is a repair of this step, and no file of
       `{state_dir}` is moved here. Keep the unit stopped and escalate to `{escalation_owner}` with the line,
-      which the loader did not print and which quotes no file. A `{config}` that another user owns
+      which the loader did not print and which holds of `{config}` the state directory's path alone. A
+      `{config}` that another user owns
       (`it belongs to a user other than root and this process's user`) or that its group or others may write
       (`its group or others may write it`) has no repair in this step either: another writer can have set any
       of those fields, and a change of the file's owner or mode would start the service on them. Read its owner,
@@ -856,7 +858,8 @@
       `{escalation_security}`. A file that its group or others could read was open to them, and a file that
       the unit refused by one of the three lines on a key file's owner and permissions may have been, whatever
       the reading shows now: the case of a
-      readable key file, the last under exit 2, applies to both. Every other reading has no repair in this step. A file
+      readable key file, the last under exit 2, applies to both. Every other reading has no repair in this
+      step. A file
       that another user owns
       (`it belongs to a user other than root and this process's user`), or that its group or others may write
       (`its group or others may write it`), can hold another key than the reconciler's, and a change of its
@@ -1069,7 +1072,9 @@
   a refused `{config}` the error is the unit's exit status and the line's opening words alone, and a journal
   excerpt or a reply of `systemctl status` that this procedure stores holds that line so:
   `sed -E 's/(kestrike-reconciler: [^:]+: (configuration file:|configuration field|zone configuration refused:)).*/\1/'`
-  cuts each such line of what it reads to those words. For
+  cuts each such line of what it reads to those words. Read the result ahead of the store: each line of a
+  refused `{config}` ends at its label, and one that still runs on behind it, as for a path of `{config}`
+  that holds a colon or a message that fills a second line, is cut by hand. For
   `{config}`, both files. For the directory file, the change with every key left out, and for each key that
   changed its host and a SHA-256 of the key ([evidence](README.md#evidence)); a key changes in this step only
   where the running-unit branch restores the last admitted content. The full copies stay in the file's own

@@ -709,7 +709,7 @@ const COMMAND: &str = "\nfn verdict(service: &Service) -> u8 {\n";
 /// `run::` in the second. The case finds each name in that function's body through the cut it bans the name
 /// with, so a cut that took no text fails here. No case runs `fn verdict`, whose listing calls the provider, so
 /// this one reads names, and `the_dispatch_hands_the_verdict_command_to_fn_verdict_alone` holds the arms of the
-/// dispatch and the last statement of `fn verdict`.
+/// dispatch and the statements of `fn verdict`.
 #[test]
 fn the_binary_names_neither_the_state_directory_nor_the_table_in_or_ahead_of_its_verdict() {
     let main = include_str!("main.rs");
@@ -746,10 +746,11 @@ fn dispatched(main: &str) -> Vec<(&str, &str)> {
 
 /// The dispatch arm, at the binary: `fn main` hands the `verdict` command to `fn verdict` and to no other
 /// function, hands `fn verdict` no other command, names the command's variant in that one arm alone, and calls
-/// what the dispatch bound over the loaded configuration as its last statement; and `fn verdict` ends in the
-/// call of `process::verdict` over the zone's bounds and its volume listing, so it hands the command on to no
-/// other function of the binary. No case runs `fn verdict`, whose listing calls the provider, so this one reads
-/// the arms and the two statements as text. The control plants `fn run` in the arm of the `verdict` command, and
+/// what the dispatch bound over the loaded configuration as its last statement; and the body of `fn verdict` is
+/// its two statements and no other: it builds the zone's listings and ends in the call of `process::verdict`
+/// over the zone's bounds and the volume listing, so it hands the command on to no other function of the
+/// binary. No case runs `fn verdict`, whose listing calls the provider, so this one reads
+/// the arms and the statements as text. The control plants `fn run` in the arm of the `verdict` command, and
 /// the same reading names it.
 #[test]
 fn the_dispatch_hands_the_verdict_command_to_fn_verdict_alone() {
@@ -758,8 +759,12 @@ fn the_dispatch_hands_the_verdict_command_to_fn_verdict_alone() {
     assert_eq!(dispatched(main), arms);
     assert_eq!(main.matches("Command::Verdict").count(), 1);
     assert!(body(main, ENTRY).ends_with("\n    ExitCode::from(serve(&service))"));
-    let last = "\n    process::verdict(service.bounds(), &mut volumes)";
-    assert!(body(main, COMMAND).ends_with(last));
+    let statements = [
+        "    let (_, mut volumes) =",
+        "        aws::listings(service).expect(\"config::load accepted the zone's listings\");",
+        "    process::verdict(service.bounds(), &mut volumes)",
+    ];
+    assert_eq!(body(main, COMMAND), statements.join("\n"));
     let arm = "Command::Verdict { config } => (config, verdict),";
     let planted = main.replacen(arm, "Command::Verdict { config } => (config, run),", 1);
     let wrong = [("Init", "init"), ("Run", "run"), ("Verdict", "run")];
