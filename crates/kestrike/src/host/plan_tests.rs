@@ -285,6 +285,17 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     };
     let words = "the warm load's guard passes its limit".to_owned();
     assert_eq!(refusal(&wide), (sizing.clone(), words));
+    // Four million keys on 256 GiB charge the engine more than its budget of 256 MiB, which the storage's own
+    // budget refuses. The charge asked is the storage's figure, so the case holds the words up to it.
+    let crowded = Config {
+        volume_bytes: 1 << 38,
+        keys_max: 1 << 22,
+        ..configured()
+    };
+    let (keys, words) = refusal(&crowded);
+    assert_eq!(keys, sizing);
+    let over = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
+    assert!(words.starts_with(over), "{words}");
     // An object of 1 GiB lies above the storage's ceiling of 512 MiB. On a volume wide enough for its prefix
     // the storage's own validation refuses it, with its length beside its 64 bytes of metadata.
     let oversized = Config {
