@@ -3298,6 +3298,15 @@ fn put_times(case: &Case, key: &str) -> Vec<u64> {
         .collect()
 }
 
+fn puts_behind_the_build(case: &Case, key: &str) -> usize {
+    calls(case, "cargo").first().map_or(0, |built| {
+        put_times(case, key)
+            .iter()
+            .filter(|at| **at > time(built))
+            .count()
+    })
+}
+
 fn published(case: &Case, head: &str) -> bool {
     case.object("current.json")
         .is_some_and(|current| Some(current) == case.object(&format!("commits/{head}.json")))
@@ -3899,20 +3908,16 @@ fn a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on() {
     fs::write(case.dir.join("git.head"), &head).expect("the head");
     let failing = case.dir.join(format!("aws.fail.put-object.{record}"));
     fs::write(&failing, "").expect("failing puts of the record");
-    case.script("cargo.ms", "3500");
+    let held = case.dir.join("cargo.hold");
+    fs::write(&held, "").expect("a held build");
     let publisher = publish(&case);
+    case.wait_for("a second put of the record inside the build", |case| {
+        puts_behind_the_build(case, record) >= 2
+    });
+    fs::remove_file(&held).expect("the build ends");
     case.wait_for("the head's publication beside failing puts", |case| {
         published(case, &head)
     });
-    let built = time(&calls(&case, "cargo")[0]);
-    let attempts = put_times(&case, record)
-        .into_iter()
-        .filter(|at| (built..built + 3_500).contains(at))
-        .count();
-    assert!(
-        attempts >= 2,
-        "the helper puts again behind a put that failed: {attempts} attempts in one build"
-    );
     let fetches = |case: &Case| {
         calls(case, "git")
             .iter()
@@ -3927,7 +3932,9 @@ fn a_failing_put_of_the_publishers_record_is_printed_and_the_loop_goes_on() {
         "no put of the record succeeded"
     );
     fs::remove_file(&failing).expect("the puts succeed");
-    case.wait_for("a stored record", |case| case.object(record).is_some());
+    case.wait_for("a stored record", |case| {
+        !publisher_records(case).is_empty()
+    });
     let output = stop(publisher);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let log = case.log();
@@ -3964,14 +3971,8 @@ fn a_stop_inside_a_build_ends_the_publisher_beside_failing_record_puts() {
         .expect("failing puts of the record");
     fs::write(case.dir.join("cargo.hold"), "").expect("a held build");
     let publisher = publish(&case);
-    case.wait_for("two failed puts of the record inside the build", |case| {
-        calls(case, "cargo").first().is_some_and(|built| {
-            put_times(case, record)
-                .iter()
-                .filter(|at| **at > time(built))
-                .count()
-                >= 2
-        })
+    case.wait_for("a second put of the record inside the build", |case| {
+        puts_behind_the_build(case, record) >= 2
     });
     let asked = Instant::now();
     stop(publisher);
@@ -3980,9 +3981,15 @@ fn a_stop_inside_a_build_ends_the_publisher_beside_failing_record_puts() {
         "the stop ends the held build and the helper: {:?}",
         asked.elapsed()
     );
+    let local = read_json(&case.dir.join("publisher").join(record));
+    assert_eq!(
+        (&local["outcome"], &local["reason"]),
+        (&json!("running"), &json!("build")),
+        "the stopped pass writes no outcome: {local:#}"
+    );
     assert!(
-        case.object(record).is_none() && case.object("current.json").is_none(),
-        "the stopped pass stores no record and publishes nothing"
+        case.object("current.json").is_none(),
+        "the stopped build publishes nothing"
     );
 }
 
