@@ -450,7 +450,7 @@
   {"case": "the_committed_control_plane_guide_reads_a_null_directory_version_and_an_instance_listing_short_beside_others",
    "document": "docs/runbooks/failover/RB-route-control-plane.md",
    "region": [{"cells": "sources-unread", "cell": 4}],
-   "in": ["Before a restore that would write `zone_hold` `false`, see RB-zone-hold step 1's Rollback for the read."]},
+   "ends": "as the last rule of [editing the directory file](README.md#editing-the-directory-file) states. Before a restore that would write `zone_hold` `false`, see RB-zone-hold step 1's Rollback for the read."},
   {"case": "the_committed_network_guide_reads_the_count_in_the_part_blocks_the_partition_read_and_ends_at_an_observation",
    "document": "docs/runbooks/failover/RB-route-network.md",
    "region": [{"cells": "self-suspect-zone", "cell": 3}],
