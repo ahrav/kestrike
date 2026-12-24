@@ -891,11 +891,18 @@ impl<K: Kernel> Binder<K> {
         let ip = Cell::new(ip);
         let (found, net, seen) = self
             .host
-            .resolve_eni_while(&self.kernel, request.metadata, request.id, seen, |netdev| {
-                let (state, kept) = (self.host).net_state_listed(&self.kernel, ip.take(), netdev);
-                read.set(kept);
-                state
-            })
+            .resolve_eni_while(
+                &self.kernel,
+                request.metadata,
+                request.id,
+                seen,
+                |(netdev, mac)| {
+                    let (state, kept) =
+                        (self.host).net_state_listed(&self.kernel, ip.take(), netdev, Some(mac));
+                    read.set(kept);
+                    state
+                },
+            )
             .map_err(BindError::Eni)?;
         self.vfio_ready(&found.bdf, posture)?;
         Ok((found, net.map_err(BindError::Eni)?, seen))

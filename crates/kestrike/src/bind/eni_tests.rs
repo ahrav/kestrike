@@ -100,13 +100,18 @@ fn the_configured_eni_resolves_to_its_device() {
     assert_eq!((eni.device_number, eni.network_card), (1, 0));
     let (_, during, _) = fixture
         .host
-        .resolve_eni_while(&SysfsKernel, &FakeMetadata::new(), ENI, None, |netdev| {
-            netdev.to_owned()
-        })
+        .resolve_eni_while(
+            &SysfsKernel,
+            &FakeMetadata::new(),
+            ENI,
+            None,
+            |(netdev, mac)| (netdev.to_owned(), mac),
+        )
         .unwrap();
     assert_eq!(
-        during, "ens6",
-        "the work beside the field requests gets the device"
+        during,
+        ("ens6".to_owned(), eni.mac),
+        "the work beside the field requests gets the device and the MAC the listing matched"
     );
 }
 
@@ -183,7 +188,7 @@ fn a_sighting_resolves_the_same_eni() {
         let ran = std::cell::Cell::new(0);
         let (again, netdev, _) = fixture
             .host
-            .resolve_eni_while(&SysfsKernel, &counting, ENI, Some(&seen), |netdev| {
+            .resolve_eni_while(&SysfsKernel, &counting, ENI, Some(&seen), |(netdev, _)| {
                 ran.set(ran.get() + 1);
                 netdev.to_owned()
             })
@@ -213,7 +218,7 @@ fn a_sighting_reruns_the_device_work_on_a_renamed_device() {
             &FakeMetadata::new(),
             ENI,
             Some(&seen),
-            |netdev| {
+            |(netdev, _)| {
                 if ran.borrow().is_empty() {
                     fs::rename(net.join("ens6"), net.join("ens9")).unwrap();
                     rename_listed(

@@ -851,7 +851,7 @@ impl Host {
         metadata: &dyn Metadata,
         eni: &str,
         seen: Option<&Sighting>,
-        during: impl Fn(&str) -> R,
+        during: impl Fn((&str, [u8; 6])) -> R,
     ) -> Result<(Eni, R, Sighting), EniError> {
         if !is_eni_id(eni) {
             return Err(EniError::Id);
@@ -891,7 +891,7 @@ impl Host {
         // when the device then under that name carries the MAC the listing
         // matched and sits on that function.
         let on_device = |mac: [u8; 6], netdev: &String| {
-            let ran = during(netdev);
+            let ran = during((netdev, mac));
             let bdf = self.ena_function(netdev).and_then(|bdf| {
                 if self.netdev_carries_on(netdev, mac, &bdf) {
                     Ok(bdf)
@@ -1193,7 +1193,7 @@ impl Host {
     /// counter is unreadable, is not a number or moved while the state was
     /// read (`"name"`).
     pub fn net_state(&self, kernel: &dyn Kernel, netdev: &str) -> Result<NetState, EniError> {
-        self.net_state_listed(kernel, None, netdev).0
+        self.net_state_listed(kernel, None, netdev, None).0
     }
 
     pub(crate) fn net_state_listed<'k>(
@@ -1201,13 +1201,14 @@ impl Host {
         kernel: &'k dyn Kernel,
         shows: Option<IpShows<'k>>,
         netdev: &str,
+        carried: Option<[u8; 6]>,
     ) -> (Result<NetState, EniError>, Listings) {
         let mut kept = Listings::default();
         let shows = match shows {
             Some(shows) => Ok(shows),
             None => IpShows::start(kernel).map_err(|_| EniError::Unverifiable("ip")),
         };
-        let state = shows.and_then(|shows| self.net_state_from(shows, netdev, &mut kept));
+        let state = shows.and_then(|shows| self.net_state_from(shows, netdev, carried, &mut kept));
         (state, kept)
     }
 
@@ -1231,6 +1232,7 @@ impl Host {
         &self,
         shows: IpShows<'_>,
         netdev: &str,
+        carried: Option<[u8; 6]>,
         kept: &mut Listings,
     ) -> Result<NetState, EniError> {
         let counter = self.sys.join("kernel/uevent_seqnum");
@@ -1239,14 +1241,20 @@ impl Host {
                 .and_then(|text| text.parse::<u64>().ok())
                 .ok_or(EniError::Unverifiable("name"))
         };
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("captureRead");
         let before = sequence()?;
         self.leader_network("addresses")?;
         let state = self.net_state_pass(shows, netdev, kept);
         if state.is_err() && kept.output.is_none() && kept.output6.is_none() {
             return state;
         }
+        let address = self.sys.join("class/net").join(netdev).join("address");
+        let held = carried.is_none_or(|mac| {
+            self.kernel_text(&address).and_then(|text| parse_mac(&text)) == Some(mac)
+        });
         let still = sequence().ok() == Some(before);
-        if !still {
+        if !(still && held) {
             *kept = Listings::default();
         }
         let state = state?;

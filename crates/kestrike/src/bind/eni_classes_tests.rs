@@ -1,7 +1,7 @@
 use super::binder::{BindError, BindRequest, EniRequest};
 use super::binder_tests::{ALLOWLISTED, PEERS, neighbors_untouched, new_binder, untouched};
 use super::eni::{EniClass, EniClasses, EniError};
-use super::fixture::{ENI, ENS6_ADDRESS, ENS6_LINK, FakeKernel, FakeMetadata, Fixture};
+use super::fixture::{ENI, ENI_MAC, ENS6_ADDRESS, ENS6_LINK, FakeKernel, FakeMetadata, Fixture};
 
 pub(super) const ROUTES: &str = "ip -4 -o route show table all dev ens6";
 const RULES: &str = "ip -4 -o rule show";
@@ -176,7 +176,7 @@ fn a_configured_second_interface_refuses_with_management_and_lists_its_three_cla
 }
 
 fn read(fixture: &Fixture, kernel: &FakeKernel) -> (Result<(), EniError>, EniClasses) {
-    let (state, kept) = fixture.host.net_state_listed(kernel, None, "ens6");
+    let (state, kept) = fixture.host.net_state_listed(kernel, None, "ens6", None);
     (state.map(drop), kept.classes())
 }
 
@@ -273,6 +273,11 @@ fn a_class_reads_none_only_where_the_capture_read_its_listings_whole() {
             "a stray line",
             format!("{ENS6_ADDRESS}words behind a newline\n"),
             "text",
+        ),
+        (
+            "an address text with a prefix of 33",
+            ENS6_ADDRESS.replace("10.0.1.5/24", "10.0.1.5/33"),
+            "addresses",
         ),
     ] {
         let fixture = Fixture::new(512);
@@ -852,5 +857,112 @@ fn ipv6_routes_in_a_namespace_with_no_ipv6_address_need_their_table_witness() {
             (&expected, &expected),
             "{classes:?}"
         );
+    }
+}
+
+#[test]
+fn a_name_that_another_device_took_ahead_of_the_capture_hands_out_no_class() {
+    let fixture = Fixture::new(4096);
+    fixture.file(
+        "proc/thread-self/net/route",
+        &format!("{ROUTE_TABLE}{ENS6_DEFAULT}"),
+    );
+    let binder = new_binder(&fixture);
+    set(
+        &binder.kernel,
+        ROUTES,
+        Some(format!("{MAIN}{POLICY}{LOCAL}")),
+    );
+    set(
+        &binder.kernel,
+        RULES,
+        Some(format!("{HOST_RULES}{POLICY_RULE}")),
+    );
+    let metadata = FakeMetadata::new();
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = eni_bind(&metadata, &manifest);
+    let (bound, _, classes) = binder.bind_listed(&request);
+    assert!(
+        matches!(bound, Err(BindError::Eni(EniError::Management))),
+        "{bound:?}"
+    );
+    assert_eq!(
+        classes.rules,
+        listed(&["32765: from 10.0.1.5 lookup 10001"]),
+        "premise: the interface's own listings are handed out"
+    );
+    let address = fixture.host.sys.join("class/net/ens6/address");
+    let taken = address.clone();
+    let ahead = super::replay_control::ahead_of("captureRead", move || {
+        std::fs::write(&taken, "0a:11:22:33:44:99\n").unwrap();
+    });
+    let (bound, _, classes) = binder.bind_listed(&request);
+    drop(ahead);
+    assert_eq!(
+        std::fs::read_to_string(&address).unwrap(),
+        "0a:11:22:33:44:99\n",
+        "premise: the name changed hands ahead of the capture's first read"
+    );
+    assert!(
+        matches!(bound, Err(BindError::Eni(EniError::Management))),
+        "the refusal stays: {bound:?}"
+    );
+    assert_eq!(classes, EniClasses::default());
+    assert!(!fixture.state_dir().join("mappings").exists());
+    assert_reads_alone(&binder);
+}
+
+#[test]
+fn the_capture_keeps_its_listings_only_while_the_name_carries_the_mac_it_was_found_by() {
+    let found = super::eni::parse_mac(ENI_MAC).unwrap();
+    let other = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x99];
+    let rule = listed(&["32765: from 10.0.1.5 lookup 10001"]);
+    let rows: [(&str, Option<[u8; 6]>, Option<&str>, bool); 5] = [
+        (
+            "a capture given no MAC",
+            None,
+            Some("0a:11:22:33:44:99\n"),
+            true,
+        ),
+        (
+            "the MAC the name carries",
+            Some(found),
+            Some("0A:11:22:33:44:55\n"),
+            true,
+        ),
+        (
+            "another MAC than the name carries",
+            Some(other),
+            Some("0a:11:22:33:44:55\n"),
+            false,
+        ),
+        (
+            "an address that is no MAC",
+            Some(found),
+            Some("0a:11:22:33:44\n"),
+            false,
+        ),
+        ("no address to read", Some(found), None, false),
+    ];
+    for (name, carried, address, kept) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        set(&kernel, RULES, Some(format!("{HOST_RULES}{POLICY_RULE}")));
+        let entry = fixture.host.sys.join("class/net/ens6/address");
+        match address {
+            Some(text) => std::fs::write(&entry, text).unwrap(),
+            None => std::fs::remove_file(&entry).unwrap(),
+        }
+        let (state, listings) = (fixture.host).net_state_listed(&kernel, None, "ens6", carried);
+        assert_eq!(
+            state.map(drop),
+            Err(EniError::Unverifiable("rules")),
+            "the capture's answer stays: {name}"
+        );
+        let classes = listings.classes();
+        match kept {
+            true => assert_eq!(classes.rules, rule, "{name}"),
+            false => assert_eq!(classes, EniClasses::default(), "{name}"),
+        }
     }
 }
