@@ -9,6 +9,7 @@ use super::report::{Host, Ran, captured, command, vacant};
 use super::{USAGE, answer};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
+use crate::genmc::case::tests::socket_at;
 use crate::paths::tests::Scratch;
 use crate::tools::json_field::document::Stop;
 use crate::tools::json_field::replay_support::{
@@ -116,6 +117,7 @@ fn a_failed_open_reads_as_no_failure_only_in_an_evidence_directory_with_no_entry
 fn a_refused_read_behind_a_lane_s_heading_ends_the_summary_with_no_line_printed() {
     const LINK: &str = "Too many levels of symbolic links (os error 40)";
     const SPECIAL: &str = "it is no regular file";
+    const SOCKET: &str = " it is no regular file";
     let rows = [
         ("rc11: credited with pins", "evidence/pins.txt", LINK),
         (
@@ -143,6 +145,16 @@ fn a_refused_read_behind_a_lane_s_heading_ends_the_summary_with_no_line_printed(
             "verification/genmc/expected.json",
             SPECIAL,
         ),
+        (
+            "asan: credited with its envelope",
+            "evidence/qualified.json",
+            SOCKET,
+        ),
+        (
+            "qemu: credited with its guest and envelope",
+            "evidence/guest.json",
+            SOCKET,
+        ),
     ];
     for (name, file, reason) in rows {
         let ended = with_row(include_str!("report_recorded.json"), name, |row| {
@@ -150,16 +162,41 @@ fn a_refused_read_behind_a_lane_s_heading_ends_the_summary_with_no_line_printed(
             let credited = ended(row).expect("the recorded row prints its lines");
             assert!(credited.starts_with("### "), "{name}: {credited}");
             fs::remove_file(&path).expect("the file is removed");
-            std::os::unix::fs::symlink("/dev/null", &path).expect("the link is made");
+            if reason == SOCKET {
+                socket_at(&path);
+            } else {
+                std::os::unix::fs::symlink("/dev/null", &path).expect("the link is made");
+            }
             (path, ended(row))
         });
         let (path, ended) = ended;
+        let reason = reason.trim_start();
         assert_eq!(
             ended,
             Err(Stop::refused(format!("{}: {reason}", path.display()))),
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_link_loop_at_the_genmc_registry_ends_the_summary_behind_the_lines_it_printed() {
+    let name = "genmc: credited for the pr profile";
+    let (credited, stop) = with_row(include_str!("report_recorded.json"), name, |row| {
+        let path = row.dir.join("verification/genmc/expected.json");
+        let credited = ended(row).expect("the recorded row prints its lines");
+        fs::remove_file(&path).expect("the registry is removed");
+        std::os::unix::fs::symlink("expected.json", &path).expect("the link is made");
+        (credited, ended(row).expect_err("a link loop is refused"))
+    });
+    let printed = credited.split("- genmc ").next().expect("a first piece");
+    assert!(printed.starts_with("### GenMC pr profile: credited\n"));
+    assert_eq!((stop.code, stop.stdout.as_str()), (1, printed));
+    assert!(
+        stop.stderr
+            .ends_with("Too many levels of symbolic links (os error 40)"),
+        "{stop:?}"
+    );
 }
 
 #[test]

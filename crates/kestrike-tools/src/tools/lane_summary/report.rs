@@ -209,8 +209,11 @@ impl<'h> Summary<'h> {
     }
 
     pub(super) fn source(&self, path: &Path) -> Result<String, Stop> {
-        let bytes = opened(path, Link::Followed, READ_LIMIT)
-            .map_err(|unopened| self.refusal(&unopened, path))?;
+        let bytes =
+            opened(path, Link::Followed, READ_LIMIT).map_err(|unopened| match unopened {
+                Unopened::Open(_) => unopened.stop(path),
+                Unopened::Read(_) => self.refusal(&unopened, path),
+            })?;
         String::from_utf8(bytes)
             .map(newlines)
             .map_err(|_| Stop::refused(format!("{}: bytes that are no UTF-8", path.display())))

@@ -195,23 +195,30 @@ fn a_fifo_that_holds_bytes_is_refused_by_each_reader_with_its_bytes_unread() {
         unwaited(&fifo, move || sentence(read_json(&read))),
         format!("unreadable {shown}: it is no regular file")
     );
-    let opened = open_nowait(&fifo, Link::Followed).unwrap();
+    let read = fifo.clone();
+    let bounded = unwaited(&fifo, move || {
+        bounded_read(open_nowait(&read, Link::Followed).unwrap(), READ_LIMIT)
+    });
     assert_eq!(
-        bounded_read(opened, READ_LIMIT),
+        bounded,
         Err(Unread::Refused("it is no regular file".to_owned()))
     );
-    let declared = |path: &Path| match crate::scan_barriers::read_declaration(path) {
-        Err(crate::scan_barriers::End::Refused(refusal)) => refusal.sentence().to_string(),
-        _ => panic!("the declaration at {} is read", path.display()),
-    };
-    assert_eq!(
-        declared(&fifo),
-        format!("unreadable declaration {shown}: it is no regular file")
-    );
-    assert_eq!(
-        declared(Path::new("/dev/null")),
-        "unreadable declaration /dev/null: it is no regular file"
-    );
+    #[cfg(target_os = "linux")]
+    {
+        let declared = |path: &Path| match crate::scan_barriers::read_declaration(path) {
+            Err(crate::scan_barriers::End::Refused(refusal)) => refusal.sentence().to_string(),
+            _ => panic!("the declaration at {} is read", path.display()),
+        };
+        let read = fifo.clone();
+        assert_eq!(
+            unwaited(&fifo, move || declared(&read)),
+            format!("unreadable declaration {shown}: it is no regular file")
+        );
+        assert_eq!(
+            declared(Path::new("/dev/null")),
+            "unreadable declaration /dev/null: it is no regular file"
+        );
+    }
     let mut queued = [0u8; 8];
     assert_eq!(held.read(&mut queued).ok(), Some(3), "a reader took bytes");
     assert_eq!(&queued[..3], b"{}\n");

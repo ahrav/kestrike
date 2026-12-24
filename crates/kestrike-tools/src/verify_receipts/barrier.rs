@@ -17,7 +17,7 @@ use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, json_of, same_json, unopene
 use super::starts::{Limit, Starts};
 use super::values::{listed, member, members, said};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::scan_barriers::{self, Class, End, Malformed};
+use crate::scan_barriers::{self, Class, End, Malformed, Site};
 use crate::text::text;
 use crate::{ownership, python};
 
@@ -111,11 +111,9 @@ fn record(evidence: &Path, name: &str) -> Result<Record, Fault> {
 /// `barrier_scan` returns a `Crash` fault for a declaration the scan refuses, and the fault of
 /// a declaration or an extents record nested past the judge's depth.
 fn barrier_scan(
-    declared: &Path,
-    declaration: &[u8],
+    sites: &[Site],
     extents: &Result<Value, Crash>,
 ) -> Result<Result<Object, Text>, Fault> {
-    let sites = scan_barriers::declared_in(declared, declaration).map_err(scan_fault)?;
     let extents = match extents {
         Ok(extents) => extents,
         Err(crash) => {
@@ -125,7 +123,7 @@ fn barrier_scan(
             )));
         }
     };
-    let judgment = match scan_barriers::judge(extents, &sites) {
+    let judgment = match scan_barriers::judge(extents, sites) {
         Ok(judgment) => judgment,
         Err(Malformed::Raised(Class::RecursionError, statement)) => {
             return Err(Fault::new("RecursionError", statement));
@@ -215,8 +213,9 @@ pub fn barrier_receipt(
     let identity = members(&identity)?;
     let declared = top.join(BARRIERS);
     let declaration = scan_barriers::read_declaration(&declared).map_err(scan_fault)?;
+    let sites = scan_barriers::declared_in(&declared, &declaration).map_err(scan_fault)?;
     let extents = record(evidence, "extents.json")?;
-    let scan = barrier_scan(&declared, &declaration, &extents.value)?;
+    let scan = barrier_scan(&sites, &extents.value)?;
     let judged = scan.as_ref().ok();
     let no_scan = Object::new();
     let judged_or_empty = judged.unwrap_or(&no_scan);

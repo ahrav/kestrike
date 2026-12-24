@@ -71,10 +71,10 @@ impl Lane {
         assert_eq!(refusals, ["raw-scan-mismatch"]);
         let declared = lane.scratch.0.join(BARRIERS);
         let declaration = fs::read(&declared).unwrap();
+        let sites = crate::scan_barriers::declared_in(&declared, &declaration)
+            .unwrap_or_else(|_| panic!("the committed declaration holds its sites"));
         let extents = Ok(Value::Object(lane.extents.clone()));
-        let scan = super::barrier_scan(&declared, &declaration, &extents)
-            .unwrap()
-            .unwrap();
+        let scan = super::barrier_scan(&sites, &extents).unwrap().unwrap();
         for (name, value) in scan.into_members() {
             lane.report.insert(name, value);
         }
@@ -341,7 +341,12 @@ fn the_receipt_binds_the_digest_of_the_declaration_bytes_its_sites_and_callers_c
 fn the_receipt_binds_the_digest_of_the_record_bytes_its_scan_was_judged_from() {
     let lane = Lane::new();
     let at = |name: &str| lane.evidence().join(name);
-    let judged = ["extents.json", "report.json"].map(|name| (name, fs::read(at(name)).unwrap()));
+    let judged = ["extents.json", "report.json", "identity.json"].map(|name| {
+        let mut bytes = fs::read(at(name)).unwrap();
+        bytes.extend_from_slice(b" \n");
+        fs::write(at(name), &bytes).unwrap();
+        (name, bytes)
+    });
     let rewritten = |_: &[Text]| {
         let mut failing = lane.extents.clone();
         let Some(Value::Object(sites)) = failing.get_mut("sites") else {
@@ -366,7 +371,8 @@ fn the_receipt_binds_the_digest_of_the_record_bytes_its_scan_was_judged_from() {
         panic!("the inputs are no object");
     };
     for (name, bytes) in judged {
-        assert_ne!(fs::read(at(name)).unwrap(), bytes, "{name} was rewritten");
+        let rewritten = fs::read(at(name)).unwrap() != bytes;
+        assert_eq!(rewritten, name != "identity.json", "{name}");
         let bound = json::line(inputs.get(name).unwrap());
         assert_eq!(
             bound,
@@ -412,7 +418,12 @@ fn a_link_at_a_record_s_name_is_a_fault_ahead_of_the_callers_run() {
 #[test]
 fn an_entry_that_is_no_regular_file_is_no_record_and_bytes_that_are_no_json_keep_their_digest() {
     type Plant = fn(&Path);
-    let plants: [(&str, Plant, &str); 3] = [
+    let plants: [(&str, Plant, &str); 4] = [
+        (
+            "no entry",
+            |_| (),
+            "[Errno 2] No such file or directory: '{path}'",
+        ),
         (
             "a directory",
             |path| fs::create_dir(path).unwrap(),
@@ -421,7 +432,7 @@ fn an_entry_that_is_no_regular_file_is_no_record_and_bytes_that_are_no_json_keep
         ("a FIFO", fifo_at, "it is no regular file"),
         (
             "a socket",
-            |path| drop(std::os::unix::net::UnixListener::bind(path).unwrap()),
+            crate::genmc::case::tests::socket_at,
             "it is no regular file",
         ),
     ];
@@ -475,6 +486,20 @@ fn an_entry_that_is_no_regular_file_is_no_record_and_bytes_that_are_no_json_keep
         json::line(inputs.get("extents.json").unwrap()),
         format!("{:?}", crate::python::hexdigest(b"{"))
     );
+}
+
+#[test]
+fn a_declaration_the_scan_refuses_is_the_fault_ahead_of_a_link_at_the_extents_record() {
+    let lane = Lane::new();
+    let declared = lane.scratch.0.join(BARRIERS);
+    fs::write(&declared, "{}").unwrap();
+    let extents = lane.evidence().join("extents.json");
+    fs::remove_file(&extents).unwrap();
+    std::os::unix::fs::symlink("gone.json", &extents).unwrap();
+    let fault = barrier_receipt(&lane.scratch.0, &lane.evidence(), &no_gap).unwrap_err();
+    let fault = fault.to_string();
+    assert!(!fault.contains("is a symbolic link"), "{fault}");
+    assert!(fault.contains(&declared.display().to_string()), "{fault}");
 }
 
 #[cfg(target_os = "linux")]
