@@ -488,13 +488,15 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
-const LISTED_BY_ANOTHER_CRATE: [&str; 6] = [
+const LISTED_BY_ANOTHER_CRATE: [&str; 8] = [
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
     "tools::measure_pair::schedule::tests::each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it",
     "tools::measure_pair::schedule::tests::a_row_off_its_intended_send_prints_no_line",
     "tools::measure_pair::gate::tests::each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it",
     "tools::measure_pair::schedule::tests::negative_control_an_intended_send_left_unchecked_prints_lines",
+    "tools::measure_pair::rows::tests::each_latency_line_stands_at_the_nearest_rank_between_the_interval_s_ranks",
+    "tools::measure_pair::rows::tests::negative_control_a_floor_rank_stands_at_another_value",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

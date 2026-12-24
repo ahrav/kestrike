@@ -6765,10 +6765,13 @@
         "kestrike_tools": {
           "modules": [
             "tools::measure_pair::gate::tests",
+            "tools::measure_pair::rows::tests",
             "tools::measure_pair::schedule::tests"
           ],
           "tests": [
             "tools::measure_pair::gate::tests::each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it",
+            "tools::measure_pair::rows::tests::each_latency_line_stands_at_the_nearest_rank_between_the_interval_s_ranks",
+            "tools::measure_pair::rows::tests::negative_control_a_floor_rank_stands_at_another_value",
             "tools::measure_pair::schedule::tests::a_row_off_its_intended_send_prints_no_line",
             "tools::measure_pair::schedule::tests::each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it",
             "tools::measure_pair::schedule::tests::negative_control_an_intended_send_left_unchecked_prints_lines"
