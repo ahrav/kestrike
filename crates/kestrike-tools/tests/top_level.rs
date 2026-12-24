@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use crate::pre_push_checks::push::{BINARY, Run, finished, spawn_with_input};
@@ -400,8 +400,7 @@ fn a_git_entry_lost_behind_the_first_read_leaves_no_verdict_on_the_repository_ab
     let body = "#!/bin/sh\n\"$REAL_GIT\" \"$@\"\ncode=$?\n\
                 if [ -d \"$INNER/.git\" ]; then mv \"$INNER/.git\" \"$AWAY\"; fi\nexit $code\n";
     let stand_in = stand.join("git");
-    fs::write(&stand_in, body).expect("the stand-in is written");
-    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("the mode is set");
+    crate::stand_in::executable(&stand_in, body);
     let mut path = stand.clone().into_os_string();
     path.push(":");
     path.push(std::env::var_os("PATH").expect("PATH is set"));
