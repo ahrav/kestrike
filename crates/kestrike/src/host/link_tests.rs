@@ -531,7 +531,7 @@ fn each_message_kind_writes_its_kind_byte_after_the_version() {
             (bytes[..2].to_vec(), bytes[2])
         })
         .collect();
-    assert!(kinds.iter().all(|(version, _)| version == &[0, 4]));
+    assert!(kinds.iter().all(|(version, _)| version == &[0, 5]));
     let mut seen: Vec<u8> = kinds.iter().map(|(_, kind)| *kind).collect();
     seen.sort_unstable();
     seen.dedup();
@@ -622,18 +622,18 @@ fn a_retried_older_nomination_leaves_the_newer_witness_queued() {
 }
 
 #[test]
-fn a_version_5_status_decodes_the_end_labels_of_schema_6_and_refuses_an_ended_exit() {
+fn a_version_6_status_decodes_the_end_labels_of_schema_7_and_refuses_an_ended_exit() {
     use crate::failover::report::{
-        ENTRY_5, ENTRY_6, EndedExit, Exit, ExitOperation, ExitStatus, VolumeEntry,
+        ENTRY_6, ENTRY_7, EndedExit, Exit, ExitOperation, ExitStatus, VolumeEntry,
     };
     let status = full(Phase::Serving, Some(Ended::Rerun));
     let entry = status.entry.unwrap();
     let old = encoded(&Message::Status(Box::new(status)));
     let later = |entry: &VolumeEntry, ending: u8| {
-        let mut bytes = old[..old.len() - ENTRY_5].to_vec();
-        bytes[..2].copy_from_slice(&5_u16.to_be_bytes());
+        let mut bytes = old[..old.len() - ENTRY_6].to_vec();
+        bytes[..2].copy_from_slice(&6_u16.to_be_bytes());
         bytes[super::HEADER + 2] = ending;
-        bytes.extend(entry.encode_as::<ENTRY_6>().unwrap());
+        bytes.extend(entry.encode_as::<ENTRY_7>().unwrap());
         bytes
     };
     for (code, label) in [(9, Ended::RoleChanged), (10, Ended::Takeover)] {

@@ -33,8 +33,8 @@ const LANDED: &[Row] = &[
     ("Frame", (3, 3), (3, 3)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (4, 4), (4, 4)),
-    ("Report", (5, 5), (5, 5)),
+    ("Link", (5, 5), (5, 5)),
+    ("Report", (6, 6), (6, 6)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -88,7 +88,7 @@ keeps the earlier reader until no reconciler executable that a zone's deployment
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 7] = [
+const BREAKS: [Break; 10] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -111,6 +111,14 @@ const BREAKS: [Break; 7] = [
         change: "status-lsn-budget",
         migration: Migration::Telemetry {
             step: (2, 3),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-fence-alarms",
+        migration: Migration::Telemetry {
+            step: (3, 4),
             reader: STATUS_ROAD,
         },
     },
@@ -147,6 +155,24 @@ const BREAKS: [Break; 7] = [
         migration: Migration::Owed {
             before: Versions::one(4),
             after: Versions::one(5),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "clock-class-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(4),
+            after: Versions::one(5),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "clock-class-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(5),
+            after: Versions::one(6),
             work: "format-step-migrations",
         },
     },
@@ -280,6 +306,37 @@ fn the_last_landed_build_and_this_build_are_compatible_outside_the_recorded_brea
 }
 
 #[test]
+fn the_readers_build_admits_a_wave_with_the_landed_build_and_with_a_build_that_seals_the_next_forms()
+ {
+    let current = FormatSet::current();
+    let reads = |low: u32, writes: u32| Versions {
+        reads: (low, low + 1),
+        writes: (writes, writes),
+    };
+    assert_eq!(current.versions(Family::Link), reads(5, 5));
+    assert_eq!(current.versions(Family::Report), reads(6, 6));
+    let with = |link: Versions, report: Versions| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::Link.position()] = link;
+        rows[Family::Report.position()] = report;
+        FormatSet::new(rows).unwrap()
+    };
+    let landed = with(Versions::one(5), Versions::one(6));
+    let sealing = with(reads(5, 6), reads(6, 7));
+    for (present, target) in [
+        (&landed, &current),
+        (&current, &landed),
+        (&current, &sealing),
+        (&sealing, &current),
+    ] {
+        assert_eq!(compatible(present, target), Ok(()));
+    }
+    let direct = FormatRefusal::PresentReads(Family::Link);
+    assert_eq!(compatible(&landed, &sealing), Err(direct));
+    assert!(compatible(&sealing, &landed).is_err());
+}
+
+#[test]
 fn a_family_of_the_table_holds_one_landed_row_or_enters_with_the_table_s_row() {
     let without: Vec<Row> = (LANDED.iter().copied())
         .filter(|row| row.0 != "Probe")
@@ -386,8 +443,8 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
         ["Status left the table at 3 with no telemetry break that ends there"]
     );
     assert_eq!(
-        unrecorded(&with_row("Status", 4), &BREAKS),
-        ["Status left the table at 4 with no telemetry break that ends there"]
+        unrecorded(&with_row("Status", 5), &BREAKS),
+        ["Status left the table at 5 with no telemetry break that ends there"]
     );
     let mut listed = BREAKS.to_vec();
     listed[1].family = "Report";

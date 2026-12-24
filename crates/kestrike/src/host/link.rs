@@ -55,16 +55,16 @@ use super::exit::Exit;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VOLUME, VolumeId};
 use crate::failover::report::{
-    ENTRY_5, ENTRY_6, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry,
+    ENTRY_6, ENTRY_7, ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry,
 };
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-/// Link version 4 carries each status's [`Incarnation`] and a 509-byte schema-5 report entry. Changes to the report
+/// Link version 5 carries each status's [`Incarnation`] and a 509-byte schema-6 report entry. Changes to the report
 /// schema or `ENTRY_LEN` require a new link version. Readers return [`LinkError::Version`] on a version mismatch
 /// before decoding the remaining fields.
-pub const VERSION: u16 = 4;
-const _: () = assert!(crate::failover::report::SCHEMA == 5 && ENTRY_LEN == 509 && VERSION == 4);
+pub const VERSION: u16 = 5;
+const _: () = assert!(crate::failover::report::SCHEMA == 6 && ENTRY_LEN == 509 && VERSION == 5);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -78,17 +78,17 @@ const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = status_len(VERSION);
-pub const READS: (u16, u16) = (4, 5);
+pub const READS: (u16, u16) = (5, 6);
 
 const fn status_len(version: u16) -> usize {
     let entry = match version {
-        4 => ENTRY_5,
-        _ => ENTRY_6,
+        5 => ENTRY_6,
+        _ => ENTRY_7,
     };
     HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 5 * 8 + entry
 }
 
-const ENDINGS_4: usize = 8;
+const ENDINGS_5: usize = 8;
 pub const NOMINATE_LEN: usize = HEADER + 4 + TARGET_LEN + 8;
 pub const PEER_LEN: usize = HEADER + 1 + 8;
 
@@ -429,7 +429,7 @@ pub fn encode_status(status: &Status, out: &mut [u8]) -> Result<usize, LinkError
         .map(VolumeEntry::encode)
         .transpose()
         .map_err(LinkError::Entry)?;
-    if VERSION == 4 && usize::from(ended_code(status.ended)) > ENDINGS_4 {
+    if VERSION == 5 && usize::from(ended_code(status.ended)) > ENDINGS_5 {
         return Err(LinkError::Field);
     }
     let mut out = header(out, STATUS_LEN, Kind::Status)?;
@@ -573,7 +573,7 @@ pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
 fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let version = u16::from_be_bytes([body.bytes[0], body.bytes[1]]);
     let endings = match version {
-        4 => &ENDINGS[..ENDINGS_4],
+        5 => &ENDINGS[..ENDINGS_5],
         _ => &ENDINGS[..],
     };
     let phase = usize::from(body.u8())
@@ -607,8 +607,8 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let read_age_us = body.optional(presence & READ_AGE != 0)?;
     let (io, completions, pending) = (body.u64(), body.u64(), body.u64());
     let entry = match version {
-        4 => entry::<ENTRY_5>(body, presence & ENTRY != 0)?,
-        _ => entry::<ENTRY_6>(body, presence & ENTRY != 0)?,
+        5 => entry::<ENTRY_6>(body, presence & ENTRY != 0)?,
+        _ => entry::<ENTRY_7>(body, presence & ENTRY != 0)?,
     };
     Ok(Status {
         shard,
