@@ -57,7 +57,7 @@ use serde_json::{Value, json};
 use super::pen::{self, Limits, Pen};
 use super::{Error, archived, claim, end, fit, gated, held, invalid, outside_archive};
 use crate::archive::Program;
-use crate::record::{Provenance, Text};
+use crate::record::{Digest, Provenance, Text};
 use crate::store::cgroup::Root;
 use crate::store::{present_host, regular_files, remove_tree};
 
@@ -198,6 +198,7 @@ struct Filing {
     /// `refused` records each (base, key) pair for which intake found a
     /// different entry at `failures/ID` than the directory it staged.
     refused: BTreeSet<(PathBuf, String)>,
+    charged: BTreeSet<String>,
 }
 
 /// A started run's number and its archive's build digest.
@@ -205,6 +206,10 @@ struct Filing {
 struct Last {
     run: u64,
     build: Text,
+    /// The run's directories whose handoff the run refused: `wK`, `merge`,
+    /// or the run's number for `runs/N`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refused: Vec<String>,
 }
 
 /// The runs whose planted control was caught and missed.
@@ -1107,13 +1112,39 @@ fn read(root: &Path) -> Result<Option<Record>, Error> {
 /// # Errors
 ///
 /// [`Error::Held`] when record parsing fails.
+/// `decoded` requires `last.build` to parse as a [`Digest`] and returns
+/// [`Error::Held`] for other text.
 fn decoded(bytes: Option<Vec<u8>>) -> Result<Option<Record>, Error> {
     let Some(bytes) = bytes else {
         return Ok(None);
     };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| Error::Held(format!("fuzz.json: {error}")))
+    let record: Record = serde_json::from_slice(&bytes)
+        .map_err(|error| Error::Held(format!("fuzz.json: {error}")))?;
+    let build = record.last.as_ref().map(|last| last.build.as_str());
+    if build.is_some_and(|build| Digest::parse(build).is_none()) {
+        return Err(Error::Held(
+            "fuzz.json: the last run's build is no SHA-256 digest".into(),
+        ));
+    }
+    if let Some(last) = &record.last {
+        let canonical = |number: &str| {
+            let parsed = number.parse::<u64>();
+            parsed.is_ok_and(|parsed| parsed.to_string() == number)
+        };
+        let named = |name: &String| {
+            let worker = name.strip_prefix('w').is_some_and(canonical);
+            worker || name == "merge" || *name == last.run.to_string()
+        };
+        let distinct: BTreeSet<&String> = last.refused.iter().collect();
+        if !last.refused.iter().all(named) || distinct.len() != last.refused.len() {
+            return Err(Error::Held(
+                "fuzz.json: last.refused holds a name that is no `wK`, `merge` or the run's \
+                 number, or holds one twice"
+                    .into(),
+            ));
+        }
+    }
+    Ok(Some(record))
 }
 
 fn store(root: &crate::store::HeldDir, record: &Record) -> io::Result<()> {
@@ -1293,6 +1324,13 @@ fn opened<'a>(
     claimed: &'a crate::store::PrivateDir,
 ) -> Result<Session<'a>, Error> {
     let root = claimed.dir();
+    if worker.provenance.revision.as_str().len() > intake::REVISION {
+        return Err(Error::Rejected(format!(
+            "the archive's revision holds more than {} bytes, the most a finding's record \
+             takes",
+            intake::REVISION
+        )));
+    }
     recovered(&plan.root).map_err(held)?;
     intake::restored(root)?;
     let before = regular_files(&plan.root.join("corpus")).map_err(held)?;
@@ -1331,6 +1369,7 @@ fn opened<'a>(
             record,
             storing: BTreeSet::new(),
             refused: BTreeSet::new(),
+            charged: BTreeSet::new(),
         }),
         stored: Condvar::new(),
         discarding: Mutex::new(intake::Discards::default()),
@@ -1373,6 +1412,7 @@ impl Session<'_> {
         record.last = Some(Last {
             run: self.number,
             build: self.worker.build.clone(),
+            refused: Vec::new(),
         });
         store(self.root, record).map_err(held)?;
         let runs = self.plan.root.join("runs");
@@ -1410,6 +1450,23 @@ impl Session<'_> {
             run: self.number,
             build: &self.worker.build,
             provenance: Some(&self.worker.provenance),
+        }
+    }
+
+    fn refusing(&self, name: String, refusal: Error) -> Error {
+        let mut filing = self.filing.lock().expect("no thread panics holding it");
+        let record = &mut filing.record;
+        let last = record.last.as_mut();
+        if let Some(last) =
+            last.filter(|last| last.run == self.number && !last.refused.contains(&name))
+        {
+            last.refused.push(name);
+        }
+        match store(self.root, record) {
+            Ok(()) => refusal,
+            Err(unstored) => Error::Held(format!(
+                "{refusal}; fuzz.json did not take the refusal: {unstored}"
+            )),
         }
     }
 
@@ -1670,27 +1727,21 @@ impl Session<'_> {
             limit: Instant::now() + RERUN,
         };
         let worked = self.watched(cgroup, 1, |_, pen, slot| {
-            let ended = self.waited(pen, &job, slot)?;
-            let Some((ended, log)) = ended.filter(|(ended, _)| !ended.stopped) else {
+            let Some((ended, log)) = self.waited(pen, &job, slot)? else {
                 return Ok(Worked::Stopped);
             };
             self.standing(&control)?;
-            let handed = intake::handed(&control, OsStr::new("w"), &job)?;
+            let failure = Failure::of("planted", &control, OsStr::new("w"), &job, &ended, &log)?
+                .under(self.root, &["control"]);
+            if ended.stopped {
+                return Ok(Worked::Stopped);
+            }
             if !reports_counters(&log).map_err(held)? {
                 return Err(uncounted(&job.log, &ended));
             }
             if !ended.failed() {
                 return Ok(Worked::Passed);
             }
-            let failure = Failure::of(
-                "planted",
-                &control,
-                OsStr::new("w"),
-                &job,
-                &ended,
-                &log,
-                handed,
-            );
             let base = Base {
                 dir: &control,
                 path: &base,
@@ -1715,13 +1766,7 @@ impl Session<'_> {
     /// [`Error::Held`] when the name gives another entry or none, and for
     /// a failed status query.
     fn standing(&self, control: &crate::store::HeldDir) -> Result<(), Error> {
-        let named = self.root.holds(OsStr::new("control"), control);
-        if named.map_err(held)? {
-            return Ok(());
-        }
-        Err(Error::Held(
-            "control gives another entry than the directory this run made for its control".into(),
-        ))
+        intake::standing_under(self.root, &["control"], control)
     }
 
     /// Counts a control that ran to its end and stores the record:
@@ -1829,20 +1874,15 @@ impl Session<'_> {
             let Some((mut one, log)) = self.waited(pen, &job, slot)? else {
                 break;
             };
-            self.standing_run(&run)?;
-            let handed = intake::handed(&run, OsStr::new(&name), &job)?;
+            self.standing_run(&run)
+                .map_err(|refusal| self.refusing(self.number.to_string(), refusal))?;
+            let run_number = self.number.to_string();
+            let failure = Failure::of("campaign", &run, OsStr::new(&name), &job, &one, &log)
+                .map_err(|refusal| self.refusing(name.clone(), refusal))?
+                .under(self.root, &["runs", &run_number]);
             let failed = one.failed();
             if failed {
                 let count = self.failed.fetch_add(1, Ordering::Relaxed) + 1;
-                let failure = Failure::of(
-                    "campaign",
-                    &run,
-                    OsStr::new(&name),
-                    &job,
-                    &one,
-                    &log,
-                    handed,
-                );
                 let filed =
                     self.intake(&self.base(), &self.origin(), &failure, Some((pen, slot)))?;
                 one.filed = Some(filed);
@@ -1924,17 +1964,12 @@ impl Session<'_> {
             let Some((mut ended, log)) = self.waited(pen, &job, slot)? else {
                 return Ok(None);
             };
-            self.standing_run(&run)?;
-            let handed = intake::handed(&run, OsStr::new("merge"), &job)?;
-            let failure = Failure::of(
-                "campaign",
-                &run,
-                OsStr::new("merge"),
-                &job,
-                &ended,
-                &log,
-                handed,
-            );
+            self.standing_run(&run)
+                .map_err(|refusal| self.refusing(self.number.to_string(), refusal))?;
+            let number = self.number.to_string();
+            let failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended, &log)
+                .map_err(|refusal| self.refusing("merge".into(), refusal))?
+                .under(self.root, &["runs", &number]);
             ended.filed = self.drained(&self.origin(), &failure, Some((pen, slot)))?;
             Ok(Some((ended, attempts(&log))))
         })?;
