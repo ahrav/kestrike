@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use super::chaos_checks::{GAMEDAY_RUN, HOST_STOP_CASES, HOST_STOP_RUN};
 use super::push::{
-    Fixture, LIMIT, ROW_LOCK, Tool, alive, directory, filled, finished, group_ended, process_id,
-    signal, waited,
+    Fixture, LIMIT, ROW_LOCK, Tool, alive, directory, filled, finished, group_ended, masked,
+    process_id, signal, waited,
 };
 use super::row_place::{INPUT, entries, own, real, row};
 use crate::restart::{executable, shell_token, shell_word, started_by_shell};
@@ -639,6 +639,27 @@ fn a_signal_while_the_row_s_cargo_runs_ends_its_group_and_unlocks() {
 }
 
 #[test]
+fn a_signal_while_the_row_s_cargo_runs_leaves_the_row_s_output_on_standard_output() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_HOLD", "1");
+    let (held, _) = row(&fx);
+    let printed = "running 1 test\ntest host_stop::held has been running for over 60 seconds\n";
+    let head = fx.commit(&[("row-output", printed)]);
+    let tool = fx.start(&Fixture::input(&[(&head, &held)]));
+    let leader = process_id(&fx.logged(".leader"));
+    signal(tool.id(), libc::SIGTERM);
+    let run = finished(tool);
+    assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
+    assert_eq!(run.stdout, printed, "{}", run.stderr);
+    assert!(!masked(&run.stderr).contains(": N s\n"), "{}", run.stderr);
+    assert!(group_ended(leader), "the row's cargo ends");
+    assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+}
+
+#[test]
 fn a_killed_push_leaves_the_lock_held_until_its_cargo_ends_and_a_second_push_waits_for_it() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
@@ -1024,7 +1045,14 @@ fn the_tool_closes_the_lock_s_descriptor_ahead_of_the_notice() {
         "the tool still runs while its standard error takes no write"
     );
     assert_eq!(run.code, Some(0), "{printed}");
-    assert_eq!(printed, notice(&fx, &head, group));
+    assert_eq!(
+        masked(&printed),
+        format!(
+            "pre-push: {}: {HOST_STOP_RUN}: N s\n{}",
+            &head[..12],
+            notice(&fx, &head, group)
+        )
+    );
     assert!(reaped(ended).is_some(), "the ended process is reaped");
 }
 
@@ -1356,6 +1384,11 @@ fn a_lock_name_that_holds_a_link_or_a_directory_fails_the_row_before_cargo_start
                 "pre-push: failed: {HOST_STOP_RUN}: the lock {} {state}\n",
                 path.display()
             )),
+            "{state}: {}",
+            run.stderr
+        );
+        assert!(
+            !masked(&run.stderr).contains(": N s\n"),
             "{state}: {}",
             run.stderr
         );

@@ -330,6 +330,22 @@ row to [Rules held twice](#rules-held-twice).
    reader of a regression target in `bash scripts/tool.sh verify-receipts admit` resolves no case id of
    `tools`, so an intake record that names such a test waits for that reader's own change.
 
+On Linux with glibc, each process of `tools`, a case that is started again included, arranges two
+things before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the
+executable:
+
+- `mallopt` sets the trim threshold to 128 KiB, glibc's starting value. The call ends glibc's raising
+  of the mmap and trim thresholds at the free of a large mapped block, so an arena goes on returning
+  to the kernel a free top of that size or more.
+- A `pthread_atfork` prepare handler calls `malloc_trim` ahead of one in 64 of the forks the process
+  makes through the C library's `fork`. A start through `posix_spawn` runs no fork handler.
+
+The cases run as threads of one process and glibc keeps what a thread frees in that thread's arena.
+A fork copies the page tables of the process's resident memory, so a start behind a `pre_exec` hook
+costs time in proportion to what the process holds resident. The case
+`a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks` checks both settings in a
+process of its own, since its readings count the whole process's allocator and resident memory.
+
 A unit test file runs in the library's test executable, a second executable beside `tools`. On Linux
 outside Miri, each process of that executable, a role that a case starts again included, arranges
 three things before `main` (`crates/kestrike-tools/src/restart/watcher.rs`). They hold for every case
@@ -586,11 +602,10 @@ declares a case adds its row there and leaves the recorded documents as they are
 of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds each added case to that place.
 `compare` and the listing tests read the runner's listing with the added cases taken out, and the
 registry case `each_cited_control_entry_is_its_control_text` holds each added case to its row's
-outcome and shard. `declaration` of `crates/kestrike-tools/tests/judge_quint_replay.rs` writes
-`QUINT_INSTALL`, the `quint.install` of the registry the rows were recorded over, in place of the
-checkout's and removes the added cases from the registry and the roster that each start of the
-judge's replay reads, so each row of the replay is judged under the recorded digest; the step
-`trees` of the lane's install holds the installed tree to the checkout's `quint.install`.
+outcome and shard. The cases of `crates/kestrike-tools/tests/judge_quint_words/` judge evidence
+that holds a result of every case the runner lists, each added case among them, under the
+checkout's registry; the step `trees` of the lane's install holds the installed tree to the
+checkout's `quint.install`.
 The same change adds a case to the family's test file for the new case's
 fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
 cases whose search and whose mutation the added case shares.
@@ -643,8 +658,22 @@ the two family CLI recordings, `over.properties` names the models whose property
 `crates/kestrike-tools/src/judge_quint/registry_tests.rs` holds the two to that pair. The rows of
 `over.controls` and of `written` restate entries of the checkout's registry, which
 `each_cited_control_entry_is_its_control_text` compares with them on each run, so a change of the
-registry leaves that blob as it is. `over.registry` of `judge_quint_replay_recorded.json` names the
-registry that recording laid over the tree beside the paths.
+registry leaves that blob as it is.
+
+A recording whose header holds `again` took the rows it names over a later tree: each path of
+`again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
+head's `blobs` where `again` holds none, and each path of `again.changed` written from the
+document that holds its text. The fenced tenure model and its
+23 replay traces were laid this way under the 493 tenure rows of `sweep_listing_recorded.json` and
+of `sweep_recorded.json`, the tenure rows of `traces_recorded.json`, `run_recorded.json` and
+`judge_quint/view_recorded.json`,
+every row of `tests/quint_tenure_replay_recorded.json` and the two tenure rows of
+`tests/quint_check_command_recorded.json`. Each states in `again.command` how the tool
+or the frozen script gave the rows. The frozen tree's `tenure_fixtures.py` is the
+frozen writer with the recipes of the 23 traces, whose lines
+`tests/tenure_fixtures_program_recorded.json` holds, and the frozen tree's `tenure_check.py` is the frozen check
+program whose case generator yields the tenure cases the tool lists at the head, field for field,
+whose lines `tests/tenure_check_program_recorded.json` holds.
 
 A header that holds a `note` on the loss family beside `over` was taken with that family's files
 laid over the same tree, as the note states them: `quint/loss.qnt` and the traces of
@@ -653,57 +682,30 @@ them, and a copy of the first commit's loss check program with the declarations 
 `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The note names the model's blob,
 the copy's blob where a row depends on the copy, and the rows that hold that family's change.
 
-`judge_quint_replay_recorded.json` and `quint_replay_report/watermark_run_recorded.json` hold the
-programs that recorded their rows, and neither program prints `over`. Each of the two headers
-states its invocation over the overlay in `command`, as numbered steps: a checkout of the base that
-`commit` names; the paths of `over.paths` with the blob of each, which `over.blobs` names as the
-sweep recording does; the check of the tree the rows come from; the recorder's start; and the step
-that lays `over` into the head the recorder printed, which `over.step` names. In the judge's
-header that step also lays `note` and `entered`, both written by hand, and takes out of `rows` and
-`files` what the names of `MOVED` in `tests/judge_quint_replay.rs` hold, while the head's `rows`
-keeps the recorder's own counts. The judge's `command` also states how the registry of that tree
-is made from the registry of the commit that holds the rows: with the recorded `quint.install`
-and without the cases the fixture does not name, every other byte unchanged. The runner's recorder
-starts on a commit of the overlay tree, where its own check of a clean checkout passes, and the last
-step sets `commit` back to the base. The judge's program starts on the overlay as changes in the
-base's worktree, with its one assertion of a clean worktree replaced by `pass`: the step before it
-checks that `git status` lists the overlay's paths, the registry, the loss family's files, the
-watchdog family's two files and the session family's two files alone, each path's blob and the
-registry's SHA-256. The loss family's
-files stand in that tree beside the
-overlay, as the header's `note` states them: `quint/loss.qnt` and its 118 traces as the commit that
-holds the rows holds them, and the loss check program as the base's text with the declarations of
-`crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The watchdog family's two files
-stand beside them: `quint/watchdog.qnt` as the commit that holds the rows holds it, and the watchdog
-check program as the base's text with the outcome that
-`crates/kestrike-tools/src/quint_check/watchdog.rs` states for the directed run
-`watchdog-run-disarm-then-rearm` entered by hand. The session family's two files stand beside
-them as well: `quint/session.qnt` as the commit that holds the rows holds it, and the runner, the
-deleted script quint/check.py, as the base's text with the mutation that
-`crates/kestrike-tools/src/quint_check/session_cases.rs` declares for
-`mutant-ready-skips-pending` and the least trace that file declares for each reach witness
-entered by hand; the header's `runner` names the base's blob of the
-runner. The header's `entered` holds, for each of the three files entered by hand, the blob of
-the base's text, the blob entered and the lines of their difference. The case
-`each_entered_difference_applies_to_its_base_and_gives_the_blob_the_command_names` of
-`tests/judge_quint_replay.rs` applies each difference to its base's text with `git apply` and
-holds the result to the blob the command names. That one case reads each base from the
-checkout's history, so it needs a clone that holds the header's `commit`. The case
-`a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
-`tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, registry
-path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK`, `LOSS_TRACES`, `WATCHDOG_MODEL`,
-`WATCHDOG_CHECK`, `SESSION_MODEL` and `SESSION_RUNNER` of its module, which name those files with
-the blob of each model, of each check program and of the runner. The case
+`quint_replay_report/watermark_run_recorded.json` holds the program that recorded its rows, and the
+program prints a head without `over`. The header states its invocation over the overlay in
+`command`, as numbered steps: a checkout of the base that `commit` names; the paths of `over.paths`
+with the blob of each, which `over.blobs` names as the sweep recording does; the check of the tree
+the rows come from; the recorder's start; and the step that lays `over` into the head the recorder
+printed, which `over.step` names. The runner's recorder starts on a commit of the overlay tree, where
+its own check of a clean checkout passes, and the last step sets `commit` back to the base. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused` of
 `tests/quint_replay_report/controls.rs` builds its `command` from the header's own commit and
-`over`, and compares `over.blobs` with the header's own `blobs`, a member the judge's header does
-not hold. Both compare `over` with `over` of the sweep recording, and each replay compares the
-SHA-256 of the program its header holds with a constant of its module. The judge's replay also
-compares the header's registry path and digest with constants of its module, which the case
-`a_head_that_names_another_registry_in_every_copy_is_refused` holds, and its reader of a
-`properties` row requires the row's `model` to name the row's argument under `quint/` with the
-digest the row's recorded output prints
-(`a_properties_row_whose_model_disagrees_with_its_argument_or_its_output_is_refused`).
+`over`, and compares `over.blobs` with the header's own `blobs`. It compares `over` with `over` of
+the sweep recording, and the replay compares the SHA-256 of the program its header holds with a
+constant of its module.
+
+The cases of `crates/kestrike-tools/tests/judge_quint_words/` start the words `judge`, `pins`,
+`derive`, `properties` and `shard` of the tool `judge-quint` as the build's binary. `evidence.rs` of
+that directory writes each evidence directory from the cases the checkout's runner declares and the
+registry's pins: a case's result, its input texts and a log in the form of its command and its
+declared outcome. `credit.rs` holds whole credit of a single run and of a join under a GitHub run
+and under a host run; `scenarios.rs` lists each refused evidence with its exit code, completion and
+reason, which `judge.rs`, `pins.rs` and `derive.rs` hold under their word; `properties.rs` holds each
+model under `quint/` to a row of its table `MODELS`, so a change of a model's credited property
+names changes that model's row; `shard.rs` holds each shard's listing to the registry's names of its
+parity; and `launcher.rs` holds `bash scripts/tool.sh judge-quint` to the binary's exit status,
+streams and report.
 
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
 and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that
@@ -895,7 +897,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/tools/measure_judge.rs` | The members of a run receipt of form 1: `RECEIPT_KEYS`, `DEVICE_KEYS` and the form number stand in both, and `bound` of `crates/kestrike-tools/src/tools/measure_raw/record.rs` reads a receipt by the rules of the judge's `RunReceipt::read`, which is private to the judge's file. `bound` also forms the six words of fio's command (the program, `--filename=` with the device's word, `--size=` with the span, `--output-format=json`, `--output=` with the samples' name, and the job's name) as `invocation` of the judge's file does, and holds the receipt's `arguments` to them; like the judge's `output_bound`, the tool compares the samples' global file name with the device's word. `stated` of the tool's `record.rs` reads that name and the fio version from one parse of the samples, from their first `{`, where the judge's `fio::global_name` strips the notice lines the workload predicts; samples whose name does not read bind no receipt in the tool. `a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines` of `crates/kestrike-tools/tests/measure_raw.rs` runs the tool over the receipt that `measure-judge fio-run` itself published, so a word the two form differently refuses that run. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs` | The names under which a measured run leaves its samples and its record in the state directory, `cell-samples` and `cell-record`: `SAMPLES` and `RECORD` of `crates/kestrike-tools/src/tools/measure_raw/state.rs` and of the cell's file. `the_samples_and_record_names_are_the_cell_s_declared_names` of `crates/kestrike-tools/src/tools/measure_raw/state_tests.rs` reads the cell's two declarations as source text, each as a whole line that stands once. The tool's record also holds members under the cell record's names (`form`, `run`, `kind`, `class`, `commit`, `tools_sha256`, `workload_sha256`, `samples_sha256`, `measures` and `exit`), and the tool reads variables under the names `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs` reads (`KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CLASS`, `KESTRIKE_CELL_COMMIT`, `KESTRIKE_CELL_DEVICE`, `KESTRIKE_CELL_BYTES`, `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_LIMIT_S`, `KESTRIKE_CELL_WORKLOAD`, `KESTRIKE_CELL_TOOLS` and `KESTRIKE_CELL_TARGETS`). Five forms of `crates/kestrike-tools/src/tools/measure_raw/inputs.rs` copy the cell's rules: the four class words (`CLASSES` in both), the limit's range of 1 to 604800 (`LIMIT_MAX_S` and the cell's `MAX_LIMIT_S`), the run's name of 1 to 64 of `A-Z a-z 0-9 . _ -`, the commit's 40 lowercase hexadecimal digits, and a number of decimal digits with leading zeros taken (`number` and the cell's `Reader::number`). No test holds those member names, variable names or forms to the cell's. |
 | `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the four before them, and `build` of the script exports those three and writes them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's seven names. |
-| `crates/kestrike-tools/src/tools/native_install/digest.rs` | `crates/spdk-sys/native/select.rs` | The prefix rule of a header digest: `record_prefix` of the Rust module, which the word `digest-prefixes` answers `crates/spdk-sys/native/install.sh record` by, and `prefixes` of `select.rs`, which the build script of `spdk-sys` takes its digest words from, each take the record's include root from the first word of its target line that starts with `-I` and is not `-Inative`, the line split into words at each ASCII space and at no other byte: the root is that word without its `-I`. Each gives the record's prefix, that root without its final `/include`, where the install's include root is its prefix and `/include` byte for byte, and no prefix otherwise. A NUL byte of a record's stored line is a byte of its word for `prefixes`, which reads the record's text. `record` reads the stored line through a command substitution, in which Bash drops each NUL byte, so the word gets the line without them. `the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule` of `crates/spdk-sys/src/select_tests.rs` gives one table of rows to both, the word started through the checkout's launcher. |
+| `crates/kestrike-tools/src/tools/native_install/digest.rs` | `crates/spdk-sys/native/select.rs` | The prefix rule of a header digest: `record_prefix` of the Rust module, which the word `digest-prefixes` answers `crates/spdk-sys/native/install.sh record` by, and `prefixes` of `select.rs`, which the build script of `spdk-sys` takes its digest words from, each take the record's include root from the first word of its target line that starts with `-I` and is not `-Inative`, the line split into words at each ASCII space and at no other byte: the root is that word without its `-I`. Each gives the record's prefix, that root without its final `/include`, where the install's include root is its prefix and `/include` byte for byte, and no prefix otherwise. A NUL byte of a record's stored line is a byte of its word for `prefixes`, which reads the record's text. `record` reads the stored line through a command substitution, in which Bash drops each NUL byte, so the word gets the line without them. `the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule` of `crates/spdk-sys/src/select_tests.rs` gives one table of rows to both, the word started through the checkout's launcher. `digest_words` of `select.rs` reads a prefix that is no UTF-8 as none, and the build refuses an include root that is no UTF-8 ahead of the rule, so over bytes that are no UTF-8 the two differ on no input the build reaches. |
 | `crates/kestrike-tools/src/tools/native_install/outputs.rs` | `crates/spdk-sys/native/select.rs` | The output an install record names. `recorded` of the build's module takes the text behind `Output: ` on the first line that opens with it, where a line ends at a line feed and a carriage return directly ahead of that line feed is dropped, and refuses a value of another form than 16 lowercase hexadecimal digits, so the build joins no other text to the path of `outputs`. `named` of the tool's module takes a record only where every reader reads it alike: one line that opens with `Output: `, 16 lowercase hexadecimal digits behind it, and a carriage return only directly ahead of a line feed. The word `unnamed-outputs`, whose answer the sweep of `crates/spdk-sys/regenerate.sh` removes, and the word `named-output`, to which `record` of `crates/spdk-sys/native/install.sh` gives its copy, hold a record to that parse, so each record a writer takes names the output `recorded` reads from it. `OUTPUT` of the envelope reader also ends a line at a lone carriage return and takes the first `Output: ` line with text of no white space, and `native_identity` takes every such line. `the_sweep_keeps_the_output_the_build_script_s_parse_reads_from_each_record` and `the_regeneration_stops_at_a_record_whose_output_line_two_readers_could_read_apart` of `crates/spdk-sys/src/select_tests.rs` give `recorded` and the sweep the same records, and the second states for each record what `recorded` answers. |
 | `crates/kestrike-tools/src/tools/native_install/prefix.rs` | `crates/spdk-sys/native/install.sh` | The byte list of a PREFIX: `LISTED` of the Rust module, which the word `prefix` holds PREFIX and its resolved path to, and `LISTED` of the script, which `build` holds the word's answer to before it hands a path to `configure`. `the_install_script_holds_the_byte_list_of_the_tool` of `crates/kestrike-tools/tests/native_install.rs` holds the script to one `LISTED` line with the module's bytes. The second line of the word's answer: `judged` of the Rust module prints `directory` or `parent` and the judged directory's device and inode in decimal, and `build` of the script reads that form, requires each component of the path to be a plain name, and compares the numbers with the line the word `identity` of the same module prints for its working directory, for the parent of a last name it made and for PREFIX as configured. `prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one_line_at_exit_1` and `identity_prints_the_numbers_of_the_entry_its_path_resolves_to_as_prefix_and_stat_print_them` of the same file hold the built binary's numbers to `stat`'s, and the cases of `crates/spdk-sys/src/select_tests.rs` that run `build` through the launcher hold the script's reading of them. |
 | `crates/kestrike-tools/src/tools/native_install/register.rs` | `crates/spdk-sys/native/install.sh` | The text form of an Arm implementer and part: `arm_part` of the Rust module prints the two as `0x41 0xd84`, lower-case hexadecimal fields of two and three digits with one space between, and `build` of the script compares that line as text with its pin `NEOVERSE_V3`. `arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3` of `crates/kestrike-tools/tests/native_install.rs` gives the built binary a Neoverse V3 register and holds the script to one `NEOVERSE_V3` line with the text it prints. |
@@ -4071,7 +4073,7 @@ the build's recipe and its pins, and the tool holds the reads of the build host 
 each program that runs under the fixed list of variables: `build` starts `configure`, `make` and its compiler probe
 through `cleared` and reads the directory it installs into through `identity`, and `record` starts
 `native/header-digest.sh` through `cleared` and `digest-prefixes` behind its checks of the install's
-flags and target line. `build` and `record` start `scratch` ahead of
+flags and target line, and stops at a nonzero exit of `digest-prefixes` with that exit code. `build` and `record` start `scratch` ahead of
 each `mktemp -d`. `build` starts `apply` behind its clone, and `measure`, which `build`, `record`
 and the lanes run, starts `patches` and `archives`, so `measure` needs the launcher as well: the
 tool holds the listing and hashing of the patch set and of an install's archives, and `measure`
@@ -4081,7 +4083,10 @@ the bindings they read stand in their own checkout. `build` therefore needs `rus
 stable toolchain before its first clone, and `record` before its header digest, as every caller of
 the launcher does. A `build` run as
 another user, root for a PREFIX under `/opt` say, stops at the launcher with exit 127 where that user
-has no `rustup` or no pinned toolchain. Where that user has both, the launcher builds the binary as
+has no `rustup` or no pinned toolchain, and a `record` run as another user stops there the same way at
+its first word, `scratch`, behind its checks of the `Source` line of the install's `build.txt`, of the install's flags and that
+the install record is a regular file and no link, and ahead of every check of that record's contents and of the
+measurement in `build.txt`. Where that user has both, the launcher builds the binary as
 that user and leaves that user's files under `target/tools`, where a later call of the launcher by
 the checkout's owner can fail to write until they are removed. A command line of another form exits
 2 with the usage. The tool runs on Linux; on another system it exits 2 with
@@ -4283,7 +4288,7 @@ read and at a record of more than 1 MiB. `record` gives it the copy it took of t
 `build` configures, installs, measures and records under PREFIX as spelled where each component of
 the spelling is a plain name, through every link the spelling holds, and under the printed path where
 the spelling holds an empty component (a repeated or a trailing slash), `.` or `..`. The installed
-`rte_build_config.h` holds the prefix `configure` got, and a record's header digest covers that
+`rte_build_config.h` holds the prefix `configure` got on one line, `RTE_EAL_PMD_PATH`, and a record's header digest covers that
 header. `record` compares the install's target line with the record's with the include root
 normalized. It then starts the word `digest-prefixes INCLUDEDIR PREFIX LINE` with the `includedir`
 and the `prefix` variable of the install's libdpdk metadata, each as `pkg-config` prints it without
@@ -4300,7 +4305,8 @@ record's prefix is that root without its final `/include`. Where the record's in
 the word prints `record ` and the record's prefix, empty for a record taken at the root, and
 `record` compares the digest that `native/header-digest.sh --prefixes` takes, with each quoted lead
 of a path at the install's prefix replaced by the same lead at the record's prefix. Otherwise the
-word prints `raw`, and `record` compares the digest of the raw bytes. The word exits 1 for a
+word prints `raw`, and `record` compares the digest of the raw bytes. The word exits 1 with
+``native-install: the record's prefix `<bytes>` is no line of UTF-8 text`` for a
 record's prefix that is no line of UTF-8 text, and only where it would print that prefix: it
 prints `raw` ahead of that check, so behind `raw` a record whose prefix is no such line goes
 through `record`'s other checks as every record does.
@@ -4308,7 +4314,10 @@ through `record`'s other checks as every record does.
 `digest_tests.rs` holds the refusal and the `raw` answer over the same lines. An install at another prefix than the record's
 therefore meets the record where the word prints the record's prefix, its target line and every
 other header byte match, and `record`'s other checks pass; where the word prints `raw`, the prefix
-the headers hold is among the bytes the digest covers. A prefix that leads a path a header holds as
+the headers hold is among the bytes the digest covers. A build at `/opt/spdk-v25.05.1-x86-64-v2`
+meets the record taken there whether or not `/opt` or that name is a link, and so do the same build
+under the link's target and one under a spelling with an empty component, `.` or `..` whose printed
+path is not the record's prefix. A prefix that leads a path a header holds as
 a fixed literal is the exception that `crates/spdk-sys/src/lib.rs` states under
 "Prerequisite install".
 Where the printed path differs from PREFIX as spelled, `build-inputs.txt` ends with the line
@@ -4582,12 +4591,14 @@ with a line where the system gives the user none, and returns ahead of `unshare`
 scratch root whose path holds a byte outside the list. The unit cases of the owner and the mode set a
 directory's mode themselves; the cases that expect an accepted PREFIX take the mode the test
 process's umask gives a new directory, 0755 under the umask 022 of the lanes. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
-`build` over stand-ins of `git`, `configure` and `make`, and the cases of
+`build` over stand-ins of `git`, `configure` and `make`, that file's case of the prefix rule's rows, and the cases of
 `crates/kestrike-tools/tests/rust_lane_native.rs` that run its `build`, its `record` or its `measure`, start the
 tool through the launcher: they fail on a
 host without the pinned toolchain. The case of an answer of another form and the case of an entry
 made behind the emptiness check run a copy of the script
-under a stand-in launcher. The stand-ins of `configure` and `make` start under the tool's `KEPT`
+under a stand-in launcher, and
+`record_takes_the_digest_s_prefixes_from_the_tool_and_stops_where_the_launcher_fails` of
+`crates/kestrike-tools/tests/rust_lane_native.rs` puts a stand-in in the launcher's place. The stand-ins of `configure` and `make` start under the tool's `KEPT`
 variables, so they find their case's directory through `TMPDIR` and list the variables they start
 under, and the case of the build script runs `build.rs` whole against the host's install. The first case of `select_tests.rs` to start `bash` starts the
 launcher once, in the environment each of those cases gives `bash` and with the test process's `PATH`,
