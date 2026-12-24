@@ -793,11 +793,17 @@ report periods) of answered reads (`ReportMemory::stated` in
 a loop reads of a host refuses a row on the tick that reads it, and
 repeated reads of one stored report keep its first receipt time: a report
 that a dead host left behind delays a binding by one fresh window at most.
-The age counts answered reads alone. A failed read of the report source
+The age counts each read that the report source answers: a read that
+returns the held report again, a read that finds no report, and a read
+whose bytes the reader refuses, under another key's tag, of another schema
+or at an earlier sequence of the boot (`ReportMemory::refused`). A host
+whose newer reports the reader refuses therefore keeps its last statement
+for one fresh window and no longer. A failed read of the report source
 keeps a statement in force, and a statement that expired ahead of the
 failure stays expired. A host whose report key changes keeps its last
 statement for one fresh window, or until its first accepted report under
-the new key. A mismatch that an earlier boot stated refuses a correct row
+the new key, and a further change of the key inside that window keeps it
+as well. A mismatch that an earlier boot stated refuses a correct row
 until the host's next report and no longer.
 
 A row that a statement contradicts also accounts for no listed instance.
@@ -821,7 +827,14 @@ whose own row a statement contradicts takes no new reservation
 (`Zone::opens`): the plan passes over it for another host, a slot already
 reserved on it reads `NoEligibleHost`, and the plan ends no other host's
 attach to make room for a first record that the rule refuses
-(`Zone::crowded`). The end
+(`Zone::crowded`). The plan asks the statements of the candidate's row and
+of each row that fills a live entry recorded without an instance on their
+own (`bind_misstated`), so it holds that end also where the listing refuses
+the record first; a first record that the listing alone refuses holds no
+capacity end, as before. The plan reads the statements once a survey into
+an index by host and by instance (`Stated` in
+`crates/kestrike/src/failover/zone_loop/plan.rs`), so the question of one
+candidate reads the statements of one host and of one instance. The end
 of an unbound entry asks it of the row of the entry's host: the plan holds
 no `End` step, and each tick outside warm-up reads `Alarm(RowMismatch)` on
 an `End` of that host, apart from the `Alarm(Binding)` of the older causes.
@@ -846,13 +859,29 @@ directory places in another zone is judged by the listing alone. A report
 states what its writer read, so a key on another machine refuses a true
 row while that machine reports. An agent takes its instance once, at its
 start, so a read that fails there leaves its reports with no statement
-until the agent starts again. The takeover
-fence's end of a deposed owner asks the rule of the owner's own row before
-it binds an owner's unbound entry: the plan holds a vetoed end in
-`Plan::mismatched` (`Zone::fences`), and `Reconciler::end_deposed` takes
-the statements beside the row's instance and refuses `RowMismatch` with no
-write, which the step reads as an alarm (`ZoneLoop::end`). That end asks
-the listing no second question.
+until the agent starts again.
+
+The takeover fence asks the rule at its end and at its mark. The end of a
+deposed owner asks it of the owner's own row before it binds an owner's
+unbound entry, and it asks the listing a second time over the rows that no
+statement contradicts (`fence_misstated`), whether or not the end binds:
+the plan holds a vetoed end in `Plan::mismatched` (`Zone::fences`), and
+`Reconciler::end_deposed` takes the statements and refuses `RowMismatch`
+with no write, which the step reads as an alarm (`ZoneLoop::end`). The
+mark (`Reconciler::mark_deposed`) asks the same second question of each of
+its two listings and refuses `RowMismatch` with no write: the release step
+alarms `RowMismatch`, drops its kept listing and starts its pair of
+listings again. This costs the true state that the two other writers pay
+for: an older row that is true for a listed attachment whose host has
+since moved holds the fence until that attachment detaches or the
+statement expires. While the refusal holds the end, each tick outside
+warm-up reads `Alarm(RowMismatch)` on the owner's `End`, and from the
+fence's bound on (`fence_us` behind the first survey that nominated the
+end, `ZoneLoop::held_ends`) the same `End` reads `Alarm(Fence)` as well.
+While it holds the mark, the release step reads `Alarm(RowMismatch)` at
+each attempt, a settle time and one tick apart, and `Alarm(Fence)` on its
+waits from the fence's bound on. An owner's entry that binds no instance beside an
+enrolled standby comes only from a record of the older form.
 
 Both writers read every row of the directory. An entry's host can be one
 that the directory places in another zone: the end takes that host's

@@ -270,9 +270,20 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       stands on another machine, whose agent seals reports under that host's name. Which of the two
       machines is the host is read on the control plane under `{ec2_read_role}`. The refusal ends with
       the host's next report that agrees with the row, or once the report that disagrees is older than
-      the fresh window; the row's correction with its restart and the removal of a key from a machine
+      the fresh window, which each read that the report source answers counts, a read whose bytes the
+      reader refuses included; the row's correction with its restart and the removal of a key from a machine
       that is not its host: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the record,
-      the rows and the reports. No loop step
+      the rows and the reports. While a report contradicts the row of the host that would take the
+      shard's next attach, or a row that fills a live entry of the record that binds no instance, the
+      plan plans no capacity end for the shard either (`Zone::crowded`), whether or not the listing
+      refuses that host's first record. An `End` or a `ReleaseAttach` of the shard's owner that reads
+      `Alarm(RowMismatch)` is the takeover fence's: a report contradicts the owner's own row where
+      the end would bind it, or the volume's listing shows an instance that only the row of a host
+      whose newest entry binds no instance accounts for, and a report contradicts that row
+      (`fence_misstated` in `failover/reconcile.rs`). The fence then writes
+      neither its end nor its mark, and from the fence's bound on the owner's `End`, or the waits of
+      its `ReleaseAttach`, read `Alarm(Fence)` as well;
+      the reads and the escalation are those of the fourth cause. No loop step
       ends an attach whose end is refused for the first or the second cause, or an attach whose pair
       carries another key that is not spent, while the record stands so, and no operator act frees it on
       this tree; escalate to `{escalation_owner}` with the record, the directory rows of the record's
