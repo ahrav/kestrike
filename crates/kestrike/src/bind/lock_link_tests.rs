@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::fixture::{BDF, Fixture, data_opened, make_fifo, not_run, release};
+use super::fixture::{BDF, Fixture, data_opened, make_fifo, not_run, release, run_body};
 use super::fixture_tests::readable_within;
 use super::held_directory::{CALLS, opened_path};
 use super::lock::{DeviceLock, OwnerLock, overflow_uid};
@@ -77,6 +77,11 @@ fn watch_tells_a_pin(fifo: &Path) -> bool {
 /// The premise a case names where [`watch_tells_a_pin`] does not hold.
 const NO_WATCH: &str = "the kernel queues a watch's open event at an O_PATH pin, so a watch of a FIFO does \
                         not tell a lock's pin from an open for data";
+
+/// The bound of a FIFO case's run in a child of its own. An acquisition that waited in an open of a FIFO, as
+/// a pin that became an open for reading would, ends with its child at this bound and fails its case; on the
+/// suite's own thread it would hold the suite.
+const CHILD: Duration = Duration::from_secs(60);
 
 /// Places a link to `target` at `link`, runs `acquire` and reads the lock path and the target while the
 /// result of `acquire` is still held, so a lock taken through the link shows on the target.
@@ -387,6 +392,13 @@ fn a_device_lock_file_reads_mode_0600_as_made() {
 /// each writer the case opens.
 #[test]
 fn a_fifo_at_a_lock_path_is_refused_with_no_open_for_data() {
+    let id = "bind::lock_link_tests::a_fifo_at_a_lock_path_is_refused_with_no_open_for_data";
+    run_body(id, CHILD, fifo_refused_with_no_open_for_data);
+}
+
+/// The body of `a_fifo_at_a_lock_path_is_refused_with_no_open_for_data`, which makes its fixture in the
+/// case's child.
+fn fifo_refused_with_no_open_for_data() {
     let fixture = Fixture::new(4096);
     let locks = device_locks(&fixture);
     let state = state_dir(&fixture);
@@ -477,6 +489,13 @@ struct Raced {
 /// lock alone, so an entry that stays at the name fails the case and makes no read of it wait.
 #[test]
 fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
+    let id = "bind::lock_link_tests::an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood";
+    run_body(id, CHILD, entry_made_ahead_of_the_create_judged);
+}
+
+/// The body of `an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood`, which makes its
+/// fixture in the case's child.
+fn entry_made_ahead_of_the_create_judged() {
     let fixture = Fixture::new(4096);
     let locks = device_locks(&fixture);
     let state = state_dir(&fixture);
