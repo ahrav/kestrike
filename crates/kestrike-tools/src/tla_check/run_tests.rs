@@ -290,7 +290,7 @@ impl HeldClock {
     }
 }
 
-pub(in crate::tla_check) fn unshifted(_: Observed) -> Duration {
+fn unshifted(_: Observed) -> Duration {
     Duration::ZERO
 }
 
@@ -376,6 +376,23 @@ impl Hold {
             .filter(|&&(of, _)| of == observed)
             .map(|&(_, reading)| reading - origin.expect("a reading sets the origin"))
             .collect()
+    }
+
+    pub(in crate::tla_check) fn ended_at(&self, limit: Duration) {
+        assert!(self.seen().is_some(), "the supervisor reaped Java");
+        let ends = self.readings(Observed::EndOfFile);
+        assert!(ends.is_empty(), "no end of file is read: {ends:?}");
+        let exit = self.readings(Observed::Exit);
+        assert!(
+            matches!(exit[..], [at] if limit / 2 <= at && at < limit),
+            "one exit is read, short of the limit: {exit:?}"
+        );
+        let left = self.readings(Observed::Deadline);
+        assert_eq!(
+            left.iter().filter(|&&at| at >= limit).count(),
+            1,
+            "the first reading at the limit ends the run: {left:?}"
+        );
     }
 }
 
@@ -3227,7 +3244,7 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
         ..LIMITS
     };
     let case_dir = output.join("bounded");
-    let hold = hold_clock(reaped(case_dir.join("java.pid")), unshifted);
+    let hold = hold_clock(reaped(case_dir.join("java.pid")), move |_| limit / 2);
     let began = Instant::now();
     let result = made_run(&case, (&source, &output), &env, limits);
     let spent = began.elapsed();
@@ -3238,20 +3255,7 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
         error.to_string(),
         "bounded: tla2sany.SANY did not end within 0.5 seconds"
     );
-    assert!(
-        hold.seen().is_some(),
-        "the supervisor reaped SANY ahead of the count"
-    );
-    assert!(
-        hold.readings(Observed::EndOfFile).is_empty(),
-        "no end of file is observed"
-    );
-    assert!(
-        hold.readings(Observed::Deadline)
-            .last()
-            .is_some_and(|&at| at >= limit),
-        "the deadline passes"
-    );
+    hold.ended_at(limit);
     drop(hold);
     assert!(case_dir.join("model.cfg").is_file());
     assert!(!case_dir.join("sany.log").exists());

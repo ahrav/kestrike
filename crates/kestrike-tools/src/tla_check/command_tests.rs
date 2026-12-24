@@ -3,11 +3,11 @@ use std::os::unix::fs::PermissionsExt;
 use super::*;
 use crate::paths::tests::{Scratch, names_in};
 use crate::tla_check::recorded_support::{hex, member, object_of, rows, text_of};
+use crate::tla_check::run::new_file;
 use crate::tla_check::run::tests::{
     directory, end_holder, failing_close, hold_clock, java, java_pid, plant_sources, printed_line,
-    reaped, unshifted,
+    reaped,
 };
-use crate::tla_check::run::{Observed, new_file};
 
 const DOCUMENT: &str = include_str!("command_recorded.json");
 
@@ -282,15 +282,12 @@ fn jar_and_version_limits_stop_before_the_result_record() {
                 scratch.0.clone().into_os_string(),
             ));
         }
-        let hold = held.then(|| hold_clock(reaped(scratch.0.join("java.pid")), unshifted));
+        let short = Duration::from_millis(500);
+        let hold = held.then(|| hold_clock(reaped(scratch.0.join("java.pid")), move |_| short / 2));
         let cases = available();
         let facts = Facts {
             jar_bound: if fault == "jar" { 4 } else { JAR_BOUND },
-            version_limit: if fault == "jar" {
-                VERSION_LIMIT
-            } else {
-                Duration::from_millis(500)
-            },
+            version_limit: if fault == "jar" { VERSION_LIMIT } else { short },
             ..made_facts(&cases, &env)
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -299,20 +296,7 @@ fn jar_and_version_limits_stop_before_the_result_record() {
         let spent = start.elapsed();
         if let Some(hold) = hold {
             end_holder(&scratch.0.join("holder.pid"), &scratch.0);
-            assert!(
-                hold.seen().is_some(),
-                "the supervisor reaped java ahead of the count"
-            );
-            assert!(
-                hold.readings(Observed::EndOfFile).is_empty(),
-                "no end of file is observed"
-            );
-            assert!(
-                hold.readings(Observed::Deadline)
-                    .last()
-                    .is_some_and(|&at| at >= Duration::from_millis(500)),
-                "the deadline passes"
-            );
+            hold.ended_at(short);
         }
         assert_eq!(code, 1);
         assert!(spent < Duration::from_secs(4));
