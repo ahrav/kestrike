@@ -14619,7 +14619,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         assert_eq!(launched.matches(text).count(), 1, "{text}");
         launched.find(text).unwrap()
     };
-    let submit = "letunopened=submit_bound(var,binder,(base,ordinal,&executable,workload_sha256),&admitted,units,&clock_us,);";
+    let submit = "letunopened=submit_bound(var,binder,(base,ordinal,&executable.word(),workload_sha256),&admitted,units,&clock_us,);";
     let report = "exit_told(unopened)";
     let release = launched.rfind("drop(cycle);").unwrap();
     assert!(
@@ -14628,7 +14628,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     );
     assert!(launched.ends_with(report), "{launched}");
     let order = [
-        "letSome(executable)=spelled(std::env::current_exe())else{",
+        "letexecutable=matchExecutable::held(Path::new(super::tools::RUNNING)){",
         "letlaunch=matchlaunch_of(held){",
         "lethanded=|serial:&str,whole:Option<&Recorded>|{window(&mutclock_us,base.limit_s).is_some_and(|limit|{released(binder,serial,whole,(&mutclock_us,limit),base.limit_s).0})};",
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
@@ -17255,19 +17255,19 @@ fn owner_cleanup(blocked_end: bool) -> String {
 }
 
 #[test]
-fn start_spells_its_executable_as_the_path_s_utf_8_or_refuses_it() {
-    use super::commands::spelled;
-    use std::os::unix::ffi::OsStrExt;
-    let unspelled = std::ffi::OsStr::from_bytes(b"/opt/\xff/cell-tests");
-    assert_eq!(spelled(Ok(unspelled.into())), None);
-    let replaced = "/opt/\u{fffd}/cell-tests";
-    assert_eq!(spelled(Ok(replaced.into())).as_deref(), Some(replaced));
-    assert_eq!(spelled(Err(std::io::ErrorKind::NotFound.into())), None);
+fn start_holds_its_own_executable_ahead_of_its_launch_and_through_its_unit_s_submission() {
     let source = include_str!("commands.rs");
     let launched = &source[source.find("\npub(crate) fn launched(").unwrap()..];
     let launched = &launched[..launched.find("\n}\n").unwrap()];
-    let at = |text: &str| launched.find(text).unwrap();
-    assert!(at("spelled(std::env::current_exe())") < at("launch_of(held)"));
+    let at = |text: &str| {
+        assert_eq!(launched.matches(text).count(), 1, "{text}");
+        launched.find(text).unwrap()
+    };
+    let held = at("Executable::held(Path::new(super::tools::RUNNING))");
+    let (named, released) = (at("&executable.word()"), at("drop(executable);"));
+    assert!(held < at("launch_of(held)") && held < named && named < released);
+    assert_eq!(super::tools::RUNNING, "/proc/self/exe");
+    assert_eq!(source.matches("current_exe").count(), 0);
 }
 
 /// `Told` calls `hook`, when present, after its binder's `Reads::held` returns, while the caller still holds the

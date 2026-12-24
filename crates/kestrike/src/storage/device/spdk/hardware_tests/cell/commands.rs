@@ -48,9 +48,9 @@ use super::tools::{
     Clock, Printed, PrintedWithin, children_awaited, limits_as_errors, sha256_of, window,
 };
 use super::units::{
-    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
-    digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
-    stop_timeout_ms, unit_name,
+    Executable, OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused,
+    cased_words, digest_formed, ended, loaded_another, none_above, prefix, ready_name,
+    ready_record, stop_exit, stop_timeout_ms, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -2313,10 +2313,6 @@ pub(crate) fn held_or_kept(
     hand(whole)
 }
 
-pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<String> {
-    path.ok()?.into_os_string().into_string().ok()
-}
-
 /// `held` is the state directory the caller opened through [`state_held`]. `launched` takes the lifecycle lock in
 /// that directory and writes the start's records there.
 pub(crate) fn launched(
@@ -2336,8 +2332,9 @@ pub(crate) fn launched(
     let Some((_, boot)) = host.instance_and_boot() else {
         return usage("the host's boot id is unreadable");
     };
-    let Some(executable) = spelled(std::env::current_exe()) else {
-        return failed("the test executable's path is unreadable or not UTF-8");
+    let executable = match Executable::held(Path::new(super::tools::RUNNING)) {
+        Ok(executable) => executable,
+        Err(error) => return failed(&format!("start's own executable: {:?}", error.kind())),
     };
     let launch = match launch_of(held) {
         Ok(launch) => launch,
@@ -2398,11 +2395,12 @@ pub(crate) fn launched(
     let unopened = submit_bound(
         var,
         binder,
-        (base, ordinal, &executable, workload_sha256),
+        (base, ordinal, &executable.word(), workload_sha256),
         &admitted,
         units,
         &clock_us,
     );
+    drop(executable);
     drop(cycle);
     exit_told(unopened)
 }

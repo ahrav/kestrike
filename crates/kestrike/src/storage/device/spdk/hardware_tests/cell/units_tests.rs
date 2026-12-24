@@ -3789,3 +3789,55 @@ fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_show
     assert!(read.is_some() && read < request, "{ended}");
     assert_eq!(ended.matches("units.stop(").count(), 1, "{ended}");
 }
+
+#[test]
+fn a_start_s_unit_runs_the_file_the_start_holds_whatever_stands_at_its_path_behind_the_hold() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let (path, other) = (
+        scratch.path().join("cell-tests"),
+        scratch.path().join("other"),
+    );
+    for (file, bytes) in [(&path, "the held file"), (&other, "another file")] {
+        std::fs::write(file, bytes).unwrap();
+        std::fs::set_permissions(file, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let held = super::units::Executable::held(&path).unwrap();
+    let word = held.word();
+    std::fs::rename(&other, &path).unwrap();
+    let run = std::fs::read_to_string(&word).ok();
+    let named = std::fs::read_to_string(&path).ok();
+    assert_eq!(
+        (run.as_deref(), named.as_deref()),
+        (Some("the held file"), Some("another file")),
+        "(the file the unit's command opens, the file at the path)"
+    );
+    let own = format!("/proc/{}/fd/", std::process::id());
+    let number = word
+        .strip_prefix(&own)
+        .and_then(|number| number.parse::<i32>().ok());
+    assert!(number.is_some_and(|number| number > 2), "{word}");
+    drop(held);
+
+    let plain = scratch.path().join("plain");
+    std::fs::write(&plain, "no execute bit").unwrap();
+    std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o644)).unwrap();
+    let refused = |path: &Path| {
+        let held = super::units::Executable::held(path);
+        held.err().map(|error| error.kind())
+    };
+    let invalid = Some(std::io::ErrorKind::InvalidInput);
+    assert_eq!(refused(&plain), invalid, "a file with no execute bit");
+    assert_eq!(refused(scratch.path()), invalid, "a directory");
+    let absent = Some(std::io::ErrorKind::NotFound);
+    assert_eq!(refused(&scratch.path().join("absent")), absent, "no entry");
+    let running = super::units::Executable::held(Path::new(super::tools::RUNNING)).unwrap();
+    let image = std::fs::metadata(running.word()).unwrap();
+    let own = std::fs::metadata(super::tools::RUNNING).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(
+        (image.dev(), image.ino()),
+        (own.dev(), own.ino()),
+        "the path of this process's held executable leads to its running image"
+    );
+}

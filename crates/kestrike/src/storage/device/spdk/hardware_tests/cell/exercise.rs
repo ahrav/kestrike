@@ -305,7 +305,10 @@ device that reaches the mark exits 1 the same way, until the operator on the rig
 mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity
 of another device or inode number stays, and where a mappings record of this boot stands the operator removes the
 mark alone: a start that finds a bound volume and no identity record exits 2.
-start exits 1 where the test executable's path is unreadable or not UTF-8.
+start exits 1 where it cannot open the file its own process runs as a regular file with an execute bit. It
+holds that descriptor open until its launch returns and names it to the service manager by its path under
+/proc/<start's process ID>/fd, so the unit runs the file start itself runs, whatever entry stands at the
+executable's path by then.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
 Behind a failed launch or wait, start releases the device only
