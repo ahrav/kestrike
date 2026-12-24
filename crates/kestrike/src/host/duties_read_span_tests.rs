@@ -249,7 +249,21 @@ fn a_restart_with_no_fault_reads_each_unit_once_and_each_block_from_the_tail_to_
         .map(|pair| pair[0])
         .collect();
     assert_eq!(twice, base.tail, "{reads:?}");
-    assert_eq!(reads.len(), 24, "{reads:?}");
+    let suffix = base.certified.len() + base.later.len() + 1 + base.tail.len();
+    let parts = [
+        2,
+        base.slot.len(),
+        suffix,
+        base.world.held.len(),
+        base.tail.len(),
+    ];
+    assert_eq!(
+        parts,
+        [2, 2, 11, 5, 4],
+        "the roots, the slot's units, the suffix's blocks and one payload unit an object, each read once, and the \
+         blocks from the tail to the recorded end, each read once more"
+    );
+    assert_eq!(reads.len(), parts.iter().sum::<usize>(), "{reads:?}");
 }
 
 #[test]
