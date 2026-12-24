@@ -4048,7 +4048,9 @@ stable toolchain before its first clone, and `record` before its header digest, 
 the launcher does. A `build` run as
 another user, root for a PREFIX under `/opt` say, stops at the launcher with exit 127 where that user
 has no `rustup` or no pinned toolchain, and a `record` run as another user stops there the same way at
-its first word, behind its checks of the install's `build.txt`, flags and install record. Where that user has both, the launcher builds the binary as
+its first word, `scratch`, behind its checks of the `Source` line of the install's `build.txt`, of the install's flags and that
+the install record is a regular file and no link, and ahead of every check of that record's contents and of the
+measurement in `build.txt`. Where that user has both, the launcher builds the binary as
 that user and leaves that user's files under `target/tools`, where a later call of the launcher by
 the checkout's owner can fail to write until they are removed. A command line of another form exits
 2 with the usage. The tool runs on Linux; on another system it exits 2 with
