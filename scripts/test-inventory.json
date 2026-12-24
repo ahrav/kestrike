@@ -2340,6 +2340,7 @@
             "failover::zone_loop::tests::survey::a_designation_without_a_census_entry_holds_no_place_under_the_standby_limit",
             "failover::zone_loop::tests::survey::a_displaced_shards_reservation_follows_the_start_of_a_shard_with_no_standby",
             "failover::zone_loop::tests::survey::a_displaced_standby_reads_each_unconfirmed_or_stale_role_as_the_ordinary_plan_does",
+            "failover::zone_loop::tests::survey::a_full_volume_ends_a_third_attach_for_the_unreserved_start_of_a_silent_standby_s_successor",
             "failover::zone_loop::tests::survey::a_slot_host_that_displaces_a_draining_named_standby_is_designated_once_its_wait_entry_stands",
             "failover::zone_loop::tests::survey::a_displaced_standby_with_a_live_attach_keeps_its_place_beside_an_ended_one",
             "failover::zone_loop::tests::survey::a_displacing_slot_host_that_choose_accepts_again_waits_for_its_unit",

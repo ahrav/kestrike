@@ -27668,7 +27668,8 @@
         "failover::zone_loop::tests::silent::an_owner_that_reads_unhealthy_on_one_survey_ends_the_run",
         "failover::zone_loop::tests::silent::a_record_that_names_another_owner_starts_a_new_bound",
         "failover::zone_loop::tests::silent::a_report_key_that_changes_between_two_surveys_ends_the_run",
-        "failover::zone_loop::tests::silent::a_report_key_that_changes_on_a_survey_with_no_instance_listing_ends_the_run"
+        "failover::zone_loop::tests::silent::a_report_key_that_changes_on_a_survey_with_no_instance_listing_ends_the_run",
+        "failover::zone_loop::tests::survey::a_full_volume_ends_a_third_attach_for_the_unreserved_start_of_a_silent_standby_s_successor"
       ],
       "controls": [
         {
