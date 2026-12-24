@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, ErrorKind, PipeReader, PipeWriter, Read, Write};
+use std::io::{self, ErrorKind, PipeReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
@@ -120,36 +120,6 @@ fn alone(id: &str) -> bool {
     false
 }
 
-/// The gate of the case below and the thread that spawns its child. The child stands at its hook until it
-/// reads a byte of the gate. [`Gated::ended`] writes that byte and joins the thread, whose spawn reaps the
-/// child, and the drop calls it with a byte other than [`GO`] where the case has not: the drop runs on the
-/// unwind of a failed assertion too, so the case leaves no child behind on a pass or on a failure. The gate's
-/// write end stays open until this value drops, behind the thread's end.
-struct Gated {
-    go: PipeWriter,
-    spawner: Option<JoinHandle<io::Result<Output>>>,
-}
-
-impl Gated {
-    /// Writes `word` on the gate, joins the spawning thread and returns the exit status of the child it
-    /// spawned. Returns a text where no status stands: the spawn's error, as it is for a child the gate ended
-    /// at its hook, a panic of the thread, or no thread. A write that finds no reader changes nothing: the
-    /// spawn has returned then. The caller holds no [`Counted`], since the thread's spawn waits for its drop.
-    fn ended(&mut self, word: u8) -> Result<ExitStatus, String> {
-        let Some(spawner) = self.spawner.take() else {
-            return Err("no thread spawned a child".to_owned());
-        };
-        let _ = self.go.write_all(&[word]);
-        joined(spawner)
-    }
-}
-
-impl Drop for Gated {
-    fn drop(&mut self) {
-        let _ = self.ended(!GO);
-    }
-}
-
 /// A child started beside a hold of a state directory's lock is forked behind the hold and holds no copy of
 /// the lock. The case runs in a process of its own ([`alone`]). It holds a [`Counted`], as each case of this
 /// file does that takes a lock, takes a state directory's lock, and starts a thread that spawns `true` through
@@ -158,13 +128,15 @@ impl Drop for Gated {
 /// note under the lock, releases the lock, takes it again, and only then drops its `Counted`.
 ///
 /// The expected values come from the rule. The second take of a released lock succeeds, and the note under
-/// the lock is `w`: in this process the spawn's first wait is for the case's hold. A spawn that waits for no
-/// hold forks at once. The note under the lock is then `c`, the child stands at its hook with a copy of the
-/// lock's descriptor, and the second take is refused as busy. No wait of the case is a pause: each is a read
-/// of a pipe that ends at a note or at the pipe's end.
+/// the lock is `w`: the spawn began a wait, which in this process is for the case's hold. A spawn that waits
+/// for no hold forks at once. The note under the lock is then `c`, the child stands at its hook with a copy of
+/// the lock's descriptor, and the second take is refused as busy. A spawn that notes a wait and forks ahead of
+/// the hold's end is caught only where its fork lands ahead of the second take.
 ///
-/// Behind the hold the spawn goes on, so the next note is `c`, and the child let go runs `true` to its end. A
-/// spawn that writes `w` and forks no child fails there.
+/// Behind the hold the spawn goes on, so the next note is `c`; the gate's byte then lets the child go, and it
+/// runs `true` to its end. A spawn that writes `w` and forks no child fails at that note. The case reads every
+/// value ahead of its one assertion, behind the thread's join, so it leaves no child behind where it fails. No
+/// wait of the case is a pause: each is a read of a pipe that ends at a note or at the pipe's end.
 #[test]
 fn a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_no_copy_of_it() {
     const ID: &str = "state::tests::a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_no_copy_of_it";
@@ -172,15 +144,15 @@ fn a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_n
         return;
     }
     let (mut notes, note) = io::pipe().unwrap();
-    let (gate, go) = io::pipe().unwrap();
+    let (gate, mut go) = io::pipe().unwrap();
     let (note_fd, gate_fd, go_fd) = (note.as_raw_fd(), gate.as_raw_fd(), go.as_raw_fd());
     let mut command = Command::new("true");
     // SAFETY: the hook runs in the forked child ahead of its `execve`. `close`, `write` and `read` are
     // async-signal-safe. The hook writes from the static byte string `b"c"` and reads into a stack buffer, on
     // descriptors the child inherited; its error carries a raw number and allocates nothing. The spawning
-    // thread holds `note` and `gate` open until `spawned_noting` returns, and `gated` holds `go` open until it
-    // drops, behind that thread's end, so each number names an open pipe end at the fork. The hook closes its
-    // copy of the gate's write end first, so its read ends when this process exits with the gate unwritten.
+    // thread holds `note` and `gate` open until `spawned_noting` returns, and the case holds `go` open until
+    // behind that thread's join, so each number names an open pipe end at the fork. The hook closes its copy
+    // of the gate's write end first, so its read ends when this process exits with the gate unwritten.
     unsafe {
         command.pre_exec(move || {
             let mut word = [0_u8];
@@ -195,36 +167,31 @@ fn a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_n
             }
         });
     }
-    // `gated` stands ahead of the `Counted`, so an unwind drops the `Counted` before the drop joins the
-    // spawning thread, whose spawn waits for that drop.
-    let mut gated = Gated { go, spawner: None };
     let scratch = Counted::new("beside-a-start");
     let path = scratch.path().join("state");
     let first = State::create(&path).unwrap();
-    gated.spawner = Some(thread::spawn(move || {
+    let spawner = thread::spawn(move || {
         let output = spawned_noting(&mut command, || (&note).write_all(b"w").unwrap());
         drop((note, gate));
         output
-    }));
+    });
     let under_the_lock = noted(&mut notes);
     drop(first);
     let again = State::open(&path)
         .map(drop)
         .map_err(|error| format!("{error:?}"));
     drop(scratch);
+    // A child forked under the lock has written its note and stands at its hook, so only a spawn that noted
+    // a wait is read further: the next note is its child's.
+    let behind = (under_the_lock == Ok('w')).then(|| noted(&mut notes));
+    let let_go = go.write_all(&[GO]).map_err(|error| error.kind());
+    let ran = joined(spawner).map(|status| status.success());
     assert_eq!(
-        (under_the_lock, again),
-        (Ok('w'), Ok(())),
-        "left: the note read under the lock, where `w` is a spawn that waits for the hold's end and `c` a \
-         child forked under the lock, and the second take of the lock behind its release"
-    );
-    let behind = noted(&mut notes);
-    let ran = gated.ended(GO).map(|status| status.success());
-    assert_eq!(
-        (behind, ran),
-        (Ok('c'), Ok(true)),
-        "left: the note behind the hold, where `c` is the child at its hook, and whether the child ran `true` \
-         to its end once the gate let it go"
+        (under_the_lock, again, behind, let_go, ran),
+        (Ok('w'), Ok(()), Some(Ok('c')), Ok(()), Ok(true)),
+        "left: the note read under the lock, where `w` is a spawn that began a wait and `c` a child forked \
+         under the lock; the second take of the lock behind its release; the note behind the hold, where `c` \
+         is the child at its hook; the write of the gate's byte; and whether the child ran `true` to its end"
     );
 }
 
