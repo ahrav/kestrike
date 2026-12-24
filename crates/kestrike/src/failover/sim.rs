@@ -424,7 +424,6 @@ impl World {
             let mut local = SimLocal {
                 holder,
                 pair,
-                refused: false,
                 trace: self.trace.clone(),
             };
             let mut listing = Listing {
@@ -916,7 +915,6 @@ impl Store for FreshStore {
 struct SimLocal {
     holder: Holder,
     pair: Pair,
-    refused: bool,
     trace: Rc<RefCell<Vec<&'static str>>>,
 }
 
@@ -929,9 +927,6 @@ impl crate::failover::fresh::LocalRecords for SimLocal {
     ) -> Result<crate::failover::record::LocalRecord, crate::failover::admission::AdmissionError>
     {
         assert_eq!(holder, &self.holder);
-        if self.refused {
-            return Err(crate::failover::admission::AdmissionError::Retained);
-        }
         if self.pair.key != key {
             return Err(crate::failover::admission::AdmissionError::Key);
         }
@@ -954,16 +949,6 @@ impl crate::failover::fresh::LocalRecords for SimLocal {
     ) -> Result<(), crate::failover::admission::AdmissionError> {
         assert_eq!(record.binding().volume, self.holder.volume.as_str());
         assert_eq!(record.pair().key.incarnation(), self.pair.key.incarnation());
-        self.refused = true;
-        Ok(())
-    }
-
-    fn release_refusal(
-        &mut self,
-        record: &crate::failover::record::LocalRecord,
-    ) -> Result<(), crate::failover::admission::AdmissionError> {
-        assert_eq!(record.binding().volume, self.holder.volume.as_str());
-        self.refused = false;
         Ok(())
     }
 }

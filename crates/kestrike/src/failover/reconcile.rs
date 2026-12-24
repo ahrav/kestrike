@@ -1545,6 +1545,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// If `nameable` rejects the volume record for `witness.shard`, `end_deposed` returns
     /// [`ReconcileError::ForeignVolume`] before any write.
+    ///
+    /// If the owner's entry binds no instance and `lookup` is an instance of a host other than the owner
+    /// ([`of_another`] checks the end step's volume record, `peers`, and `listing`), `end_deposed` returns
+    /// [`ReconcileError::RowUnlisted`] before the end write (BIND-LISTED).
     pub fn end_deposed(
         &mut self,
         _gate: &StandbyGate,
@@ -1630,6 +1634,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         || !mark_room(held, host, own, fenced.peers, fenced.listing)
                     {
                         return Err(ReconcileError::Conflict);
+                    }
+                    let another =
+                        |lookup| of_another(held, fenced.peers, fenced.listing, host, lookup);
+                    if event.instance.is_none() && lookup.is_some_and(another) {
+                        return Err(ReconcileError::RowUnlisted);
                     }
                     let given = lookup.filter(|_| event.instance.is_none());
                     let disowned = given.is_some_and(|row| misstated(fenced.stated, host, row));
@@ -3763,7 +3772,11 @@ pub(crate) fn misstated(stated: &[Peer], host: Host, instance: InstanceId) -> bo
     stated.iter().any(contradicts)
 }
 
-fn of_another(
+/// BIND-LISTED: `instance` is another host's where `rows` also give it to a host other than `host` whose newest
+/// entry is an attach or ended entry that binds none, or where a gone entry of a host other than `host` binds it
+/// and `listing` shows it. A first standby record, the end of an unbound entry and the fenced end of an unbound
+/// owner entry refuse to bind such an instance to `host`.
+pub(crate) fn of_another(
     held: &VolumeRecord,
     rows: &[Peer],
     listing: &[String],

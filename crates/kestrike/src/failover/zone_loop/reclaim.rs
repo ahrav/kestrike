@@ -349,6 +349,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         self.telemetry.events.failed(error);
                         Verdict::Alarm(Reason::RowMismatch)
                     }
+                    ReconcileError::RowUnlisted => {
+                        self.telemetry.events.failed(error);
+                        Verdict::Alarm(Reason::Binding)
+                    }
                     error => self.failed(error),
                 })
             });
