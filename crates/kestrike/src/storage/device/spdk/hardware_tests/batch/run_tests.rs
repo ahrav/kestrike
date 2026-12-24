@@ -123,6 +123,7 @@ pub(super) fn shape(concurrency: u32) -> Shape {
         concurrency,
         record: None,
         cpus: None,
+        composition: None,
     }
 }
 
