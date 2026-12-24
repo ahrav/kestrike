@@ -911,3 +911,6 @@ fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill
         told.writes
     );
 }
+
+#[path = "duties_storm_extent_tests.rs"]
+mod extent;
