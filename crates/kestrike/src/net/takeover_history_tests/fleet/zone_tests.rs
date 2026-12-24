@@ -1321,7 +1321,7 @@ fn control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule() {
     let zones = &report.zones;
     assert_eq!(
         (zones.down_writes, zones.down_calls),
-        (2, 0),
+        (3, 0),
         "{}",
         report.summary()
     );
