@@ -38,8 +38,8 @@ pub use identity::{JAR_BOUND, JAVA_VERSION_SECONDS, identity};
 pub use pins::pins;
 #[cfg(target_os = "linux")]
 pub use registry::{
-    Kind, Model, NESTING_BOUND, READ_BOUND, REGISTRY, check_entries, entry, model_digests,
-    model_files, read_json, registry, section,
+    Kind, Model, NESTING_BOUND, READ_BOUND, REGISTRY, check_entries, entry, is_model,
+    model_digests, model_files, read_json, registry, section,
 };
 #[cfg(target_os = "linux")]
 pub use report::span_report;

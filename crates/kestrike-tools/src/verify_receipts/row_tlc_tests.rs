@@ -23,6 +23,7 @@ const MODEL: &str = "tla/M.tla";
 const DROP: [&str; 2] = ["    /\\ keep(x)", "    /\\ drop(x)"];
 const REJECTION: &str = "control m-drop: Error: Invariant Safe is violated.";
 const KILLED: &str = "Error: Invariant Safe is violated.";
+const OWN: [&str; 4] = [MODEL, DROP[0], DROP[1], KILLED];
 
 fn cases() -> Vec<Case> {
     let case = |name: &str, target: &str| Case::new(name, "M.cfg", "MMC", target, &[]);
@@ -136,6 +137,33 @@ fn run<'a>(
             expect,
         },
         reported: None,
+    }
+}
+
+fn held(run: &Run<'_>) -> [Result<(), String>; 2] {
+    let ahead = Tlc.planned(run, false).map(drop);
+    let behind = Tlc.closing(run);
+    [ahead, behind].map(|held| held.map_err(|refused| refused.reason().to_string()))
+}
+
+fn refused(run: &Run<'_>, opening: &str) {
+    for held in held(run) {
+        let reason = held.expect_err("a model that the commit does not hold as a regular file");
+        assert!(reason.starts_with(opening), "{reason}");
+    }
+}
+
+fn at<'a>(
+    checkout: &'a Checkout<'a>,
+    environ: &'a Environ,
+    judge: &'a Judge<'a>,
+    head: &'a str,
+    mutant: [&'a str; 4],
+) -> Run<'a> {
+    Run {
+        commit: head,
+        side: Tree::new(checkout.top, environ).at(head),
+        ..run(checkout, environ, judge, mutant)
     }
 }
 
@@ -348,8 +376,6 @@ fn the_tree_s_own_control_rejects_its_declared_replacement_in_the_tree_s_model()
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let catalog = fs::read_to_string(top.join("verification/obligations.json"));
     let catalog = json::parse(&catalog.expect("the catalog reads")).expect("the catalog parses");
-    let checkout = checkout(&top, catalog);
-    let environ = Environ::new();
     let listed = tla_check::cases();
     let share = listed.iter().find(|case| case.name == "admit-over-share");
     let (old, new) = share
@@ -361,16 +387,16 @@ fn the_tree_s_own_control_rejects_its_declared_replacement_in_the_tree_s_model()
         1,
         "the old text stands once"
     );
+    let repository = repository("row-tlc-own", &[("tla/Identity.tla", model.as_bytes())]);
+    let head = commit(&repository.0, "the tree's model");
+    let checkout = checkout(&repository.0, catalog);
+    let environ = tracked_tree::environ();
     let judge = judge(Selection::Record(
         "exact-identity-gates-every-owner-mutation",
     ));
     let killed = "Error: Invariant Capacity is violated.";
-    let run = run(
-        &checkout,
-        &environ,
-        &judge,
-        ["tla/Identity.tla", old, new, killed],
-    );
+    let own = ["tla/Identity.tla", old, new, killed];
+    let run = at(&checkout, &environ, &judge, &head, own);
     let line = rejection(&run, &listed).map_err(|refused| refused.reason().to_string());
     assert_eq!(line, Ok(format!("control admit-over-share: {killed}")));
     let planned = Tlc
@@ -378,7 +404,7 @@ fn the_tree_s_own_control_rejects_its_declared_replacement_in_the_tree_s_model()
         .map_err(|refused| refused.reason().to_string());
     assert_eq!(planned, Ok(Ok(None)));
     let reversed = ["tla/Identity.tla", new, old, killed];
-    let reversed = self::run(&checkout, &environ, &judge, reversed);
+    let reversed = at(&checkout, &environ, &judge, &head, reversed);
     let live = Tlc
         .planned(&reversed, false)
         .map_err(|refused| refused.reason().to_string());
@@ -439,28 +465,19 @@ fn the_recipe_is_the_tlc_job_s_steps_under_the_workflow_s_own_toolchains() {
 }
 
 #[test]
-fn a_model_that_git_does_not_track_is_refused_ahead_of_the_lane_and_at_the_run_s_close() {
+fn a_model_that_the_judged_commit_does_not_hold_is_refused_ahead_of_the_lane_and_at_the_run_s_close()
+ {
     let ignored: &[u8] = b"/tla/*_TTrace_*\n/tla/states/\n";
     let repository = repository(
         "row-tlc-models",
         &[("tla/M.tla", b"m\n"), (".gitignore", ignored)],
     );
     let top = repository.0.as_path();
-    commit(top, "a commit");
+    let head = commit(top, "a commit");
     let environ = tracked_tree::environ();
     let checkout = checkout(top, catalog());
     let judge = judge(Selection::Record("m-model"));
-    let run = run(
-        &checkout,
-        &environ,
-        &judge,
-        [MODEL, DROP[0], DROP[1], KILLED],
-    );
-    let held = |run: &Run<'_>| {
-        let ahead = Tlc.planned(run, false).map(drop);
-        let behind = Tlc.closing(run);
-        [ahead, behind].map(|held| held.map_err(|refused| refused.reason().to_string()))
-    };
+    let run = at(&checkout, &environ, &judge, &head, OWN);
     fs::create_dir(top.join("tla/states")).expect("a directory of TLC's states");
     for unread in ["tla/states/s.tla", "tla/notes.txt", "N.tla"] {
         fs::write(top.join(unread), "x\n").expect("a file the judge does not read");
@@ -468,14 +485,92 @@ fn a_model_that_git_does_not_track_is_refused_ahead_of_the_lane_and_at_the_run_s
     assert_eq!(held(&run), [Ok(()), Ok(())]);
     for stray in ["tla/N.tla", "tla/M.cfg", "tla/M_TTrace_1.tla"] {
         fs::write(top.join(stray), "x\n").expect("a model no commit holds");
-        let refused = format!(
-            "the checkout holds {stray}, which Git does not track, among the models under tla"
+        let opening = format!(
+            "the checkout holds \"{stray}\", which is no regular file of the judged commit, among the models under tla"
         );
-        for held in held(&run) {
-            let reason = held.expect_err("a model that the commit does not hold");
-            assert!(reason.starts_with(&refused), "{reason}");
-        }
+        refused(&run, &opening);
         fs::remove_file(top.join(stray)).expect("the model goes");
     }
     assert_eq!(held(&run), [Ok(()), Ok(())]);
+    fs::remove_dir_all(top.join("tla")).expect("the models' directory goes");
+    for held in held(&run) {
+        let reason = held.expect_err("a checkout with no directory of models");
+        assert!(reason.starts_with("unreadable directory \"tla\": "), "{reason}");
+    }
+}
+
+#[test]
+fn a_repository_of_its_own_at_the_models_directory_hides_no_model_from_the_arm() {
+    let repository = repository("row-tlc-nested", &[("notes.txt", b"n\n")]);
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit that tracks nothing under tla");
+    let models = top.join("tla");
+    fs::create_dir(&models).expect("the models' directory");
+    tracked_tree::git(&models, &["init", "--quiet"]);
+    fs::write(models.join("Stray.tla"), "x\n").expect("a model no commit holds");
+    let untracked = tracked_tree::git(top, &["ls-files", "--others", "--", "tla"]).stdout;
+    assert_eq!(String::from_utf8_lossy(&untracked), "tla/\n");
+    let environ = tracked_tree::environ();
+    let checkout = checkout(top, catalog());
+    let judge = judge(Selection::Record("m-model"));
+    let run = at(&checkout, &environ, &judge, &head, OWN);
+    let opening = "the checkout holds \"tla/Stray.tla\", which is no regular file of the judged commit, among the models under tla";
+    refused(&run, opening);
+}
+
+#[test]
+fn an_entry_under_a_model_s_name_that_is_no_regular_file_is_refused_by_its_kind() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let repository = repository("row-tlc-kinds", &[("tla/M.tla", b"m\n")]);
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let environ = tracked_tree::environ();
+    let checkout = checkout(top, catalog());
+    let judge = judge(Selection::Record("m-model"));
+    let run = at(&checkout, &environ, &judge, &head, OWN);
+    assert_eq!(held(&run), [Ok(()), Ok(())]);
+    let kind = |path: &str| {
+        format!("the checkout holds \"{path}\", which is no regular file there, among the models")
+    };
+    fs::create_dir(top.join("tla/Dir.cfg")).expect("a directory under a model's name");
+    let untracked = tracked_tree::git(top, &["ls-files", "--others", "--", "tla"]).stdout;
+    assert_eq!(String::from_utf8_lossy(&untracked), "");
+    refused(&run, &kind("tla/Dir.cfg"));
+    fs::remove_dir(top.join("tla/Dir.cfg")).expect("the directory goes");
+    let pipe = top.join("tla/Pipe.tla");
+    let named = CString::new(pipe.clone().into_os_string().into_vec()).expect("a path");
+    // SAFETY: `named` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o000) }, 0);
+    refused(&run, &kind("tla/Pipe.tla"));
+    fs::remove_file(pipe).expect("the FIFO goes");
+    std::os::unix::fs::symlink("M.tla", top.join("tla/Link.tla")).expect("a link to a model");
+    let linked = commit(top, "a commit that holds a link under a model's name");
+    let run = at(&checkout, &environ, &judge, &linked, OWN);
+    refused(&run, &kind("tla/Link.tla"));
+}
+
+#[test]
+fn a_name_that_ends_in_a_space_is_read_as_the_judge_reads_it() {
+    let repository = repository("row-tlc-spaced", &[("tla/M.tla", b"m\n")]);
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let environ = tracked_tree::environ();
+    let checkout = checkout(top, catalog());
+    let judge = judge(Selection::Record("m-model"));
+    let run = at(&checkout, &environ, &judge, &head, OWN);
+    for spaced in ["tla/M.tla ", "tla/Stray.cfg "] {
+        fs::write(top.join(spaced), "x\n").expect("a file whose name ends in a space");
+    }
+    let read: Vec<_> = crate::judge_tlc::model_files(top).expect("the judge's models");
+    let read: Vec<_> = read
+        .iter()
+        .filter(|path| path.starts_with(top.join("tla")))
+        .collect();
+    assert_eq!(read, [&top.join("tla/M.tla")]);
+    assert_eq!(held(&run), [Ok(()), Ok(())]);
+    fs::write(top.join("tla/ .tla"), "x\n").expect("a model whose name opens with a space");
+    let opening = "the checkout holds \"tla/ .tla\", which is no regular file of the judged commit, among the models under tla";
+    refused(&run, opening);
 }
