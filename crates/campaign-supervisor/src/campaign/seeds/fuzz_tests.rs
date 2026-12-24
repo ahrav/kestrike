@@ -463,11 +463,10 @@ fn a_refused_swap_puts_the_old_corpus_back_and_replaces_nothing_at_the_merged_co
             Some(Swap::Original(original).text()),
             "{held:?}: the record behind an exchange that put the original back"
         );
-        let before = snapshot(&root);
-        let kept = recovered(&root)
-            .expect_err("the next start removes the directory the rollback left at `corpus.old`");
-        assert_eq!(kept.kind(), io::ErrorKind::InvalidData, "{held:?}: {kept}");
-        assert_eq!(snapshot(&root), before, "{held:?}");
+        let label = format!(
+            "{held:?}: the next start removes the directory the rollback left at `corpus.old`"
+        );
+        held_as_it_stood(&root, &label);
         assert_eq!(
             names(&root),
             ["aside", "corpus", "corpus.new", "corpus.old", "corpus.swap"],
@@ -2327,8 +2326,6 @@ fn a_recovery_changes_no_root_whose_corpus_name_holds_another_entry_than_a_direc
         ("corpus", false),
         ("corpus.old", false),
         ("corpus.old", true),
-        ("corpus.new", false),
-        ("corpus.new", true),
     ];
     for record in [Some("1\n"), None] {
         for (name, link) in placed {
@@ -2355,6 +2352,29 @@ fn a_recovery_changes_no_root_whose_corpus_name_holds_another_entry_than_a_direc
                 "{label}: {held}"
             );
         }
+    }
+}
+
+#[test]
+fn a_start_holds_on_a_file_or_a_symlink_at_the_merge_s_name_ahead_of_any_removal() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for (link, recorded) in [(false, false), (true, false), (false, true), (true, true)] {
+        std::fs::remove_dir_all(&root).ok();
+        let kept = filled(&root, "corpus", "kept");
+        let backup = Some(Backup::Filled(filled(&root, "corpus.old", "old")));
+        match link {
+            true => std::os::unix::fs::symlink("corpus.old", root.join("corpus.new")).unwrap(),
+            false => std::fs::write(root.join("corpus.new"), "file").unwrap(),
+        }
+        if recorded {
+            let record = Swap::Kept { kept, backup };
+            std::fs::write(root.join("corpus.swap"), record.text()).unwrap();
+        }
+        let label = format!("a symlink {link}, a record that admits both directories {recorded}");
+        let held = held_as_it_stood(&root, &label);
+        assert_eq!(held.to_string(), "corpus.new is no directory", "{label}");
+        assert_eq!(snapshot(&root.join("corpus.old")), corpus("old"), "{label}");
     }
 }
 
@@ -3058,6 +3078,7 @@ fn a_record_names_the_state_of_each_hold_that_writes_nothing() {
         (Swap::Earlier(7), merged, original, theirs, BESIDE),
         (Swap::Earlier(7), None, original, None, OTHER),
         (Swap::Earlier(7), theirs, None, None, OTHER),
+        (Swap::Earlier(7), theirs, None, Some(13), OTHER),
         (Swap::Original(9), original, None, None, None),
         (Swap::Original(9), None, original, None, None),
         (Swap::Original(9), original, None, theirs, None),
@@ -3606,6 +3627,61 @@ fn a_start_that_reads_the_merged_corpus_at_two_names_under_a_swap_s_record_names
 }
 
 #[test]
+fn a_start_that_reads_the_recorded_original_at_two_names_holds_on_the_two_names_and_records_it() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    installed_root(&root);
+    let merged = std::fs::metadata(root.join("corpus")).unwrap().ino();
+    let original = std::fs::metadata(root.join("corpus.old")).unwrap().ino();
+    let (from, to) = (root.join("corpus.old"), root.join("corpus.new"));
+    let mut checks = 0;
+    let moved = crate::store::fixture::observed(
+        move |step| {
+            checks += usize::from(step == Step::Check);
+            if checks == 3 && from.exists() {
+                std::fs::rename(&from, &to).unwrap();
+            }
+        },
+        || recovered(&root),
+    );
+    let held = moved.expect_err("the original read at `corpus.old` and at `corpus.new` is kept");
+    let record = Swap::Kept {
+        kept: merged,
+        backup: Some(Backup::Filled(original)),
+    };
+    assert_eq!(
+        (
+            held.kind(),
+            held.to_string(),
+            std::fs::read_to_string(root.join("corpus.swap")).ok(),
+            names(&root)
+        ),
+        (
+            io::ErrorKind::InvalidData,
+            "two corpus names give one directory: every name is kept".to_owned(),
+            Some(record.text()),
+            vec![
+                "corpus".to_owned(),
+                "corpus.new".to_owned(),
+                "corpus.swap".to_owned()
+            ]
+        ),
+        "the start under the record of both directories that read the recorded original at \
+         `corpus.old` and again at `corpus.new`: the hold on one directory at two names, \
+         ahead of the hold on the original at `corpus.new`, the `kept` record with its \
+         `backup` line, and the root's names"
+    );
+    assert_eq!(snapshot(&root.join("corpus.new")), corpus("old"));
+    recovered(&root).expect("the next start goes on under the `kept` record");
+    assert_eq!(
+        (names(&root), snapshot(&root.join("corpus"))),
+        (vec!["corpus".to_owned()], corpus("merged")),
+        "the next start, with no further move: the merged directory alone at `corpus`"
+    );
+}
+
+#[test]
 fn a_start_whose_merged_corpus_does_not_open_under_a_swap_s_record_names_it() {
     if crate::sys::euid() == 0 {
         return;
@@ -3874,14 +3950,18 @@ fn a_start_that_refuses_keeps_a_record_that_admits_no_directory_it_read_or_names
             "{label}: the record behind the refusal"
         );
         std::fs::rename(root.join("corpus.new"), root.join("corpus")).unwrap();
-        let before = snapshot(&root);
-        let held = recovered(&root).expect_err(label);
-        assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{label}: {held}");
-        assert_eq!(
-            snapshot(&root),
-            before,
-            "{label}: the next start changed the root"
-        );
+        if label.starts_with("a swap") {
+            held_as_it_stood(&root, label);
+        } else {
+            let before = snapshot(&root);
+            let held = recovered(&root).expect_err(label);
+            assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{label}: {held}");
+            assert_eq!(
+                snapshot(&root),
+                before,
+                "{label}: the next start changed the root"
+            );
+        }
         assert_eq!(snapshot(&root.join("corpus.old")), corpus("old"), "{label}");
     }
 }
@@ -4985,11 +5065,11 @@ fn a_swap_that_reads_its_merge_at_corpus_replaces_no_standing_record_and_the_nex
             stood.replace(Some(record_held_open(&root, &record)));
         }
         let (late, written) = (std::rc::Rc::clone(&stood), (root.clone(), record.clone()));
-        let (mut exchange, mut checks) = (exchanged_at_check(&root, 2), 0);
+        let mut exchange = exchanged_at_check(&root, 2);
         let (watch, observe) = watched(&root, &["corpus.old"], move |step| {
             exchange(step);
-            checks += usize::from(step == Step::Check);
-            if leg == "late" && step == Step::Check && checks == 2 {
+            let exchanged = written.0.join("corpus/merged").exists();
+            if exchanged && late.borrow().is_none() {
                 late.replace(Some(record_held_open(&written.0, &written.1)));
             }
         });
@@ -5135,8 +5215,14 @@ fn identity_of(file: &std::fs::File) -> (u64, u64) {
 }
 
 fn record_held_open(root: &Path, record: &str) -> std::fs::File {
-    std::fs::write(root.join("corpus.swap"), record).unwrap();
-    std::fs::File::open(root.join("corpus.swap")).unwrap()
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join("corpus.swap"))
+        .unwrap();
+    file.write_all(record.as_bytes()).unwrap();
+    file
 }
 
 fn the_record_that_stood(root: &Path, stood: &std::fs::File, label: &str) {
@@ -5148,13 +5234,17 @@ fn the_record_that_stood(root: &Path, stood: &std::fs::File, label: &str) {
 }
 
 fn cleared(path: &Path, link: bool, put: &str, label: &str) {
-    let found = std::fs::symlink_metadata(path).unwrap();
-    let held = match found.file_type().is_symlink() {
+    let found = std::fs::symlink_metadata(path).unwrap().file_type();
+    assert!(
+        found.is_symlink() || found.is_file(),
+        "{label}: the entry at {path:?} is a file or a symlink: {found:?}"
+    );
+    let held = match found.is_symlink() {
         true => std::fs::read_link(path).unwrap().into_os_string(),
         false => std::fs::read_to_string(path).unwrap().into(),
     };
     assert_eq!(
-        (found.file_type().is_symlink(), held),
+        (found.is_symlink(), held),
         (link, std::ffi::OsString::from(put)),
         "{label}: the entry at {path:?} behind the swap, as the fixture put it"
     );
@@ -5296,10 +5386,11 @@ fn a_swap_that_reads_its_merge_at_corpus_behind_its_first_lookup_leaves_a_record
         &'static [&'static str],
         &'static str,
     );
-    type Standing = (
+    type Standing<'a> = (
         &'static str,
         fn(u64, u64) -> Option<String>,
-        Option<fn() -> String>,
+        Option<&'a str>,
+        Option<(Step, usize, Outcome)>,
     );
     let exchange: Moves = (
         "exchange",
@@ -5313,30 +5404,35 @@ fn a_swap_that_reads_its_merge_at_corpus_behind_its_first_lookup_leaves_a_record
         &[],
         "corpus.old",
     );
-    let none: Standing = ("no record", |_, _| None, None);
+    let eio = io::Error::from_raw_os_error(libc::EIO).to_string();
+    let none: Standing = ("no record", |_, _| None, None, None);
     let original: Standing = (
         "original",
         |_, original| Some(Swap::Original(original).text()),
+        None,
         None,
     );
     let both: Standing = (
         "both",
         |merged, original| Some(Swap::Full { merged, original }.text()),
         None,
+        None,
     );
     let unparsed: Standing = (
         "unparsed",
         |_, _| Some("merged\n".to_owned()),
-        Some(|| "corpus.swap holds no directory inode".to_owned()),
+        Some("corpus.swap holds no directory inode"),
+        None,
     );
     let unread: Standing = (
         "unread",
         |_, original| Some(Swap::Original(original).text()),
-        Some(|| io::Error::from_raw_os_error(libc::EIO).to_string()),
+        Some(&eio),
+        Some((Step::Open, 1, Outcome::Errno(libc::EIO))),
     );
     let case = Case::new();
     let root = case.root.join("fuzz");
-    for ((moves, observer, vacant, kept_at), (form, standing_text, unread)) in [
+    for ((moves, observer, vacant, kept_at), (form, standing_text, unread, fault)) in [
         (exchange, none),
         (backup, none),
         (exchange, original),
@@ -5354,7 +5450,7 @@ fn a_swap_that_reads_its_merge_at_corpus_behind_its_first_lookup_leaves_a_record
         });
         let (watch, observe) = watched(&root, vacant, observer(&root));
         let script = crate::step::Script {
-            nth: (form == "unread").then_some((Step::Open, 1, Outcome::Errno(libc::EIO))),
+            nth: fault,
             observe: Some(Box::new(observe)),
             ..Default::default()
         };
@@ -5364,10 +5460,7 @@ fn a_swap_that_reads_its_merge_at_corpus_behind_its_first_lookup_leaves_a_record
         let leg = format!("{moves}, {form}");
         let refusal = foreign("corpus.new").to_string();
         let text = match unread {
-            Some(unread) => {
-                let unread = unread();
-                format!("{refusal}; the read of corpus.swap failed as well: {unread}")
-            }
+            Some(unread) => format!("{refusal}; the read of corpus.swap failed as well: {unread}"),
             None => refusal,
         };
         let record = match &standing_record {
@@ -5396,6 +5489,11 @@ fn a_swap_that_reads_its_merge_at_corpus_behind_its_first_lookup_leaves_a_record
         if let Some((_, file)) = &standing_record {
             the_record_that_stood(&root, file, &leg);
         }
+        assert_eq!(
+            names(&root),
+            ["corpus", kept_at, "corpus.swap"],
+            "{leg}: the root's names behind the swap"
+        );
         held_as_it_stood(&root, &format!("{leg}: the next start"));
         assert_eq!(snapshot(&root.join("corpus")), corpus("merged"), "{leg}");
         assert_eq!(snapshot(&root.join(kept_at)), corpus("old"), "{leg}");
@@ -5586,8 +5684,19 @@ fn a_swap_whose_merge_moved_to_the_backup_s_name_writes_no_record_and_the_next_s
     let merged = merged_root(&root);
     let (current, new) = (root.join("corpus"), root.join("corpus.new"));
     let (old, mut moved) = (root.join("corpus.old"), false);
-    let unrecorded = &["corpus.swap", ".corpus.swap.tmp"];
-    let (watch, observe) = watched(&root, unrecorded, move |step| {
+    let records = [root.join("corpus.swap"), root.join(".corpus.swap.tmp")];
+    let recorded = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::rc::Rc::clone(&recorded);
+    let (watch, observe) = watched(&root, &[], move |step| {
+        for name in &records {
+            match std::fs::symlink_metadata(name) {
+                Err(vacant) if vacant.kind() == io::ErrorKind::NotFound => {}
+                entry => {
+                    entry.unwrap();
+                    seen.borrow_mut().push(step);
+                }
+            }
+        }
         if step == Step::Check && !moved {
             moved = true;
             std::fs::rename(&new, &old).unwrap();
@@ -5601,7 +5710,8 @@ fn a_swap_whose_merge_moved_to_the_backup_s_name_writes_no_record_and_the_next_s
             refused.kind(),
             refused.to_string(),
             names(&root),
-            watch.take()
+            watch.take(),
+            recorded.take()
         ),
         (
             io::ErrorKind::InvalidData,
@@ -5610,12 +5720,13 @@ fn a_swap_whose_merge_moved_to_the_backup_s_name_writes_no_record_and_the_next_s
             Watch {
                 strayed: vec![Step::Check],
                 renames: 0
-            }
+            },
+            Vec::<Step>::new()
         ),
         "the swap whose merge moved to `corpus.old` and whose original moved to `corpus.new` \
          at its first lookup: the refusal, the root's names, the one step that found no \
-         `corpus`, its lookup of that name, with no record and no staged record at any \
-         step, and the renames of the swap"
+         `corpus`, its lookup of that name, the renames of the swap, and the steps at which \
+         `corpus.swap` or `.corpus.swap.tmp` held an entry"
     );
     assert_eq!(identity(&root.join("corpus.old")), merged.identity());
     assert_eq!(snapshot(&root.join("corpus.old")), corpus("merged"));
@@ -5732,9 +5843,13 @@ fn a_swap_whose_refusal_of_the_merge_s_name_reads_the_original_at_corpus_changes
 fn a_swap_that_finds_no_corpus_returns_the_error_of_its_failed_record_write() {
     let case = Case::new();
     let root = case.root.join("fuzz");
-    for (sync, published) in [(1, false), (2, true)] {
+    for (sync, published, moved_to) in [
+        (1, false, "aside"),
+        (2, true, "aside"),
+        (1, false, "corpus.old"),
+    ] {
         let merged = merged_root(&root);
-        std::fs::rename(root.join("corpus"), root.join("aside")).unwrap();
+        std::fs::rename(root.join("corpus"), root.join(moved_to)).unwrap();
         let (watch, observe) = watched(&root, &[], |_| {});
         let script = crate::step::Script {
             nth: Some((Step::Sync, sync, Outcome::Errno(libc::ENOSPC))),
@@ -5745,10 +5860,16 @@ fn a_swap_that_finds_no_corpus_returns_the_error_of_its_failed_record_write() {
             .expect("the swap returns")
             .expect_err("a swap that finds no corpus replaces one");
         let unwritten = io::Error::from_raw_os_error(libc::ENOSPC);
-        let left: &[&str] = match published {
-            true => &["aside", "corpus.new", "corpus.swap"],
-            false => &[".corpus.swap.tmp", "aside", "corpus.new"],
-        };
+        let mut left = vec![moved_to.to_owned(), "corpus.new".to_owned()];
+        left.push(
+            if published {
+                "corpus.swap"
+            } else {
+                ".corpus.swap.tmp"
+            }
+            .to_owned(),
+        );
+        left.sort();
         assert_eq!(
             (
                 failed.kind(),
@@ -5760,18 +5881,29 @@ fn a_swap_that_finds_no_corpus_returns_the_error_of_its_failed_record_write() {
             (
                 unwritten.kind(),
                 unwritten.to_string(),
-                left.iter().map(|name| (*name).to_owned()).collect(),
+                left,
                 published.then(|| Swap::Merged(merged.identity().1).text()),
                 usize::from(published)
             ),
-            "sync {sync}: the write's error, the root's names, the record and the renames \
-             of a swap that found no corpus and whose record write failed"
+            "sync {sync}, the original at {moved_to}: the write's error, the root's names, the \
+             record and the renames of a swap that found no corpus and whose record write \
+             failed"
         );
         assert_eq!(snapshot(&root.join("corpus.new")), corpus("merged"));
-        assert_eq!(snapshot(&root.join("aside")), corpus("old"));
-        let label = format!("sync {sync}: the next start");
+        assert_eq!(snapshot(&root.join(moved_to)), corpus("old"));
+        let label = format!("sync {sync}, the original at {moved_to}: the next start");
         if published {
             held_as_it_stood(&root, &label);
+            continue;
+        }
+        if moved_to == "corpus.old" {
+            recovered(&root).expect(&label);
+            assert_eq!(
+                (names(&root), snapshot(&root.join("corpus"))),
+                (vec!["corpus".to_owned()], corpus("old")),
+                "{label}: the stated limit of a root with no record, whose start restores the \
+                 original from `corpus.old` and removes the merged directory at `corpus.new`"
+            );
             continue;
         }
         let held = recovered(&root).expect_err(&label);
@@ -5800,5 +5932,6 @@ fn a_swap_that_finds_no_corpus_returns_the_error_of_its_failed_record_write() {
         );
         assert_eq!(snapshot(&root.join("corpus.new")), corpus("merged"));
         assert_eq!(snapshot(&root.join("aside")), corpus("old"));
+        held_as_it_stood(&root, &format!("sync {sync}: a second start"));
     }
 }

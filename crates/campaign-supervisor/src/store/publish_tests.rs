@@ -2196,7 +2196,7 @@ fn a_held_replacement_fails_where_another_file_takes_the_staged_name_ahead_of_it
     let held = super::HeldDir::open(&case.root).expect("the directory opens");
     let name = name("record");
     let staged = case.root.join(".record.tmp");
-    let replaced = super::fixture::observed(
+    let (replaced, reached) = super::fixture::traced(
         move |step| {
             if step == Step::Rename {
                 fs::remove_file(&staged).expect("premise: the staged file stands");
@@ -2206,7 +2206,87 @@ fn a_held_replacement_fails_where_another_file_takes_the_staged_name_ahead_of_it
         || held.replace(&name, b"ours"),
     );
     let refused = replaced.expect_err("a file the call did not write is published as its record");
-    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{refused}");
+    assert_eq!(
+        (
+            refused.kind(),
+            refused.to_string(),
+            fs::read(case.root.join("record")).ok(),
+            case.root.join(".record.tmp").exists(),
+            reached
+        ),
+        (
+            std::io::ErrorKind::InvalidData,
+            "another file took the staged name ahead of its rename".to_owned(),
+            Some(b"theirs".to_vec()),
+            false,
+            vec![Step::Sync, Step::Rename, Step::Check]
+        ),
+        "the refusal, the entry the rename published, the staged name, and the steps of the \
+         call, which end at the check with no sync of the directory"
+    );
+}
+
+#[test]
+fn a_held_replacement_that_fails_leaves_both_names_as_its_failed_step_found_them() {
+    let case = Case::new();
+    let held = super::HeldDir::open(&case.root).expect("the directory opens");
+    let name = name("record");
+    let read = |entry: &str| fs::read(case.root.join(entry)).ok();
+    fs::write(case.root.join("record"), b"first").expect("a record that stands");
+    fs::create_dir(case.root.join(".record.tmp")).expect("a directory at the staged name");
+    let refused = held
+        .replace(&name, b"second")
+        .expect_err("a directory at the staged name is removed");
+    assert_eq!(
+        (
+            refused.raw_os_error(),
+            read("record"),
+            case.root.join(".record.tmp").is_dir()
+        ),
+        (Some(libc::EISDIR), Some(b"first".to_vec()), true),
+        "a failed removal of the entry at the staged name: its error, the record as it \
+         stood, and the directory at the staged name"
+    );
+    fs::remove_dir(case.root.join(".record.tmp")).expect("the directory leaves");
+    let (whole, reached) = scripted(None, || held.replace(&name, b"second"));
+    whole
+        .expect("the replacement returns")
+        .expect("a replacement");
+    let steps = [Step::Sync, Step::Rename, Step::Check, Step::Sync];
+    assert_eq!(
+        (reached.as_slice(), read("record"), read(".record.tmp")),
+        (steps.as_slice(), Some(b"second".to_vec()), None),
+        "the steps of a whole replacement, the record and the staged name behind it"
+    );
+    for (at, step) in steps.into_iter().enumerate() {
+        fs::write(case.root.join("record"), b"first").expect("a record that stands");
+        let fault = Some((at, Outcome::Errno(libc::EIO)));
+        let (failed, reached) = scripted(fault, || held.replace(&name, b"third"));
+        let failed = failed
+            .expect("the replacement returns")
+            .expect_err("a replacement whose step fails completes");
+        let published = at >= 2;
+        let (record, staged): (&[u8], Option<&[u8]>) = match published {
+            true => (b"third", None),
+            false => (b"first", Some(b"third")),
+        };
+        assert_eq!(
+            (
+                failed.raw_os_error(),
+                read("record"),
+                read(".record.tmp"),
+                reached.as_slice()
+            ),
+            (
+                Some(libc::EIO),
+                Some(record.to_vec()),
+                staged.map(<[u8]>::to_vec),
+                &steps[..=at]
+            ),
+            "{step:?} at step {at}: the error, the record, the staged name, and the steps the \
+             call reached, which end at the failed one"
+        );
+    }
 }
 
 #[test]
