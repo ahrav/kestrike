@@ -1427,8 +1427,8 @@ fn output_signal() -> io::Result<libc::sigset_t> {
     // SAFETY: `set` is a writable `sigset_t` that outlives each call, and
     // `sigemptyset` initializes it before `sigaddset` reads it.
     unsafe {
-        result(libc::sigemptyset(set.as_mut_ptr()))?;
-        result(libc::sigaddset(set.as_mut_ptr(), OUTPUT_SIGNAL))?;
+        result(|| libc::sigemptyset(set.as_mut_ptr()))?;
+        result(|| libc::sigaddset(set.as_mut_ptr(), OUTPUT_SIGNAL))?;
         Ok(set.assume_init())
     }
 }
