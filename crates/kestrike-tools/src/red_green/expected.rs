@@ -194,6 +194,7 @@ static UNNAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&FRAMING));
 /// `FAILING` matches a failing outcome on its own line, including any `--report-time` suffix. With
 /// one test thread, libtest prints the outcome on its own line when test output behind the result
 /// line's opening ends in a line break.
+/// `UNNAMED` matches a line when a [`FRAMING`] entry spans the entire line.
 static FAILING: LazyLock<Regex> = LazyLock::new(|| compiled(&[&reported(&colored(FAILED))]));
 
 /// `RECORDED` matches a complete libtest outcome, including any `--report-time` suffix.
