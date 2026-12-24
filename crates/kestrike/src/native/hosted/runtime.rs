@@ -266,15 +266,15 @@ fn unprobed(refused: &bringup::StartError<Infallible>) -> bool {
     }
 }
 
-/// Whether a start that ended leaves its network function in reach of memory the process hands back at its exit. `probed` is false only for a start known to have ended ahead of its environment's native initialization, by [`unprobed`]. `release` is the bring-up's release as the start ended with it: a proven stop of the port, by [`proven`], cleared the function's bus mastering and read the clear back. `clear` clears it where neither holds the function stopped, through the function's own configuration space with a read-back; it runs at most once, and not at all for a start that probed nothing or proved its port's stop. The answer is `true` only where the function was probed, no stop of a port is proven and that clear was not shown: a refused open, write or read, an all-zero read and a read-back that differs are each no proof.
+/// Whether a start that ended leaves its network function in reach of memory the process hands back at its exit. `probed` is false only for a start known to have ended ahead of its environment's native initialization, by [`unprobed`]. `release` is the bring-up's release as the start ended with it: a proven stop of the port, by [`proven`], cleared the function's bus mastering and read the clear back. `stop` shows the function's bus mastering off where neither holds it stopped, by the stages' own [`stop_function`](Stages::stop_function): a clear with its read-back where the start is shown to control the function, and one read of the command register, with no write, where it is not. It runs at most once, and not at all for a start that probed nothing or proved its port's stop. The answer is `true` only where the function was probed, no stop of a port is proven and `stop` failed: a clear that is not shown, by a refused write or read, an all-zero read or a read-back that differs, and a function no port of the start holds whose register reads bus mastering on or does not read.
 ///
 /// THE FUNCTION IS STOPPED WHERE A START ENDS: the polling thread asks this once, where the bring-up's call returns, for a refused start and for a stop alike, so the reading has one copy.
 fn in_reach(
     probed: bool,
     release: &Release<Infallible>,
-    clear: impl FnOnce() -> std::io::Result<()>,
+    stop: impl FnOnce() -> std::io::Result<()>,
 ) -> bool {
-    probed && !proven(release) && clear().is_err()
+    probed && !proven(release) && stop().is_err()
 }
 
 /// The notice of a thread that parks for a start [`in_reach`] answered for: the one line it writes ahead of parking, the polling thread of a start nobody watches and the client program's starter alike.
@@ -575,6 +575,12 @@ where
             return Ok(ReleaseReport::default());
         }
     };
+    // THE FUNCTION IS CLAIMED AHEAD OF THE BRING-UP: a refused claim is the mappings' refusal, told ahead of every stage. The rig drops here with its lock, and the reservation with it, unspent.
+    if let Err(error) = Stages::<P>::claim(&mut rig.stages, &rig.mappings) {
+        let refusal = format!("{:?}: {error:?}", charged.config.mappings);
+        tell(Err(StartError::Config(ConfigError::Mappings(refusal))));
+        return Ok(ReleaseReport::default());
+    }
     // THE LOCK OUTLIVES AN UNWIND: the lock of the mappings' directory leaves the frames an unwind drops here, ahead of the bring-up, and is given back below only behind a release that ran to its end.
     let guard = ManuallyDrop::new(rig.guard.take());
     let mut timed = Timed {
@@ -666,7 +672,7 @@ where
     // THE FUNCTION IS STOPPED WHERE A START ENDS: the one place where a start ends, refused or stopped, with the release run or held, ahead of what the thread tells and of the lock's return.
     let probed = !body.as_ref().is_err_and(unprobed);
     let in_reach = in_reach(probed, &release, || {
-        Stages::<P>::function(&mut rig.stages, &rig.mappings)?.set_bus_master(false)
+        Stages::<P>::stop_function(&mut rig.stages)
     });
     // The release ran, or holds: the stages' native log, where they kept one, goes to the start's observer ahead of what the thread tells.
     (timed.observer).released(Stages::<P>::native_log(&mut rig.stages));

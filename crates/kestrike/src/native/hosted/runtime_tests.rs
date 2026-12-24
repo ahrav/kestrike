@@ -973,7 +973,7 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
             at > 0,
             "{stage:?}: a mapped arena is released last"
         );
-        // The network function where the start has returned. A start refused at its arena's stage probed nothing and writes nothing. One refused in the environment's stage behind its initialization, at the registration or at the port's attach stopped no port, so the start clears the function's bus mastering itself, once. Behind the attach the release's proven stop of the port cleared it, and the start opens the function for no second clear.
+        // The network function where the start has returned. A start refused at its arena's stage probed nothing and asks nothing of its function. One refused at the registration or at the port's attach stopped no port, and its environment holds its port, so the start clears the function's bus mastering itself, once. One refused in the environment's stage holds no port: it writes nothing and returns over a register that reads bus mastering off, which the row scripts. Behind the attach the release's proven stop of the port cleared it, and the start asks for no second stop.
         let cleared = match stage {
             bringup::Stage::Arena => (0, Some(LIVE)),
             bringup::Stage::Environment

@@ -6,13 +6,14 @@ use std::os::unix::fs::MetadataExt;
 
 use super::PATCHES;
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current_eni, stations,
+    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, current_eni, stations,
 };
 use super::dma::{DmaMode, DmaReport, IovaMode};
-use super::ena::{Llq, PortReport};
+use super::ena::{Llq, PortError, PortReport};
 use super::env::PciAddress;
+use super::pci::Command;
 use crate::bind::{
-    DeviceKind, Eni, EniBinding, Host, Mappings, NetState, NvmeBinding, WcManifest, WcModule,
+    DeviceKind, Eni, EniBinding, Host, Mappings, NetState, NvmeBinding, VFIO, WcManifest, WcModule,
 };
 use crate::net::envelope::{HostBudget, OwnerDemand, Supported, check};
 
@@ -267,6 +268,144 @@ pub(super) fn host() -> (Host, std::path::PathBuf) {
         ..Host::system()
     };
     (host, root)
+}
+
+/// Shows the function at `bdf` of the scratch `host` as bound to `driver`, under a mount table that lists a root, a `proc` and a whole `sysfs`: what the bind module's reading of a function's driver link needs of a host.
+pub(super) fn bound(host: &Host, bdf: &str, driver: &str) {
+    let function = host.pci(bdf);
+    std::fs::create_dir_all(&function).unwrap();
+    let link = function.join("driver");
+    let _ = std::fs::remove_file(&link);
+    let serving = host.sys.join("bus/pci/drivers").join(driver);
+    std::fs::create_dir_all(&serving).unwrap();
+    std::os::unix::fs::symlink(serving, link).unwrap();
+    std::fs::create_dir_all(host.proc.join("thread-self")).unwrap();
+    let table = "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    let records = crate::bind::fixture::mountinfo(table, "/");
+    std::fs::write(host.proc.join("thread-self/mountinfo"), records).unwrap();
+}
+
+/// The address of the inventory's network function, and a second address beside it that no inventory records.
+const RECORDED: &str = "0000:00:06.0";
+const DECOY: &str = "0000:00:07.0";
+
+/// The command register of a function as a probe leaves it, with bus mastering on, and with bus mastering off.
+const LIVE: u16 = 0x0406;
+const QUIET: u16 = 0x0402;
+
+/// A scratch host that shows the recorded function and the decoy, each on `vfio-pci` with a `config` of its own whose command register reads `recorded` and [`LIVE`].
+fn two_functions(recorded: u16) -> (Host, std::path::PathBuf) {
+    let (host, root) = host();
+    for (bdf, command) in [(RECORDED, recorded), (DECOY, LIVE)] {
+        bound(&host, bdf, VFIO);
+        let mut config = [0; 64];
+        config[4..6].copy_from_slice(&command.to_le_bytes());
+        std::fs::write(host.pci(bdf).join("config"), config).unwrap();
+    }
+    (host, root)
+}
+
+/// The command registers of the recorded function and of the decoy, as their files read.
+fn registers(host: &Host) -> [Option<u16>; 2] {
+    [RECORDED, DECOY].map(|bdf| {
+        let config = std::fs::read(host.pci(bdf).join("config")).ok()?;
+        Some(u16::from_le_bytes([*config.get(4)?, *config.get(5)?]))
+    })
+}
+
+/// The opener of the cases: the file-backed register of the function at the address it is asked for, so that a claim's choice of an address decides which file it holds.
+fn file_backed(host: &Host, bdf: &str) -> std::io::Result<Command> {
+    Command::file_backed(&host.pci(bdf))
+}
+
+/// A claim takes the function at the inventory's own address and no other. It reads the inventory's freshness first, then the function's driver link, and opens the command register last, so each refusal ahead of the open opens nothing: a stale inventory, one that records no interface, a function on the kernel's driver, and an address where no function stands. The process's own opener is the judged one, which refuses the scratch host's ordinary file by its read of the descriptor.
+///
+/// The case rejects a claim fixed to an address, one that skips the driver link and so takes a function another driver serves, one that opens ahead of its checks, and one that goes to another function where the recorded one is absent.
+#[test]
+fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_record() {
+    let (host, root) = two_functions(LIVE);
+    let opened = std::cell::Cell::new(0);
+    let counted = |host: &Host, bdf: &str| {
+        opened.set(opened.get() + 1);
+        file_backed(host, bdf)
+    };
+    let recorded = mappings(false);
+    let claimed = claim(&host, &recorded, counted).expect("the recorded function is claimed");
+    assert_eq!(
+        (claimed.bdf(), claimed.mac()),
+        (RECORDED, [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55])
+    );
+    assert_eq!(opened.take(), 1, "one open, of the recorded function");
+
+    let mut stale = mappings(false);
+    stale.boot = "earlier".into();
+    let mut no_interface = mappings(true);
+    no_interface.eni = None;
+    let mut elsewhere = mappings(false);
+    elsewhere.eni.as_mut().unwrap().eni.bdf = "0000:00:08.0".into();
+    let refusals = [
+        (
+            "a stale inventory",
+            &stale,
+            DataplaneError::Inventory("boot"),
+        ),
+        ("no interface", &no_interface, DataplaneError::NoEni),
+        (
+            "no function at the address",
+            &elsewhere,
+            DataplaneError::Inventory("binding"),
+        ),
+    ];
+    for (what, inventory, refusal) in refusals {
+        let refused = claim(&host, inventory, counted).map(drop);
+        assert_eq!(refused, Err(refusal), "{what}");
+        assert_eq!(opened.take(), 0, "{what}: nothing is opened");
+    }
+    bound(&host, RECORDED, "ena");
+    let refused = claim(&host, &recorded, counted).map(drop);
+    let unbound = DataplaneError::Inventory("binding");
+    assert_eq!(refused, Err(unbound), "a function on the kernel's driver");
+    assert_eq!(
+        opened.take(),
+        0,
+        "a function on the kernel's driver: nothing is opened"
+    );
+    bound(&host, RECORDED, VFIO);
+    let judged = claim(&host, &recorded, Command::open).map(drop);
+    let not_sysfs = PortError::Pci(std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        judged,
+        Err(DataplaneError::Port(not_sysfs)),
+        "the judged open"
+    );
+    assert_eq!(
+        registers(&host),
+        [Some(LIVE), Some(LIVE)],
+        "no claim writes"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A claimed function's command register is written only where a port of the start's environment holds the function. Held, the stop clears bus mastering and reads the clear back, on the recorded function alone. Not held, the stop writes nothing and passes only over a register that reads bus mastering off: one that reads it on, and one that reads all zeroes, each fail with the register as it stood.
+///
+/// The case rejects a stop that writes by the recorded address alone, one that passes over a register that reads bus mastering on, one that takes an all-zero read for bus mastering off, and one that writes the decoy.
+#[test]
+fn a_claimed_function_is_written_only_where_a_port_holds_it() {
+    let recorded = mappings(false);
+    let rows = [
+        ("a held port", LIVE, true, true, QUIET),
+        ("no port, bus mastering off", QUIET, false, true, QUIET),
+        ("no port, bus mastering on", LIVE, false, false, LIVE),
+        ("no port, all zeroes", 0, false, false, 0),
+        ("a held port, all zeroes", 0, true, false, 0),
+    ];
+    for (what, register, held, shown, left) in rows {
+        let (host, root) = two_functions(register);
+        let claimed = claim(&host, &recorded, file_backed).expect("the function is claimed");
+        assert_eq!(claimed.stop(held).is_ok(), shown, "{what}");
+        assert_eq!(registers(&host), [Some(left), Some(LIVE)], "{what}");
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 /// The port attaches only from an inventory of this instance and boot that records an ENI, and the host's identity must be readable.

@@ -367,6 +367,11 @@ pub(crate) fn llq(log: &str) -> Option<Llq> {
     })
 }
 
+/// Whether a port's driver and MAC are the ENA driver's name and the MAC `expected`: the port's identity, which stands ahead of every capability.
+fn identified(driver: &CStr, mac: [u8; 6], expected: [u8; 6]) -> bool {
+    driver == DRIVER && mac == expected
+}
+
 /// Checks a port's identity and capabilities, in this order: the driver and
 /// MAC, the offloads, the MTU, then the segment limit.
 pub(crate) fn qualify(
@@ -375,7 +380,7 @@ pub(crate) fn qualify(
     mac: [u8; 6],
     expected: [u8; 6],
 ) -> Result<(), PortError> {
-    if driver != DRIVER || mac != expected {
+    if !identified(driver, mac, expected) {
         return Err(PortError::Identity);
     }
     if info.rx_offload_capa & RX_OFFLOADS != RX_OFFLOADS
@@ -553,6 +558,11 @@ pub(crate) unsafe extern "C" fn on_reset(
 }
 
 impl<'e> EnaPort<'e> {
+    /// Whether `env` holds a port at `bdf` that reports the ENA driver's name and the MAC `mac`: the identity [`attach`](Self::attach) checks ahead of every capability and of its open of the function. Such a port is the environment's own hold of the function at that address, which it keeps until the port is closed or the process ends, so a caller that owes that function a clear of its bus mastering is shown to control it while this answers `true`. A caller that holds no port asks this where the environment stands and before any stage that can refuse.
+    pub(crate) fn held(_env: &'e Environment, bdf: &str, mac: [u8; 6]) -> bool {
+        port_at(bdf).is_ok_and(|(_, info, found)| identified(driver(&info), found, mac))
+    }
+
     /// Qualifies and configures the ENA port at `bdf`, opening its PCI
     /// function at the same address as `Function::open` judges it under
     /// `host`, and leases it from `registration`. Descriptors name arena
@@ -588,19 +598,8 @@ impl<'e> EnaPort<'e> {
         supervisor: Arc<dyn Supervisor>,
     ) -> Result<Self, PortError> {
         let address = PortClaim::take(bdf).ok_or(PortError::State)?;
-        let name = CString::new(bdf).map_err(|_| PortError::Identity)?;
-        let mut id = 0;
-        // SAFETY: `name` is a C string and `id` a valid output.
-        if unsafe { sys::rte_eth_dev_get_port_by_name(name.as_ptr(), &mut id) } != 0 {
-            return Err(PortError::Identity);
-        }
-        let info = info(id)?;
-        // SAFETY: a successful info call points the driver name at a static string.
-        let driver = unsafe { CStr::from_ptr(info.driver_name) };
-        let mut mac = sys::rte_ether_addr::default();
-        // SAFETY: `id` names a port and `mac` is writable.
-        native("mac", unsafe { sys::rte_eth_macaddr_get(id, &mut mac) })?;
-        qualify(&info, driver, mac.addr_bytes, config.mac)?;
+        let (id, info, mac) = port_at(bdf)?;
+        qualify(&info, driver(&info), mac, config.mac)?;
         let llq = llq(env.probe_log()).ok_or(PortError::Llq)?;
         let pci = Function::open(host, bdf).map_err(|e| PortError::Pci(e.kind()))?;
         let flr = pci.flr();
@@ -852,6 +851,31 @@ impl<'e> EnaPort<'e> {
         }
         Ok(())
     }
+}
+
+/// The port of this process's environment at `bdf`: its id, its info and its MAC, as the driver reports them. The attach reads its port so, and so does [`EnaPort::held`].
+///
+/// # Errors
+///
+/// `Identity` where `bdf` is no C string or the environment names no port by it, and the native error of the info's or the MAC's read.
+fn port_at(bdf: &str) -> Result<(u16, sys::rte_eth_dev_info, [u8; 6]), PortError> {
+    let name = CString::new(bdf).map_err(|_| PortError::Identity)?;
+    let mut id = 0;
+    // SAFETY: `name` is a C string and `id` a valid output.
+    if unsafe { sys::rte_eth_dev_get_port_by_name(name.as_ptr(), &mut id) } != 0 {
+        return Err(PortError::Identity);
+    }
+    let info = info(id)?;
+    let mut mac = sys::rte_ether_addr::default();
+    // SAFETY: `id` names a port and `mac` is writable.
+    native("mac", unsafe { sys::rte_eth_macaddr_get(id, &mut mac) })?;
+    Ok((id, info, mac.addr_bytes))
+}
+
+/// The name of the driver that serves the port `info` was read from.
+fn driver(info: &sys::rte_eth_dev_info) -> &CStr {
+    // SAFETY: a successful info call points the driver name at a static string.
+    unsafe { CStr::from_ptr(info.driver_name) }
 }
 
 fn info(id: u16) -> Result<sys::rte_eth_dev_info, PortError> {

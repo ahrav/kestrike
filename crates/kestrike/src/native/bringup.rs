@@ -93,8 +93,8 @@ use std::time::Duration;
 
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, StartupReport, allowed_devices, attach_port, current, start_port, stations,
-    stop_port,
+    Claimed, DataplaneError, StartupReport, allowed_devices, attach_port, claim, current,
+    start_port, stations, stop_port,
 };
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError};
@@ -637,12 +637,18 @@ pub(crate) trait Stages<P: Platform> {
         reason = "a refused release hands the arena back by value, as the arena's own release does"
     )]
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>>;
-    /// The command register of the network function `mappings` record, opened through the function's `config` alone for the bus-master clear a hosted start makes where it ends with no stop of a port proven. The bring-up calls it nowhere: its release clears a function's bus mastering through an attached port's stop alone.
+    /// Claims the network function `mappings` record for a hosted start, ahead of the start's bring-up and so of its environment's native initialization: the inventory is this host's, from this boot, the function stands on `vfio-pci`, and its command register opens by the judged open of its `config`. The stages keep what they claimed for [`stop_function`](Self::stop_function). The bring-up calls this nowhere, so a start that is no hosted start claims nothing.
     ///
     /// # Errors
     ///
-    /// `NotFound` for an inventory that records no network interface, and the error of the function's open.
-    fn function(&mut self, mappings: &Mappings) -> std::io::Result<Command>;
+    /// The refusal of the dataplane's `claim`: a stale inventory, one that records no network interface, a function that does not stand on `vfio-pci`, or a `config` that refuses its open.
+    fn claim(&mut self, mappings: &Mappings) -> Result<(), DataplaneError>;
+    /// Shows the claimed function's bus mastering off for a hosted start that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering and reads the clear back. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off. The bring-up calls this nowhere: its release clears a function's bus mastering through an attached port's stop alone.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` where nothing was claimed, and the error of the claim's `stop`.
+    fn stop_function(&mut self) -> std::io::Result<()>;
     /// The environment's native log of initialization, taken once, where
     /// the stages kept it for their caller in place of its write to the
     /// process's error stream; `None` where they wrote it there or made
@@ -659,6 +665,10 @@ pub(crate) struct Native {
     /// itself: the environment's stage puts the log here and writes none of
     /// it to standard error.
     log: Option<String>,
+    /// The network function a hosted start claimed ahead of its bring-up; `None` for every other start.
+    claimed: Option<Claimed>,
+    /// SHOWN CONTROL: whether this process's environment holds a port at the claimed address with the recorded driver and MAC. The environment's stage asks once, where the environment stands; a port that then attached made the same check itself, so its answer stands in the earlier one's place; and the answer ends with the port's close.
+    held: bool,
 }
 
 impl Native {
@@ -669,6 +679,7 @@ impl Native {
     pub(crate) fn keeping_log() -> Self {
         Self {
             log: Some(String::new()),
+            ..Self::default()
         }
     }
 
@@ -707,7 +718,12 @@ impl<P: Platform> Stages<P> for Native {
         config: &EnvConfig<'_>,
         reservation: &mut Option<Reservation<'static>>,
     ) -> Result<Environment, EnvError> {
-        Environment::initialize_reserved(config, reservation, self.log.as_mut())
+        let env = Environment::initialize_reserved(config, reservation, self.log.as_mut())?;
+        // SHOWN CONTROL: asked here, with the environment live and ahead of every stage that can refuse, so that a start refused at its registration has the answer as one refused at its port's attach has.
+        if let Some(claimed) = &self.claimed {
+            self.held = EnaPort::held(&env, claimed.bdf(), claimed.mac());
+        }
+        Ok(env)
     }
 
     fn register<'a>(
@@ -728,7 +744,10 @@ impl<P: Platform> Stages<P> for Native {
         supervisor: Arc<dyn Supervisor>,
     ) -> Result<EnaPort<'e>, DataplaneError> {
         let host = Host::system();
-        attach_port(env, registration, &host, mappings, receive, supervisor)
+        let port = attach_port(env, registration, &host, mappings, receive, supervisor)?;
+        // SHOWN CONTROL: the attach checked the port's driver and MAC itself, so its answer stands whatever the earlier asking read.
+        self.held = true;
+        Ok(port)
     }
 
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError> {
@@ -860,7 +879,12 @@ impl<P: Platform> Stages<P> for Native {
         port: EnaPort<'e>,
         undone: &Unregistered<'_>,
     ) -> Result<(), Box<(EnaPort<'e>, PortError)>> {
-        port.close(undone)
+        let closed = port.close(undone);
+        // SHOWN CONTROL: a closed port is the environment's hold of the function no longer.
+        if closed.is_ok() {
+            self.held = false;
+        }
+        closed
     }
 
     fn finish(&mut self, env: Environment, watchdog: &Watchdog) -> Result<(), Unfinished> {
@@ -875,10 +899,14 @@ impl<P: Platform> Stages<P> for Native {
         arena.release()
     }
 
-    fn function(&mut self, mappings: &Mappings) -> std::io::Result<Command> {
-        let eni = mappings.eni.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
-        // The judgments the port's attach holds its own `config` to, at the same address; the clear needs no `reset`.
-        Command::open(&Host::system(), &eni.eni.bdf)
+    fn claim(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
+        self.claimed = Some(claim(&Host::system(), mappings, Command::open)?);
+        Ok(())
+    }
+
+    fn stop_function(&mut self) -> std::io::Result<()> {
+        let claimed = self.claimed.as_ref();
+        claimed.ok_or(std::io::ErrorKind::NotFound)?.stop(self.held)
     }
 
     fn native_log(&mut self) -> Option<String> {

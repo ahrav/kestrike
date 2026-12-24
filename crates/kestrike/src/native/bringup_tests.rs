@@ -23,9 +23,10 @@ use super::bringup::{
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
-    DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current, stations, stop_port,
+    Claimed, DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, claim, current,
+    stations, stop_port,
 };
-use super::dataplane_tests::{host, mappings};
+use super::dataplane_tests::{bound, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
@@ -43,7 +44,7 @@ use super::registration_tests::{Call, Fake, Recorder, new_arena, register};
 use super::watchdog::{Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
-use crate::bind::{Host, Mappings, NvmeBinding};
+use crate::bind::{Host, Mappings, NvmeBinding, VFIO};
 use crate::net::{MAX_PEERS, PacketPool, PacketPoolError};
 use crate::storage::device::DeviceClaim;
 use crate::storage::test_platform::{Fail, Log, Op, TestPlatform};
@@ -178,12 +179,12 @@ const CORE: u32 = 5;
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
 
-/// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and the opens of the scripted network function for a clear of its bus mastering, and holds that function's command register as the stages left it.
+/// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and how often a hosted start asked the stages to show its network function's bus mastering off, and holds that function's command register as the stages left it.
 #[derive(Default)]
 pub(super) struct Steps {
     ups: AtomicUsize,
     downs: AtomicUsize,
-    /// How often the stages opened the scripted function for the clear a start owes where it ends with no stop of a port proven.
+    /// How often a start asked the stages to show the scripted function's bus mastering off, which it owes where it ends with no stop of a port proven.
     clears: AtomicUsize,
     /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
     left: AtomicU32,
@@ -199,7 +200,7 @@ impl Steps {
         (read(&self.ups), read(&self.downs))
     }
 
-    /// How often the stages opened the scripted function for a clear of its bus mastering.
+    /// How often a start asked the stages to show the scripted function's bus mastering off.
     pub(super) fn clears(&self) -> usize {
         self.clears.load(Ordering::SeqCst)
     }
@@ -223,9 +224,9 @@ pub(super) struct Script {
     pub(super) sized: Cell<Option<(u32, u32)>>,
     /// The command register the scripted network function reads from the environment's stage on, for the port's handle and for every later open, where a case sets one: zero for a register that reads all zeroes, and bus-master enable alone for a function whose clear writes zero. Unset, the function reads as the fixture makes it, live with bus mastering on.
     pub(super) function: Cell<Option<u16>>,
-    /// Whether the scripted network function refuses the open a hosted start makes for its clear, where a case sets it: the function's `config` entry is gone by then, so the open itself is refused, and the attempt is counted.
+    /// Whether the scripted network function's command register refuses its open where a hosted start claims the function, where a case sets it: the function's `config` entry is gone by then.
     pub(super) unopenable: Cell<bool>,
-    /// Whether the scripted network function has no `reset` entry where a hosted start opens it for its clear, where a case sets it: its `config` stands, so its command register can still be cleared and read back.
+    /// Whether the scripted network function has no `reset` entry where a hosted start claims it, where a case sets it: its `config` stands, so its command register still opens and can be cleared and read back.
     pub(super) resetless: Cell<bool>,
     /// The driver the scripted host shows the recorded network function bound to, where a case sets one: unset, the function stands on `vfio-pci`, as a completed bind leaves it.
     pub(super) driver: Cell<Option<&'static str>>,
@@ -308,6 +309,10 @@ struct Scripted {
     late: Option<&'static OpsState>,
     /// How often the start in hand asked for a teardown watchdog.
     armed: u32,
+    /// The network function a hosted start claimed ahead of its bring-up, over the scripted host and the scripted function's file-backed register.
+    claimed: Option<Claimed>,
+    /// Whether the scripted environment holds a port at the claimed address: set where the environment's stage completes, unless the script says it holds none, and where the port's attach completes.
+    held: bool,
 }
 
 impl Scripted {
@@ -498,6 +503,7 @@ impl Stages<TestPlatform> for Scripted {
         if refused {
             return Err(EnvError::Init(-libc::ENOMEM));
         }
+        self.held = self.claimed.is_some() && !self.script.unheld.get();
         Ok(Environment::detached())
     }
 
@@ -545,6 +551,8 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::Unleased) {
             return Ok(port);
         }
+        // An attached port made the check of its driver and its MAC itself.
+        self.held = true;
         Ok(port
             .leased(registration.device_attached())
             .driver_stop(move |_| if unproven { -libc::EIO } else { 0 }))
@@ -879,8 +887,12 @@ impl Stages<TestPlatform> for Scripted {
         self.script.kept.take()
     }
 
-    fn function(&mut self, _: &Mappings) -> std::io::Result<Command> {
-        self.script.counted.clears.fetch_add(1, Ordering::SeqCst);
+    fn claim(&mut self, mappings: &Mappings) -> Result<(), DataplaneError> {
+        // The scripted host shows the recorded function on the driver the script names: `vfio-pci` where it names none.
+        if let Some(eni) = &mappings.eni {
+            let driver = self.script.driver.get().unwrap_or(VFIO);
+            bound(&self.host.0, &eni.eni.bdf, driver);
+        }
         // A removal that fails leaves the function as it stood, and the case then reads another end than the one it scripts.
         if self.script.unopenable.get() {
             let _ = std::fs::remove_file(self.pci.0.join("config"));
@@ -888,7 +900,17 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.resetless.get() {
             let _ = std::fs::remove_file(self.pci.0.join("reset"));
         }
-        Command::file_backed(&self.pci.0)
+        // The production claim over the scratch host. Its opener alone is the script's: the judged open refuses a scratch file, so the scripted function's file-backed register stands in its place.
+        let function = self.pci.0.clone();
+        let open = |_: &Host, _: &str| Command::file_backed(&function);
+        self.claimed = Some(claim(&self.host.0, mappings, open)?);
+        Ok(())
+    }
+
+    fn stop_function(&mut self) -> std::io::Result<()> {
+        self.script.counted.clears.fetch_add(1, Ordering::SeqCst);
+        let claimed = self.claimed.as_ref();
+        claimed.ok_or(std::io::ErrorKind::NotFound)?.stop(self.held)
     }
 }
 
@@ -1074,6 +1096,8 @@ impl Process {
                 receive: None,
                 late: None,
                 armed: 0,
+                claimed: None,
+                held: false,
             },
             caller: Caller {
                 script: Rc::clone(&script),

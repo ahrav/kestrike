@@ -290,7 +290,7 @@ struct Shown {
     said: Vec<String>,
     /// Whether the scripted process, and with it any mock its stages made over the start's arena, outlived the start.
     kept: bool,
-    /// How often the start opened the scripted network function for a clear of its bus mastering.
+    /// How often the start asked its stages to show the scripted network function's bus mastering off.
     clears: usize,
     /// The scripted function's command register as the start's stages left it.
     function: Option<u16>,
@@ -335,7 +335,7 @@ impl Scene {
             .map_or(0, |supervisor| supervisor.requests())
     }
 
-    /// How often the start opened the scripted network function for a clear of its bus mastering.
+    /// How often the start asked its stages to show the scripted network function's bus mastering off.
     fn clears(&self) -> usize {
         self.steps.get().map_or(0, |steps| steps.clears())
     }
@@ -870,7 +870,7 @@ fn a_ready_record_names_its_run_only_whole_as_the_serve_published_it() {
 struct Parked {
     /// Whether its end record stood.
     stood: bool,
-    /// How often it had opened the scripted network function for a clear of its bus mastering.
+    /// How often it had asked its stages to show the scripted network function's bus mastering off.
     clears: usize,
     /// The scripted function's command register as the start's stages left it where they dropped, ahead of the park: the polling thread ends, and its stages with it, before the starter parks.
     command: Option<u16>,
@@ -1541,7 +1541,13 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
     ];
     for (peer, fail, counts, failed, second) in rows {
         let state = scratch("start-fail-refused");
-        let shown = run_start("start-fail", &state, peer, (fail, None), counts, true);
+        // A start whose environment's initialization failed holds no port of its function, so it returns only over a function that reads bus mastering off.
+        let scene = Scene {
+            function: (fail == environment).then_some(QUIET),
+            ..Scene::default()
+        };
+        let script = (fail, None);
+        let shown = run_given(scene, "start-fail", &state, peer, script, counts, true);
         assert!(!shown.ok && !shown.reported, "{peer} {fail:?} {counts:?}");
         if peer == ROUTED {
             // A start that came up reads its second count in its body, with the burst standing and no release step run.
