@@ -104,6 +104,20 @@ fn an_altered_admit_verdict_fails_the_command_line_replay() {
     control(&CommandLine, "admit", ADMIT, "base-changed-unnamed");
 }
 
+#[test]
+fn the_runner_s_git_reads_maintenance_auto_as_false_over_the_repository_s_own_setting() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    let said = |words: &[&str]| {
+        let printed = runner::git(&top, words).unwrap_or_else(|failure| panic!("{failure}"));
+        String::from_utf8(printed).expect("git prints UTF-8")
+    };
+    said(&["init", "-q", "-b", "main", "--template="]);
+    said(&["config", "maintenance.auto", "true"]);
+    assert_eq!(said(&["config", "--get", "maintenance.auto"]), "false\n");
+}
+
 /// The two admit rows of a rule the tool adds hold under `script` a copy, written by hand, of
 /// the result of the row `committed`. The replay compares a run with the tool's stated result
 /// alone, so this case holds each copy to that row: its whole `script` member equals the row's.
