@@ -1435,6 +1435,22 @@ pub(crate) fn hold_output_signal() -> io::Result<OutputSignalHeld> {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn output_signal_blocked() -> io::Result<bool> {
+    let mut current = MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: a null new set preserves the thread's mask. On success,
+    // `pthread_sigmask` writes the mask to `current`, which stays valid
+    // throughout the call.
+    let code =
+        unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), current.as_mut_ptr()) };
+    if code != 0 {
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    // SAFETY: the successful call above initialized `current`, which stays
+    // valid throughout `sigismember`.
+    Ok(unsafe { libc::sigismember(current.as_ptr(), OUTPUT_SIGNAL) } == 1)
+}
+
 impl Drop for OutputSignalHeld {
     fn drop(&mut self) {
         if let Ok(set) = output_signal() {

@@ -71,7 +71,12 @@ fn main() -> ExitCode {
     let exit = match campaign_supervisor::output::failure() {
         Some(line) => {
             warn(line);
-            if recorded { exit } else { exit.unwritten() }
+            if recorded {
+                exit
+            } else {
+                campaign_supervisor::output::block_output_signal_through_the_exit_flush();
+                exit.unwritten()
+            }
         }
         None => exit,
     };

@@ -49,14 +49,11 @@ pub fn launch_line(text: impl Display) {
 }
 
 pub fn failure() -> Option<&'static str> {
-    let line = STDOUT.line()?;
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-    block_output_signal_through_the_exit_flush();
-    Some(line)
+    STDOUT.line()
 }
 
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-fn block_output_signal_through_the_exit_flush() {
+pub fn block_output_signal_through_the_exit_flush() {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     std::mem::forget(crate::sys::hold_output_signal());
 }
 
@@ -101,6 +98,19 @@ pub(crate) mod tests {
             told.line(),
             Some("campaign: standard output: No space left on device (os error 28)")
         );
+    }
+
+    #[test]
+    fn reading_a_kept_failure_leaves_the_threads_signal_mask_as_it_was() {
+        super::STDOUT.write(&mut Full, |out| writeln!(out, "a result"));
+        let read = std::thread::spawn(|| {
+            let before = crate::sys::output_signal_blocked();
+            let kept = super::failure().is_some();
+            (kept, before, crate::sys::output_signal_blocked())
+        });
+        let (kept, before, after) = read.join().expect("the thread ends");
+        assert!(kept, "the failed write is kept");
+        assert_eq!((before.ok(), after.ok()), (Some(false), Some(false)));
     }
 
     #[test]
