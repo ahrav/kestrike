@@ -2034,7 +2034,6 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     /// The status a park behind this end that began with none takes as its parked status at the one role read
     /// it judges, its first, where that read returns another shard's name on the
     /// volume this host still owns as active ([`parked`]).
-    /// `parks_named` holds `Some(starting)` in the [`Begun::Ended`] arm unless `retiring`, and `None` for every other end.
     /// When both `parks_on` and `parks_named` hold `Some(starting)`, the park began with `starting` for another shard's name.
     parks_named: Option<Status>,
     /// The role a park behind this end waits in. `None` for an end ahead of [`begin`] and for an end of [`begin`]
