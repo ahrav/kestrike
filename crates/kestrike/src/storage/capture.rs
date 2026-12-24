@@ -621,11 +621,11 @@ impl<P: Platform> Storage<P> {
     }
 
     pub(crate) fn suffix_stamp(&self) -> Result<Option<(super::portable::BootStamp, u64)>, ()> {
-        match (self.boot_stamp(), self.platform.now_ticks()) {
-            (Some(stamp), Some(now)) => Ok(Some((stamp, now))),
-            (Some(_), None) => Err(()),
-            (None, _) => Ok(None),
-        }
+        let Some(stamp) = self.boot_stamp() else {
+            return Ok(None);
+        };
+        let now = self.platform.now_ticks().ok_or(())?;
+        Ok(Some((stamp, now)))
     }
 
     #[cfg(test)]

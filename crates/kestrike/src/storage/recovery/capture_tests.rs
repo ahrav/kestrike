@@ -40,7 +40,7 @@ pub(crate) fn try_observed_completed(
         session: super::super::volume_fixture::SESSION,
         version: 0,
         deadline_ns: 0,
-        lifetime_ms: super::super::slot::deadline_seconds(u64::MAX),
+        lifetime_ms: 0,
         tail: (allocation.layout().record().record_len() % super::super::IO_UNIT as u64) as u16,
         extents: vec![allocation.locator().bits()],
     };
@@ -880,7 +880,7 @@ fn independent_metadata_observations_reject_captured_corruption() {
             0 => entry.session += 1,
             1 => entry.version += 1,
             2 => entry.deadline_ns += 1,
-            _ => entry.lifetime_ms -= 1,
+            _ => entry.lifetime_ms += 1,
         };
         for event in &mut corrupt.events {
             match event {

@@ -1389,3 +1389,63 @@ fn a_stamp_takes_a_block_only_where_the_tenure_s_bound_leaves_one_behind_it() {
         }
     }
 }
+
+#[test]
+fn a_continuation_s_stamp_waits_for_the_capacity_that_its_floor_gives() {
+    use super::suffix::{SuffixLimits, SuffixLog};
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 2,
+        uncertified: 1 << 20,
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + 8,
+        ..no_suffix()
+    };
+    let suffix = Suffix {
+        session: SESSION,
+        start: 5,
+        certified: 5,
+        end: 10,
+    };
+    let stamp = stamped(SESSION - 2);
+    for write in BOTH {
+        let mut log = SuffixLog::default();
+        log.seals(write);
+        assert!(log.open((Crc32c::detect(), shard()), (limits, &layout), suffix, 2));
+        assert_eq!(
+            log.capacity(),
+            10,
+            "premise: {write:?}: a floor of 2 and 8 blocks"
+        );
+        assert!(log.stamp((5, 7), &stamp), "{write:?}");
+        for at in 0..4 {
+            let insert = Record::Insert(live_entry(700 + at, SESSION, LIVE));
+            log.append(8, &insert).unwrap();
+            log.seal_cut();
+        }
+        for lsn in 5..10 {
+            let mut unit = Box::new([0; UNIT_LEN]);
+            assert_eq!(log.take(&mut unit), Some(lsn), "{write:?}");
+            log.written(lsn);
+        }
+        assert_eq!((log.head(), log.durable()), (10, 10), "premise: {write:?}");
+        assert_eq!(
+            log.stamps(10, 11),
+            Some(false),
+            "{write:?}: the cut stands at the capacity"
+        );
+        assert!(!log.stamp((10, 9), &stamp), "{write:?}");
+        log.covered(10);
+        assert_eq!(
+            log.stamps(10, 11),
+            Some(true),
+            "{write:?}: the floor at the cut"
+        );
+        log.extend(11);
+        log.certified(10);
+        assert!(log.stamp((10, 9), &stamp), "{write:?}");
+        assert_eq!(log.head(), 11, "{write:?}");
+    }
+}

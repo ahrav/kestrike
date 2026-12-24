@@ -228,13 +228,13 @@ impl SuffixLog {
     pub(crate) fn stamps(&self, at: u64, end: u64) -> Option<bool> {
         let (limits, j) = self.open?;
         let first = self.head == at && self.packer.empty();
-        let reserved = self.reserved.max(end).min(self.capacity);
-        if !first || at >= reserved || at.saturating_add(1) >= self.exhausted(j) {
+        if !first || at.saturating_add(1) >= self.exhausted(j) {
             return None;
         }
+        let reserved = self.reserved.max(end).min(self.capacity);
         let queued = self.sealed.len() < limits.queue_blocks || unbounded_queue();
         let certified = self.certified.max(at.min(self.durable));
-        Some(queued && at < certified.saturating_add(limits.uncertified))
+        Some(at < reserved && queued && at < certified.saturating_add(limits.uncertified))
     }
 
     pub(crate) fn stamp(&mut self, (at, now): (u64, u64), stamp: &BootStamp) -> bool {

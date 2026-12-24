@@ -22,7 +22,6 @@
 //! workers for its busy shares. It shows no planned handoff and no expiry across the host loss.
 
 use super::*;
-use crate::storage::portable::Carried;
 use crate::storage::warm_sim::{RETAIN_ABSENT, tenure_a_untrusted};
 
 /// The objects tenure A publishes.
@@ -75,20 +74,22 @@ fn run(witness: bool, plant: bool) -> Seen {
     );
     let records = shard_store(a.named, false);
     let mut world = World::over(a, records, false, |_| None);
+    // `(deadline_ns, lifetime_ms)` encodes an absent pair as `(0, 0)` and a present pair as two nonzero values.
     let rows = checkpoint_entries(&storage(1), &world.a.media, (world.shard, world.a.named));
-    let mut pairs: Vec<(u8, bool)> = (rows.iter())
+    let mut pairs: Vec<(u8, bool, bool)> = (rows.iter())
         .map(|row| {
             let n = (1..=COUNT).find(|&n| object_key(n) == row.key);
             let n = n.expect("premise: a row of an object A published");
-            let carried = Carried::of((row.deadline_ns, row.lifetime_ms));
-            (n, matches!(carried, Carried::Live(_)))
+            (n, row.deadline_ns == 0, row.lifetime_ms == 0)
         })
         .collect();
     pairs.sort_unstable();
-    let stored: Vec<(u8, bool)> = (1..=COUNT).map(|n| (n, n == LIVE_ONLY)).collect();
+    let stored: Vec<(u8, bool, bool)> = (1..=COUNT)
+        .map(|n| (n, n == LIVE_ONLY, n == LIVE_ONLY))
+        .collect();
     assert_eq!(
         pairs, stored,
-        "premise: the checkpoint's row of object {LIVE_ONLY} alone holds a live second in place of a pair"
+        "premise: the checkpoint's row of object {LIVE_ONLY} alone holds the absent pair"
     );
     if witness {
         let published =

@@ -6515,5 +6515,10 @@ fn control_finished_builds_unread_fails_the_finished_release_scenario() {
             "a handoff was admitted while a zone host reports a build outside the installed release's sets"
         ]
     );
-    assert_eq!(refusals, [None; 6]);
+    let transfer = Some(Reason::Incompatible);
+    assert_eq!(
+        refusals,
+        [None, None, None, None, transfer, None],
+        "the transfer's own comparison still refuses the handoff from the host whose build fails beside its target's"
+    );
 }
