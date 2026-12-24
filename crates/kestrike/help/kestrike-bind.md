@@ -465,7 +465,8 @@ part; `none` where the run read it whole and found no entry; and
 escalation, which RB-bind-volume step 3 states for a bind of an `ebs`
 volume: a bind takes the ENI only while no class holds an entry, and
 what keeps a network service from writing the routes and the rule again
-is not yet shown.
+is not yet shown. Where all three classes read `none`, no class explains
+the refusal, and the act is the same escalation.
 
 Release replays the recorded MTU, link state, addresses and main-table
 routes. Between the addresses and the routes it reads the host's IPv4
@@ -600,8 +601,8 @@ that another user owns or can write, whose owner reads as the overflow user
 ID, that stands on a file system type outside the tool's list or cannot be
 opened, whose path does not resolve, or that is no directory; a manifest
 that is absent, a symbolic link or behind more links than the kernel
-follows, a directory, below an entry that is no directory or named with a
-trailing separator, denied permission at its open, `fstat` or read, not
+follows, a directory or another entry that is no regular file, below an
+entry that is no directory or named with a trailing separator, denied permission at its open, `fstat` or read, not
 UTF-8, owned by another user than root or writable by others, or whose line
 the parser refuses, while another error of its open, `fstat` or read
 prints `Manifest("file")` alone; a module file that is absent or unreadable, owned by
@@ -780,11 +781,11 @@ record then names a bind of an earlier boot, a bind in that directory
 refuses with `AlreadyBound`, and a release of it refuses with
 `Mappings(Boot)` before any driver write and keeps the record.
 
-Beside the bind's record the state directory holds three files that an
-attach of the bound volume needs and that `kestrike-bind` neither reads
-nor writes. An owner's fresh attach and a workload run of
-`kestrike-soak` read each as a regular file of the directory's owner
-whose permission bits are 0600:
+Beside the bind's record the state directory holds three files that
+`kestrike-bind` neither reads nor writes. An owner's fresh attach of the
+bound volume and a workload run of `kestrike-soak` need all three, and
+read each as a regular file of the directory's owner whose permission
+bits are 0600:
 
 - `host.key`: the 32-byte key under which the host's assignment
   verifies.
@@ -797,10 +798,8 @@ No default build of a shipped program writes `host.key` or `assignment`,
 so both reach the directory from the deployment; a lab build of
 `kestrike-owner` writes them for a lab host with `init`. An owner writes
 `authority`, on its fresh path and at a standby's enrollment, and can
-leave two records beside it, which stay as they are: an
-`authority-refused-<digest>` stops an attach of the same binding and key
-incarnation, and an `authority-unconfirmed-<digest>` is a hold that
-stands while its name exists.
+leave two records of its own beside it, `authority-refused-<digest>` and
+`authority-unconfirmed-<digest>`. Remove, rename and edit neither.
 
 The device acceptance mode of `kestrike-soak` attaches the bound volume
 from the bind's record, reads none of the three files, and prints a
@@ -809,8 +808,8 @@ reaches this far for each kind a bind takes:
 
 - `ebs`: it judges S1, that a completed write is durable, and S2, that
   a write of the atomic unit lands whole or not at all. It judges
-  neither S3, whose line prints `reservations=`, nor S4, which holds no
-  reading at attach. The attach itself refuses a controller without
+  neither S3, whose line prints `reservations=` where the controller's
+  Identify data decodes, nor S4, which holds no reading at attach. The attach itself refuses a controller without
   extended host identifiers or without room for its reservation share,
   and prints no S3 line beside that refusal.
 - `nvme` and `hdd`: it judges S1, S2 and, of S3, `shared_namespace=`.

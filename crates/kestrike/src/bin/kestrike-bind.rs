@@ -360,6 +360,10 @@ fn manifest_file_slip(path: &Path, step: ManifestStep, kind: io::ErrorKind) -> O
             named,
         ),
         (_, io::ErrorKind::IsADirectory) => Slip::of(format!("{file} is a directory"), named),
+        (ManifestStep::Read, io::ErrorKind::InvalidInput) => Slip::of(
+            format!("{file} is no regular file, as a FIFO, a socket or a device node is none"),
+            named,
+        ),
         (_, io::ErrorKind::NotADirectory) => Slip::of(
             format!(
                 "an entry above {file}, or {file} named with a trailing separator, is no directory"
@@ -722,13 +726,17 @@ fn unverifiable(what: &str) -> Option<String> {
         }
         "tables" => {
             "the IPv4 route listings, or the IPv6 ones in a network namespace that holds an \
-             IPv6 address, show no route that lists a table outside an encapsulation, as \
-             where the host's table names file names a table all"
+             IPv6 address, show no route with no encapsulation that lists a table, as where \
+             the host's table names file names a table all"
+        }
+        "network" => {
+            "the tool could not show, from the mount table and the namespace files of /proc, \
+             that its thread runs in its process's network namespace"
         }
         "ip" | "flags" | "mtu" | "addresses" | "name" | "route" | "ipv6_route" | "class/net"
-        | "neighbors" | "network" => {
+        | "neighbors" => {
             return Some(format!(
-                "the bind could not read the part of the interface's network state that the \
+                "the tool could not read the part of the interface's network state that the \
                  word {what} names, or read it in a form it does not take"
             ));
         }
@@ -760,8 +768,7 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
         EniError::Unverifiable("rules") => classes_slip(
             &format!(
                 "a word of an IPv4 or IPv6 rule is the name of the interface of --eni {eni}, \
-                 one of its altnames or one of its addresses, as a selector or as the name of \
-                 a table"
+                 one of its altnames or one of its addresses"
             ),
             classes,
         ),
@@ -2020,7 +2027,7 @@ mod tests {
         let file = |step, kind| WcError::ManifestFile { step, kind };
         let link = io::Error::from_raw_os_error(libc::ELOOP).kind();
         let named = "give --wc-manifest the path";
-        let cases: [(WcError, &str, &[&str], &[&str]); 6] = [
+        let cases: [(WcError, &str, &[&str], &[&str]); 7] = [
             (
                 file(ManifestStep::Open, io::ErrorKind::NotFound),
                 "file",
@@ -2040,6 +2047,12 @@ mod tests {
                 file(ManifestStep::Read, io::ErrorKind::IsADirectory),
                 "file",
                 &["/etc/kestrike/wc.manifest is a directory"],
+                &[named],
+            ),
+            (
+                file(ManifestStep::Read, io::ErrorKind::InvalidInput),
+                "file",
+                &["/etc/kestrike/wc.manifest is no regular file, as a FIFO"],
                 &[named],
             ),
             (
@@ -3152,8 +3165,8 @@ mod tests {
                 EniError::Unverifiable("rules"),
                 "kestrike-bind: Eni(Unverifiable(\"rules\"))",
                 "a word of an IPv4 or IPv6 rule is the name of the interface of --eni \
-                 eni-0123456789abcdef0, one of its altnames or one of its addresses, as a \
-                 selector or as the name of a table",
+                 eni-0123456789abcdef0, one of its altnames or one of its addresses; of that \
+                 interface",
             ),
         ];
         let empty = EniClasses {
@@ -3239,6 +3252,20 @@ mod tests {
             assert_eq!(class_text("a class", &read), format!("a class: {word}"));
             assert!(help.contains(&format!("`{word}`")), "the help names {word}");
         }
+        let bound = [
+            "one", "two", "three", "four", "five", "six", "seven", "eight",
+        ];
+        let stated = format!("at most {} with the count of the rest", bound[LISTED - 1]);
+        assert!(
+            help.contains(&stated),
+            "the help states the bound: {stated}"
+        );
+        let partial = class_text("a class", &class(&many[..1], false));
+        let suffix = partial.rsplit(", ").next().unwrap_or_default();
+        assert!(
+            help.contains(&format!("`{suffix}`")),
+            "the help names {suffix}"
+        );
         let eight = many[..8].join(", ");
         for (entries, whole, text) in [
             (8, true, eight.clone()),
@@ -3259,7 +3286,7 @@ mod tests {
         let (eni, release) = (eni_request(), release_request(&[]));
         let escalate = "kestrike-bind: remedy: escalate with this output to the owner of the \
                         host's bindings";
-        let stated: [(&str, &str); 9] = [
+        let stated: [(&str, &str); 10] = [
             ("master", "a port of a bond, a bridge or a VRF"),
             ("upper", "stacked on the interface"),
             (
@@ -3271,7 +3298,14 @@ mod tests {
             ("deprecated", "is deprecated"),
             ("ipv6", "an IPv6 address other than one link-local address"),
             ("text", "opens with no index"),
-            ("tables", "lists a table outside an encapsulation"),
+            (
+                "tables",
+                "no route with no encapsulation that lists a table",
+            ),
+            (
+                "network",
+                "its thread runs in its process's network namespace",
+            ),
         ];
         let read = [
             "ip",
@@ -3283,12 +3317,14 @@ mod tests {
             "ipv6_route",
             "class/net",
             "neighbors",
-            "network",
         ];
         let conditions = (stated
             .iter()
             .map(|(word, text)| (*word, (*text).to_owned())))
-        .chain(read.map(|word| (word, format!("that the word {word} names, or read it"))));
+        .chain(read.map(|word| {
+            let text = format!("the tool could not read the part of the interface's network state that the word {word} names");
+            (word, text)
+        }));
         let mut held = std::collections::BTreeSet::from(["routes".to_owned(), "rules".to_owned()]);
         for (word, condition) in conditions {
             let error = BindError::Eni(EniError::Unverifiable(word));
@@ -3309,7 +3345,10 @@ mod tests {
         assert_slip(
             &bind_lines(&network, &release, None),
             "kestrike-bind: Eni(Unverifiable(\"network\"))",
-            &["that the word network names"],
+            &[
+                "could not show",
+                "its thread runs in its process's network namespace",
+            ],
             &[
                 "escalate with this output",
                 "leave the record /run/kb/mappings in place",
