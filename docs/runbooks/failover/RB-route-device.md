@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 25 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -165,10 +165,15 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Timeout:** none; the scan's time grows with the image, and output that lacks the closing lines is no report.
 - **Deviation:** by the exit status. Exit 1 with a `failed` verdict on a `record at` line: that record's bytes
   fail the check the words name; by the `failed:` line it can be a record the cache freed, which the scan
-  cannot tell from a damaged record in service. Exit 1 with `0 records found`, or with no `whole block` on the
+  cannot tell from a damaged record in service. A verdict `failed header version expected <n> found <m>` is of
+  a record under another header version than this inspector reads, as another build's format writes it: the
+  scan checked none of that record's bytes, so it shows no damage there and rules none out, and an inspector's
+  `--version` prints the version it reads behind `family=RecordHeader`. Exit 1 with `0 records found`, or with no `whole block` on the
   `roots:` line: check the target proof again. Exit 0: every record found is valid, and the `roots:` line says
   what the root slots read; the rise stands, and the `unseen:` line names what the scan does not find. Exit 2:
-  no report stands; keep what was written as incomplete. On any complete report, a slot of the `roots:` line
+  no report stands; keep what was written as incomplete. Any other status, or output that lacks the closing
+  lines: the scan was ended from outside and no report stands; keep what was written as incomplete and scan
+  again behind the target proof, in a session that a dropped login does not end. On any complete report, a slot of the `roots:` line
   that names a version of another encoding, without `another role`, goes to the escalation with that version.
   Give what the step kept to the escalation.
 - **Retry or reconcile:** the scan may repeat behind the target proof. Two complete reports of one image under

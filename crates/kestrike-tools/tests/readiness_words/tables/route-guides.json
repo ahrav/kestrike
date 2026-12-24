@@ -3216,7 +3216,7 @@
   {"case": "the_committed_device_guide_reads_a_rise_of_read_defects_as_one_failed_read_each_and_a_first_extent_miss_among_them",
    "document": "docs/runbooks/failover/RB-route-device.md",
    "region": [{"row": "Revision"}],
-   "equals": "24"},
+   "equals": "25"},
   {"case": "the_committed_device_guide_reads_a_rise_of_read_defects_as_one_failed_read_each_and_a_first_extent_miss_among_them",
    "document": "docs/runbooks/failover/RB-route-device.md",
    "region": [{"cells": "read-defect", "cell": 1}],

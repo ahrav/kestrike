@@ -108,7 +108,10 @@ all its lines. **In the Action and the Deviation of an acting step, a line marke
 "Read:" changes nothing, also when it is run alone.** A line there with no mark
 counts as an act, and a line that makes a private copy, takes a lock or creates a
 file carries no mark. The fields Target proof, Expected invariant and Evidence hold
-observations by their definition, so their lines take no mark.
+observations by their definition, so their lines take no mark. RB-bind-volume
+carries the marks. RB-control-plane, RB-store-degraded, RB-host-replacement and
+RB-census hold reads in an acting step that carry none, so each such line counts
+as an act there.
 
 ## Rehearsal
 

@@ -20,14 +20,13 @@ The comment at the head of each program's source file states what the program
 takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 `kestrike-client`, `kestrike-inspect`, `kestrike-record`, `kestrike-soak` and
 `kestrike-measure`, and `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
-is the file of `kestrike-owner`. Of these programs, `kestrike-bind` and
-`kestrike-record` answer `--help`, with the text of
-`crates/kestrike/help/kestrike-bind.md` and of
-`crates/kestrike/help/kestrike-record.txt`.
+is the file of `kestrike-owner`. Of these programs, `kestrike-bind`,
+`kestrike-record` and `kestrike-soak` answer `--help`, with the text of
+`crates/kestrike/help/kestrike-bind.md`, of
+`crates/kestrike/help/kestrike-record.txt` and of
+`crates/kestrike/help/kestrike-soak.txt`, and exit 0.
 Run with `--help` as its only argument, each of the others prints one line or
-its usage and exits 2; `kestrike-soak` does so while its variables are unset.
-It reads environment variables and no argument, so `--help` does not stop a
-run whose variables are set. The header
+its usage and exits 2. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
 [docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a
 caller relies on.
