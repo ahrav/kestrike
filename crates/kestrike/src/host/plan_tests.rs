@@ -242,9 +242,9 @@ fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
 }
 
 /// A configuration that puts its host on the no-IOMMU allowlist is refused with that key and the plan's words,
-/// ahead of the sizing: the same configuration with a volume its metadata prefix fills is refused for the key
-/// and not for the sizing. With the key unset the configuration plans, and its dataplane's DMA policy admits
-/// no host without an IOMMU.
+/// ahead of every other refusal: the same configuration with an object whose length passes its type, which
+/// the first check of the sizing refuses, is refused for the key and not for the sizing. With the key unset
+/// the configuration plans, and its dataplane's DMA policy admits no host without an IOMMU.
 #[test]
 fn a_host_on_the_no_iommu_allowlist_is_refused_with_its_key() {
     let unlisted = configured();
@@ -258,11 +258,11 @@ fn a_host_on_the_no_iommu_allowlist_is_refused_with_its_key() {
     };
     let words = "no host without an IOMMU is admitted yet".to_owned();
     assert_eq!(refusal(&listed), (vec!["no_iommu"], words.clone()));
-    let filled = Config {
-        volume_bytes: 720 * IO_UNIT as u64,
+    let endless = Config {
+        object_bytes: u64::MAX,
         ..listed
     };
-    assert_eq!(refusal(&filled), (vec!["no_iommu"], words));
+    assert_eq!(refusal(&endless), (vec!["no_iommu"], words));
 }
 
 /// A registrant bound whose report passes the storage driver's largest command is refused in the plan's
