@@ -1474,9 +1474,40 @@ fn a_receipt_binds_the_configuration_bytes_the_check_judged_whether_it_took_or_r
         std::fs::remove_file(directory.join(name)).expect("the file is removed");
         put(&directory, name, second);
         assert_eq!(judged(&evidence), verdicts[0], "the first read stands");
-        assert_eq!(bound(&evidence), digest(first), "the receipt binds the bytes judged");
+        assert_eq!(
+            bound(&evidence),
+            digest(first),
+            "the receipt binds the bytes judged"
+        );
         let fresh = Evidence::new(&directory);
         assert_eq!(judged(&fresh), verdicts[1]);
         assert_eq!(bound(&fresh), digest(second));
     }
+}
+
+#[test]
+fn a_configuration_whose_bytes_were_taken_refuses_each_check_by_its_whole_line() {
+    use crate::kani::evidence::{Entry, Evidence};
+    let directory = scratch();
+    let name = "cargo-config.json";
+    let text: &[u8] = br#"{"env": {"A": "1"}}"#;
+    put(&directory, name, text);
+    let evidence = Evidence::new(&directory);
+    let taken = evidence
+        .take(std::ffi::OsStr::new(name))
+        .expect("the bytes are taken");
+    assert!(matches!(taken, Entry::File { ref bytes, .. } if bytes == text));
+    assert_eq!(
+        refused(check_config(&evidence)),
+        "malformed evidence: the bytes of cargo-config.json were taken"
+    );
+    let unreadable = format!(
+        "unreadable {}/cargo-config.json: its bytes were taken",
+        directory.display()
+    );
+    assert_eq!(refused(evidence.json(name)), unreadable);
+    assert_eq!(refused(check_kani_config(&evidence)), unreadable);
+    let fresh = Evidence::new(&directory);
+    assert!(check_config(&fresh).is_ok());
+    assert!(check_kani_config(&fresh).is_ok());
 }
