@@ -388,6 +388,11 @@ impl Agent {
             self_suspect: SELF_SUSPECT,
             ..watch
         };
+        #[cfg(test)]
+        let bounds = WatchBounds {
+            self_suspect: tests::threshold().unwrap_or(SELF_SUSPECT),
+            ..bounds
+        };
         Ok(Self {
             own,
             boot,
