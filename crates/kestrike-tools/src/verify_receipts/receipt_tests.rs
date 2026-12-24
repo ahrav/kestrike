@@ -469,6 +469,14 @@ fn an_embedded_record_and_its_digest_are_of_the_one_read_whatever_stands_at_the_
 
 const REPLACED_ROUNDS: usize = 256;
 
+struct Stopped<'s>(&'s AtomicBool);
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 #[test]
 fn a_receipt_s_embedded_record_is_of_the_bytes_its_digest_binds_while_a_writer_replaces_the_file() {
     let records = [r#"{"target": "a"}"#, r#"{"target": "b"}"#];
@@ -476,6 +484,7 @@ fn a_receipt_s_embedded_record_is_of_the_bytes_its_digest_binds_while_a_writer_r
         let planted = Planted::new(&[(name, records[0])]);
         let evidence = planted.evidence();
         let stop = AtomicBool::new(false);
+        let member = name.strip_suffix(".json").unwrap();
         // A rename puts each record at the name, so every open finds one record whole. A
         // receipt built from two opens of the name can bind one record's digest and embed the
         // other record.
@@ -490,13 +499,24 @@ fn a_receipt_s_embedded_record_is_of_the_bytes_its_digest_binds_while_a_writer_r
                     fs::rename(&next, evidence.join(name)).unwrap();
                 }
             });
-            let receipts = (0..REPLACED_ROUNDS)
-                .map(|_| planted.receipt("qemu"))
-                .collect();
-            stop.store(true, Ordering::Relaxed);
+            let _stopped = Stopped(&stop);
+            let bound = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let (mut receipts, mut read) = (Vec::new(), [false; 2]);
+            while receipts.len() < REPLACED_ROUNDS
+                || (read != [true; 2] && std::time::Instant::now() < bound)
+            {
+                let receipt = planted.receipt("qemu");
+                if let Ok(receipt) = &receipt {
+                    let embedded = line(receipt, &[member]);
+                    for (seen, record) in read.iter_mut().zip(records) {
+                        *seen |= embedded == record;
+                    }
+                }
+                receipts.push(receipt);
+            }
+            assert_eq!(read, [true; 2], "{name}: a receipt embeds each record");
             receipts
         });
-        let member = name.strip_suffix(".json").unwrap();
         for receipt in receipts {
             let receipt = receipt.unwrap();
             let embedded = line(&receipt, &[member]);
