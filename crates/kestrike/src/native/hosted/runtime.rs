@@ -212,7 +212,7 @@ impl Runtime {
     ///
     /// # Panics
     ///
-    /// With the polling thread's own panic, where it unwound.
+    /// With the polling thread's own panic, where it unwound. The panic shows this of the network function: the port was started, so its stop ran, in the release or in the port's drop as the thread's frames went, and cleared the function's bus mastering and read the clear back. Where that stop stays unproven, the port asks the supervisor to contain, the parking supervisor holds the thread, and this call does not return.
     pub fn stop(mut self) -> StopReport {
         match self.end() {
             Some(Ok(report)) => report,
@@ -696,6 +696,10 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// # Errors
 ///
 /// `Config` ahead of any native step; `Started` for a second start in the process, also behind a stop; `Stage` for a stage that refused, behind the thread's join and the release.
+///
+/// # Panics
+///
+/// With the polling thread's own panic, where it unwound ahead of telling this call its answer. Where that thread unwound behind the environment's probe and ahead of the port's start, the panic shows nothing of the network function: the probe enabled the function's bus mastering, and a port that was not started keeps it as it drops. Behind the port's start, the port's drop runs its stop as the thread's frames go, as for [`Runtime::stop`].
 pub fn start(config: Config) -> Result<Runtime, StartError> {
     start_launched(start_reserved(config)?)
 }
@@ -711,6 +715,10 @@ pub(super) fn start_launched(held: HeldStart) -> Result<Runtime, StartError> {
 }
 
 /// [`start`] over the rig `rig` builds on the polling thread, under the reservation of the process's one environment that `reserve` gives: the start's two halves, [`reserved`] and then [`launched`] over what it holds.
+///
+/// # Panics
+///
+/// As [`start`]: with the polling thread's own panic, where it unwound ahead of telling, which shows nothing of the network function where the thread unwound behind the environment's probe and ahead of the port's start.
 pub(crate) fn start_over<S, P>(
     config: Config,
     reserve: impl FnOnce() -> Option<Reservation<'static>>,
