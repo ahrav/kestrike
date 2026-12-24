@@ -102,8 +102,8 @@ tick, no build of the fleet reads one, and its reader is the operators' evaluato
 of the build that seals it. That reader accepts its own schema alone and refuses a status of another by name. So
 a step of the status schema stops no rollback and no wave: the gate admits one, in either direction, between this
 build and a build that seals status schema 3 wherever it admits the format sets of the two, and step 1 compares
-no status. It refuses a build that declares link version 2 or report schema 3 for that family, whatever status
-the build seals. The status schema's steps from 1 to 2, from 2 to 3 and from 3 to 4 are
+no status. It refuses a build that declares another link version or another report schema than this build,
+whatever status the build seals. The status schema's steps from 1 to 2, from 2 to 3 and from 3 to 4 are
 recorded breaks, each with no reader of both sides, and their migration is the evaluator's: before the first
 start of a reconciler executable in a zone, the evaluator holds a reader for the schema that executable seals, built from
 the status contract of its build, beside its reader for the schema the running service seals, and it keeps the
