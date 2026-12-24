@@ -57,8 +57,10 @@ const WIRE: [&str; 2] = ["port", "client"];
 
 /// The inclusive metadata length cap of an object.
 const METADATA_CAP: usize = 64;
-/// Units of the metadata prefix beyond the checkpoint slots' floor.
-const DELTA_UNITS: u64 = 32;
+/// The delta blocks of the metadata prefix beyond the checkpoint slots' floor: the margins of the suffix bounds a
+/// tenure runs under ([`SUFFIX`]), twice a reservation's step and the margin ahead of its end, and the blocks a
+/// tenure keeps above its certified end. The duties open a tenure's suffix only where one step fits the region.
+const DELTA_UNITS: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
 /// The widest guard a warm load's input holds, in bytes.
 const GUARD_LIMIT: usize = 1 << 26;
 /// The storage's engine memory limit, in bytes.

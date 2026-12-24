@@ -7,7 +7,7 @@ use super::{DEPTH, Plan, Refused, SUFFIX};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::fresh::tests::volume_record;
-use crate::failover::records::{CoveragePage, MAX_ROOT_UNIT, MIN_SLOTS, VolumeRecord};
+use crate::failover::records::{CoveragePage, MAX_ROOT_UNIT, MIN_SLOTS, VolumeRecord, delta_blocks};
 use crate::host::HostGate;
 use crate::host::config::{Client, Config, RESERVATION_COMMANDS};
 use crate::host::duties::Periods;
@@ -91,8 +91,13 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     let owner = plan.owner();
     assert_eq!(owner.endpoint, config.endpoint);
     assert_eq!(dataplane.batch, owner.batch as usize);
-    // The duties open a tenure's suffix only under bounded limits and a positive step.
-    assert!(SUFFIX.limits.bounded() && SUFFIX.step > 0);
+    // The duties open a tenure's suffix only under bounded limits and a step that the layout's delta region
+    // holds. A slot of 6,144 entries spans 151 units, 150 of 41 entries and its first; three slots behind the
+    // nine units ahead of them end at unit 462; 256 delta units beyond that, 2 * (64 + 32) + 64, end at 718,
+    // which the root's four units round up to 720.
+    assert_eq!((layout.slot_units, layout.units), (151, 720));
+    assert_eq!(delta_blocks(&layout), 258);
+    assert!(SUFFIX.limits.bounded() && (1..=258).contains(&SUFFIX.step));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
