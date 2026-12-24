@@ -10,7 +10,7 @@
 //! call with the same words meets the entry and is refused.
 
 use std::ffi::{CStr, CString, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -612,7 +612,7 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     if let Some(path) = &asked.record {
         let text = record::text(&workload, &run, &taken, plan.as_deref(), wire);
         let write = |record: &mut dyn Write| record.write_all(text.as_bytes());
-        created(path, write, File::sync_all, linked)?;
+        created(path, write, File::sync_all, linked, File::metadata)?;
     }
     Ok((ended, observed))
 }
@@ -722,7 +722,8 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
 ///
 /// Behind the link, whatever it returned, the last name of `path` is read once in the held
 /// directory, with no link followed, and its device and inode numbers are held to those of
-/// the file, which stays open through the look. The file itself there, with a name of its
+/// the file, which `status` reads behind the look, `File::metadata` in the command; the file
+/// stays open through both. The file itself there, with a name of its
 /// own, is the record written. Behind a link that returned no error, another file, no entry
 /// or a name that does not read leaves the outcome unknown: a link through a stand-in for
 /// the descriptors' directory can set another file at the name. A link can also make its
@@ -771,6 +772,7 @@ fn created(
     write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     mut synced: impl FnMut(&File) -> io::Result<()>,
     link: impl FnOnce(&File, &File, &CStr) -> io::Result<()>,
+    status: impl FnOnce(&File) -> io::Result<Metadata>,
 ) -> Result<(), String> {
     let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
     // A path of one name lies in the working directory.
@@ -842,7 +844,7 @@ fn created(
              and its name is not held to the file that was written ({look})"
         )
     };
-    let wrote = file.metadata().map_err(unknown)?;
+    let wrote = status(&file).map_err(unknown)?;
     let links = io::Error::other(format!("its link count is {}", wrote.nlink()));
     // The two files' numbers are compared at one width: the system's type of an inode number
     // is narrower than the standard library's on a target of 32 bits.

@@ -18,7 +18,7 @@ use super::super::fixtures::{
     with, workload,
 };
 use super::super::rows::ROWS;
-use super::{Behind, Ended, created, entered, linked, written};
+use super::{Behind, Ended, created as published, entered, linked, written};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -1841,6 +1841,17 @@ fn driver_s_files_that_differ_in_run_or_in_their_start_alone_give_records_that_d
     }
 }
 
+/// [`published`], the command's publication of its record, with the written file's own read
+/// of its status, as the command hands it.
+fn created(
+    path: &Path,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    synced: impl FnMut(&File) -> io::Result<()>,
+    link: impl FnOnce(&File, &File, &CStr) -> io::Result<()>,
+) -> Result<(), String> {
+    published(path, write, synced, link, File::metadata)
+}
+
 /// A record whose write fails leaves no entry and removes none: the record's bytes stand in a
 /// file that has no name until they are written whole, so the directory lists what it listed
 /// while the bytes stand and behind the failed call, and the same path is free for the next
@@ -2112,6 +2123,54 @@ fn a_link_that_returns_no_error_is_held_to_the_file_that_was_written() {
     let entry = fs::symlink_metadata(&path).expect_err("no entry stands at the record's name");
     assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
     assert_eq!(*syncs.borrow(), 2, "no sync behind such a link");
+}
+
+/// Behind a link's error, a name that was the file's own at the look beside a file that holds
+/// no link leaves the outcome unknown. The link sets the record's own file at its name and
+/// returns an error, and the read of the file's status hands back the status that the file
+/// had at its first sync, under no name: the publication says that whether the record is
+/// written is unknown, with the link count 0, syncs nothing more, and leaves the entry as the
+/// link made it. Behind the same link with the file's own read of its status the record is
+/// written, and the file is synced once more.
+///
+/// The case rejects a publication that takes a name of the file's own for the record written
+/// whatever the file's link count.
+#[test]
+fn a_name_of_the_file_s_own_beside_a_link_count_of_0_leaves_the_outcome_unknown() {
+    let desk = Desk::new();
+    let (path, control) = (desk.path("record.json"), desk.path("control.json"));
+    let whole = |file: &mut dyn Write| file.write_all(b"{}\n");
+    let lost = |file: &File, held: &File, name: &CStr| {
+        linked(file, held, name)?;
+        Err(io::Error::other("the reply is lost"))
+    };
+    let (syncs, unnamed) = (RefCell::new(0), RefCell::new(None));
+    let synced = |file: &File| {
+        *syncs.borrow_mut() += 1;
+        unnamed.borrow_mut().get_or_insert(file.metadata()?);
+        file.sync_all()
+    };
+    let earlier = |_: &File| {
+        let status: Option<fs::Metadata> = unnamed.borrow().clone();
+        Ok(status.expect("the first sync read the file's status"))
+    };
+    let unknown = published(&path, whole, synced, lost, earlier);
+    let expected = format!(
+        "{path:?}: whether the record is written is unknown: its link returned an error (the \
+         reply is lost), and its name is not held to the file that was written (its link count \
+         is 0)"
+    );
+    assert_eq!(unknown, Err(expected));
+    assert_eq!(*syncs.borrow(), 1, "no sync behind the look");
+    let stands = fs::read_to_string(&path).expect("the entry stands as the link made it");
+    assert_eq!(stands, "{}\n");
+    let written = published(&control, whole, synced, lost, File::metadata);
+    assert_eq!(written, Ok(()), "the file's own status is a record written");
+    assert_eq!(
+        *syncs.borrow(),
+        3,
+        "the record is synced once more behind its link"
+    );
 }
 
 /// Behind a link that is made the record's file is synced once more, under its name: the
