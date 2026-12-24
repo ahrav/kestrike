@@ -1277,6 +1277,26 @@ fn record_read_age_admitted_and_exported() {
 }
 
 #[test]
+fn a_later_heartbeat_with_an_earlier_read_leaves_the_peer_read_time() {
+    let records = [record(1, 11, 2), record(2, 12, 2)];
+    let mut w = watch(&records);
+    w.sent(1, 800).unwrap();
+    w.heartbeat(&acking(11, 7, 1, 1, &[entry(1, Some(100))]), key, 900)
+        .unwrap();
+    assert_eq!(w.peer_read_at(), Some(700));
+    w.heartbeat(&acking(12, 7, 1, 1, &[entry(2, Some(300))]), key, 910)
+        .unwrap();
+    assert_eq!(w.peer_read_at(), Some(700), "another peer's earlier read");
+    w.heartbeat(&acking(11, 7, 2, 1, &[entry(1, Some(250))]), key, 920)
+        .unwrap();
+    assert_eq!(
+        w.peer_read_at(),
+        Some(700),
+        "the same peer's next heartbeat with a greater age"
+    );
+}
+
+#[test]
 fn partition_event_against_self_suspicion_threshold() {
     let records = [record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)];
     for (threshold, nominates) in [(3, true), (2, false)] {
@@ -2417,7 +2437,7 @@ thread_local! {
 /// removes the brake on correlated declarations, `stale-declared` keeps a declared reading fresh across a healthy
 /// heartbeat, `gray-unread-after-quorum` reads no vote past the quorum's `k`-th counted one for gray evidence, and
 /// `stale-gray-counts` reads gray evidence from votes that do not count.
-const DEFECTS: [&str; 7] = [
+const DEFECTS: [&str; 9] = [
     "declared-as-gray",
     "declared-counts",
     "unbraked",
@@ -2425,6 +2445,8 @@ const DEFECTS: [&str; 7] = [
     "gray-unread-after-quorum",
     "stale-gray-counts",
     "recovering-counts",
+    "returning-reads-dead",
+    "read-by-last-sent",
 ];
 
 /// Whether the running control planted `defect`.

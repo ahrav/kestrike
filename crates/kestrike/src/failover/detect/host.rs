@@ -454,8 +454,14 @@ impl Watch {
     /// The send time of the observer heartbeat `header` acknowledges, when it is one of the last `D` of this boot
     /// and was sent at or before `now`.
     fn acked(&self, header: &beat::Header, now: u64) -> Option<u64> {
+        let sent = self.sent.iter().find(|(s, _)| *s == header.ack);
+        #[cfg(test)]
+        let sent = match super::tests::plant("read-by-last-sent") {
+            true => self.sent.last(),
+            false => sent,
+        };
         (header.ack_boot == self.boot)
-            .then(|| self.sent.iter().find(|(s, _)| *s == header.ack))
+            .then_some(sent)
             .flatten()
             .map(|&(_, at)| at)
             .filter(|&at| at <= now)
@@ -660,18 +666,21 @@ impl Watch {
     ///
     /// # Errors
     ///
-    /// `Beat` with the codec's refusal under `key`, then `Beat` with `BeatError::Sender` for a sender the table does
-    /// not track, then `Replay` and `Time` as [`Watch::heartbeat`] returns them.
+    /// Codec errors take precedence and yield `WatchRefusal::Beat`. A sender outside the table yields
+    /// `WatchRefusal::Beat(BeatError::Sender)` with `Some(header)`, the header the codec authenticated. A tracked
+    /// sender yields `Replay` and `Time` as [`Watch::heartbeat`] returns them, each with `None`.
     pub(crate) fn admit(
         &mut self,
         bytes: &[u8],
         key: impl FnOnce(Host) -> Option<BeatKey>,
         now: u64,
-    ) -> Result<beat::Header, WatchRefusal> {
-        let (header, entries) = beat::decode(bytes, self.own, key).map_err(WatchRefusal::Beat)?;
+    ) -> Result<beat::Header, (WatchRefusal, Option<beat::Header>)> {
+        let (header, entries) = beat::decode(bytes, self.own, key)
+            .map_err(|refusal| (WatchRefusal::Beat(refusal), None))?;
         let tracked = self.peers.iter().position(|p| p.host == header.host);
-        let i = tracked.ok_or(WatchRefusal::Beat(beat::BeatError::Sender))?;
-        self.observe(i, header, entries, now)?;
+        let i = tracked.ok_or((WatchRefusal::Beat(beat::BeatError::Sender), Some(header)))?;
+        self.observe(i, header, entries, now)
+            .map_err(|refusal| (refusal, None))?;
         Ok(header)
     }
 

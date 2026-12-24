@@ -277,10 +277,12 @@ type Peered = (
     Option<(ShardGeneration, ActivatedEpoch)>,
 );
 
+/// `Acked` holds a placed host's kept boot, by nonce and stamp, and the greatest sequence verified for that boot.
 #[derive(Debug, Clone, Copy)]
 struct Acked {
     host: Host,
     boot: [u8; 16],
+    stamp: u64,
     sequence: u64,
 }
 
@@ -318,7 +320,9 @@ pub struct Agent {
     owned: Option<Vec<(Shard, VolumeId)>>,
     /// The other hosts the last sync's records name, in host order.
     roster: Vec<Host>,
-    /// The last heartbeat admitted from each host of the roster, in host order.
+    /// The other hosts of the last sync's placement, in host order.
+    placed: Vec<Host>,
+    /// `acked` stores one entry per host in `placed` with a verified heartbeat, in host order.
     acked: Vec<Acked>,
     sequence: u64,
     beat_at: u64,
@@ -410,6 +414,7 @@ impl Agent {
             roles: Vec::new(),
             owned: None,
             roster: Vec::new(),
+            placed: Vec::new(),
             acked: Vec::new(),
             sequence: 0,
             beat_at: 0,
@@ -949,8 +954,13 @@ impl Agent {
         self.roster.sort_unstable();
         self.roster.dedup();
         let roster = &self.roster;
-        (self.acked).retain(|acked| roster.binary_search(&acked.host).is_ok());
         (self.asked).retain(|suspect, _| roster.binary_search(suspect).is_ok());
+        self.placed.clear();
+        let placement = self.watch.placement().iter();
+        (self.placed).extend(placement.map(|(host, _)| *host).filter(|host| *host != own));
+        self.placed.sort_unstable();
+        let placed = &self.placed;
+        (self.acked).retain(|acked| placed.binary_search(&acked.host).is_ok());
         let targets: Vec<(Shard, Target)> = match self.kept.is_empty() {
             true => Vec::new(),
             false => (sync.records.iter())
@@ -973,20 +983,34 @@ impl Agent {
             let at = peers.binary_search_by_key(&host, |(peer, _)| *peer);
             at.ok().map(|at| peers[at].1)
         };
-        let header = self.watch.admit(bytes, key, now)?;
+        let (header, refusal) = match self.watch.admit(bytes, key, now) {
+            Ok(header) => (header, None),
+            Err((refusal, Some(header))) if self.placed.binary_search(&header.host).is_ok() => {
+                (header, Some(refusal))
+            }
+            Err((refusal, _)) => return Err(refusal),
+        };
         let acked = Acked {
             host: header.host,
             boot: header.boot,
+            stamp: header.booted_at_us,
             sequence: header.sequence,
         };
         match self
             .acked
             .binary_search_by_key(&header.host, |kept| kept.host)
         {
-            Ok(at) => self.acked[at] = acked,
+            Ok(at) => {
+                let kept = &mut self.acked[at];
+                if kept.boot == acked.boot {
+                    kept.sequence = kept.sequence.max(acked.sequence);
+                } else if refusal.is_none() || acked.stamp > kept.stamp {
+                    *kept = acked;
+                }
+            }
             Err(at) => self.acked.insert(at, acked),
         }
-        Ok(())
+        refusal.map_or(Ok(()), Err)
     }
 
     fn fresh(&self, now: u64) -> impl Iterator<Item = &Status> + '_ {
