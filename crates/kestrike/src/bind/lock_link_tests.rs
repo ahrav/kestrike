@@ -448,6 +448,8 @@ struct Raced {
     removed: [bool; 2],
     /// The acquisition over a link to a regular file renamed onto the name ahead of the create.
     link: Observed,
+    /// A watch of the link's target read an open while that acquisition ran.
+    target_opened: bool,
     /// The acquisition over a regular file made at the name ahead of the create, with whether a second open of
     /// that file read it as locked while the guard lived.
     regular: Result<bool, io::ErrorKind>,
@@ -461,8 +463,11 @@ struct Raced {
 /// fails where the FIFO stands, the acquisition is refused with `PermissionDenied`, the reader sees no writer
 /// come and a watch of the FIFO reads no open, as in `a_fifo_at_a_lock_path_is_refused_with_no_open_for_data`,
 /// with the same controls and the same premise of the watch. In a second pass the case renames a link to a
-/// regular file onto the name ahead of the create: the acquisition is refused with `ELOOP`, the link stays
-/// and its target is not locked. In a third pass the case writes a regular file there ahead of the create,
+/// regular file onto the name ahead of the create: the acquisition is refused with `ELOOP`, the link stays,
+/// a watch of its target reads no open while the acquisition runs, and the target is not locked behind it,
+/// read by a probe of the case's own whatever the acquisition answered and ahead of the drop of any guard it
+/// returned. No pin of the lock's name reaches the target's inode, so that watch rests on no premise of the
+/// kernel. In a third pass the case writes a regular file there ahead of the create,
 /// and the acquisition takes that file: a second open of it reads the lock while the guard lives, and it
 /// holds the bytes the case wrote. The case removes each entry it placed and reads the file behind a taken
 /// lock alone, so an entry that stays at the name fails the case and makes no read of it wait.
@@ -475,11 +480,16 @@ fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
     let owner = ("ownerLockMade", state.join("bind.lock"));
     let mut tells = true;
     let observed = [device, owner].map(|(step, entry)| {
-        // Each guard lives until its closure ends, so the probe reads the lock of `held` while it is taken.
-        let acquire = |held: &Path| match step {
-            "deviceLockMade" => DeviceLock::acquire(&locks, BDF).map(|_guard| locked(held)),
-            _ => OwnerLock::acquire(&state).map(|_guard| locked(held)),
+        // Each guard lives until its holder ends, so a probe reads the lock of a file while it is taken.
+        let take = || -> io::Result<Box<dyn std::any::Any>> {
+            match step {
+                "deviceLockMade" => {
+                    DeviceLock::acquire(&locks, BDF).map(|guard| Box::new(guard) as _)
+                }
+                _ => OwnerLock::acquire(&state).map(|guard| Box::new(guard) as _),
+            }
         };
+        let acquire = |held: &Path| take().map(|_guard| locked(held));
         let aside = entry.with_extension("aside");
         make_fifo(&aside);
         let reader = release(&aside);
@@ -502,10 +512,11 @@ fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
         symlink(&target, &link).unwrap();
         let (from, to) = (link, entry.clone());
         let ahead = ahead_of(step, move || fs::rename(&from, &to).unwrap());
-        let through = acquire(&target);
+        let (through, target_opened) = watched(&target, &take);
         drop(ahead);
+        let target_locked = locked(&target);
         let link = Observed {
-            target_locked: *through.as_ref().unwrap_or(&false),
+            target_locked,
             outcome: through.map(drop).map_err(|error| error.raw_os_error()),
             link_kept: fs::symlink_metadata(&entry).is_ok_and(|meta| meta.file_type().is_symlink()),
             target_exists: fs::symlink_metadata(&target).is_ok(),
@@ -526,6 +537,7 @@ fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
             control,
             removed: [fifo_left, link_left],
             link,
+            target_opened,
             regular,
             kept,
         }
@@ -538,6 +550,7 @@ fn an_entry_made_between_the_pin_and_the_create_is_judged_as_one_that_stood() {
         control: (true, true, Some(true)),
         removed: [true; 2],
         link: refused(true),
+        target_opened: false,
         regular: Ok(true),
         kept: true,
     };
