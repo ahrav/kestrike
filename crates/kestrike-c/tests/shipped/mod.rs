@@ -7,12 +7,101 @@
 //! defines `pthread_create` and `pthread_detach` among them, and so gives
 //! another artifact: no test reads that one. Every test target of the crate
 //! takes the library from [`library`], and so reads one file of one build.
+//! The targets share three more steps here: [`output`], which runs a child
+//! process to its end, [`own_dir`], which claims a directory for the
+//! program a case compiles, and [`program`], which compiles a program
+//! against the shipped library, runs it and gives what it printed.
 
 use std::env;
+use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{self, Command};
 use std::sync::OnceLock;
+
+/// Runs `command` to its end and returns its standard output.
+///
+/// # Panics
+///
+/// Panics, naming the command, where it does not start, exits other than 0,
+/// with its standard error, or prints bytes that are no UTF-8.
+pub fn output(command: &mut Command) -> String {
+    let run = command
+        .output()
+        .unwrap_or_else(|error| panic!("{command:?} did not start: {error}"));
+    assert!(
+        run.status.success(),
+        "{command:?} ended with {}: {}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    String::from_utf8(run.stdout)
+        .unwrap_or_else(|error| panic!("{command:?} printed no UTF-8: {error}"))
+}
+
+/// Claims a directory of the calling probe's own under `target`, a
+/// directory of one test target under the tests' temporary directory: the
+/// first name of this process's id and a count that one exclusive
+/// `create_dir` makes. Test processes that share a target directory, and
+/// the cases of one process, so neither run nor replace each other's probe,
+/// also where two of them hold one process id in two namespaces.
+pub fn own_dir(target: &str) -> PathBuf {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(target);
+    fs::create_dir_all(&scratch).expect("the probes' directory is made");
+    (0u32..)
+        .map(|attempt| scratch.join(format!("{}-{attempt}", process::id())))
+        .find(|claimed| match fs::create_dir(claimed) {
+            Ok(()) => true,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
+            Err(error) => panic!("{} could not be made: {error}", claimed.display()),
+        })
+        .expect("one of the names is free")
+}
+
+/// Compiles a program as `name` with `compile`, a compiler with its words
+/// and its source, and `link`'s words behind them, and returns what the
+/// program's run prints.
+///
+/// The run path names the library's directory, so the loader finds the
+/// library there for a needed entry and for a `dlopen` by file name alike.
+/// The loader reads `:` and `$` in a run path as its own syntax, so a
+/// directory whose path holds either is refused. The program runs with an
+/// empty environment: Cargo gives a test process a library search path that
+/// holds the workspace's own builds, which the loader would search ahead of
+/// a run path. The binary stands in a directory of this call's own
+/// ([`own_dir`] under `target`), which a run that passes removes.
+pub fn program(
+    library: &Path,
+    target: &str,
+    name: &str,
+    compile: &mut Command,
+    link: &[&str],
+) -> String {
+    let directory = library.parent().expect("the library has a directory");
+    assert!(
+        directory
+            .to_str()
+            .is_some_and(|path| !path.contains([':', '$'])),
+        "{} is no run path the loader reads as one directory",
+        directory.display()
+    );
+    let own = own_dir(target);
+    let binary = own.join(name);
+    output(
+        compile
+            .arg("-o")
+            .arg(&binary)
+            .arg("-L")
+            .arg(directory)
+            .args(["-Xlinker", "-rpath", "-Xlinker"])
+            .arg(directory)
+            .args(link),
+    );
+    let printed = output(Command::new(&binary).env_clear());
+    fs::remove_dir_all(&own).expect("the program's directory is removed");
+    printed
+}
 
 /// Builds the shipped library on the first call of the process and returns
 /// its path on every call.

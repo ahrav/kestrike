@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use super::command::{self, dried, dry, plan};
 use super::readers_tests::{PLAN, edited};
 use super::support_tests::{Case, Change, Rig, WORKLOAD, tape_text, written};
-use super::{Admission, Client, Decided, Decision, StandIn};
+use super::{Admission, Client, Decided, Decision, StandIn, TURN_US};
 use crate::measure::sha256;
 use crate::paths::tests::Scratch;
 
@@ -512,12 +512,42 @@ fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the
         "load\",\"end_us\"",
         "steady\",\"begin_us\"",
         "steady\",\"end_us\"",
+        "read_back\",\"begin_us\"",
+        "read_back\",\"end_us\"",
         "saturation\",\"begin_us\"",
         "saturation\",\"end_us\"",
     ];
     assert_eq!(phases, expected);
+    // The stand-in reads no port and keeps no counter: each of the eight lines states the six
+    // counts as missing and no counter of the client's own, and never a 0 in a count's place.
+    // The driver's thread turns the stand-in's poll, so each line states the driver's count of
+    // its turns there, which is the line's stamp in turns: the stand-in's clock reads 0 at its
+    // start and steps by one turn's length in each call of its poll and in no other.
+    let none = ",\"counters\":[null,null,null,null,null,null],\"handle_counters\":{},";
+    let bounds: Vec<&&str> = lines
+        .iter()
+        .filter(|line| line.starts_with("{\"phase\":"))
+        .collect();
+    assert_eq!(bounds.len(), 8);
+    for line in bounds {
+        let (stamp, counted) = line.split_once(none).expect("the counters of no client");
+        let (_, stamp) = stamp.rsplit_once(':').expect("a stamp");
+        let stamp: u64 = stamp.parse().expect("a whole number");
+        assert_eq!(stamp % TURN_US, 0, "{line}");
+        let turns = format!("\"poll_turns\":{}}}", stamp / TURN_US);
+        assert_eq!(counted, turns, "{line}");
+    }
+    // The read-back's two lines stand next to each other, with no row between them.
+    let opens = |line: &&str| line.starts_with("{\"phase\":\"read_back\",\"begin_us\":");
+    let opened = lines.iter().position(opens).expect("the pair");
+    let closing = "{\"phase\":\"read_back\",\"end_us\":";
+    assert!(
+        lines[opened + 1].starts_with(closing),
+        "{}",
+        lines[opened + 1]
+    );
     let rows = lines.iter().filter(|line| line.starts_with('[')).count();
-    assert_eq!(rows + 8, lines.len(), "every other line is a row");
+    assert_eq!(rows + 10, lines.len(), "every other line is a row");
     let last = lines.last().expect("a last line");
     assert!(last.starts_with("{\"closed\":{\"hits\":"), "{last}");
     // A samples path that names an entry is refused as an input fault, and the entry stays.

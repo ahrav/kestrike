@@ -1,6 +1,6 @@
 //! The C boundary of the hosted client: the records of `kestrike.h`, the checks of what a C caller passes, the token tables and one function for each exported call. The C interface's crate holds the exported items alone, each one guarded call of a function here.
 //!
-//! The boundary adds no meaning to the handle's calls. A call returns [`OK`], [`REFUSED`] for an argument the boundary itself refused, or [`PANICKED`]; a start alone returns more, its start error's number. The version call is the one exception: it returns the ABI's generation, [`VERSION`], and zero where its body panicked, a number no generation holds, so its answer is no status. What else a call of the handle answers is a member of the call's out-record: an optional value under a presence member, an enumeration under its number. Each submodule states the invariants it owns: the layouts and the numbers, the checks, the build of the handle's configuration, the tables and the calls.
+//! The boundary adds no meaning to the handle's calls but in one place: a start whose refused stage's release is held in the device's reach holds its calling thread and returns nothing, where the handle's start returns that refusal to a Rust caller, who reads its release (HELD IN REACH, NO RETURN in `calls`). A call returns [`OK`], [`REFUSED`] for an argument the boundary itself refused, or [`PANICKED`]; a start alone returns more, its start error's number, which for `entries` is also the boundary's own answer where it could not reserve its places for that many (THE PLACES STAND AHEAD OF THE NATIVE BRING-UP in `calls`). The version call is the one exception: it returns the ABI's generation, [`VERSION`], and zero where its body panicked, a number no generation holds, so its answer is no status. What else a call of the handle answers is a member of the call's out-record: an optional value under a presence member, an enumeration under its number. Each submodule states the invariants it owns: the layouts and the numbers, the checks, the build of the handle's configuration, the reads behind a caller's pointer, the tables, the lifecycle calls and the request calls.
 //!
 //! A configuration record whose two head words are not the library's own is refused as the configuration's start error, under [`START_CONFIG_RECORD`]: the boundary writes no other number for that mismatch, and a start refused there has read the two words alone.
 
@@ -12,6 +12,10 @@ mod checks;
 mod configuration;
 #[cfg(all(test, not(loom)))]
 mod configuration_tests;
+mod reads;
+mod requests;
+#[cfg(all(test, not(loom)))]
+mod requests_tests;
 mod tables;
 
 #[cfg(kani)]
@@ -20,12 +24,17 @@ mod verification {
     //!
     //! `one_size_and_one_version_are_admitted_the_library_s_own` holds the head words' check and the counters' size check to equalities: the library's own pair is admitted, and any two admitted pairs are one pair. `an_enumerator_word_numbers_one_member_or_nothing_and_zero_numbers_nothing` holds the three enumerations a caller passes in, both ways: a word that numbers a member is that member's own number, every member's number names it, zero numbers nothing, and a presence member is never zero. `a_list_is_read_from_a_placed_pointer_within_its_cap_and_an_empty_one_from_any` holds the count a list is read with: zero for a count of zero at any address, the stated count where it is within the cap and the address is neither null nor off the element's alignment, and no read otherwise. It is proved at four element types, one of each alignment the boundary passes a pointer at: a byte's one, a peer's two, a pool's four and a client's eight; the out-records and the configuration record stand on four or on eight. No other instance is proved.
     //!
-    //! Each harness holds a cover on each branch its assertions guard, the admitted ones among them, so a passing run shows that each assertion ran.
+    //! Each of these three harnesses holds a cover on each branch its assertions guard, the admitted ones among them, so a passing run shows that each assertion ran.
     //!
-    //! Bounds: no unwinding bound is set. Each check is a function of at most three words, and the proofs hold two loops, each over a fixed list of an enumeration's members, six pool kinds and two page sizes, which the solver unwinds whole. The proofs read no memory behind an address: the reads the checks admit are the interpreter lane's cases.
+    //! Bounds of the checks' three proofs: no unwinding bound is set. Each check is a function of at most three words, and the proofs hold two loops, each over a fixed list of an enumeration's members, six pool kinds and two page sizes, which the solver unwinds whole. The proofs read no memory behind an address: the reads the checks admit are the interpreter lane's cases.
+    //!
+    //! The proofs of the token tables run a history against a shadow model. `a_loan_s_token_names_its_loan_until_it_is_spent_and_nothing_after` holds a handle's loans: a loan is held in a free place under a generation that is never zero and that no earlier loan of the place carried; a token takes its loan out, puts it back and spends it exactly while it names the place's own generation, a loan that is out is neither taken out nor spent again, and a spent token names nothing, also once its place holds a later loan. `a_kept_value_is_released_once_by_its_own_ticket_and_by_no_other` holds the kept completions: a value is kept in the empty place of its ticket's entry, is handed back for an entry outside the table or a place that holds one, and is released once, by the generation it was kept under and by no other. Each of the two holds covers of the histories its property turns on, and not of each asserted branch: for the loans, that a place held a second loan under a later generation, that a spent token was tried on that later loan, that a token which differs from a held loan's in its high half alone was tried, and that a spent token's `back` met its place's later loan while that loan was out; for the kept values, that a ticket of another generation released nothing kept and that a second value was handed back for a place that held one. The two run one thread over a table's own steps: the lookup of a runtime's and of a handle's token ahead of a table is the lifecycle calls', held by their cases, and what a second call meets while a loan is out under the tables' lock is the request cases'. Each builds its table through the table's one constructor, which returns the allocator's refusal, and a run in which that gives no table ends there; the covers witness histories behind a table that was built, and the refusal itself is the cases'.
+    //!
+    //! Bounds of the two: two places; [`LOAN_STEPS`] symbolic steps for the loans and [`STEPS`] for the kept values, each harness at an unwinding of its steps plus one; a token's slot and a ticket's entry range one past the table, since a wider index names no place, and a generation over every value of its 64 bits, so a history reaches a place's second loan, a stale token of its first and a token whose low half alone is a held loan's. The loans' fifth step lets a spent token's `back` meet its place's later loan while that loan is out, which four steps reach only while the later loan is held. The record array the loans stand on has proofs of its own, of its generations and its retirement; a loan's place is not retired within these bounds. Six checks of each of the two read unreachable, each an overflow check inside the standard library's own code (a vector's growth, the allocator's, a pointer's alignment test, an absolute difference and a format's arguments) and none an assertion of a harness.
 
     use super::abi::{self, Client, Config, CountersRecord, Peer, Pool, VERSION};
     use super::checks::{counted, head_words, placed, sized};
+    use super::tables::{Kept, Loans};
     use crate::storage::{HugepageSize, PoolKind};
 
     #[kani::proof]
@@ -127,12 +136,167 @@ mod verification {
             "a list above its cap at no address"
         );
     }
+
+    /// Steps of one symbolic history of the kept values' table.
+    const STEPS: usize = 4;
+
+    /// Steps of one symbolic history of the loans' table: one more, so a spent token's `back` meets its place's later loan while that loan is out.
+    const LOAN_STEPS: usize = 5;
+
+    /// Places of a table.
+    const PLACES: usize = 2;
+
+    /// One place of a handle's loans as the shadow model holds it.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Place {
+        Free,
+        Held(u8),
+        Out,
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn a_loan_s_token_names_its_loan_until_it_is_spent_and_nothing_after() {
+        let Some(mut loans) = Loans::<u8>::try_new(PLACES as u32) else {
+            return;
+        };
+        // Each place with the generation its loan carries, or its next loan will.
+        let mut shadow = [(Place::Free, 1u64); PLACES];
+        let (mut again, mut stale, mut aliased, mut returned) = (false, false, false, false);
+        for _ in 0..LOAN_STEPS {
+            let (slot, generation, value): (u32, u64, u8) = kani::any();
+            kani::assume(slot <= PLACES as u32);
+            let step: u8 = kani::any();
+            let named = shadow.get(slot as usize).copied();
+            let named = named.filter(|(_, carried)| *carried == generation);
+            let held = named.and_then(|(place, _)| match place {
+                Place::Held(loan) => Some(loan),
+                Place::Free | Place::Out => None,
+            });
+            let out = named.is_some_and(|(place, _)| place == Place::Out);
+            // The generation of the loan the token's place holds, where it holds one.
+            let later = shadow
+                .get(slot as usize)
+                .and_then(|(place, carried)| matches!(place, Place::Held(_)).then_some(*carried));
+            if step != 0 {
+                // A step that takes the token. One of an earlier loan of its place was issued there and spent; one that differs from the held loan's in its high half alone was never issued.
+                stale |= later.is_some_and(|carried| generation != 0 && generation < carried);
+                aliased |= later.is_some_and(|carried| {
+                    generation != carried && generation as u32 == carried as u32
+                });
+                // A spent token's `back`, while its place's later loan is out for a write.
+                returned |= step == 2
+                    && generation != 0
+                    && shadow.get(slot as usize).is_some_and(|(place, carried)| {
+                        *place == Place::Out && generation < *carried
+                    });
+            }
+            match step {
+                0 => match loans.hold(value) {
+                    Ok((slot, generation)) => {
+                        let place = &mut shadow[slot as usize];
+                        assert!(
+                            place.0 == Place::Free,
+                            "a loan held in a place that is not free"
+                        );
+                        assert!(place.1 == generation && generation != 0);
+                        again |= generation > 1;
+                        place.0 = Place::Held(value);
+                    }
+                    Err(back) => {
+                        assert!(back == value);
+                        assert!(shadow.iter().all(|(place, _)| *place != Place::Free));
+                    }
+                },
+                1 => {
+                    assert!(loans.out(slot, generation) == held);
+                    if held.is_some() {
+                        shadow[slot as usize].0 = Place::Out;
+                    }
+                }
+                2 => match loans.back(slot, generation, value) {
+                    Ok(()) => {
+                        assert!(out, "a loan put back into a place whose loan is not out");
+                        shadow[slot as usize].0 = Place::Held(value);
+                    }
+                    Err(back) => assert!(back == value && !out),
+                },
+                _ => {
+                    assert!(loans.spend(slot, generation) == held);
+                    if held.is_some() {
+                        shadow[slot as usize] = (Place::Free, generation + 1);
+                    }
+                }
+            }
+        }
+        kani::cover!(
+            again,
+            "a place holds a second loan under a later generation"
+        );
+        kani::cover!(stale, "a spent token is tried on its place's later loan");
+        kani::cover!(
+            aliased,
+            "a token that differs from a held loan's in its high half alone is tried"
+        );
+        kani::cover!(
+            returned,
+            "a spent token's back meets its place's later loan while that loan is out"
+        );
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn a_kept_value_is_released_once_by_its_own_ticket_and_by_no_other() {
+        let Some(mut kept) = Kept::<u8>::try_new(PLACES as u32) else {
+            return;
+        };
+        let mut shadow: [Option<(u64, u8)>; PLACES] = [None; PLACES];
+        let (mut other, mut twice) = (false, false);
+        for _ in 0..STEPS {
+            let (entry, generation, value): (u32, u64, u8) = kani::any();
+            kani::assume(entry <= PLACES as u32);
+            let place = shadow.get(entry as usize).copied();
+            if kani::any() {
+                match kept.keep(entry, generation, value) {
+                    Ok(stands) => {
+                        assert!(*stands == value && place == Some(None));
+                        shadow[entry as usize] = Some((generation, value));
+                    }
+                    Err(back) => {
+                        assert!(back == value && !matches!(place, Some(None)));
+                        twice |= place.is_some();
+                    }
+                }
+            } else {
+                let own = place.flatten().filter(|(under, _)| *under == generation);
+                assert!(kept.release(entry, generation) == own.map(|(_, value)| value));
+                other |= own.is_none() && place.flatten().is_some();
+                if own.is_some() {
+                    shadow[entry as usize] = None;
+                }
+            }
+        }
+        kani::cover!(
+            other,
+            "a ticket of another generation releases nothing kept"
+        );
+        kani::cover!(
+            twice,
+            "a second value is handed back for a place that holds one"
+        );
+    }
 }
 
 pub use abi::{
-    ABSENT, Client, Config, CountersRecord, HandleToken, LIST_CAP, OK, PANICKED, PATH_CAP, PRESENT,
-    Peer, Pool, REFUSED, RuntimeToken, START_CONFIG_RECORD, START_STARTED, Slot, StartResult,
-    StopReport, VERSION, no_iommu, no_iommu_of, outcome, page, page_of, pool_kind, pool_kind_of,
-    presence, release_stage, start_error,
+    ABSENT, CANCEL_ENDED, CANCEL_NOTHING, Client, Completion, Config, CountersRecord, HandleToken,
+    LIST_CAP, LendResult, LoanToken, OK, PANICKED, PATH_CAP, PRESENT, Peer, Pool, Put, REFUSED,
+    RuntimeToken, START_CONFIG_RECORD, START_STARTED, Slot, StartResult, StopReport, SubmitResult,
+    TAKEN_DONE, TAKEN_GONE, TAKEN_PENDING, Taken, Ticket, VERSION, cancelled, cause, no_iommu,
+    no_iommu_of, outcome, page, page_of, pool_kind, pool_kind_of, presence, release_stage,
+    start_error, taken,
 };
 pub use calls::{Guarded, counters, guarded, handle, now_us, start, stop, version};
+pub use requests::{
+    cancel, completion_release, get, invalidate, lend, lent_put, lent_release, lent_write, take,
+    wait,
+};

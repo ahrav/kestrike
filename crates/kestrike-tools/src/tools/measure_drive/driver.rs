@@ -22,12 +22,18 @@
 //! phase are written when it closes, in the tape's order. A phase's begin is read ahead of its
 //! first turn and its end where the decisions of its last turn have been taken, the comparison of
 //! that turn's hits among them; every line of the phase is written behind that, and so is every
-//! pass over its rows, so no span holds a write of the samples file.
+//! pass over its rows, so no span holds a write of the samples file. The client's counters are
+//! asked at each phase's two bounds, the read-back's among them, ahead of the reading of the
+//! begin and behind the reading of the end, and stand in the phase's opening and closing line,
+//! with the count of the poll's turns at that bound: the driver's own count of its calls of
+//! [`Client::poll`] where its thread turns the client's poll, and the count of the client's
+//! runtime where a thread of that runtime does.
+//! The read-back writes those two lines and no row between them.
 //!
 //! At a hit whose bytes differ from its key's content, and at a read-back that is no hit, the
 //! driver stops. It takes the other decisions of that turn, whose requests ended with it, writes
-//! the rows of the open phase that have ended, then the failed line of the first such decision,
-//! and no closing line. A request that stops the run gets no row.
+//! the opening line and the rows of the open phase that have ended, then the failed line of the
+//! first such decision, and no closing line. A request that stops the run gets no row.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -35,7 +41,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::mem;
 
-use super::client::{Admission, Client, Decided, Decision};
+use super::client::{Admission, Bound, Client, Counters, Decided, Decision, Poll};
 use super::content;
 use super::samples::{Cause, Op, Outcome, Patches, Phase, Row, Samples};
 use super::tape::{Request, Tape};
@@ -126,12 +132,15 @@ impl<'t> Fill<'t> {
 }
 
 /// What the phases of one run share: the client, the samples file, the sample clock's zero, the
-/// next token, the buffer of a turn's decisions and the buffers of content.
+/// next token, the count of the client's turns, the buffer of a turn's decisions and the
+/// buffers of content.
 pub(super) struct Run<'a, C, W> {
     client: &'a mut C,
     samples: Samples<W>,
     zero_us: u64,
     tokens: u64,
+    /// The calls of [`Client::poll`] the run has made.
+    turns: u64,
     decided: Vec<Decided>,
     /// The content the last hit was compared with, and its key and length: a comparison that
     /// names them generates nothing. No fill's content stands here, so a hit the driver takes
@@ -213,6 +222,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     ) -> Result<Vec<usize>, Stop> {
         let mut decided = mem::take(&mut self.decided);
         self.client.poll(&mut decided);
+        self.turns += 1;
         let end_us = self.now();
         let (mut missed, mut stopped) = (Vec::new(), Ok(()));
         for one in decided.drain(..) {
@@ -314,24 +324,43 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// written, and where `body` stops the opening line and the rows that ended. The phase's
     /// begin is read ahead of `body` and its end where `body` returns, behind the taking of the
     /// last turn's decisions, and every line of the phase is written behind that, so the span of
-    /// a phase holds its turns and none of the time its lines take to write. Returns what `body`
-    /// gave with the phase's rows, so a pass over them stands behind the phase's end.
+    /// a phase holds its turns and none of the time its lines take to write. The client's
+    /// counters are asked directly ahead of the reading of the begin and directly behind the
+    /// reading of the end, of a phase that stops as well, so neither call stands inside the
+    /// span; the opening line holds the first answer and the closing line the second, each
+    /// with the count of the poll's turns at that bound, as [`Run::poll_turns`] gives it. Returns
+    /// what `body` gave with the phase's rows, so a pass over them stands behind the phase's end.
     fn phase<T>(
         &mut self,
         phase: Phase,
         body: impl FnOnce(&mut Self, u64, &mut Vec<Option<Row>>) -> Result<T, Stop>,
     ) -> Result<(T, Vec<Option<Row>>), Stop> {
+        let ahead = self.client.bound(phase, Bound::Begin);
+        let opens = self.poll_turns(&ahead);
         let begin_us = self.now();
         let mut rows = Vec::new();
         let ended = body(self, begin_us, &mut rows);
         let end_us = self.now();
-        self.samples.begin(phase, begin_us)?;
+        let behind = self.client.bound(phase, Bound::End);
+        let closes = self.poll_turns(&behind);
+        self.samples.begin(phase, begin_us, &ahead, opens)?;
         for row in rows.iter().flatten() {
             self.samples.row(row)?;
         }
         let ended = ended?;
-        self.samples.end(phase, end_us)?;
+        self.samples.end(phase, end_us, &behind, closes)?;
         Ok((ended, rows))
+    }
+
+    /// The count of turns of the thread that turns the client's poll, as the run stands at the
+    /// bound of `counters`: the run's own count of its calls of [`Client::poll`] where the
+    /// driver's thread turns the poll, and otherwise the count of the client's runtime, which
+    /// is `None` where the runtime gives none.
+    fn poll_turns(&self, counters: &Counters) -> Option<u64> {
+        match counters.poll {
+            Poll::Driver => Some(self.turns),
+            Poll::Runtime(turns) => turns,
+        }
     }
 
     /// Refuses a phase whose last deadline, `ahead_us` behind its `begin_us`, is a time the
@@ -369,9 +398,12 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         };
         let acked: Vec<&Request> = rows.iter().enumerate().filter_map(acked).collect();
         drop(rows);
-        // A read-back writes no row, so its loop sets none.
+        // A read-back writes no row, so its loop sets none: its two lines stand next to each
+        // other, also where no fill was acknowledged.
         let read_back = |at: usize, _| acked.get(at).copied();
-        self.closed(Phase::ReadBack, slots, read_back, &mut Vec::new())?;
+        self.phase(Phase::ReadBack, |run, _, rows| {
+            run.closed(Phase::ReadBack, slots, read_back, rows)
+        })?;
         let span_us = tape.plan().saturation_s() * 1_000_000;
         self.phase(Phase::Saturation, |run, begin_us, rows| {
             run.room(begin_us, span_us)?;
@@ -425,6 +457,7 @@ pub fn drive<C: Client, W: Write>(
         samples: Samples::new(out, debug_assertions, patches),
         zero_us,
         tokens: 0,
+        turns: 0,
         decided: Vec::new(),
         compared: Vec::new(),
         held: None,

@@ -279,9 +279,8 @@ fn a_meeting_with_one_aborted_write_among_conflicts_reads_counted_with_its_endin
 /// a completion that came ahead of the fence. Of three writes behind the side's `READY`, the first ends with a
 /// reservation conflict and the two others with success in one poll; the writes set up behind the meeting are
 /// refused in their turn. An abort under another status than the preempt's is no witness either: with the one
-/// write in flight ended by an abort for a failed fused command, generic code 0x09, which is neither a
-/// controller's event nor the abort for a power loss notification, the trial reads `apart` as well, and the
-/// meeting counts that write under `other`.
+/// write in flight ended by an abort for a failed fused command, generic code 0x09, the trial reads `apart`
+/// as well, and the meeting counts that write under `other`.
 #[test]
 fn a_meeting_whose_writes_in_flight_end_with_success_or_another_abort_reads_apart() {
     // The statuses of the writes in flight behind the first, and how many of them end with another status.
@@ -455,7 +454,8 @@ fn a_writer_at_its_budget_sets_up_no_further_write() {
     writer.budget = 3;
     writer.start(&mut table, arena, &rig.pace);
     let never = |_: &Writer| false;
-    let spent = write_until(&mut side, &mut writer, (&mut table, arena), never, STEP);
+    let bound = rig.pace.now() + STEP;
+    let spent = write_until(&mut side, &mut writer, (&mut table, arena), never, bound);
     let budget = "the trial's budget of 3 writes is spent".to_owned();
     assert_eq!(spent, Err(budget.clone()));
     drained(&rig, &mut side, &mut table, &mut writer);

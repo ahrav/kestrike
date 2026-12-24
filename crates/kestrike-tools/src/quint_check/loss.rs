@@ -5,8 +5,12 @@ use std::fmt::Write as _;
 use std::fs::File;
 use std::io;
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::sync::LazyLock;
 
 use super::dispatch::{DETECT_WITNESS_REPLAY, Family, Module, read_sized};
+#[cfg(target_os = "linux")]
+use super::stepped::Stepped;
 use super::{
     Case, CaseFields, Command, Depth, Expected, InputTexts, Refusal, Settings, Traces, forms,
 };
@@ -1092,6 +1096,15 @@ fn run_mutants() -> Vec<(&'static str, &'static str, Vec<String>, Mutations)> {
 type Replacements = &'static [(&'static str, &'static str)];
 type Refusals = &'static [(&'static str, &'static str)];
 
+macro_rules! refused_spare {
+    ($named:literal) => {
+        concat!(
+            r#"ev.op == "flip" and ev.pc == "unused" and ev.res == "foreign" "#,
+            $named
+        )
+    };
+}
+
 /// Each guarded search names the statement it keeps, its root, its mutations and the refusals it must reach,
 /// each with the name of the case that reaches it. With the spare naming's judgment out, a typed flip of
 /// shard 2 reads at `unused` a spare whose record names shard 1, shard 1's replacement, or one whose record
@@ -1104,17 +1117,13 @@ const GUARDS: &[(&str, &str, &str, Replacements, Refusals)] = &[(
     &[
         (
             "flip-refuses-foreign-spare-reached",
-            concat!(
-                r#"ev.op == "flip" and ev.pc == "unused" and ev.res == "foreign" "#,
+            refused_spare!(
                 "and volRecs.get(ev.vol).shard != 0 and volRecs.get(ev.vol).shard != ev.shard"
             ),
         ),
         (
             "flip-refuses-unnamed-spare-reached",
-            concat!(
-                r#"ev.op == "flip" and ev.pc == "unused" and ev.res == "foreign" "#,
-                "and volRecs.get(ev.vol).shard == 0"
-            ),
+            refused_spare!("and volRecs.get(ev.vol).shard == 0"),
         ),
     ],
 )];
@@ -1184,6 +1193,15 @@ fn stand(root: &str) -> Result<&'static str, Refusal> {
     stand_of(root).ok_or_else(|| Refusal(format!("loss: root {root} has no stand")))
 }
 
+/// The action a `rooted` wrapper admits at every turn behind its prefix.
+const FREE: &str = "step";
+
+/// The turn a `rooted` wrapper scripts behind its prefix where it holds the root's stand: the
+/// stand ahead of [`FREE`].
+fn guarded(stand: &str) -> String {
+    format!("{stand}, {FREE}")
+}
+
 fn rooted(prefix: &[String], stand: Option<&str>) -> String {
     let len = prefix.len();
     let mut action = String::from("  action rooted = any {\n");
@@ -1194,13 +1212,66 @@ fn rooted(prefix: &[String], stand: Option<&str>) -> String {
     match stand.filter(|stand| !stand.is_empty()) {
         Some(stand) => writeln!(
             action,
-            "    all {{ turn == {len}, {stand}, step }},\n    all {{ turn > {len}, step }},"
+            "    all {{ turn == {len}, {} }},\n    all {{ turn > {len}, {FREE} }},",
+            guarded(stand)
         ),
-        None => writeln!(action, "    all {{ turn >= {len}, step }},"),
+        None => writeln!(action, "    all {{ turn >= {len}, {FREE} }},"),
     }
     .expect("a String takes every write");
     action.push_str("  }\n");
     action
+}
+
+/// The cases [`generate`] gives over the family's tables, generated once a process, and none
+/// where the generator refuses them, so that [`stepped`] then states nothing.
+#[cfg(target_os = "linux")]
+static GENERATED: LazyLock<Vec<Case>> =
+    LazyLock::new(|| generate(&roots(), &checkpoints()).unwrap_or_default());
+
+/// Each wrapper [`rooted`] writes over the family's roots with the turns it scripts, written
+/// once a process in the roots' order: a root's wrapper with the root's prefix, then the
+/// wrapper that holds the root's stand, which scripts the stand ahead of [`FREE`] as one turn
+/// more.
+#[cfg(target_os = "linux")]
+static WRAPPERS: LazyLock<Vec<(String, Vec<String>)>> = LazyLock::new(|| {
+    let mut wrappers = Vec::new();
+    for root in roots() {
+        wrappers.push((rooted(&root.prefix, None), root.prefix.clone()));
+        if let Some(stand) = stand_of(root.name) {
+            let turns = root
+                .prefix
+                .iter()
+                .cloned()
+                .chain([guarded(stand)])
+                .collect();
+            wrappers.push((rooted(&root.prefix, Some(stand)), turns));
+        }
+    }
+    wrappers
+});
+
+/// `stepped` states what the `rooted` wrapper of the search `case` scripts: the turns of the
+/// wrapper of [`WRAPPERS`] that the case's `extra` opens with, a root's prefix and one turn
+/// more for a wrapper that holds the root's stand. Behind those turns runs [`FREE`], the
+/// model's `step`, from the model's own `init` and over the model as the case's `mutations`
+/// leave it. A case the command runs under another step or under none states nothing, and
+/// neither does a case that is none of [`GENERATED`]: a text that opens with a wrapper and
+/// goes on otherwise than the generator writes it can narrow the action the wrapper names.
+#[cfg(target_os = "linux")]
+pub(super) fn stepped(case: &Case) -> Option<Stepped> {
+    let f = case.fields();
+    if f.step.as_deref() != Some("rooted") || !GENERATED.contains(case) {
+        return None;
+    }
+    let carried = |(wrapper, _): &&(String, Vec<String>)| f.extra.starts_with(wrapper);
+    let (_, turns) = WRAPPERS.iter().find(carried)?;
+    Some(Stepped {
+        step: "rooted".into(),
+        turns: turns.clone(),
+        action: FREE.into(),
+        model_init: true,
+        reduced: false,
+    })
 }
 
 fn bound(root: &Root) -> Result<Integer, Refusal> {

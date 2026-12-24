@@ -711,23 +711,29 @@ fn a_stale_file_named_two_dashes_in_the_starting_directory_is_not_opened() {
     assert_eq!(fs::read(&stale).expect("the stale file reads"), STALE);
 }
 
-/// `twin` writes these documents for each path the row's pinned files leave empty: the worksheet and
-/// the four measurement records from the texts of the worksheet's `check_recorded.json`, whose frame,
-/// statistics, policy and worksheet the row's recorded acceptance record pins, and
-/// `verification/obligations.json` and `verification/quint/expected.json` from the checkout. The
-/// row's pinned files write `scripts/hardware-profiles.json` from the recorded pins. The row's
-/// acceptance record comes from `context_recorded.json`, so a recording of `check_recorded.json` over
-/// other frame, statistics, policy or worksheet texts makes the twin's acceptance check refuse the
-/// record's pins until `context_recorded.json` is recorded over the same texts.
+const FRAME: &str = "verification/measurement/frame.json";
+const POLICY: &str = "verification/measurement/policy.json";
+const LOG: &str = "verification/measurement/revisions.json";
+
+/// The key of [`PINS`] under which the record pins the acceptance record.
+const ACCEPTANCE_PIN: &str = "acceptance_sha256";
+
+/// `twin` writes these documents for each path the row's pinned files leave empty: the worksheet,
+/// the frame, the policy and the revision log of [`twin_set`], the statistics from the worksheet's
+/// `check_recorded.json`, and `verification/obligations.json` and `verification/quint/expected.json`
+/// from the checkout. The row's pinned files write `scripts/hardware-profiles.json` from the
+/// recorded pins. The row's acceptance record comes from `context_recorded.json` with its pins of
+/// the frame, the policy and the worksheet set to the digests of the set's texts, so the twin's
+/// acceptance check holds the record to the documents the twin plants.
 const ACCEPTANCE_DOCUMENTS: [&str; 8] = [
     MANIFEST,
     OBLIGATIONS,
     QUINT,
     WORKSHEET,
-    "verification/measurement/frame.json",
+    FRAME,
     "verification/measurement/statistics.json",
-    "verification/measurement/policy.json",
-    "verification/measurement/revisions.json",
+    POLICY,
+    LOG,
 ];
 
 /// `recorded_document` returns the text the worksheet's `check_recorded.json` holds for `path`, the
@@ -741,6 +747,87 @@ fn recorded_document(path: &str) -> Option<&'static str> {
     Some(word(member(records, name)))
 }
 
+/// `ANCHORS` pairs each campaign anchor of the recorded frame on a Python source with the anchor
+/// the twin's frame holds in its place: a declaration of a Rust source that the recorded frame
+/// anchors as well, so the twin's tree holds no further file for it.
+const ANCHORS: [(&str, &str); 2] = [
+    (
+        r#""path": "scripts/hit-gate.py", "symbol": "def latency_us""#,
+        r#""path": "crates/kestrike/src/storage/volume/report.rs", "symbol": "FillReadiness""#,
+    ),
+    (
+        r#""path": "scripts/hit-gate.py", "symbol": "def judge""#,
+        r#""path": "crates/kestrike/src/storage/volume/report.rs", "symbol": "FirstSafeHit""#,
+    ),
+];
+
+/// `replaced` returns `text` with `new` in place of `old`, which stands in `text` exactly once.
+fn replaced(text: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(old).count(), 1, "{old:?} stands once");
+    text.replace(old, new)
+}
+
+/// `TwinSet` holds the documents the twin plants in place of recorded texts, each under its path,
+/// and for the frame, the policy and the worksheet the SHA-256 of the recorded text beside that of
+/// the planted one.
+struct TwinSet {
+    documents: [(&'static str, String); 4],
+    pins: [(String, String); 3],
+}
+
+/// `twin_set` builds the twin's documents from the texts of the worksheet's `check_recorded.json`.
+/// The frame anchors Rust declarations alone: each anchor of [`ANCHORS`] stands respelled, so the
+/// check of the twin's frame resolves each of its anchors through the lister and reads no Python
+/// source. The policy and the worksheet hold the digest of that frame as their pin of it, and the
+/// log holds the frame's and the policy's digest as their last revisions, so the set's pins agree
+/// as the recorded texts' pins do.
+fn twin_set() -> TwinSet {
+    let recorded = |path: &str| recorded_document(path).expect("a recorded document");
+    let digests = |old: &str, new: &str| (hexdigest(old.as_bytes()), hexdigest(new.as_bytes()));
+    let frame = ANCHORS
+        .iter()
+        .fold(recorded(FRAME).to_owned(), |frame, (old, new)| {
+            replaced(&frame, old, new)
+        });
+    let framed = digests(recorded(FRAME), &frame);
+    let policy = replaced(recorded(POLICY), &framed.0, &framed.1);
+    let policed = digests(recorded(POLICY), &policy);
+    let log = replaced(recorded(LOG), &framed.0, &framed.1);
+    let log = replaced(&log, &policed.0, &policed.1);
+    let worksheet = replaced(recorded(WORKSHEET), &framed.0, &framed.1);
+    let sized = digests(recorded(WORKSHEET), &worksheet);
+    TwinSet {
+        documents: [
+            (FRAME, frame),
+            (POLICY, policy),
+            (LOG, log),
+            (WORKSHEET, worksheet),
+        ],
+        pins: [framed, policed, sized],
+    }
+}
+
+impl TwinSet {
+    fn document(&self, path: &str) -> Option<&str> {
+        self.documents
+            .iter()
+            .find(|(at, _)| *at == path)
+            .map(|(_, text)| text.as_str())
+    }
+
+    /// `pinned` returns the acceptance record `record` with its pin of each recorded text set to
+    /// the digest of the document the twin plants in that text's place.
+    fn pinned(&self, record: &[u8]) -> Vec<u8> {
+        let record = std::str::from_utf8(record).expect("the acceptance record is UTF-8");
+        self.pins
+            .iter()
+            .fold(record.to_owned(), |record, (old, new)| {
+                replaced(&record, old, new)
+            })
+            .into_bytes()
+    }
+}
+
 /// The tree of the whole check's base row and the `Sources` of its stand-ins, with the row's record
 /// as the entry's `pin` left it.
 struct Twin {
@@ -749,12 +836,12 @@ struct Twin {
     record: Vec<u8>,
 }
 
-/// `twin` builds the tree of the frame that the worksheet's `check_recorded.json` holds, with each
-/// pinned file of the [`BASE_CASE`] row's context at its path in [`PINS`], the game-day catalog that
-/// the row's context parses in place of its pinned bytes, each document of [`ACCEPTANCE_DOCUMENTS`]
-/// that the pinned files leave unwritten, and the row's record at [`RECORD`], which the entry's `pin`
-/// then pins to the catalog's bytes. The catalog file holds the row's `gamedays` member because the
-/// entry reads the catalog from its file, where the row hands the check the member.
+/// `twin` builds the tree of the frame of [`twin_set`], with each pinned file of the [`BASE_CASE`]
+/// row's context at its path in [`PINS`], the game-day catalog that the row's context parses in
+/// place of its pinned bytes, each document of [`ACCEPTANCE_DOCUMENTS`] that the pinned files leave
+/// unwritten, and the row's record at [`RECORD`], which the entry's `pin` then pins to the bytes of
+/// the acceptance record and of the catalog. The catalog file holds the row's `gamedays` member
+/// because the entry reads the catalog from its file, where the row hands the check the member.
 fn twin() -> Twin {
     let rows = check::tests::rows();
     let row = rows
@@ -762,18 +849,20 @@ fn twin() -> Twin {
         .find(|row| row.case == Some(BASE_CASE))
         .expect("the check's rows hold the base record's row");
     let (record, committed) = check::tests::world(row, Path::new("/"));
+    let set = twin_set();
     let mut files: Vec<(&str, Vec<u8>)> = Vec::new();
     for (key, data) in &committed.context.files {
         let path = pinned_path(key);
         let data = match (*key, &committed.context.gamedays) {
             ("gamedays_sha256", Some(catalog)) => Some(json::dump(catalog).into_bytes()),
+            (ACCEPTANCE_PIN, _) => data.as_deref().map(|record| set.pinned(record)),
             _ => data.clone(),
         };
         files.extend(data.map(|data| (path, data)));
     }
     for path in ACCEPTANCE_DOCUMENTS {
         if !files.iter().any(|(written, _)| *written == path) {
-            let data = match recorded_document(path) {
+            let data = match set.document(path).or_else(|| recorded_document(path)) {
                 Some(text) => text.as_bytes().to_vec(),
                 None => fs::read(top().join(path)).expect("the committed document reads"),
             };
@@ -785,13 +874,36 @@ fn twin() -> Twin {
         .iter()
         .map(|(path, data)| (*path, &data[..]))
         .collect();
-    let frame = recorded_document("verification/measurement/frame.json").expect("a recorded frame");
-    let frame = json::parse_unique(frame).expect("the recorded frame is JSON");
+    let frame = set.document(FRAME).expect("the set holds the frame");
+    let frame = json::parse_unique(frame).expect("the twin's frame is JSON");
     let tree = Tree::new(&frame, &[], &files);
     let mut sources = tree.sources();
     let (code, out, err) = ran(&["pin"], &mut sources);
     assert_eq!((code, err.as_str()), (0, ""), "the twin's pin");
-    assert!(out.starts_with("wrote pin gamedays_sha256: "), "{out}");
+    let acceptance = pinned_path(ACCEPTANCE_PIN);
+    let (_, planted) = files
+        .iter()
+        .find(|(path, _)| *path == acceptance)
+        .expect("the twin plants its acceptance record");
+    let mut lines = out.lines();
+    assert_eq!(
+        lines.next(),
+        Some(
+            format!(
+                "wrote pin {ACCEPTANCE_PIN}: {} of {acceptance}",
+                hexdigest(planted)
+            )
+            .as_str()
+        ),
+        "{out}"
+    );
+    assert!(
+        lines
+            .next()
+            .is_some_and(|line| line.starts_with("wrote pin gamedays_sha256: ")),
+        "{out}"
+    );
+    assert_eq!(lines.next(), None, "{out}");
     let record = fs::read(tree.root().join(RECORD)).expect("the twin's record reads");
     Twin {
         tree,
@@ -832,8 +944,8 @@ fn edited(name: &str, record: &[u8], edit: &[Value]) -> Vec<u8> {
 }
 
 /// `committed_row` runs `check` over the twin on the named row's edit of the twin's record, written to
-/// a file of its own, and returns the entry's exit, last line of `out` and `err` beside the script's
-/// recorded ones. It also holds a refusal's `out` empty and an accepted row's whole `out` to the
+/// a file of its own, and returns the entry's exit, verdict ([`recorded_verdict`]) and `err` beside the
+/// script's recorded ones. It also holds a refusal's `out` empty and an accepted row's whole `out` to the
 /// library's text over the twin, which the edits of padding and dumping leave as they parse.
 fn committed_row(twin: &mut Twin, name: &str) -> [(u8, String, String); 2] {
     let recorded = row(name);
@@ -850,17 +962,14 @@ fn committed_row(twin: &mut Twin, name: &str) -> [(u8, String, String); 2] {
     } else {
         assert_eq!(out, "", "{name}");
     }
-    let verdict = out.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
+    let verdict = recorded_verdict(&out, recorded);
     let shown = scratch.0.to_str().expect("the scratch path is UTF-8");
     let script = (
         u8::try_from(count(member(recorded, "exit"))).expect("an exit fits u8"),
         word(member(recorded, "verdict")).to_owned(),
         word(member(recorded, "stderr")).to_owned(),
     );
-    [
-        (code, verdict.to_owned(), err.replace(shown, "<scratch>")),
-        script,
-    ]
+    [(code, verdict, err.replace(shown, "<scratch>")), script]
 }
 
 fn committed_rows(names: &[&str]) {
@@ -876,8 +985,8 @@ fn committed_rows(names: &[&str]) {
 /// the tree's own documents.
 const COMPUTED: [&str; 3] = ["end-contract", "acceptance", "real-path"];
 
-/// `library` formats the report and verdict of [`check`](crate::readiness::check) for the twin's
-/// record and a context that the library's own functions build over the twin's tree and `Sources`.
+/// `library` formats the report of [`check`](crate::readiness::check) for the twin's record and a
+/// context that the library's own functions build over the twin's tree and `Sources`.
 fn library(twin: &mut Twin) -> String {
     let root = twin.sources.root().to_path_buf();
     let record = recovery_packages::parse(&twin.record, &Text::from(SUBJECT)).expect("it parses");
@@ -909,28 +1018,45 @@ fn library(twin: &mut Twin) -> String {
     .expect("the context builds");
     let report = rd::check(&record, &committed, sources, &DEFERRED, &GAMEDAY_JUDGES)
         .expect("the record checks");
-    let verdict = word(member(&report, "verdict")).to_owned();
     format!(
-        "{}\n{verdict}\n",
+        "{}\n",
         json::indented_in_order_by(&Value::Object(report), 1)
     )
 }
 
-/// `check` prints the report with an indent of one and its members in the base row's order, then
-/// `NOT READY`. The report matches the base row's recorded values, each member of `open` as
+/// `verdict_of` parses `out`, the whole standard output of `check`, as one JSON document and
+/// returns its `verdict`.
+fn verdict_of(out: &str) -> String {
+    let report = json::parse(out).expect("the standard output of `check` is one JSON document");
+    word(member(object_of(&report), "verdict")).to_owned()
+}
+
+/// The script printed the verdict of `check` on a last line of its own, which the rows record.
+/// `recorded_verdict` returns the [`verdict_of`] `out` for a row that records `NOT READY`, and
+/// the last line of `out` for every other row.
+fn recorded_verdict(out: &str, row: &Object) -> String {
+    match word(member(row, "verdict")) {
+        "NOT READY" => verdict_of(out),
+        _ => {
+            let last = out.trim_end_matches('\n').rsplit('\n').next();
+            last.unwrap_or("").to_owned()
+        }
+    }
+}
+
+/// `check` prints the report alone, with an indent of one and its members in the base row's order,
+/// so the whole standard output parses as one JSON document whose `verdict` reads `NOT READY`. The
+/// report matches the base row's recorded values, each member of `open` as
 /// [`check::tests::spoken`] words it, outside the three members of `open` in [`COMPUTED`], and the
 /// whole text equals the library's over the same tree.
 #[test]
-fn check_prints_the_open_gates_and_the_line_not_ready() {
+fn check_prints_the_open_gates_and_the_verdict_as_one_document() {
     let mut twin = twin();
     let (code, out, err) = ran(&["check"], &mut twin.sources);
     assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(verdict_of(&out), "NOT READY");
     assert_eq!(out, library(&mut twin));
-    let (body, verdict) = out
-        .strip_suffix('\n')
-        .and_then(|text| text.rsplit_once('\n'))
-        .expect("the report stands ahead of the verdict line");
-    assert_eq!(verdict, "NOT READY");
+    let body = out.strip_suffix('\n').expect("a line feed ends the report");
     let report = json::parse(body).expect("the report is JSON");
     assert_eq!(json::indented_in_order_by(&report, 1), body);
     let report = object_of(&report);
@@ -2177,14 +2303,8 @@ fn judging(rows: Rows) -> Judging {
     joined.push(":");
     joined.push(path);
     set(&mut environ, "PATH", joined);
-    let sources = Sources::new(root.clone(), root, environ)
-        .with_cargo(twin.sources.cargo().to_owned())
-        .with_python(
-            twin.sources
-                .python()
-                .expect("the sources name a stand-in")
-                .to_owned(),
-        );
+    let sources =
+        Sources::new(root.clone(), root, environ).with_cargo(twin.sources.cargo().to_owned());
     Judging {
         twin,
         head,
@@ -2229,13 +2349,7 @@ impl Judging {
 
     fn fresh(&mut self) {
         let sources = Sources::new(self.root(), self.root(), self.sources.environ().clone())
-            .with_cargo(self.sources.cargo().to_owned())
-            .with_python(
-                self.sources
-                    .python()
-                    .expect("the sources name a stand-in")
-                    .to_owned(),
-            );
+            .with_cargo(self.sources.cargo().to_owned());
         self.sources = sources;
     }
 
@@ -2267,12 +2381,18 @@ const EDITED: [&str; 2] = [
 
 /// `TWIN_DIFFERS` holds the entry's own exit and standard error for each twin row on which it
 /// differs from the script.
-const TWIN_DIFFERS: [(&str, u8, &str); 6] = [
+const TWIN_DIFFERS: [(&str, u8, &str); 7] = [
     (
         "judge of an absent inputs file",
         2,
         "readiness: refused: inputs file '<scratch>/inputs.json' is unreadable: No such file or \
          directory\n",
+    ),
+    (
+        "judge of a revision of another form",
+        2,
+        "readiness: refused: malformed inputs file: no 40-hex revision\nreadiness: the inputs \
+         file: revision holds 'x', where it takes 40 digits of 0-9 and a-f\n",
     ),
     (
         "judge of an inputs file that is no JSON",
@@ -2371,14 +2491,14 @@ fn laid_run(judging: &mut Judging, row: &Object) -> (Laid, Ran, Value) {
     (laid, ran, changed(&before, &after))
 }
 
-/// `twin_row` uses [`laid_run`] to check the exit code, the last line of standard output and
+/// `twin_row` uses [`laid_run`] to check the exit code, the verdict ([`recorded_verdict`]) and
 /// standard error against `row`, and the changed entries and the receipt's summary where the row
 /// records them. For a row named in [`TWIN_DIFFERS`] it expects that entry's exit code and standard
 /// error with an empty standard output.
 fn twin_row(judging: &mut Judging, row: &Object) {
     let name = word(member(row, "name"));
     let (laid, (code, out, err), entries) = laid_run(judging, row);
-    let verdict = out.trim_end_matches('\n').rsplit('\n').next().unwrap_or("");
+    let verdict = recorded_verdict(&out, row);
     let script = (
         u8::try_from(count(member(row, "exit"))).expect("an exit fits u8"),
         word(member(row, "verdict")).to_owned(),
@@ -2396,7 +2516,7 @@ fn twin_row(judging: &mut Judging, row: &Object) {
         None => script,
     };
     let shown = judging.shown(&err, &laid.base);
-    assert_eq!((code, verdict.to_owned(), shown), expected, "{name}");
+    assert_eq!((code, verdict, shown), expected, "{name}");
     if expected.1.is_empty() {
         assert_eq!(out, "", "{name}");
     }
@@ -2635,7 +2755,7 @@ fn judge_refuses_a_checkout_with_a_tracked_file_that_differs_from_its_commit() {
     judging.fresh();
     let (code, out, err) = judging.judge(&["check"]);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert!(out.ends_with("\nNOT READY\n"), "{out}");
+    assert_eq!(verdict_of(&out), "NOT READY");
     assert!(!judging.logged("git.log").is_empty());
     assert!(!judging.attempted(STATUS_PROBE));
     assert!(!judging.attempted(HIDDEN_PROBE));
@@ -2736,7 +2856,16 @@ fn judge_exits_1_with_no_evidence_and_writes_its_receipt() {
     judging.unlogged();
     let (code, _, err) = judging.judge(&["judge", "--inputs", &off]);
     assert_eq!(code, 2);
-    assert!(err.contains("malformed inputs file"), "{err}");
+    let place = "readiness: the inputs file: revision holds 'x', where it takes 40 digits of 0-9 \
+                 and a-f\n";
+    let rule = refusal("malformed inputs file: no 40-hex revision");
+    assert_eq!(err, format!("{rule}{place}"));
+    let blank = case.file("blank.json", &json::parse("{}").expect("JSON"));
+    let (code, _, err) = judging.judge(&["judge", "--record", &blank, "--inputs", &off]);
+    assert_eq!(code, 2);
+    assert!(err.starts_with("readiness: refused: "), "{err}");
+    assert_eq!(err.matches('\n').count(), 1, "{err}");
+    assert!(!err.contains("the inputs file: "), "{err}");
     for tag in probes {
         assert!(!judging.attempted(tag), "{tag}");
     }
@@ -3198,7 +3327,7 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     assert_eq!(refused, (2, String::new(), refusal("")));
     assert_eq!((whole.0, whole.2.as_str()), (0, ""));
     assert!(whole.1.len() > limit, "{} bytes", whole.1.len());
-    assert!(whole.1.ends_with("\nNOT READY\n"));
+    assert_eq!(verdict_of(&whole.1), "NOT READY");
 }
 
 /// The receipt names the acceptance inputs' path in each item that reads it and writes each `é`

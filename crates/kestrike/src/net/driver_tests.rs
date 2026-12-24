@@ -41,6 +41,8 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod invalidates;
+mod occupied;
 mod owners;
 mod session_limits;
 mod sessions;
@@ -124,6 +126,20 @@ pub(super) enum Plant {
     OfferedAgain,
     /// A peer that leaves up leaves the records of its slot's other peers as they were.
     NoReset,
+    /// A deferral test reads every entry of the table to its mark, in place of the chain the index gives it.
+    TableRead,
+    /// The showing at a standby recovery's beginning skips an endpoint that holds its slot's fault.
+    FaultedMateUnshown,
+    /// An activating READY inside a standby recovery is not classified.
+    ActivationUnshown,
+    /// A leaving up under no fault qualifies whatever route its generation held.
+    EveryLeavingQualifies,
+    /// The latch of a generation that held its slot's route is kept across the endpoint's later activating READYs.
+    LatchKept,
+    /// A standby recovery does not end at an endpoint that reads up and holds the route.
+    RecoveryKept,
+    /// An endpoint with no active session reads as holding its slot's route.
+    SessionlessHolds,
 }
 
 thread_local! {
@@ -223,10 +239,11 @@ fn scene_with(
     scene_sized(seed, key_function, published, SIZES, body);
 }
 
-/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, the most body bytes the owner's store takes, and the owner's configuration, whose widths the scene's two ends are built for.
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the client's request slots, which are its one peer's share of its request table and admit no more requests at once than the owner's session slot cap, and which a scene that names none takes from that cap, the entries of the driver's table, the client's bootstrap resends for each opening or accepted CHALLENGE, whether an [`Uploader`] stands beside the driver, the driver's two byte limits, the most body bytes the owner's store takes, and the owner's configuration, whose widths the scene's two ends are built for.
 #[derive(Debug, Clone, Copy)]
 struct Sizes {
     batch: u32,
+    request_slots: Option<u32>,
     entries: u32,
     bootstrap_attempts: u32,
     uploader: bool,
@@ -235,9 +252,10 @@ struct Sizes {
     owner: super::OwnerConfig,
 }
 
-/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, and an owner under [`OWNER`], the fixtures' one PUT a peer.
+/// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`OWNER`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, and an owner under [`OWNER`], the fixtures' one PUT a peer.
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
+    request_slots: None,
     entries: ENTRIES,
     bootstrap_attempts: 4,
     uploader: false,
@@ -246,7 +264,7 @@ const SIZES: Sizes = Sizes {
     owner: OWNER,
 };
 
-/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps as its request slots and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
+/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
 fn scene_sized(
     seed: u64,
     key_function: KeyFunction,
@@ -313,9 +331,10 @@ fn scene_of(
         let receive = PacketPool::new(packets, crate::storage::PoolKind::PacketReceive, 8);
         (receive.unwrap(), arena(2), releases.unwrap())
     });
+    let request_slots = sizes.request_slots.unwrap_or(asked.caps.slots);
     let shape = EndpointConfig {
-        request_slots: asked.caps.slots,
-        peer_requests: asked.caps.slots,
+        request_slots,
+        peer_requests: request_slots,
         receive_reserve: sizes.batch,
         batch: sizes.batch,
         ..SHAPE
@@ -590,11 +609,12 @@ pub(crate) fn heap_arena(
     .unwrap_or_else(|failure| panic!("the heap arena maps: {:?}", failure.error))
 }
 
-/// A link of seed `seed` beside an owner as [`scene_sized`] starts one, with an empty volume, for a driver that `body` builds: the driver's side is an arena of `pools`, its receive view with `reserve` control buffers and a release board of the fixtures' request slots. Each direction of the link carries 64 datagrams or two of the client's `batch`, whichever is more; the owner grants the client's principal PUT and holds a fenced coverage.
+/// A link of seed `seed` beside an owner as [`scene_sized`] starts one, with an empty volume, for a driver that `body` builds: the driver's side is an arena of `pools`, its receive view with `reserve` control buffers and a release board of the fixtures' request slots. Each direction of the link carries 64 datagrams or two of the client's `batch`, whichever is more; the owner grants the client's principal PUT and holds a fenced coverage. The owner's store holds bodies up to the scenes' cap, or up to `store_body` where that is more.
 pub(crate) fn linked(
     seed: u64,
     pools: &[crate::storage::PoolSpec],
     (reserve, batch): (u32, u32),
+    store_body: u32,
     body: impl FnOnce(Linked<'_, '_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
@@ -602,7 +622,8 @@ pub(crate) fn linked(
         units: 512,
         slots: 8,
     };
-    let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+    let store_body = LIMITS.body_cap.max(store_body);
+    let mut storage = sequence_storage_with_body(store_body as usize, shape);
     storage.install_hasher(crate::index::KeyHasher::with_key_pair(
         seed,
         seed.rotate_left(32),
@@ -1882,16 +1903,21 @@ fn an_invalidate_that_waits_is_offered_under_the_session_whose_ready_fails_the_o
     });
 }
 
-/// An INVALIDATED that names a pending invalidate's request field with another key or interval acknowledges nothing: it is dropped and counted, and the invalidate ends by its deadline. The link loses the first invalidate's frame, of key 1 and versions 0 to 9; the owner answers the second, of `other`; and the plant gives that INVALIDATED the first one's request field.
-fn an_invalidated_of_another_acknowledges_nothing(other: ([u8; 32], u64, u64)) {
+/// An INVALIDATED that names a pending invalidate's request field with another key or interval acknowledges nothing: it is dropped and counted, and the invalidate ends by its deadline. The link loses the first invalidate's frame, of key 1 and the versions `pending`; the owner answers the second, of `other`; and the plant gives that INVALIDATED the first one's request field. Returns the records the scene's one deferral test read, the second invalidate's behind the first: one where `other` files in the first one's chain of the driver's index, and none where it files elsewhere.
+fn an_invalidated_of_another_acknowledges_nothing(
+    pending: (u64, u64),
+    other: ([u8; 32], u64, u64),
+) -> u64 {
     let _planted = plant(Plant::OldestAcknowledged);
+    let mut read = 0;
     scene(0x1A8, |mut scene| {
         scene.open(1);
         let rule = Rule::new(Selector::Kind(Kind::Invalidate), Effect::Drop).window(0, 1);
         let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
         scene.net.borrow_mut().set_rules(chain);
         let deadline_us = scene.now() + 20_000;
-        let lost = scene.submit(key(1), Request::Invalidate { low: 0, high: 9 }, &[], 20_000);
+        let (low, high) = pending;
+        let lost = scene.submit(key(1), Request::Invalidate { low, high }, &[], 20_000);
         let (name, low, high) = other;
         let answered = scene.submit(name, Request::Invalidate { low, high }, &[], 20_000);
         let ended = [lost, answered].map(|id| {
@@ -1905,20 +1931,26 @@ fn an_invalidated_of_another_acknowledges_nothing(other: ([u8; 32], u64, u64)) {
         );
         let late = scene.driver.counters().late_results;
         assert_eq!(late, 1, "the INVALIDATED that named no invalidate");
+        read = scene.driver.deferral_reads();
         scene.drain();
     });
+    read
 }
 
-/// An acknowledgment names its invalidate's key and its whole interval beside the request field: an INVALIDATED of another high bound, below and above the invalidate's own, of another low bound and of another key each acknowledge nothing, and each invalidate stays pending to its deadline.
+/// An acknowledgment names its invalidate's key and its whole interval beside the request field. Beside a pending invalidate of key 1 and versions 0 to 15, an INVALIDATED of a lower high bound, 7, of a higher one, 28, of another low bound, 14, and of another key, 2, each acknowledges nothing, and each invalidate stays pending to its deadline. Each of the four files in the pending invalidate's chain of the driver's index, which has eight buckets in these scenes' table of six entries, so the match reads the pending invalidate's record and compares its key and both bounds; the scene's one deferral test holds that premise, by the one record it reads. A match that takes an INVALIDATED of a lower high bound for the invalidate's own acknowledges the first of the four.
 #[test]
 fn an_invalidated_of_another_key_or_interval_acknowledges_nothing() {
     for other in [
-        (key(1), 0, 5),
-        (key(1), 0, 10),
-        (key(1), 1, 9),
-        (key(2), 0, 9),
+        (key(1), 0, 7),
+        (key(1), 0, 28),
+        (key(1), 14, 15),
+        (key(2), 0, 15),
     ] {
-        an_invalidated_of_another_acknowledges_nothing(other);
+        let read = an_invalidated_of_another_acknowledges_nothing((0, 15), other);
+        assert_eq!(
+            read, 1,
+            "the premise: {other:?} files in the chain of key 1 under versions 0 to 15"
+        );
     }
 }
 
@@ -2807,6 +2839,84 @@ fn a_missing_get_names_the_endpoint_and_no_status_under_either_wire_status() {
                 "a get the owner answered {status:?}"
             );
         }
+        scene.drain();
+    });
+}
+
+/// The heal by a put: a get that ends with the integrity status is refilled by its caller as for a miss. One payload byte of a published record flips on the device, and a get of its key ends `Failed` with the owner's `IntegrityError`, number 16 on the wire, names no object and gives no byte. The owner invalidates, evicts and marks nothing for the failed check: a second get ends the same way, where an owner that dropped the object would answer it `Missing`, the key's index pair and its slot's facts stand behind each get as they stood ahead of the first, and the owner's volume counts two reads that failed their chunk check, so each get read the record. The refill is the caller's put of the object's own bytes under the version it was published at, which a coverage mark left on the key would refuse: it ends `Published`, and the get behind it ends `Complete` with those bytes, which the damaged record cannot give, and the volume counts one complete read and no further failed one.
+#[test]
+fn a_put_heals_a_key_whose_get_ends_with_the_integrity_status() {
+    use super::observe_tests::{bound_slots, flip};
+    let source = payload(1_000, 8);
+    let published = [(key(1), 0, source.as_slice())];
+    scene_with(0x4EA1, slot_zero, &published, |mut scene| {
+        scene.open(1);
+        let resident = bound_slots(scene.storage);
+        // Byte 300 of the record lies in its payload, behind the header.
+        flip(scene.storage, &scene.control, 300);
+        for get in 0..2 {
+            let id = scene.submit(key(1), Request::Get, &[], 40_000);
+            let (terminal, errors) = scene.end_seeing(id, 400, Kind::Error);
+            assert_eq!(errors, [16], "get {get}: the owner's reply on the wire");
+            assert_eq!(
+                (
+                    terminal.outcome,
+                    terminal.status,
+                    terminal.endpoint,
+                    terminal.object,
+                    terminal.bytes()
+                ),
+                (
+                    Outcome::Failed,
+                    Some(Status::IntegrityError),
+                    Some(0),
+                    None,
+                    &[][..]
+                ),
+                "get {get} of the damaged record"
+            );
+            assert_eq!(
+                bound_slots(scene.storage),
+                resident,
+                "get {get} unbinds and retires nothing"
+            );
+        }
+        let counted = |scene: &Scene<'_, '_>| {
+            let reads = (scene.owner.as_ref())
+                .expect("an owner stands")
+                .volume_report();
+            (reads.chunk_mismatch, reads.header_mismatch, reads.complete)
+        };
+        assert_eq!(
+            counted(&scene),
+            (2, 0, 0),
+            "each get read the record and failed its payload's checksum"
+        );
+        // The version the fixture published the object at.
+        let put = Request::Put {
+            version: CacheVersion(0),
+            metadata_len: 0,
+            body_len: source.len() as u32,
+            ttl_ms: 60_000,
+        };
+        let id = scene.submit(key(1), put, &source, 40_000);
+        assert_eq!(scene.end(id, 400).outcome, Outcome::Published);
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        let healed = scene.end(id, 400);
+        assert_eq!(
+            (healed.outcome, healed.status),
+            (Outcome::Complete, None),
+            "the get behind the put"
+        );
+        assert!(
+            healed.bytes() == source.as_slice(),
+            "the get returns the put's bytes"
+        );
+        assert_eq!(
+            counted(&scene),
+            (2, 0, 1),
+            "the refilled record counts no further failed read"
+        );
         scene.drain();
     });
 }
