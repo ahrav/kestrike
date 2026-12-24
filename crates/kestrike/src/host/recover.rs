@@ -1296,7 +1296,9 @@ pub fn held_load_status(
     })
 }
 
-/// The final status of an early end (EARLY-END), for the volume of `holder` and the run `run`: phase `phase` with no
+/// The status of an end ahead of serving that carries an owner's entry with no tenure: the final status of an early
+/// end (EARLY-END) and the parked status of [`uncompletable_status`]. For the volume of `holder` and the run `run`:
+/// phase `phase` with no
 /// tenure, the label of `exit`, `target`, and an entry with no tenure whose role is `Owner`, whose phase and exit
 /// label are the status's, and which holds `metadata` and the recovery part `recovery`. Every other field of the
 /// entry is absent or unavailable (NO-INVENTED-VALUES), so the entry has none of the held shapes.
@@ -1346,6 +1348,41 @@ pub(super) fn fresh_rerun_status(
         part.kind == Some(RecoveryKind::Fresh) && part.outcome == Some(RecoveryOutcome::Refused);
     let reruns = matches!(exit, Exit::Rerun(Rerun::Records | Rerun::Unactivated));
     (refused && reruns).then(|| early_end(key, (Phase::Starting, exit), None, (None, part)))
+}
+
+/// Whether `exit` parks a restart on a shard record that no host can complete on: the restart refused the record's
+/// named checkpoint, which the volume's layout cannot hold ([`Check::Named`]), or its page cap, which lies below
+/// the encoded empty coverage page (the `PageCap` of [`Check::Coverage`]). Both are the checks of
+/// [`restart::completable`], which every restart and every takeover of the record refuses the same way until the
+/// record is rewritten. The host knows such a refusal as a fact of the record, so the park behind it publishes
+/// ([`uncompletable_status`]) and ends once the record passes both checks (ONE-EXIT in `incarnation`).
+pub(super) fn uncompletable(exit: &Exit) -> bool {
+    use FenceRefused::Fencing as Fenced;
+    let Exit::Refused(Refusal::Restart(check)) = exit else {
+        return false;
+    };
+    matches!(
+        check,
+        Check::Named | Check::Coverage(Fenced(FencingRefusal::PageCap))
+    )
+}
+
+/// The parked status of a restart refused on a shard record that no host can complete on ([`uncompletable`]), for
+/// the volume of `holder` and the run `run`: phase `Parked` with the label of `exit`, no tenure and no target, since
+/// the status stands for no session and the park for no `(g, owner, E)`. Its entry holds the role `Owner`, as the
+/// role read gave it, and the recovery part `recovery` reads at `now_us`, as [`recover`] left it for the
+/// incarnation that ended with `exit`: kind `restart`, outcome `refused`, the label of the refused check (`named`
+/// or `coverage`) and its next step (`stop` for the named checkpoint, `hold` for the page cap, whose refusal
+/// names its read tenure as the recovery hint). The phase states a process that still runs, so the agent's silence
+/// rule exempts it, and the entry gives a report the park's check. `None` for every other exit.
+pub(super) fn uncompletable_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    recovery: &RecoveryStatus,
+    now_us: u64,
+) -> Option<Status> {
+    let part = recovery.recovery(now_us);
+    uncompletable(exit).then(|| early_end(key, (Phase::Parked, exit), None, (None, part)))
 }
 
 /// The final status of an incarnation whose bring-up ended on a setup fault, ahead of its first turn (EARLY-END):

@@ -3912,6 +3912,36 @@ pub(crate) fn held_final(record: &ShardRecord, run: Run) -> Status {
         .expect("a held restart's final status")
 }
 
+/// The parked status [`uncompletable_status`](super::super::recover::uncompletable_status) builds for the run
+/// `run` of `record`'s shard, whose restart read `record` and refused `check`, one of the two checks of a record
+/// that no host can complete on: the named checkpoint, whose refusal carries no recovery hint, or the page cap,
+/// whose refusal names the read tenure as its hint.
+pub(crate) fn parked_uncompletable(
+    record: &ShardRecord,
+    check: crate::failover::restart::Check,
+    run: Run,
+) -> Status {
+    use crate::failover::report::{RecoveryKind, RecoveryRefusal, RecoveryStatus};
+    use crate::failover::restart::{Check, Refused};
+    let holder = crate::failover::poll::Holder {
+        volume: record.active,
+        ..crate::failover::takeover::tests::holder_of(record.owner)
+    };
+    let hinted = check != Check::Named;
+    let refused = Refused {
+        check: check.clone(),
+        flip: None,
+        recovery: hinted.then(|| Target::of(record)),
+    };
+    let mut recovery = RecoveryStatus::NO_ATTEMPT;
+    recovery.start(RecoveryKind::Restart, 0);
+    recovery.refuse(RecoveryRefusal::from(&refused));
+    let exit = Exit::Refused(crate::host::Refusal::Restart(check));
+    let key = (&holder, record.shard, run);
+    super::super::recover::uncompletable_status(key, &exit, &recovery, 5)
+        .expect("the parked status of a restart refused on such a record")
+}
+
 pub(crate) fn unsent_bump(read: Target) -> crate::failover::report::RecoveryRefusal {
     use crate::failover::restart::{Check, Refused};
     use crate::storage::store::{Refusal, StoreError};

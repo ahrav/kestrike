@@ -28,8 +28,8 @@ use crate::failover::report::status::{Builder, Memory, ZonePart};
 use crate::failover::report::tests::authority;
 use crate::failover::report::{
     Backlog, Detector, Enumeration, ExitOperation, ExitStatus, ExitTracker, Pressure, Recovery,
-    RecoveryKind, RecoveryRefusal, RecoveryStatus, RecoveryTimes, Registrants, Retention,
-    StoreOutcomes, Watermark, Withdrawal, producer_missing,
+    RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryRefusal, RecoveryStatus, RecoveryTimes,
+    Registrants, Retention, StoreOutcomes, Watermark, Withdrawal, producer_missing,
 };
 use crate::failover::restart::tests::{self as restart_tests, Card, sample, shard_record};
 use crate::failover::restart::{Check, Refused};
@@ -155,7 +155,10 @@ fn a_force_detach_gives_the_retirement_request() {
 /// preempts it after the own bump, and the standby takes the reservation back before Report #2, which refuses the
 /// arm inside its hold. It refuses `Unheld` when its preempt leaves nobody
 /// registered, the bump with the store's condition refusal when another client bumps the record during Report #1,
-/// and `SuffixOnly` over a record that names a certified suffix and no checkpoint.
+/// and `SuffixOnly` over a record that names a certified suffix and no checkpoint. `record-uncompletable`: it
+/// refuses `Named` over a record whose checkpoint lies at the layout's slot count, which gives the row's recovery
+/// part, and a page cap below the encoded empty page with the check `coverage` and the next step `hold`, the
+/// row's other label.
 #[test]
 fn the_restart_refusals_give_the_hold_rows() {
     let completed = {
@@ -353,6 +356,20 @@ fn the_restart_refusals_give_the_hold_rows() {
     let suffix = refusal(suffix_only, restart_tests::volume_record(), &|_, _| {});
     assert_eq!(suffix.check, Check::SuffixOnly);
     assert_eq!(twin(part(&suffix), completed), controls::suffix_only());
+    let outside = restart_tests::named_at_the_slot_count();
+    let named = refusal(outside, restart_tests::volume_record(), &|_, _| {});
+    assert_eq!(named.check, Check::Named);
+    assert_eq!(
+        twin(part(&named), completed),
+        controls::record_uncompletable()
+    );
+    let narrow = ShardRecord {
+        page_cap: restart_tests::below_the_empty_page(),
+        ..shard_record(4)
+    };
+    let capped = part(&refusal(narrow, restart_tests::volume_record(), &|_, _| {}));
+    let (coverage, hold) = (RecoveryCheck::Coverage, RecoveryNext::Hold);
+    assert_eq!((capped.check, capped.next), (Some(coverage), Some(hold)));
 }
 
 /// `hold-recorded-holder` through the lineage arm's own hold: a handoff target whose Report #1 shows the predecessor's

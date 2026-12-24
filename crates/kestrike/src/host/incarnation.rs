@@ -38,7 +38,20 @@
 //!   nothing for its life: a name that lands behind the judged read leaves the host silent to the agent past the
 //!   restart grace, so its standby can be declared. A first read that fails on a usable client closes the
 //!   judgment as one that returns does: the park reads its role again a period later, and no later read is
-//!   judged. A standby's wait that
+//!   judged. A third exception publishes a parked status with the exit's label and one entry: a restart's refusal
+//!   of a shard record that no host can complete on, whose named checkpoint the volume's layout cannot hold or
+//!   whose page cap lies below the encoded empty coverage page (`recover::uncompletable`), which is a known local
+//!   refusal of the same kind. Its entry holds the role `Owner`, the park's phase and the refusal's recovery
+//!   part, with no tenure and no target, so a report states which check parks the process
+//!   (`recover::uncompletable_status`). That park publishes from its start and ends [`Rerun::RoleChanged`] at its
+//!   first role read, the park's first among them, that returns the restart role over a shard record that passes
+//!   both checks (`restart::completable`): it clears its parked status at that end, and the next incarnation runs
+//!   the restart. Its first role read is judged for another shard's name as every other end's is: where that read
+//!   returns the name the park takes the status of the name rule, which carries no entry, in the place of the one
+//!   it began with, and ends once the name is gone. A read is never both that park's wake and a read of the name,
+//!   since a pair that carries the name reads as a retired role. Every other park that a restart's refusal leaves
+//!   with no served tenure keeps the rules above and publishes nothing as it begins, the park on a record that
+//!   names suffixes alone and the park on an unheld reservation among them. A standby's wait that
 //!   ends ahead
 //!   of a tenure ends
 //!   through an exit that does not park. A park reads the role through the store client: an exit that parks
@@ -134,7 +147,8 @@ use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, fresh_rerun_status,
-    hand_over, held_status, recover, retried, stand_by, survey,
+    hand_over, held_status, recover, retried, stand_by, survey, uncompletable,
+    uncompletable_status,
 };
 use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Surveyed, Teardown, Unbrought, bring_up,
@@ -153,7 +167,7 @@ use crate::failover::records::{
     Execution, Host, NamedCheckpoint, Reach, ShardRecord, VolumeId, VolumeRecord,
 };
 use crate::failover::report::{Ended as Label, Phase, RecoveryRefusal, RecoveryStatus};
-use crate::failover::restart::LocalSource;
+use crate::failover::restart::{self, LocalSource};
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 use crate::net::{Blockers, Datagrams, Owner, Shutdown};
@@ -332,6 +346,10 @@ pub struct Unbegun<'a, D: Disk> {
     /// its sequence's end, ahead of the caller's stop (STOP-BEFORE-WAIT), and the park behind that end takes its
     /// parked status at the one role read of its own that it judges ([`incarnate`]).
     pub foreign: bool,
+    /// The parked status of a restart that refused a shard record that no host can complete on
+    /// ([`uncompletable_status`]), which the park behind this end publishes from its start (ONE-EXIT). `None` for
+    /// every other end.
+    pub uncompletable: Option<Status>,
     /// The final status of this end where its hand-over failed on every try: the [`held_status`] of a restart
     /// held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent, or the
     /// status of a fresh acquisition's refusal that reruns (`recover::fresh_rerun_status`).
@@ -347,7 +365,9 @@ pub struct Unbegun<'a, D: Disk> {
 /// hands its [`held_status`] over to the link's cell, dated at one more reading, or at the start where that
 /// reading unwinds. A fresh acquisition whose sequence refuses with no retirement request and reruns hands over
 /// the final status of that refusal the same way, with the report entry of what it observed (EARLY-END in
-/// [`recover`](mod@super::recover)). An end that hands no status over, a held one with none among them, reads the
+/// [`recover`](mod@super::recover)). A restart that refused a shard record that no host can complete on has its
+/// parked status dated the same way ([`Unbegun::uncompletable`]). An end with none of these statuses, a held one
+/// with none among them, reads the
 /// clock no further.
 ///
 /// The role read's records select the sequence as [`recover`] states; `execution` is the execution [`recover`]
@@ -455,6 +475,7 @@ where
                 role,
                 parking: role.and_then(|role| Parking::behind(role, false)),
                 foreign: false,
+                uncompletable: None,
                 unpublished: None,
             }))
         };
@@ -525,6 +546,7 @@ where
                     role: Some(role),
                     parking: Parking::behind(role, false),
                     foreign: false,
+                    uncompletable: None,
                     unpublished: None,
                 }))
             }
@@ -600,15 +622,20 @@ where
             // unwind boundary of its own: what the fencer released stays with this end whatever the clock does.
             // Whether an end hands a status over does not turn on the reading, which dates the recovery part
             // alone, so that is decided at the start's time first: a held end with no status to hand over, and
-            // every other end with none, read no clock here.
+            // every other end with none, read no clock here. The parked status of a restart refused on a record
+            // that no host can complete on is dated the same way, and no end takes both.
             let key = (&holder, shard, announce.run);
             let status_at = |at| {
                 held_status(key, &exit, recovery, at)
                     .or_else(|| fresh_rerun_status(key, &exit, recovery, at))
             };
-            let last = status_at(started)
-                .map(|_| contain(&mut now_us).unwrap_or(started))
-                .and_then(status_at);
+            let parked_at = |at| uncompletable_status(key, &exit, recovery, at);
+            let mut dated = |status_at: &dyn Fn(u64) -> Option<Status>| {
+                status_at(started)
+                    .map(|_| contain(&mut now_us).unwrap_or(started))
+                    .and_then(status_at)
+            };
+            let (last, uncompletable) = (dated(&status_at), dated(&parked_at));
             // STOP-BEFORE-WAIT: this end reads no record behind its sequence, so what the fencer released
             // reaches the caller's stop behind no store request. A restart can meet another shard's name that
             // landed behind the role read, at one of its own reads of the volume's record; `foreign` is the role
@@ -621,6 +648,7 @@ where
                 role: Some(role),
                 parking: Parking::behind(role, bumped),
                 foreign,
+                uncompletable,
                 unpublished: last.and_then(|status| hand_over(cell, status, tries).err()),
             }))
         }
@@ -1298,7 +1326,9 @@ pub struct Ending<S, L, Z, T> {
     /// fresh acquisition or of a short bring-up, and a park behind another shard's name (a retired role's from
     /// its start, another end's from the judged role read of its park, where that read returned the name) has no
     /// final status to build on: its parked status is built
-    /// on the `Starting` status, with the exit's label and no entry, and is handed back the same way.
+    /// on the `Starting` status, with the exit's label and no entry, and is handed back the same way. The park of
+    /// a restart that refused a shard record that no host can complete on has none either: its parked status
+    /// carries the entry of that refusal ([`Unbegun::uncompletable`]) and is handed back the same way.
     /// When a park clears its parked status on a `Rerun::RoleChanged` exit, it returns `None` for the parked status and preserves `unpublished`.
     pub unpublished: Option<Box<Status>>,
     /// What became of the custody the incarnation left.
@@ -1676,6 +1706,7 @@ where
                     role,
                     parking,
                     foreign,
+                    uncompletable,
                     unpublished,
                 } = *ended;
                 // An end `begin` reached with its vetting step uncalled: where the step's drop unwound, that
@@ -1696,7 +1727,7 @@ where
                     unpublished,
                     held,
                     store: Kept::Client(client),
-                    parks_on: (retiring || foreign).then_some(starting),
+                    parks_on: (retiring || foreign).then_some(starting).or(uncompletable),
                     parks_named: (!retiring).then_some(starting),
                     parking,
                 };
@@ -1971,7 +2002,8 @@ where
             let status = parks_on.map(|status| status.parked(&exit));
             let named = parks_named.map(|status| status.parked(&exit));
             let publishing = (inputs, cell, status, named);
-            let (left, published) = parked(gate, publishing, role, client, stopping, park);
+            let waiting = (role, uncompletable(&exit));
+            let (left, published) = parked(gate, publishing, waiting, client, stopping, park);
             // A parked status is built on the final status and stands for it: none is left unpublished once
             // the cell took it, and where the cell took it at no publication it is the status to hand over. A
             // park that publishes nothing is no hand-over, and leaves an unpublished status as it is.
@@ -2025,7 +2057,8 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     /// The status a park behind this end publishes as its parked status: the status of the turn that ended a
     /// served tenure, or the `Starting` status for a request to retire of a fresh acquisition or of a bring-up
     /// short of `Live`, for a retired role read behind another shard's name ([`Unbegun::foreign`]), and for a
-    /// served tenure whose duties hold no status link. A linked tenure that ended
+    /// served tenure whose duties hold no status link; and the status with the refusal's entry for a restart
+    /// that refused a shard record that no host can complete on ([`Unbegun::uncompletable`]). A linked tenure that ended
     /// ahead of its first recorded view has an ending status with no entry. `None` for every other end with no
     /// served tenure, whose park publishes nothing as it begins.
     parks_on: Option<Status>,
@@ -2079,7 +2112,7 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// it [`Rerun::Unwound`].
 /// A park that stored `named` as its status ends with [`Rerun::RoleChanged`] at its first later read that returns
 /// `volume` and `record` for which `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, regardless of the returned role.
-/// If a park begins with both `status` and `named`, the first successful role read with `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)` clears the parked status and ends the park with [`Rerun::RoleChanged`].
+/// If a park that is not `repairable` begins with both `status` and `named`, it began with its status for another shard's name: the first successful role read with `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)` clears the parked status and ends the park with [`Rerun::RoleChanged`].
 ///
 /// A park that begins with no parked status judges one of its role reads for another shard's name on the volume
 /// this host still owns as active ([`named_elsewhere`]), where its caller gave it `named`: its first, whether
@@ -2097,12 +2130,21 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// behind the caller's stop (STOP-BEFORE-WAIT) and run inside an unwind boundary. A park that reads no role,
 /// one that begins with the `stop` set among them, takes none.
 ///
+/// A park behind a restart's refusal of a shard record that no host can complete on (`repairable`, ONE-EXIT)
+/// begins with `status`, the status of that refusal, and ends [`Rerun::RoleChanged`] at its first role read, the
+/// park's first among them, that returns `role` over a shard record that passes both checks of
+/// [`restart::completable`]; it clears its parked status at that end, as the end on a name that left does. It
+/// keeps `named` for its first read, which is judged for another shard's name as the paragraph above states:
+/// where that read returns such a pair the park takes `named` in the place of the status it began with, and ends
+/// once the name is gone. A read is never both: a pair that reads as `role` names no other shard
+/// (`recover::classify` reads another shard's name as a retired role).
+///
 /// Returns how the park ended and the parked status it published, where it published one, with whether the
 /// cell took that status.
 fn parked<S: Store, L: WatermarkLog>(
     gate: &HostGate,
     (inputs, cell, status, mut named): (&Inputs, &StatusCell, Option<Status>, Option<Status>),
-    role: Parking,
+    (role, repairable): (Parking, bool),
     client: &mut Client<S, L>,
     stop: &AtomicBool,
     mut park: impl FnMut(u64) -> bool,
@@ -2133,8 +2175,27 @@ fn parked<S: Store, L: WatermarkLog>(
     // `named` whatever it holds, a failure on a usable client included, so no later read takes a status.
     // `took` records an initial `status` paired with `named`, or a `named` status accepted by `named_elsewhere` on the first read.
     // Once `took` is set, the first successful read whose `volume_state` differs from `Err(VolumeMismatch::ForeignShard)` ends the park.
-    let mut took = status.get().is_some() && named.take().is_some();
+    // A repairable park began with its status for its record and for no name, so it keeps `named` for its first read.
+    let mut took = !repairable && status.get().is_some() && named.take().is_some();
+    // A park that ends on a name that left or on a repaired record hands back no parked status: `taken` means
+    // `cell` accepted this park's status, so any status still waiting belongs to the ending park, and clearing
+    // `status` on this `RoleChanged` exit makes the park return `None` for its parked status.
+    let cleared = || {
+        if taken.get() {
+            let _ = cell.take();
+        }
+        status.set(None);
+    };
+    let repaired = |read: &Surveyed| {
+        repairable
+            && matches!(read, Ok((read, volume, record))
+                if *read == Role::from(role) && restart::completable(record, &volume.layout).is_ok())
+    };
     let seen = |read: &Surveyed| {
+        if repaired(read) {
+            cleared();
+            return true;
+        }
         if let Some(named) = named.take() {
             if let Ok((_, volume, record)) = read
                 && named_elsewhere(holder, record, volume)
@@ -2148,12 +2209,7 @@ fn parked<S: Store, L: WatermarkLog>(
             && matches!(read, Ok((_, volume, record))
                 if volume_state(record, volume) != Err(VolumeMismatch::ForeignShard));
         if ends {
-            // `taken` means `cell` accepted this park's status, so any status still waiting belongs to the ending park.
-            if taken.get() {
-                let _ = cell.take();
-            }
-            // Clearing `status` on this `RoleChanged` exit makes the park return `None` for its parked status.
-            status.set(None);
+            cleared();
         }
         ends
     };

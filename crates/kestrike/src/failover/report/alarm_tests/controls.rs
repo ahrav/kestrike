@@ -700,6 +700,23 @@ pub(crate) fn metadata_unsupported() -> Twin<Option<Metadata>> {
     }
 }
 
+/// The recovery part of a restart that refused its shard record's named checkpoint, which the volume's layout
+/// cannot hold: it stops with no flip and no recovery hint, and the host parks that refusal and publishes its
+/// entry. The clean twin's is that of the restart the next incarnation completes behind the record's repair. A
+/// page cap below the encoded empty page is refused the same way and reads check `coverage` with next `hold`.
+pub(crate) fn record_uncompletable() -> Twin<Recovery> {
+    let fault = refused(
+        RecoveryKind::Restart,
+        RecoveryCheck::Named,
+        RecoveryNext::Stop,
+        None,
+    );
+    Twin {
+        fault,
+        clean: completed(),
+    }
+}
+
 /// One record of a history.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
@@ -804,7 +821,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 78] = [
+    let rows: [(&'static str, Build); 79] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1278,6 +1295,17 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |_, e| {
                 e.metadata = metadata_unsupported().pick(f);
                 (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+            })
+        }),
+        ("record_uncompletable", |row, f| {
+            // The control's entry is the park's: no tenure and no serving state, under the park's phase and the
+            // label of the refusal. The clean twin's is the serving entry of the tenure the repaired record gave.
+            entries(span(row), |_, e| {
+                e.recovery = record_uncompletable().pick(f);
+                if f {
+                    (e.tenure, e.serving) = (None, None);
+                    (e.phase, e.ended) = (Some(Phase::Parked), Some(Ended::Refused));
+                }
             })
         }),
     ];
