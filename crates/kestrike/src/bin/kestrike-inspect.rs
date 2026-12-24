@@ -816,6 +816,7 @@ const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial 
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
+  a file must stay unwritten while a scan with --sha256 runs: the scan holds its length and its modification and change times at its end, which is no snapshot of its bytes
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
   exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared";
@@ -897,17 +898,22 @@ fn words(args: impl Iterator<Item = OsString>) -> Result<Words, String> {
     Ok(Words { range, stated })
 }
 
-fn apart(named: Target, shown: &str) -> Result<(), ExitCode> {
+fn apart(named: &[(String, Target)]) -> Result<(), ExitCode> {
     let reason = |name: &str, stream: io::Result<OwnedFd>| {
         let node = stream
             .and_then(|stream| File::from(stream).metadata())
             .map(|stream| Node::of(&stream));
-        match node.map(|node| withheld(named, node)) {
+        let held = |node| {
+            named
+                .iter()
+                .find_map(|(shown, target)| Some((shown, withheld(*target, node)?)))
+        };
+        match node.map(held) {
             Ok(None) => None,
-            Ok(Some(Withheld::Image)) => Some(format!(
+            Ok(Some((shown, Withheld::Image))) => Some(format!(
                 "{name} is the image {shown}: the scan writes no line to its image"
             )),
-            Ok(Some(why)) => Some(format!(
+            Ok(Some((shown, why))) => Some(format!(
                 "{name} {why} {shown}: the scan writes no line to it"
             )),
             Err(error) => Some(format!("{name}: {error}")),
@@ -934,7 +940,7 @@ fn apart(named: Target, shown: &str) -> Result<(), ExitCode> {
 type Read = Result<Opened, (&'static str, io::Error)>;
 
 fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
-    let mut image = None;
+    let (mut image, mut named) = (None, Vec::new());
     for (at, word) in args.iter().enumerate() {
         let Some(path) = args.get(at + 1).filter(|_| word == "--image") else {
             continue;
@@ -950,11 +956,11 @@ fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path);
-        let named = Target::of(match &file {
+        let target = Target::of(match &file {
             Ok(file) => file.metadata(),
             Err(_) => std::fs::metadata(path),
         });
-        apart(named, &shown)?;
+        named.push((shown.clone(), target));
         if at % 2 == 0 && image.is_none() {
             let opened = file.map_err(|error| ("opening", error)).and_then(|file| {
                 Opened::of(file, &Host::system()).map_err(|error| ("sizing", error))
@@ -962,6 +968,7 @@ fn images(args: &[OsString]) -> Result<Option<(String, Read)>, ExitCode> {
             image = Some((shown, opened));
         }
     }
+    apart(&named)?;
     Ok(image)
 }
 

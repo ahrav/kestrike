@@ -25,6 +25,7 @@ const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial 
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
+  a file must stay unwritten while a scan with --sha256 runs: the scan holds its length and its modification and change times at its end, which is no snapshot of its bytes
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
   exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared
@@ -1603,6 +1604,74 @@ mod streams {
              file named `--image`"
         );
         assert_eq!(status(&output), Some(2));
+        let held = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .args([
+                "--serial".as_ref(),
+                "--image".as_ref(),
+                "--image".as_ref(),
+                image.as_os_str(),
+            ])
+            .stdout(Stdio::piped())
+            .stderr(appending(&image))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&held.stdout),
+            refusal("standard error", &image)
+        );
+        assert_eq!(status(&held), Some(2));
+        let misplaced = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .args([
+                "--range".as_ref(),
+                "--image".as_ref(),
+                image.as_os_str(),
+                "0:4096".as_ref(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&misplaced.stderr).contains("; give --image <path> "),
+            "{misplaced:?}"
+        );
+        assert_eq!(
+            (status(&misplaced), misplaced.stdout.as_slice()),
+            (Some(2), &b""[..]),
+            "`--image` in the place of the range's value is no image word: a scan that takes the word \
+             behind it reports the file under the range `0:4096`"
+        );
+        assert_eq!(fs::read(&image).unwrap(), golden());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_named_images_on_the_two_streams_take_no_line_either_way() {
+        let dir = scratch("streams-two-images");
+        let (first, second) = (dir.join("first.img"), dir.join("second.img"));
+        fs::write(&first, golden()).unwrap();
+        fs::write(&second, golden()).unwrap();
+        for (out, err) in [(&first, &second), (&second, &first)] {
+            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                .env_clear()
+                .args([
+                    "--image".as_ref(),
+                    first.as_os_str(),
+                    "--image".as_ref(),
+                    second.as_os_str(),
+                ])
+                .stdout(appending(out))
+                .stderr(appending(err))
+                .output()
+                .unwrap();
+            assert_eq!(status(&output), Some(2));
+            assert_eq!(
+                (fs::read(&first).unwrap(), fs::read(&second).unwrap()),
+                (golden(), golden()),
+                "each stream is one of the two named images, so the refusal has no stream: a guard that \
+                 compares one image at a time writes the line for the first into the second"
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1612,20 +1681,28 @@ mod streams {
         let dir = scratch("streams-unopened");
         let image = dir.join("write-only.img");
         fs::write(&image, golden()).unwrap();
-        let err = appending(&image);
         fs::set_permissions(&image, fs::Permissions::from_mode(0o200)).unwrap();
-        let output = launched(&image, &[], Stdio::piped(), err.into());
-        fs::set_permissions(&image, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            refusal("standard error", &image),
-            "an image the caller may write and not read is held by its name's device and inode"
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let privileged = unsafe { libc::geteuid() } == 0;
+        assert!(
+            fs::File::open(&image).is_err() || privileged,
+            "premise: a user without the capability to pass file modes cannot open the image for reading"
         );
-        assert_eq!(status(&output), Some(2));
+        for words in [&[][..], &["--bogus"][..]] {
+            let output = launched(&image, words, Stdio::piped(), appending(&image).into());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                refusal("standard error", &image),
+                "{words:?}: an image the caller may write and not read is held by its name's device \
+                 and inode"
+            );
+            assert_eq!(status(&output), Some(2), "{words:?}");
+        }
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             fs::read(&image).unwrap(),
             golden(),
-            "the refusal of the open did not reach the image"
+            "neither the refusal of the open nor a usage line reached the image"
         );
 
         let locked = dir.join("locked");

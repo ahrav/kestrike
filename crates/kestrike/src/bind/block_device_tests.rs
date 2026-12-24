@@ -220,6 +220,34 @@ fn a_serial_that_is_missing_covered_or_outside_a_serial_s_form_is_unread() {
 }
 
 #[test]
+fn a_serial_that_a_second_controller_reports_or_hides_is_no_one_controller_s() {
+    let fixture = planted();
+    fixture.file("sys/class/nvme/nvme0/serial", &format!("{SERIAL}\n"));
+    assert_eq!(
+        fixture.host.block_device((259, 5)),
+        (
+            Ok(Part::Whole),
+            Err("another controller reports the same serial")
+        ),
+        "a serial two controllers report names neither"
+    );
+    let hidden = Err(
+        "another controller's serial is unreadable, so the serial is not shown to be one controller's",
+    );
+    fs::remove_file(fixture.host.sys.join("class/nvme/nvme0/serial")).unwrap();
+    assert_eq!(
+        fixture.host.block_device((259, 5)),
+        (Ok(Part::Whole), hidden)
+    );
+    fixture.file("sys/class/nvme/nvme0/serial", "S4EW NX0R 1\n");
+    assert_eq!(
+        fixture.host.block_device((259, 5)),
+        whole(SERIAL),
+        "another controller's serial outside a caller's form is read, and differs"
+    );
+}
+
+#[test]
 fn a_mount_over_a_read_entry_or_an_unreadable_mount_table_leaves_the_device_unread() {
     let covered: [(&str, &'static str); 4] = [
         ("/sys/dev/block", UNNAMED),
@@ -236,6 +264,15 @@ fn a_mount_over_a_read_entry_or_an_unreadable_mount_table_leaves_the_device_unre
             "{cover}"
         );
     }
+    let fixture = planted();
+    fixture.mounts(&format!(
+        "{TABLE}tmpfs /sys/class/block/nvme0n1p1/partition tmpfs rw 0 0\n"
+    ));
+    assert_eq!(
+        fixture.host.block_device((259, 1)),
+        unread(FOREIGN),
+        "a mount over a partition's marker"
+    );
     let fixture = planted();
     fs::remove_file(fixture.host.proc.join("thread-self/mountinfo")).unwrap();
     assert_eq!(
