@@ -54,16 +54,19 @@ The loop gives the role to another host. The row carries the blocker `StandbySil
 standby silent, in place of the enrollment's blocker and of the owner's hold (`ShardPlan::name_silent` in
 `failover/zone_loop/plan.rs`). The reading is each tick's own: the blocker leaves on the tick that accepts a report
 with the wait entry, on a tick that cannot judge the owner's or the standby's host, and once the record names
-another standby. The loop counts no silence while the owner's last report reads `health` `unhealthy`
-(`ZoneLoop::silent` in `failover/zone_loop/silent.rs`), and the host of a held owner seals that reading while its
-synced record names the standby (HOST-HEALTH in `host/agent.rs`), so a held owner's row reads as it does beside a
-waiting standby, with `RestartHeld` where its restart holds. The blocker of the successor's enrollment stays
+another standby. For a standby with no wait entry the loop counts no silence while the owner's last report reads
+`health` `unhealthy` (`ZoneLoop::silent` in `failover/zone_loop/silent.rs`), and the host of a held owner seals that
+reading while its synced record names the standby (HOST-HEALTH in `host/agent.rs`), so a held owner's row reads as
+it does beside a waiting standby, with `RestartHeld` where its restart holds. For a standby whose host reads
+`health` `unhealthy` on its last three accepted reports the loop makes the reading whatever the owner's report
+reads, so the row of a held owner then carries `StandbySilent` in place of `RestartHeld` for as long as that count
+stands. The blocker of the successor's enrollment stays
 behind `StandbySilent`, as the `DeviceFailureHold` of the host that holds the census slot does, and the row's
 `host` names that host. The row reads `Enrolling` where the plan names a host for the
 shard's census slot and `StandbySilent` where it names none. `StandbyUnhealthy` is that last row for the loop's
 second reason: the host of the named standby has read `health` `unhealthy` on its last three accepted reports, so it
-nominates no takeover. The row carries the same blocker, and each sentence of this runbook on `StandbySilent` holds
-for it. The owner entry that keeps that host unhealthy is read by step 4's serving check. The operator hold withholds the reservation of a host
+nominates no takeover. The row carries the same blocker, and steps 2 and 5 read it as they read a row in state
+`StandbySilent`. The owner entry that keeps that host unhealthy is read by step 4's serving check. The operator hold withholds the reservation of a host
 that needs a new attach, and that host's attach record and request (HOLDS in `failover/zone_loop/plan.rs`): the row
 then reads `Enrolling` in phase `Unreserved`, and the standby stays named with its census entry. So under the hold
 of step 1 such a row stands until step 5 clears the hold: it stops no batch, and the hold clears beside it.
@@ -145,8 +148,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   of the shard and its active volume: a held restart shows there as `entries.phase` held and `entries.ended`
   `held` with `entries.recovery.store` `unknown`, check `bump` and next `hold`, and, in a repetition before a
   later batch, a device-failure hold shows as [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold) reads
-  it. The loop counts no silence while the owner's report reads `health` `unhealthy`, which a held owner's host
-  seals, so this read finds a hold only in a report whose health reading has yet to follow its entry. In each
+  it. For a standby with no wait entry the loop counts no silence while the owner's report reads `health`
+  `unhealthy`, which a held owner's host seals, so this read finds a hold only in a report whose health reading
+  has yet to follow its entry. For a standby whose host stands at three unhealthy reports the loop makes the
+  reading beside an unhealthy owner as well, so this read finds each hold of the row's owner. In each
   repetition read as well the last report of the row's `host`, where the row prints one, for a device-failure
   hold on the shard's active volume: that host holds the census slot of the standby's successor. For the
   checkpoint, read that the record names one: a serving owner publishes a new checkpoint with each capture, so a

@@ -1111,7 +1111,7 @@
   {"case": "a_committed_rollback_and_wave_stop_ahead_of_a_writer_of_a_wide_shard_format_and_name_the_park_over_a_stored_one",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"row": "Revision"}],
-   "equals": "91"},
+   "equals": "92"},
   {"case": "a_committed_rollback_and_wave_stop_ahead_of_a_writer_of_a_wide_shard_format_and_name_the_park_over_a_stored_one",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"section": "## A record read failed or a host-local refusal"}],
