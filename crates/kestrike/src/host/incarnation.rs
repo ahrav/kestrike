@@ -2128,6 +2128,8 @@ fn parked<S: Store, L: WatermarkLog>(
     // that read returns one. The period publishes it ahead of the next call of `park`, which follows the read
     // at once: a read of such a pair returns the retired role, which keeps the park. The first read spends
     // `named` whatever it holds, a failure on a usable client included, so no later read takes a status.
+    // `took` records an initial `status` paired with `named`, or a `named` status accepted by `named_elsewhere` on the first read.
+    // Once `took` is set, the first successful read whose `volume_state` differs from `Err(VolumeMismatch::ForeignShard)` ends the park.
     let mut took = status.get().is_some() && named.take().is_some();
     let seen = |read: &Surveyed| {
         if let Some(named) = named.take() {
@@ -2137,18 +2139,16 @@ fn parked<S: Store, L: WatermarkLog>(
                 status.set(Some(named));
                 took = true;
             }
-            return None;
+            return false;
         }
-        match read {
-            Ok((_, volume, record))
-                if took && volume_state(record, volume) != Err(VolumeMismatch::ForeignShard) =>
-            {
-                // Clearing `status` on this `RoleChanged` exit makes the park return `None` for its parked status.
-                status.set(None);
-                Some(Exit::Rerun(Rerun::RoleChanged))
-            }
-            _ => None,
+        let ends = took
+            && matches!(read, Ok((_, volume, record))
+                if volume_state(record, volume) != Err(VolumeMismatch::ForeignShard));
+        if ends {
+            // Clearing `status` on this `RoleChanged` exit makes the park return `None` for its parked status.
+            status.set(None);
         }
+        ends
     };
     let left = wait_seen(
         gate,
