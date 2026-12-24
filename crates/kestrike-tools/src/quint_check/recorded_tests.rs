@@ -1611,8 +1611,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         let frozen = super::sweep_tests::frozen_blob(&module);
         let pairs = blobs(document).unwrap();
         let recorded = |wanted: &str| &pairs.iter().find(|(path, _)| path == wanted).unwrap().1;
-        let same = super::sweep_tests::read_blob(&dir.0, &model_path, |_| None).unwrap()
-            == *recorded(&model_path);
+        let same = other_blob(&model, recorded(&model_path)).is_none();
         let passed = compare(document, name, &dir.0).unwrap();
         assert_eq!((passed.rows, passed.same), (rows, same), "{name}");
         let other = flipped(document, &format!("\"{module}\": \""));
