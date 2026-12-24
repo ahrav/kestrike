@@ -2078,7 +2078,7 @@ impl Gate {
         self.begin(observation);
         if self.refused {
             let outcome = self.refuse(observation, commands);
-            self.surveyed = self.rebuilt;
+            self.surveyed |= self.rebuilt;
             return outcome;
         }
         let mut admitted = Vec::new();
@@ -2098,7 +2098,7 @@ impl Gate {
             self.consume(shard);
         }
         self.remember(observation);
-        self.surveyed = self.rebuilt;
+        self.surveyed |= self.rebuilt;
         let hold_alarm = self.alarm(state, observation.now_us);
         TickOutcome {
             decisions,

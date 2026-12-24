@@ -1,7 +1,7 @@
 //! During the rebuild wait, a seeded gate latches a fault of a watched row, and each tick of the wait that fits
 //! compares each recorded owner with its view and records the listed one, as a tick of a rebuilt gate does.
 
-use super::complete::{TAKEOVER, crowd, read, run, take_over};
+use super::complete::{TAKEOVER, crowd, gone, read, removal, run, take_over};
 use super::handed::{canary_alone, checkpoint_shard_1};
 use super::handover::{canary_on_basic, canary_on_basic_in, successor};
 use super::*;
@@ -199,4 +199,22 @@ fn a_gate_that_has_not_rebuilt_answers_an_abandon_of_an_action_it_does_not_hold_
         "in the wait behind a refused rebuild"
     );
     assert_eq!(gate.unreleased().count(), 0);
+}
+
+#[test]
+fn a_gate_that_ticked_before_a_rebuild_wait_decides_a_removal_on_the_tick_behind_the_wait() {
+    let mut world = solo();
+    world.omitted.push(shard(5));
+    gone(&mut world, 5);
+    let mut gate = gate();
+    tick(&mut gate, &mut world, Vec::new());
+    refuse_a_rebuild(&mut gate, &world);
+    world.later(20);
+    let command = removal(&world, 5);
+    let waiting = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(waiting.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    gate.rebuild([], [], [], None, world.now_us).unwrap();
+    world.later(20);
+    let decided = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(decided.decisions, [Decision::Accepted]);
 }
