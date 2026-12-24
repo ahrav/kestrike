@@ -242,7 +242,7 @@ use crate::failover::zone_loop::plan::{
     next_generation, pending, retired, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fenced, sighted, sights};
-use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, Witness};
+use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, LoopClock, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 
@@ -453,7 +453,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         (shard, target, host): (Shard, Target, Option<Host>),
         budget: &mut Budget,
-        effects: &mut (impl Attacher + ControlPlane + Provider),
+        effects: &mut (impl Attacher + ControlPlane + Provider + LoopClock),
     ) -> (Verdict, Option<Replaced>) {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
@@ -1360,7 +1360,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (shard, target): (Shard, Target),
         (displaced, spare): (VolumeId, (VolumeId, Host)),
         budget: &mut Budget,
-        effects: &mut (impl Attacher + ControlPlane),
+        effects: &mut (impl Attacher + ControlPlane + LoopClock),
     ) -> (Verdict, Option<Replaced>) {
         if self.moving().holds(spare.1) {
             let Some(held) = records(tick.view, shard) else {
@@ -1418,6 +1418,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let mark = (sends && budget.calls_left() && crate::failover::loss::marks_written())
                     .then(|| self.fence_mark(tick, shard))
                     .flatten();
+                let barred_us = effects.read_us();
                 witness = match self.bar(gate, tick, &witness, overdue, mark) {
                     Ok(barred) => barred,
                     Err(verdict) => {
@@ -1425,21 +1426,28 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         return (verdict, None);
                     }
                 };
-                let (mut replied, mut spent, mut moved) = (None, false, None);
+                let tick_us = self.bounds.config().tick_us;
+                let (mut replied, mut spent, mut moved, mut aged) = (None, false, None, false);
                 for instance in due {
                     let Some(bound) = witness.bound(instance.as_str()) else {
                         continue;
                     };
-                    if replied.is_some()
-                        && let Err(error) = self.reconciler.barred_stands(gate, &witness)
-                    {
-                        moved = Some(error);
-                        break;
-                    }
-                    if !budget.spend_call() {
+                    if !budget.calls_left() {
                         spent = true;
                         break;
                     }
+                    if let Err(error) = self.reconciler.barred_stands(gate, &witness) {
+                        moved = Some(error);
+                        break;
+                    }
+                    let since = barred_us
+                        .zip(effects.read_us())
+                        .and_then(|(from, now)| now.checked_sub(from));
+                    if since.is_none_or(|since| since >= tick_us) {
+                        aged = true;
+                        break;
+                    }
+                    budget.spend_call();
                     let reply = effects.detach(Witness::Displaced(bound));
                     self.fence_sent(&witness, instance, tick.now_us);
                     if replied != Some(DetachReply::Unknown) {
@@ -1453,6 +1461,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     (true, ..) => Verdict::Alarm(Reason::Fence),
                     (_, Some(DetachReply::Unknown), _) => Verdict::Wait(Reason::Unknown),
                     _ if let Some(error) = moved => self.failed(error),
+                    _ if aged => Verdict::Wait(Reason::Moved),
                     (_, _, true) => Verdict::Wait(Reason::Budget),
                     _ => Verdict::Wait(idle),
                 };

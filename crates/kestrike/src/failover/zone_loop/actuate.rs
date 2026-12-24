@@ -248,7 +248,9 @@ use crate::failover::zone_loop::plan::{
 };
 use crate::failover::zone_loop::reclaim::serves;
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
-use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
+use crate::failover::zone_loop::sources::{
+    AttachRefusal, AttachReply, Attacher, LoopClock, RequestSink,
+};
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
@@ -916,7 +918,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         survey: &Survey,
         now_us: u64,
-        effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink),
+        effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink + LoopClock),
     ) -> Result<Vec<Outcome>, Discard> {
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status().tick;

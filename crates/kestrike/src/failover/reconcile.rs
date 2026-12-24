@@ -2047,7 +2047,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             receipt_version: held.version(),
             ..witness.clone()
         };
-        self.barred_stands(_gate, &barred)?;
+        self.versions_stand(&barred)?;
         Ok(barred)
     }
 
@@ -2056,6 +2056,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         _gate: &StandbyGate,
         witness: &Displacement,
     ) -> Result<(), ReconcileError> {
+        self.versions_stand(witness)?;
+        let displaced = (self.client).read::<VolumeRecord>(Key::Volume(witness.volume))?;
+        match displaced.value().deposed(witness.target.owner) {
+            Some(_) => Err(ReconcileError::Conflict),
+            None => Ok(()),
+        }
+    }
+
+    fn versions_stand(&mut self, witness: &Displacement) -> Result<(), ReconcileError> {
         let receipt = self.receipt(witness.shard)?;
         if receipt.map(|receipt| receipt.version()) != Some(witness.receipt_version) {
             return Err(ReconcileError::Conflict);
