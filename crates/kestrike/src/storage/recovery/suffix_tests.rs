@@ -1001,6 +1001,7 @@ struct Reach {
     partial: usize,
     split: usize,
     handoff: usize,
+    unread: usize,
 }
 
 /// One seeded run of up to four tenures over one region; the error names the first broken property.
@@ -1063,6 +1064,29 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
                 "epoch {epoch}: installable {} against the medium",
                 loaded.installable()
             ));
+        }
+        let read_lsns = (chain.iter())
+            .flat_map(|suffix| super::delta_replay::lsns(suffix, cut, &layout(blocks)))
+            .filter(|_| PLANT.with(std::cell::Cell::get).is_none());
+        for withheld in read_lsns {
+            let unread = replay(
+                reader,
+                (&layout(blocks), &super::delta_replay_tests::limits()),
+                base.clone(),
+                cut,
+                &chain,
+                |lsn, unit| lsn != withheld && region.read(lsn, unit),
+            )
+            .unwrap();
+            if unread.installable() || !unread.report.unread.contains(&withheld) {
+                return Err(format!(
+                    "epoch {epoch}: with the read of LSN {withheld} failed the load is installable {} and \
+                     lists unread {:?}",
+                    unread.installable(),
+                    unread.report.unread
+                ));
+            }
+            reach.unread += 1;
         }
         reach.damage += usize::from(!loaded.report.damage.is_empty());
         reach.dropped += usize::from(!loaded.report.dropped.is_empty());
@@ -1300,13 +1324,16 @@ fn a_b_c_chain_replays_each_tenures_suffix_in_ancestry_order_under_random_schedu
         partial: _,
         split,
         handoff,
+        unread,
     } = reach;
     assert!(
-        [damage, dropped, superseded, excluded, cut, split, handoff]
-            .iter()
-            .all(|&n| n >= 3),
-        "the schedules reach damage, dropped inserts, supersession, exclusion, a cut, split records and handoffs: \
-         {reach:?}"
+        [
+            damage, dropped, superseded, excluded, cut, split, handoff, unread
+        ]
+        .iter()
+        .all(|&n| n >= 3),
+        "the schedules reach damage, dropped inserts, supersession, exclusion, a cut, split records, handoffs and \
+         loads with a failed read: {reach:?}"
     );
     // Negative controls: each planted defect fails a seed at the check it breaks.
     let broke = |failures: &[(u64, String)], check: &str| {
