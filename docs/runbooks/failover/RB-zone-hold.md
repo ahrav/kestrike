@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and resumes them when it is cleared. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -153,8 +153,9 @@ hold.
   that wrote nothing, the document reads the `directory_version` the run found and `holds.operator` as the run
   read the flag.
 - **Timeout:** one tick.
-- **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; follow
-  the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it.
+- **Deviation:** if `directory_version` is null, even with no shard rows, or a shard reads `Unobserved` with source
+  `Succession` or `Directory`, follow the README's rule, and ahead of a restore that writes `false` make the read
+  if this step's Rollback asks for it.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a restore that returns the flag to its value
@@ -174,6 +175,9 @@ hold.
   clear as well, and the same read comes first, starting at the attempted set's `version` (inclusive) or the
   lower start the Action keeps: while it finds such a run, or cannot show that there is none,
   instead write the previous content with `zone_hold` `true` at a version above both and stop.
+  Expect the next document to show the restore's `version` in `directory_version` and `true` in
+  `holds.operator`; if that write too is refused, record its refusal in this step's Evidence and write nothing
+  more in this rollback.
   A run that relies on an inherited hold records its rollback as its end in its Evidence under this step,
   naming the same execution as the claim.
 - **Evidence:** both versions, and the three things the Action records. For each write through this step, including
