@@ -2292,11 +2292,17 @@ fn each_attempt_fixture_fails_its_own_rule() {
     // it would leave `src` from the file's directory and stays under it from
     // the inline module that holds it. An `include!` there with no string
     // literal is a finding, and so is a first line that the compiler drops
-    // in a file only a test build compiles. A walk that passed such a
+    // in a file only a test build compiles. A file that only a test build
+    // compiles is read where it holds an `include!` and no `path`, and it
+    // owns its directory: a `path` below its inline module leaves `src`
+    // from there, where it would stay under `src` from a directory of the
+    // file's name. A walk that passed such a
     // declaration by would leave the file it names to no guard.
     let tests_file = "#[path = \"../../benches/probe/entry.rs\"]\nmod probe;";
     let dropped = format!("#!/*\n{tests_file}");
-    let gated: [Gated<'_>; 8] = [
+    let below_inline =
+        "mod inner {\n    #[path = \"../../benches/probe/entry.rs\"]\n    mod probe;\n}";
+    let gated: [Gated<'_>; 10] = [
         (
             "#[cfg(test)]\n#[path = \"../../benches/probe/entry.rs\"]\nmod probe;",
             &[],
@@ -2338,6 +2344,19 @@ fn each_attempt_fixture_fails_its_own_rule() {
             &[
                 "storage/tests.rs: a first line `#!` that opens no inner attribute, which the compiler drops",
             ],
+        ),
+        (
+            "#[cfg(test)]\nmod tests;",
+            &[(
+                "storage/tests.rs",
+                "include!(\"../../benches/probe/entry.rs\");",
+            )],
+            &["storage/tests.rs: `include!` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\n#[path = \"../gate_tests.rs\"]\nmod tests;",
+            &[("gate_tests.rs", below_inline)],
+            &["gate_tests.rs: module `probe` names a path outside `src`"],
         ),
     ];
     assert_eq!(
