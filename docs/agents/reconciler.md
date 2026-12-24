@@ -329,13 +329,42 @@ stopped: starting it over an older copy accepts that regression. `init`
 refuses a directory that holds other entries, since a run over an empty
 watermark accepts a store that has gone back to any version.
 
+The mount is one of two premises under the bytes a crash leaves, and the
+disk under the mount is the other. A raise rewrites the 64-byte slots of its
+marks in place and syncs the file's data once, and each start's reload
+writes the file back over itself, so the disk must write a 512-byte sector
+whole or not at all (the row SECTOR-ATOMIC of `docs/storage-assumptions.md`).
+The deployment establishes that premise: the operator who chooses the device
+and the file system verifies it before the first run.
+`cat /sys/block/<disk>/queue/physical_block_size` prints the smallest unit
+the kernel reads the disk as writing atomically, and `write_cache` beside it
+prints `write through` for a disk with no volatile cache. The service reads
+neither file. On such a mount and disk a host crash, a power loss or a
+`SIGKILL` leaves a `watermark` that the next start loads with every mark a
+returned raise wrote, so a crash alone calls for no restored copy. A sector
+written in part, or a renamed file whose bytes the mount lost, leaves a
+header or a slot that fails its digest: the next start exits 4 with the line
+`state directory <path>: ...`, which names the file `watermark` with the
+condition `does not decode as a watermark`, and changes no byte of the file,
+and step 3 of `docs/runbooks/failover/RB-control-plane.md` routes that exit.
+A run that ends inside a publish can leave `.status.json.staged` and
+`.status.sealed.staged` in the directory, and a run that ends inside a whole
+replace of the watermark can leave `watermark.tmp`. The next publish removes
+the first, the next publish of a tick whose seal succeeded removes the
+second, and the next open of the directory, by `init` or by `run`, removes
+the third or refuses the directory with exit 4, as [Commands](#commands)
+states for every open. A start reads neither of the first two.
+
 The service writes `watermark` in place, and a write in place changes the
 bytes under every hard link of the file. `run` therefore refuses a
 `watermark` with more than one hard link: it exits 4 with
-`state directory: the watermark file has more than one hard link` ahead of
+`state directory <path>: the watermark file has more than one hard link`,
+where `<path>` is the configured path, as in `init`'s line, ahead of
 the store table's open. A second name made between that check and the
 service's reload of the file refuses at the reload, once the table is open,
-with the same exit and line. A `watermark` that
+with the same exit and line. A `watermark` that its load or its reload
+refused reads the same way, as the file `watermark` behind the path with one
+of the four conditions that [Exit codes](#exit-codes) lists. A `watermark` that
 gains a second name during a run fails the next raise that writes in place:
 the store client withdraws under `Log`, the run exits 3, and the next start
 exits 4 with the line above. The refused file decodes and holds every raise
