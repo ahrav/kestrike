@@ -661,12 +661,12 @@ impl Agent {
         let entries: Vec<VolumeEntry> = (sealed().filter(listed))
             .chain(sealed().filter(|status| !listed(status)))
             .filter_map(|status| {
-                let entry = Self::own_entry(status)?;
-                Some(VolumeEntry {
+                let entry = VolumeEntry {
                     phase: Some(status.phase),
                     ended: status.ended,
-                    ..entry
-                })
+                    ..Self::own_entry(status)?
+                };
+                entry.encode().is_ok().then_some(entry)
             })
             .take(MAX_ENTRIES)
             .collect();
@@ -740,8 +740,7 @@ impl Agent {
                     Some(RecordedRole::Standby | RecordedRole::Unrecorded)
                 ));
         let own = tenure && waiting && (entry.volume, entry.shard) == (status.volume, status.shard);
-        // An entry whose cause and class the codec cannot carry would refuse the seal of every entry beside it.
-        (own && entry.classed()).then_some(entry)
+        own.then_some(entry)
     }
 
     /// Whether `status` is a final status that [`hand_over`](super::recover::hand_over) gives the agent for a
