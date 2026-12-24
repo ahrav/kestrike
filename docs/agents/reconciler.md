@@ -8,9 +8,10 @@ call.
 
 ## Commands
 
-Each command takes the absolute path of the configuration file, and
-`check` also takes the absolute path of a candidate directory file and,
-where given, of a kept copy to compare it with:
+Each command takes the absolute path of the configuration file. `check`
+and `install` also take the absolute path of a candidate directory file
+and, where given, of a kept copy to compare it with, and `install` takes
+the candidate's digest and the absolute path of the directory lock file:
 
 ```sh
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
@@ -18,6 +19,7 @@ kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --prior /etc/kestrike-reconciler/directory.json.kept
+kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --sha256 <the digest check printed> --lock /etc/kestrike-reconciler/directory.lock
 ```
 
 - `init` validates the configuration and every file it names, creates the
@@ -113,7 +115,8 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   loaded and holds ([Verdict output](#verdict-output)).
 - `check` reads the candidate file by the checks a tick applies to the
   directory file, its owner and mode included, and compares it by the
-  loop's rule, `Directory::repeats` and then `Directory::succeeds`, with
+  loop's rule, `Directory::follows`, the function the loop's admission
+  calls, with
   the file `--prior` names, or else with the file at the configuration's
   `directory` path. The configuration file must parse whole, and `check`
   takes its `zone` and its `directory` from it alone: it reads no status key
@@ -121,32 +124,82 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   file and sends no request, so it runs beside a running service. Run it
   as the service's user, as `verdict` is run: the loader takes a directory
   file only from a process of the user that owns it. Behind a whole
-  comparison that the rule admits it exits 0 and prints one line on
-  standard output, the phrases of the change with the version first, or
-  that the candidate repeats the compared file:
+  comparison that the rule admits it exits 0 and prints two lines on
+  standard output. The first holds the phrases of the change with the
+  version first, or that the candidate repeats the compared file. The
+  second holds the SHA-256 of the candidate's bytes, the digest that
+  `sha256sum` prints for the file and that `install` takes:
 
   ```text
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0; host 11 report key replaced; shard 3 removed
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0, report key SHA-256 of its 32 bytes deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a, request key SHA-256 of its 32 bytes bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9; host 11 report key replaced, SHA-256 of its 32 bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout changed, units 64 -> 128; shard 4 added, units 64, slots 3, slot_units 3, entries 64; shard 3 removed
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: it repeats version 7, with the same listing and keys
   ```
 
   A phrase names the version, `zone_hold`, `host_roles_max`, a host added
   with its instance and placement, a host's state, partition, color and
   replaced keys, and a shard added, removed or given another layout, each by
-  number, and holds no key and no layout value of either file. The loop
+  number. A changed layout prints each value that moved with its old and
+  its new one, and an added shard prints its four values. A phrase holds
+  no key: beside each added or replaced key it holds the SHA-256 of the
+  key's 32 bytes, the bytes that the file's 64 digits spell, so
+  `printf %s <the 64 digits> | xxd -r -p | sha256sum` prints the same
+  digest for an approved key, and a digest of the 64 digits as text is
+  another value. A line whose one phrase is the version ends
+  `; the version alone changed`. The run's `admitted` line carries the
+  same phrases, so the digests reach the journal. A digest confirms a key
+  to a reader who holds that key and shows where two entries hold one
+  key. A reader without the key finds it only by hashing candidate keys,
+  2^255 trials on average for 32 uniformly random bytes. The directory
+  checks admit any 32 bytes as a key, so the digest of a key drawn from a
+  small set names that key to a reader who can list the set: the digest is
+  printed on the premise that each key is drawn at random. The loop
   admits more than an edit rule allows, a removed
   shard or a host set from `draining` back to `active` among it, and the
   phrases show what the edit changed. A start applies one check more than a
   tick or `check`: with no `population_cap` in the configuration it refuses
-  a directory file that lists no shard (`Zero(PopulationCap)`). Every other outcome exits 2 with one
+  a directory file that lists no shard (`Zero(PopulationCap)`).
+
+  Where the configured path holds no entry and the command line gives no
+  `--prior`, the candidate is the zone's first file. `check` exits 0 and
+  its first line lists the whole candidate, each host with the digests of
+  its two keys and each shard with its layout:
+  `no directory file stands at <path>, so a run that starts on it admits it as its first directory, compared with no earlier directory: version 1; zone_hold false; host_roles_max 10; host 11 listed, active, instance i-0123456789abcdef0, zone 1, partition 1, color 0, report key SHA-256 of its 32 bytes <digest>, request key SHA-256 of its 32 bytes <digest>; shard 1 listed, units 64, slots 3, slot_units 3, entries 64`.
+  Hold every value of that line to the approved one: each later version
+  keeps a host's instance and zone and keeps a retired host retired, so no
+  later edit sets right a wrong instance, two instances exchanged or a
+  host listed `retired`. A read of the configured path that fails for
+  another reason, a link there whose target is absent among them, leaves
+  the candidate uncompared.
+
+  `check` and `install` refuse a candidate that sets a host to `retired`,
+  in a change, in an added host or in a first file, unless the command
+  line names that host with `--retire <host>`, once for each such host.
+  They also refuse a `--retire` that names any other host. The refusal
+  names each host:
+  ``refused by the retirement rule: it sets host 13 to `retired` and no `--retire 13` names that host; every later directory keeps a retired host retired``.
+  The directory file lists hosts and shards and no owner, and neither
+  command reads the store, so neither knows which shards a host owns: the
+  rule holds for every retirement.
+
+  `--uncompared` admits a candidate over a compared file that fails a
+  check, as a unit stopped at its start over such a file needs. The first
+  line then reads the `uncompared: ...` words below, then
+  ``; under `--uncompared` a run that starts on it admits it as its first directory, compared with no earlier directory: ``
+  and the candidate's whole listing. Over a compared file that passes its
+  checks, and over a configured path with no entry, the word is refused.
+
+  Every other outcome exits 2 with one
   line on standard error: a refused command line, with the usage; a
   configuration file that fails its read, behind its path; and behind
   `candidate <path>: `, `failed a check of the directory file: ...` for a
   candidate that fails one, its zone included,
   `uncompared: it passes the directory file's checks, and directory file <path> fails one: ...`
-  where the compared file fails one, and
+  where the compared file fails one,
   `refused by succession (Version) over directory file <path>; ...` in the
-  run's words for that refusal. The running loop compares a reread file
+  run's words for that refusal, the retirement rule's line, and
+  ``refused: `--uncompared` admits a candidate over a compared file that fails a check, and <path> holds no such file``.
+  The running loop compares a reread file
   with the directory it last admitted, which it holds in its process.
   While the loop holds the configured file, `check` without `--prior`
   decides as the next tick does. While the loop refuses the file on disk,
@@ -156,7 +209,56 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   configured file that fails a check leaves every candidate uncompared.
   After a restart, the content to keep is the one the run's first
   `admitted` line names. `check` of the configured path behind the rename
-  compares the file with itself, so run it ahead of the rename.
+  compares the file with itself, so run it ahead of `install`.
+- `install` makes the edit of the directory file in one process, and no
+  shell and no other program renames that file. It takes an exclusive
+  `flock` on the file `--lock` names, without waiting, and holds it to its
+  last sync. Under the lock it reads the candidate once and stops where
+  those bytes have another SHA-256 than `--sha256` names, reads the file
+  at the configuration's `directory` path, and judges the candidate by the
+  function `check` calls, under the same `--prior`, `--retire` and
+  `--uncompared`: a configured file that changed since `check` ran is
+  judged as it stands, so the succession rule refuses a candidate made
+  from the file before it. It then copies the former file beside the
+  configured one as `<directory>.kept.<digits>`, where the digits are the
+  first 8 of the SHA-256 of the former file's bytes, at mode 0600 and
+  through the staging name `<directory>.kept.<digits>.staged`, syncs the
+  copy and the candidate, syncs the
+  directory, renames the candidate over the configured path and syncs the
+  directory again, so a crash at any point leaves the former file or the
+  new one whole at the configured name on a file system that honors the
+  syncs. A kept name that already holds the former file's bytes is used as
+  it stands, and one that holds other bytes stops the install. In a repair
+  under `--prior` the former file is the refused one: its copy takes the
+  name of its own digest, and the file `--prior` names stays as it is. Where the
+  configured path holds no entry, `install` puts a first file in place by
+  a rename that replaces nothing, ahead of the first `init`, and makes no
+  copy. Behind the rename it prints `check`'s first line and then what it
+  did:
+
+  ```text
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: installed as directory file /etc/kestrike-reconciler/directory.json, SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c; the former file stands as /etc/kestrike-reconciler/directory.json.kept.1646ccdc
+  ```
+
+  `install` writes the configured name, the kept copy and that copy's
+  staging name, and nothing else. It opens no state directory, sends no
+  request and signals no process: the running loop reads the new file at
+  its next tick and names it in its `admitted` line. The lock file must
+  stand: `install` opens it for reading and creates no file there. A
+  caller that holds the lock on a descriptor of its shell gives that
+  descriptor to `install` as standard input (`<&9`). Where standard input
+  is the lock file, `install` takes the lock through it, and the lock
+  stays with the caller when `install` ends; with any other standard input
+  it opens the file itself and a lock that the caller's shell holds stops
+  it. Run `install` as the service's user, as `check` is run, with the
+  candidate in the directory of the configured file. Each stop prints one
+  line on standard error behind `candidate <path>: `, which ends with what
+  the configured name holds, and exits with the status [Exit codes](#exit-codes)
+  gives it: 2 for each refusal of `check` and for a lock file that cannot
+  be opened, 6 for a lock another process holds, 7 for another digest, 8
+  for a candidate on another file system, 9 for a failure up to the
+  rename, and 10 for a failed sync behind it.
 
 `init`, `run` and `verdict` check the configuration file, then the
 directory file, then
@@ -520,12 +622,17 @@ shard.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or `--version` printed a recorded revision. |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, or `--version` printed a recorded revision. |
 | 1 | `--version` of a build that recorded no revision, or a version text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
-| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or an input file stands in the state directory (`init`, `run`). For `check`: the candidate failed a check of the directory file, the file it is compared with failed one, or the loop's succession rule refuses the candidate behind that file. |
+| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or an input file stands in the state directory (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `install` also: the lock file failed to open. Behind each of `install`'s, the configured name holds what it held. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
-| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads `no watermark is recorded; run `init` ...`, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, or `does not decode as a watermark`; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
+| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, or `does not decode as a watermark`; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
+| 6 | `install` found the lock file's `flock` held by another process. The configured name holds what it held. |
+| 7 | `install` read candidate bytes whose SHA-256 is not the one `--sha256` names. The configured name holds what it held. |
+| 8 | `install` found the candidate on another file system than the configured file's directory, where no rename puts it in place. The configured name holds what it held. |
+| 9 | `install` failed ahead of the rename or at it: the read of the former file for its copy, the copy, a sync of the copy, of the candidate or of the directory, a candidate path that names another file than the one read, or the rename, which for a first file fails where an entry stands at the configured name. The line names the step and its error. The configured name holds what it held, and a second run uses a kept copy that the first run made. |
+| 10 | `install` renamed the candidate into place and the sync of the directory failed. The configured name holds the new file, and a crash can still leave the former one, which the line names by its kept copy. |
 
 Under the unit the service manager names an ended run's exit in the
 journal, as
@@ -783,11 +890,14 @@ the first directory of a restarted process that runs the gated actuation.
 Verify whose attachment a listed instance is before a row changes to name
 it.
 
-Replace the file whole: write a new file with mode 0600, owned by the
-service's user, sync it, run `check` on it, rename it over the old one and
-sync its directory, so no reader sees it half written and the rename
+Replace the file whole, with `install`: write a new file with mode 0600,
+owned by the service's user, beside the old one, run `check` on it, hold
+its line to the approved values, and give `install` the digest that `check`
+printed. `install` syncs the new file, renames it over the old one and
+syncs its directory, so no reader sees it half written and the rename
 outlasts a crash on a file system that honors the syncs
 ([the edit's commands](../runbooks/failover/README.md#editing-the-directory-file)).
+A zone's first file goes in place the same way, ahead of the first `init`.
 
 ## Status key file
 
@@ -802,8 +912,8 @@ creates it when its parent exists and the user may write there; otherwise
 create it first, for example
 `install -d -o kestrike-reconciler -g kestrike-reconciler -m 0700 /var/lib/kestrike-reconciler`.
 `init` and `run` each hold an exclusive `flock` on it while they run, so a
-second `init` or `run` on the same directory exits 4; `verdict` and `check`
-open no state directory and take no lock. The directory holds `watermark`, the store
+second `init` or `run` on the same directory exits 4; `verdict`, `check`
+and `install` open no state directory and take no lock on one. The directory holds `watermark`, the store
 client's durable watermark, which only `init` creates. `init` and `run` reach
 the files through the directory they opened and locked, so renaming the
 configured path while one of them runs leaves it working in the locked

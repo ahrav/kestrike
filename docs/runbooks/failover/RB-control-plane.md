@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -385,7 +385,12 @@
   change below the start's seconds. A parent's change moves with every entry made or removed in it, so this
   rule stops on an unrelated change as well. Neither reading shows a mount made over a component since the
   start: where the host's records do not rule one out, or a reading fails, `{config}` is not shown
-  unchanged, and each place that takes a value of `{config}` by this comparison takes its stop. Take the start
+  unchanged, and each place that takes a value of `{config}` by this comparison takes its stop. Such a
+  place takes the unit's state, `InvocationID` and start in one reply ahead of its read of the value, the
+  two change times of `{config}` behind that read, and the same reply again last, and takes no earlier
+  reading of the value or of the times: a change of `{config}` between a reading of the times and the read
+  of the value passes the comparison, and so does a change with a restart between the read of the value and
+  the first reading of the start. Take the start
   once ahead of the document read before the run and once behind the last document this comparison uses,
   each time together with the unit's state and `InvocationID` in one reply, as step 1's rule for both steps
   has it:
