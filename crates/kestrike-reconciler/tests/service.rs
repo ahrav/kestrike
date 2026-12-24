@@ -547,7 +547,7 @@ mod init {
         };
         let original = inputs();
         let line = format!(
-            "kestrike-reconciler: {}: zone configuration refused: Zero(TickUs)\n",
+            "kestrike-reconciler: {}: zone configuration refused: Zero(TickUs): `tick_us` must be above 0\n",
             config.display()
         );
         for name in ["init", "run", "verdict"] {
@@ -587,7 +587,7 @@ mod init {
         let output = command("verdict", &through);
         assert_eq!(output.status.code(), Some(2));
         let line = format!(
-            "kestrike-reconciler: {}: zone configuration refused: Zero(TickUs)\n",
+            "kestrike-reconciler: {}: zone configuration refused: Zero(TickUs): `tick_us` must be above 0\n",
             through.display()
         );
         assert_eq!(stderr(&output), line);
@@ -655,6 +655,58 @@ mod init {
         let config = scratch.config(|_| {});
         assert_eq!(command("actuate", &config).status.code(), Some(2));
         assert_eq!(binary(&["init".as_ref()]).status.code(), Some(2));
+    }
+
+    #[test]
+    fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
+        let usage = "usage: kestrike-reconciler init --config <file>\n       \
+                     kestrike-reconciler run --config <file>\n       \
+                     kestrike-reconciler verdict --config <file>\n       \
+                     kestrike-reconciler check --config <file> --candidate <file> [--prior <file>]\n";
+        let guide = "docs/agents/reconciler.md";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(guide).is_file(), "{guide}");
+        for word in ["--help", "-h"] {
+            let output = binary(&[word.as_ref()]);
+            assert_eq!(output.status.code(), Some(0), "{word}: {output:?}");
+            assert!(output.stderr.is_empty(), "{word}: {output:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                format!("{usage}guide: {guide} (in the source repository)\n"),
+                "{word}"
+            );
+            let followed = binary(&[word.as_ref(), "init".as_ref()]);
+            assert_eq!(followed.status.code(), Some(2), "{word} init");
+            assert!(followed.stdout.is_empty(), "{word} init: {followed:?}");
+            assert_eq!(
+                stderr(&followed),
+                format!("kestrike-reconciler: expected no argument after `{word}`\n{usage}"),
+                "{word} init"
+            );
+        }
+    }
+
+    #[test]
+    fn help_exits_1_and_names_the_help_text_where_standard_output_refuses_it() {
+        for word in ["--help", "-h"] {
+            let full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            let refused = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
+                .arg(word)
+                .stdout(full)
+                .output()
+                .unwrap();
+            assert_eq!(
+                (refused.status.code(), stderr(&refused).as_str()),
+                (
+                    Some(1),
+                    "kestrike-reconciler: the help text: No space left on device (os error 28)\n"
+                ),
+                "{word}"
+            );
+        }
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the

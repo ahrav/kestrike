@@ -277,22 +277,28 @@ fn the_load_holds_the_directories_its_walks_passed_until_the_guard_has_compared_
 
 /// An input removed between the load and the lock fails the walk behind the lock. `init` and `run` print the
 /// guard's refusal as it displays, so it reads as the binary prints the load's refusal of the same file: the
-/// configuration file's path, the input's name in the load's words and the kernel's error.
+/// configuration path, the load's input label, the input path for directory and status key files, and the
+/// kernel's error.
 #[test]
 fn a_walk_that_fails_behind_the_lock_reads_as_the_load_s_refusal_behind_the_configuration_s_path() {
-    for (name, words) in [
-        ("config.json", "configuration file"),
-        ("directory.json", "directory file"),
-        ("status.key", "status key file"),
+    for (name, words, named) in [
+        ("config.json", "configuration file", false),
+        ("directory.json", "directory file", true),
+        ("status.key", "status key file", true),
     ] {
         let scratch = Scratch::new("aliased-lookup");
         let path = configured(&scratch, |_, _| {});
         let service = load(&path).unwrap();
-        fs::remove_file(scratch.path().join(name)).unwrap();
+        let file = scratch.path().join(name);
+        fs::remove_file(&file).unwrap();
         let locked = LockedState::open(&scratch.path().join("state")).unwrap();
         let refused = service.outside(&locked).unwrap_err();
+        let label = match named {
+            true => format!("{words}: {}", file.display()),
+            false => words.to_owned(),
+        };
         let line = format!(
-            "{}: {words}: No such file or directory (os error 2)",
+            "{}: {label}: No such file or directory (os error 2)",
             path.display()
         );
         assert_eq!(refused.to_string(), line, "{name}");

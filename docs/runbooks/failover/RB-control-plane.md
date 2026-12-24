@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -57,7 +57,11 @@
   listing that failed
   ([the reconciler guide](../../agents/reconciler.md#exit-codes)).
 - A restarted service forgets its process memory: exposure clocks, dwells, the warm-up hold and the directory
-  succession chain start again, and tick numbers count from 1.
+  succession chain start again, and tick numbers count from 1. A volume's run of `error` observations starts
+  again with them: `part.volumes.lost` reads 0 until the new run's `loss_ticks`-th complete volume listing in a
+  row, the second by default. That count is the run's own and no sign that the volume came back, and one volume
+  that stays lost can page `volume-lost` once for each start
+  ([the device guide](RB-route-device.md) holds the whole reading).
 
 ### Step 1: Tell an outage from a stopped service
 
@@ -517,7 +521,8 @@
   content; read, print or copy no part
   of the file. The `-L` reads the file that the run opened: the loader opens the file through a final link,
   and a `stat` that does not follow one reads the link's own mode, 777, as a key file that others can read.
-  Where that reading fails, record the metadata as not read. Where the path that `directory` names differs
+  Where that reading fails, record the metadata as not read. Where the line holds a path that differs from
+  that value, record both paths, attach no reading to the run's line and route by the line alone. Where the path that `directory` names differs
   from `{directory_file}`, say so in the evidence
   and attach no reading of `{directory_file}` to the run's line. Read the two change times of `{config}`
   last, behind the value and the file's metadata, with the two `stat` commands of the comparison with the
@@ -704,7 +709,25 @@
     line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
     This step repairs no unit file; keep the unit stopped and escalate to `{escalation_owner}` with the line.
     Each repair below needs `{approver}`, who checks the change against the journal's error and the file as
-    found.
+    found. A `directory file: <path>: ...` or `status key file: <path>: ...` line holds the refused file's path
+    behind its label, behind the path of `{config}`, also where the walk of the file's path failed behind the
+    state directory's lock. A repair of either file acts only where that path
+    equals the value of `directory` or `status_key` that `{config}` holds now and the path the repair names.
+    Equal paths show that the names agree: the path rule and the second reading of the cases below stay in
+    force. Where the paths differ, repair neither file, keep the unit stopped and
+    escalate to `{escalation_owner}` and `{escalation_security}` with the line and both paths. A line of a
+    build that prints no path, as `directory file: <error>`, names the file by its label alone: a repair then
+    acts on the file that `{config}` names for that label, and only where `{config}` is shown unchanged since the
+    start of the run that printed the line. The unit is stopped, so step 2's comparison has no `active` unit and
+    no document to hold. Read both change times of `{config}`, the resolution of its path and the change of each
+    parent directory as that step does, and the start of the run from one reply of
+    `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`,
+    which a failed unit keeps for its last run; `journalctl '_SYSTEMD_INVOCATION_ID=ID'` prints the line under that
+    `InvocationID`. Every change reads below the start's seconds, and no component is a symbolic link. Where a
+    reading fails or shows anything else, or a step of the wall clock behind the start is not ruled out, the
+    line is one whose paths differ. A `the path is not absolute` line holds no path and names a value
+    of `{config}`, as step 2 states. The report that a line on a readable key file owes is owed for the path
+    the line names, also where `{config}` names another file now.
     - `configuration file: ...`, `configuration field ...` or `zone configuration refused: ...`, a refused
       `{config}`: keep a copy of the file as found, change only the field, owner or mode the error names, and
       start; the copy put back undoes the repair, and the service reads the file only at a start. A refused
@@ -740,7 +763,10 @@
       `the path passes a symbolic link of procfs, which can name an object and no path`, a path that `init`
       and `run` refuse for each of the three files and that has no repair in this step. A
       `zone configuration refused: ...` line carries the name of the first check of the zone's values that
-      failed (`ConfigRefusal`), which is not always a field of `{config}`. `Zero(<field>)`, `FreshPeriods`,
+      failed (`ConfigRefusal`), which is not always a field of `{config}`, and behind the name the requirement
+      of that check, with each field between backquotes and each fixed bound by its value, as
+      ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``; behind `Bounds(...)` or
+      `Layout(...)` it holds the nested refusal, behind `owner` or `replacement`. `Zero(<field>)`, `FreshPeriods`,
       `LossTicks`, `TickFloor`, `DetachSettle`, `CreateAttempts`, `HostHold`, `PopulationCap` and `PairCap` each name one
       field; `PairCap` is the owners' `registrant_max` below 3, and `TickFloor` is a `tick_us` below 1000, a
       period written in another unit than microseconds. Its repair writes the approved period in
@@ -752,7 +778,9 @@
       file's shard count, so the line names a directory file that lists no shard, and no change of `{config}`
       repairs it. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
       above `report_period_us`), `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
-      `Overflow`, `Bounds(...)` and `Layout(...)`, and neither the line nor this host says which
+      `Overflow`, `Bounds(...)` and `Layout(...)`. The line states the relation, or the nested refusal, and
+      neither it nor this host
+      says which
       of the values is the wrong one. A line of that kind, and a `Zero(PopulationCap)` beside a `{config}` with
       no `population_cap`, have no repair in this step: keep the unit stopped and escalate to
       `{escalation_owner}` with the line. A change of the file's owner or mode follows the path rule of the
@@ -779,7 +807,7 @@
       one of these three, also where a walk behind the lock fails. In every other case a walk of an
       input's path that fails behind the lock, as where the directory file was removed between the load and
       the lock, prints its error in the load's words behind the path of `{config}`, as
-      `kestrike-reconciler: {config}: directory file: No such file or directory (os error 2)`, and goes by
+      `kestrike-reconciler: {config}: directory file: <path>: No such file or directory (os error 2)`, and goes by
       the branch of the file its prefix names: the three lines above alone stand with no path of `{config}`
       ahead of them. A `{config}` that another user owns
       (`it belongs to a user other than root and this process's user`) or that its group or others may write
