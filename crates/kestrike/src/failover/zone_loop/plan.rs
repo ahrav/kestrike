@@ -1340,6 +1340,25 @@ impl<'a> Zone<'a> {
         })
     }
 
+    fn unwritten(&self, records: &ShardRecords) -> ShardPlan {
+        let record = &records.record;
+        let protected = self.protected(records);
+        let state = match (record.attempts, protected) {
+            (0, _) => ShardState::Initial,
+            (_, true) => ShardState::Protected,
+            (_, false) => ShardState::NoCandidate,
+        };
+        ShardPlan {
+            shard: record.shard,
+            state,
+            blocker: None,
+            target: self.census.slot(record.shard).map(|slot| slot.target),
+            protected,
+            closed: None,
+            unit: Unit::Absent,
+        }
+    }
+
     fn assess(&self, records: &'a ShardRecords, ends: &[Host]) -> (ShardPlan, Work<'a>) {
         let record = &records.record;
         let shard = record.shard;
@@ -2360,7 +2379,9 @@ impl<'a> Zone<'a> {
     fn releasing(&self, records: &ShardRecords) -> bool {
         let active = &records.active;
         let stays = |host| !self.lost(host) && !standbys::own_entry_closed(active, host);
-        records.record.reach == Reach::Shared && self.census.releases(&records.record, stays)
+        records.record.reach == Reach::Shared
+            && records.record.storable()
+            && self.census.releases(&records.record, stays)
     }
 
     /// The releases of the shards outside `reserving` and outside the withheld shards whose entry
@@ -2913,6 +2934,12 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 closed: None,
                 unit: Unit::Absent,
             }),
+            Ok(Some(records)) if !records.record.storable() => {
+                let unit = kept_unread(&zone, shard.shard, inflight);
+                inflight += usize::from(unit == Unit::Held);
+                let plan = zone.unwritten(records);
+                shards.push(ShardPlan { unit, ..plan });
+            }
             Ok(Some(records)) => {
                 let ends = zone.ends(records);
                 let claim = zone.holds_slot(records);

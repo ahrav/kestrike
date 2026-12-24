@@ -319,6 +319,71 @@ fn each_guarded_entry_over_the_shared_fixture_reaches_past_the_guard() {
 }
 
 #[test]
+fn each_guarded_entry_refuses_a_shared_shard_of_format_5_or_6_before_any_write() {
+    use crate::storage::store_tests::ending_at;
+    const NARROW_END: u64 = 0xFFFF_FFFF;
+    let stored_format = |store: &Shared| {
+        let held = store.0.borrow();
+        held.current(&Key::Shard(sid())).unwrap().value[5]
+    };
+    for format in [5, 6] {
+        let named = (format == 6).then(|| host(SPARE + 1));
+        for name in ENTRIES {
+            let stale_targets: &[bool] = match name {
+                "reserve" | "add_spare" => &[false, true],
+                _ => &[false],
+            };
+            for &stale_target in stale_targets {
+                let (store, inputs) = fixture(Reach::Shared, 2);
+                rewrite(&store, |record| ShardRecord {
+                    standby: named,
+                    ..ending_at(record, NARROW_END + 1)
+                });
+                assert_eq!(stored_format(&store), format);
+                let seen = run(&store, &inputs, name, stale_target);
+                let case = format!("{name} over format {format}, stale {stale_target}");
+                let refusal = match name {
+                    "enroll_standby" => Answer::Standby(Err(StandbyRefusal::Tenure)),
+                    _ => Answer::Step(Err(ReconcileError::Conflict)),
+                };
+                assert_eq!(seen.answer, refusal, "{case}");
+                assert_eq!(seen.commits.0, seen.commits.1, "{case}");
+                let shard = Request::Read(Key::Shard(sid()));
+                let active = Request::Read(Key::Volume(record().active));
+                let expected = match name {
+                    "reserve" => vec![Request::Read(Key::Standbys(ZONE)), shard],
+                    "designate" | "enroll_standby" | "record_standby" => vec![active, shard],
+                    _ => vec![shard],
+                };
+                assert_eq!(seen.requests, expected, "{case}");
+            }
+        }
+        let (store, _) = fixture(Reach::Shared, 2);
+        rewrite(&store, |record| ShardRecord {
+            standby: named,
+            ..ending_at(record, NARROW_END + 1)
+        });
+        let ready = reconciler(&store).standby_ready(sid(), record().active, host(SPARE));
+        assert_eq!(ready, Ok(false), "format {format}");
+    }
+    for name in ENTRIES {
+        let (store, inputs) = fixture(Reach::Shared, 2);
+        rewrite(&store, |record| ending_at(record, NARROW_END));
+        assert_eq!(stored_format(&store), 2);
+        let seen = run(&store, &inputs, name, false);
+        let guard = [
+            Answer::Standby(Err(StandbyRefusal::Tenure)),
+            Answer::Step(Err(ReconcileError::Conflict)),
+        ];
+        assert!(
+            !guard.contains(&seen.answer),
+            "{name} over a chain that ends at 2^32 - 1: {:?}",
+            seen.answer
+        );
+    }
+}
+
+#[test]
 fn the_records_part_of_the_standby_precondition_is_false_where_the_enrollment_refuses_single_reach()
 {
     for reach in SINGLE {

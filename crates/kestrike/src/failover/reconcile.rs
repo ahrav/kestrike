@@ -3492,6 +3492,7 @@ fn standby_tenure(tenure: &ShardRecord, volume: VolumeId, host: Host) -> bool {
         && tenure.active == volume
         && tenure.owner != host
         && tenure.attempts > 0
+        && tenure.storable()
 }
 
 fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError> {
@@ -3502,10 +3503,10 @@ fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError
     Ok(())
 }
 
-/// Returns [`ReconcileError::SingleReach`] for a record of `Instance` or `Attached` reach.
 fn shared(record: &ShardRecord) -> Result<(), ReconcileError> {
     match record.reach {
-        Reach::Shared => Ok(()),
+        Reach::Shared if record.storable() => Ok(()),
+        Reach::Shared => Err(ReconcileError::Conflict),
         Reach::Instance | Reach::Attached => Err(ReconcileError::SingleReach),
     }
 }
