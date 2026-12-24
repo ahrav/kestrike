@@ -631,6 +631,58 @@ fn a_listing_past_its_deadline_counts_as_unread() {
     });
 }
 
+/// The duties read a kept listing's age once, where they submit the view that carries it: a view submitted at most
+/// one listing period after the listing's adoption carries it, and a later view carries none. Here no later
+/// listing is requested, so every view past that period polls with no listing.
+#[test]
+fn a_view_submitted_a_listing_period_behind_the_adoption_carries_no_listing() {
+    staged(|mut stage| {
+        let listing = Listing::new(&Events::default());
+        let (mut duties, _) = view_duties(&stage, Some(listing));
+        let listing_us = duties.periods.listing_us;
+        let mut adopted = None;
+        let mut seen = 0;
+        let (mut carried, mut bare) = (0, 0);
+        let mut misjudged = Vec::new();
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if bare >= 3 {
+                    return Some(Exit::Stopped);
+                }
+                let exit = duties.turn(owner, now);
+                if adopted.is_none()
+                    && duties.open == Open::Opened
+                    && let Some((_, at, _)) = duties.listed.as_ref()
+                {
+                    adopted = Some(*at);
+                    duties.listing_at = u64::MAX;
+                }
+                if let (Some(at), Some((_, listed, stamp))) = (adopted, duties.viewing.as_ref())
+                    && *stamp != seen
+                {
+                    seen = *stamp;
+                    let within = now.saturating_sub(at) <= listing_us;
+                    if within != listed.is_some() {
+                        misjudged.push((now - at, listed.is_some()));
+                    }
+                    carried += u32::from(within);
+                    bare += u32::from(!within);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(carried >= 1, "a view inside the period carries the listing");
+        assert_eq!(bare, 3, "three views past the period");
+        assert_eq!(
+            misjudged,
+            [],
+            "each view carries the listing exactly while it is at most one period old"
+        );
+    });
+}
+
 #[test]
 fn a_listing_due_with_a_view_runs_after_the_view() {
     staged(|mut stage| {
