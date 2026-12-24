@@ -212,7 +212,7 @@ struct Scene<'s, 'm> {
     begins: BTreeSet<u64>,
     /// Each PUT BEGIN and each PUT CANCEL frame that stood in the link's queue toward the owner behind a turn of the driver, and none that a link rule or a link fault dropped at its send: its kind, its request field, and its session epoch and send sequence. A session gives each frame it stages a sequence of its own, a resend included, so a resend counts beside the frame it repeats, and a frame that waits on the link at a silent owner's address counts once.
     put_frames: BTreeSet<(u8, u64, u64, u64)>,
-    /// The time of each round whose driver turn sent a HELLO toward the owner, and the bootstrap sequence of the last one, by which a HELLO that waits at a silent owner's address counts once.
+    /// The time of each round whose driver turn left a HELLO in the link's queue toward the owner, and the bootstrap sequence of the last one, by which a HELLO that waits at a silent owner's address counts once. A HELLO that a link rule or a link fault dropped at its send was taken by the link and never queued, and is not listed.
     hellos: Vec<u64>,
     last_hello: u64,
     /// Heap allocations on this thread inside the driver's calls; the link keeps its own out of the count.
