@@ -642,7 +642,7 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   Behind a repetition's mark, and as the first piece of a repetition, `as` renames each
 ///   word that may end the path there as the source spells it. The first piece of a
 ///   repetition reads the words that may end the path ahead of the repetition; a word, `::`,
-///   a comma, a brace and a parameter leave none of them, and a repetition that may stand no
+///   a comma, a `*`, a brace and a parameter leave none of them, and a repetition that may stand no
 ///   time, with the mark `?` or `*`, keeps them beside what its pieces leave, through
 ///   repetitions that stand one behind the other or one inside another. The reader expands
 ///   no macro: it reads which spelled words may stand last.
@@ -801,8 +801,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // `set` and the `shared` that its `)` restores. A repetition that stands once
                 // or more keeps what its pieces leave, and `entered` holds `None` for it. A
                 // word behind a `$` is a macro's parameter and ends the path with no name
-                // that the source spells, and `::`, a comma and a brace leave no word to end
-                // it.
+                // that the source spells, and `::`, a comma, a `*` and a brace leave no word
+                // to end it.
                 let (mut last, mut set, mut shared) = (None, 0_usize, None);
                 ends.clear();
                 entered.clear();
@@ -835,7 +835,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                                 kept(&mut ends, word, &mut room)?;
                             }
                         }
-                        (Piece::Mark(b':' | b','), ..) => {
+                        (Piece::Mark(b':' | b',' | b'*'), ..) => {
                             cleared(&mut ends, &mut set, &mut shared);
                             last = None;
                         }
@@ -853,7 +853,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             cleared(&mut ends, &mut set, &mut shared);
                             (braces, last) = (braces.saturating_sub(1), None);
                         }
-                        (Piece::Mark(b'*' | b'$'), ..) => {}
+                        (Piece::Mark(b'$'), ..) => {}
                         (Piece::Mark(b'('), Some(Piece::Mark(b'$')), _) => {
                             let close = group(&mut groups, &mut room, read, true)?;
                             let close = close.map(|behind| behind - 1);

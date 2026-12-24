@@ -1609,6 +1609,23 @@ fn started(constant: &str, values: [&str; 2], text: &str, name: &str) -> (String
     (source, start)
 }
 
+/// A `*` in the path of a `use` brings every name of a module and spells none, so inside a
+/// repetition it leaves no word to end the path, as it leaves none outside one. In the
+/// first import the repetition holds the `*` alone and stands once or more, so the import
+/// never ends with the name ahead of it, and the start by the new name draws no line: a
+/// reader whose `*` leaves the words ahead of it refuses the source. In the second the
+/// repetition may stand no time, and with no turn of it the import brings the name: the
+/// start draws its line, written by hand, which a reader that drops the words a repetition
+/// was entered with at a `*` loses.
+#[test]
+fn a_star_in_a_repetition_of_a_use_leaves_no_word_to_rename() {
+    let values = ["python3", "git"];
+    let (source, _) = started("P", values, "use crate::P$(*)+ as TOOL;", "TOOL");
+    assert_eq!(launched(&source), [] as [&str; 0]);
+    let (source, start) = started("P", values, "use crate::P$(*)? as TOOL;", "TOOL");
+    assert_eq!(launched(&source), [start]);
+}
+
 /// A word `use` opens an import only where it is the keyword. A constant may be named
 /// `r#use` and a macro's parameter `$use`, and in the path of a `use` each is a piece of that
 /// import as any other name and parameter. In the first source the constant `r#use` stands
