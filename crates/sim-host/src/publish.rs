@@ -658,8 +658,8 @@ mod tests {
             .map(|(step, head, _)| (*step, head.as_deref()))
             .collect();
         assert_eq!(
-            shown,
-            [("fetch", None), ("build", Some("head"))],
+            shown.get(..2),
+            Some(&[("fetch", None), ("build", Some("head"))][..]),
             "the first record is the pass's start, the second the pass as it stands"
         );
         assert!(

@@ -1,5 +1,9 @@
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::Duration;
 
 use super::{ACCEPTANCE, READINESS, moved};
 use crate::heap::limited;
@@ -10,6 +14,7 @@ use crate::measurement_frame::test_support::members;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::recovery_packages;
+use crate::red_green::evidence::tests::mkfifo;
 use crate::sizing_worksheet::WORKSHEET;
 use crate::sizing_worksheet::spans;
 use crate::text::Text;
@@ -340,6 +345,60 @@ fn a_record_that_is_no_regular_file_is_refused() {
     assert_eq!(refusal.kind(), Kind::Refused);
     let sentence = refusal.sentence().to_string();
     assert!(sentence.starts_with("acceptance record "), "{sentence}");
+    assert!(sentence.ends_with(" is not a regular file"), "{sentence}");
+}
+
+/// A dangling symlink occupies the record path, so the reader reports that path as unreadable.
+#[test]
+fn a_dangling_link_at_a_record_s_name_is_refused_by_name_and_a_link_that_resolves_is_read() {
+    let rows = [
+        (ACCEPTANCE, "acceptance record", false),
+        (READINESS, "readiness record", false),
+        (READINESS, "readiness record", true),
+    ];
+    for (record, what, alone) in rows {
+        let tree = pinned();
+        if alone {
+            fs::remove_file(tree.0.join(ACCEPTANCE)).expect("the acceptance record is removed");
+        }
+        fs::remove_file(tree.0.join(record)).expect("the record is removed");
+        symlink("gone.json", tree.0.join(record)).expect("the link is made");
+        let refusal = moved(&tree.0, &sha(WORKSHEET_TEXT)).expect_err("the entry stands");
+        assert_eq!(refusal.kind(), Kind::Refused, "{record}");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!("{what} {record} is unreadable: No such file or directory (os error 2)"),
+            "alone: {alone}"
+        );
+    }
+    let tree = pinned();
+    for record in [ACCEPTANCE, READINESS] {
+        let kept = tree.0.join(record).with_extension("kept");
+        fs::rename(tree.0.join(record), &kept).expect("the record moves");
+        symlink(&kept, tree.0.join(record)).expect("the link is made");
+    }
+    let one = WORKSHEET_TEXT.replacen("\"value\": null", "\"value\": 4", 1);
+    assert_eq!(named(&tree.0, &one), expected(&one));
+}
+
+#[test]
+fn a_fifo_at_a_record_s_name_is_refused_with_no_wait_for_a_writer() {
+    let tree = pinned();
+    let fifo = tree.0.join(READINESS);
+    fs::remove_file(&fifo).expect("the readiness record is removed");
+    mkfifo(&fifo);
+    let (sent, taken) = channel();
+    let top = tree.0.clone();
+    thread::spawn(move || {
+        sent.send(
+            moved(&top, &sha(WORKSHEET_TEXT)).map_err(|refusal| refusal.sentence().to_string()),
+        )
+    });
+    let read = taken.recv_timeout(Duration::from_secs(20));
+    let _ = fs::OpenOptions::new().read(true).write(true).open(&fifo);
+    let refused = read.expect("the read ends with no writer at the FIFO");
+    let sentence = refused.expect_err("a FIFO is no record");
+    assert!(sentence.starts_with("readiness record "), "{sentence}");
     assert!(sentence.ends_with(" is not a regular file"), "{sentence}");
 }
 

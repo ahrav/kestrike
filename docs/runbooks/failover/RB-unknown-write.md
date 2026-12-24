@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 16 |
+| Revision | 19 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -54,9 +54,13 @@ restart again: the rerun is the supervisor's, and no supervisor ships on this tr
 (HELD-RESTART-LATCH in `host/agent.rs`): each host report seals one diagnostic entry for it, with `entries.phase`
 held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages on it, and while the
 owner reads live the reconciler shows the blocker `RestartHeld` on the shard's row (HELD-RESTART in
-`failover/zone_loop/plan.rs`). The entry's tenure is the `(g, 2E)` of the record the restart read and names no
-session. Where the shard record names a standby on another host, the host-health rule reads the latched process
-held, the host's health bit reads false, and that standby takes the shard over once
+`failover/zone_loop/plan.rs`), except on a row that carries a blocker the plan names ahead of the owner's hold.
+`StandbySilent` is one, on the row of a shard whose named standby the loop reads silent. The loop makes that
+reading only beside an owner whose report does not read `health` `unhealthy`, which a held owner's host seals
+(HOST-HEALTH in `host/agent.rs`), so the blocker stands beside a held restart only in a report whose health
+reading has yet to follow its entry; the owner's entry and the page show the hold there. The entry's tenure is the `(g, 2E)` of the record the restart read and
+names no session. Where the shard record names a standby on another host, the host-health rule reads the latched
+process held, the host's health bit reads false, and that standby's waiting process takes the shard over once
 ([RB-blocker](RB-blocker.md#a-held-owner-on-a-live-host);
 `a_restart_held_after_an_unanswered_bump_is_taken_over_by_its_named_standby` in `host/agent_composed_tests.rs`).
 The record then names the writer's former standby owner at a later `E` with no standby, and step 3 routes it to
@@ -75,7 +79,11 @@ and each read of step 4's watch. A capture makes one strongly consistent request
 once, with the times of its issue and of its reply. The commands of
 [reading a store record](README.md#reading-a-store-record) keep no reply, and a second request is another
 observation, so this runbook reads by the two forms below, in bash. Run both in one directory kept for this
-procedure's evidence. Enter a form whole, then type or paste its one line where it waits.
+procedure's evidence. Neither form makes that directory: make it once, as
+`mkdir -m 700 -- <directory>` with `<directory>` an absolute path, and enter it with `cd -- <directory>` in each
+shell that runs a form. Enter a form whole, then type or paste its one line where it waits. Each form exports
+`LC_ALL=C` behind its unsets, as the store read does, so its own checks and each program it starts, `date`, `sed`,
+`jq` and `base64` among them, run under the C locale.
 
 The capture takes the key `shard#<shard>`:
 
@@ -84,7 +92,7 @@ The capture takes the key `shard#<shard>`:
   shopt -u nocasematch; umask 077; set -C
   unset -n LC_ALL pk probe refusal expected issued replied base &&
   unset -v LC_ALL pk probe refusal expected issued replied base &&
-    LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
+    export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
   case $probe in
@@ -123,7 +131,7 @@ The check takes the name the capture printed and makes no request:
   shopt -u nocasematch
   unset -n LC_ALL base pk ver val fields s &&
   unset -v LC_ALL base pk ver val fields s &&
-    LC_ALL=C && IFS= read -r base || { echo 'no capture'; exit 2; }
+    export LC_ALL=C && IFS= read -r base || { echo 'no capture'; exit 2; }
   pk=$(sed -n '1s/^pk: //p' "$base.read") && [ -n "$pk" ] ||
     { echo 'no capture'; exit 2; }
   jq -e -s 'length == 1 and (.[0] | type == "object"
