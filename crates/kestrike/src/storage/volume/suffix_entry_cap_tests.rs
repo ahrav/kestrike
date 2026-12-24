@@ -1485,9 +1485,6 @@ fn a_successor_that_misreads_a_suffix_block_and_fills_nothing_is_served_after_ho
     );
 }
 
-/// A successor whose load misread a removal and an insert of the predecessor's suffix removes the same key and
-/// attempts a fill at the count it restored: every judged key is served by the third tenure, whose fault-free load
-/// replays both misread blocks.
 #[test]
 fn every_fill_a_successor_acknowledges_behind_a_misread_removal_is_served_after_host_loss() {
     let cap = layout().entries as u8;
@@ -1680,8 +1677,7 @@ struct Narrowed {
 /// publishes a checkpoint of `narrow - 1` members in slots below `narrow - 1`, opens its suffix and acknowledges the
 /// fill of the tail key, which takes a slot at or past `narrow`. The second tenure misreads the suffix block that
 /// holds that fill, so its load restores `narrow - 1` entries and reports no damage, and it attempts the fill of the
-/// new key into its one free slot. That fill shares neither the slot nor the unit of the misread one, so a replay
-/// of the record keeps both once the second tenure acknowledges it. The third tenure's load meets no fault.
+/// new key into its one free slot.
 fn narrowed_successor(narrow: usize, fills: bool) -> Narrowed {
     let keys = keys(narrow);
     let (records, medium, slot) = wide_first_tenure(&keys, Tail::Suffix);
@@ -2522,8 +2518,9 @@ fn capacity_history(
     for &n in covered {
         super::super::sim_tests::acknowledged_invalidation(&records, key(n));
     }
+    let removed = first.removed == Some(absent);
     assert!(
-        kept.contains(&absent),
+        kept.contains(&absent) || removed,
         "premise: the first tenure acknowledged the fill of key {absent}"
     );
     let mut judged: Vec<u8> = kept.into_iter().filter(|&n| n != absent).collect();
@@ -2554,10 +2551,16 @@ fn capacity_history(
             suffix.session,
             suffix.certified,
         );
+        let names = match block.as_slice() {
+            [Record::Insert(entry)] => !removed && entry.key == key(absent),
+            [Record::Remove { identity, .. }] => removed && identity.key == key(absent),
+            _ => false,
+        };
         assert!(
-            matches!(block.as_slice(), [Record::Insert(entry)] if entry.key == key(absent)),
+            names,
             "premise: the device unit the second tenure's load misreads holds the block at the certified end of \
-             the first tenure's suffix, whose one record is the insert of key {absent}: {block:?}"
+             the first tenure's suffix, whose one record is the insert of key {absent}, or its removal where the \
+             first tenure removed it: {block:?}"
         );
     }
     let absent = stored(&storage, (&record, &medium), absent).expect(
@@ -3147,4 +3150,44 @@ fn control_with_the_closed_suffix_read_the_eviction_and_the_fill_behind_it_apply
         (MetadataOutcome::Open, &vec![evicted], &vec![evicted], 0),
         "read as an open tail, the eviction's REMOVE and the fill's INSERT apply (Plant::OpenTail fails here)"
     );
+}
+
+fn removal_in_the_misread_block() -> Capacity {
+    let first = First {
+        removed: Some(1),
+        ..First::default()
+    };
+    capacity_history((49, first), (&[1], 1), 1, None)
+}
+
+#[test]
+fn a_successor_that_omitted_an_entry_whose_removal_stands_in_a_closed_block_acknowledges_a_fill_the_next_load_refuses_for_its_units()
+ {
+    let seen = removal_in_the_misread_block();
+    let second = seen.second.report;
+    assert_eq!(
+        (second.suffix_tails, second.suffix_damage, second.omitted),
+        (1, 0, 1),
+        "the second tenure's load takes the block of the INVALIDATE's REMOVE for the tail, and its conversion \
+         omits the covered entry"
+    );
+    assert_eq!(
+        seen.third.report.suffix_closed, 1,
+        "the third tenure's load stops the first tenure's suffix at its certified end, below the REMOVE"
+    );
+    judge_registered(&seen);
+}
+
+#[test]
+fn control_with_the_closed_suffix_read_the_removal_applies_and_the_next_load_opens_at_the_unit_capacity()
+ {
+    use crate::storage::recovery::delta_replay::{PLANT, Plant};
+    PLANT.with(|plant| plant.set(Some(Plant::OpenTail)));
+    let seen = super::super::sim_tests::inline(removal_in_the_misread_block);
+    PLANT.with(|plant| plant.set(None));
+    assert_eq!(
+        seen.third.report.suffix_closed, 0,
+        "read as an open tail, the first tenure's suffix is read to its end (Plant::OpenTail fails here)"
+    );
+    judge_served(&seen, (49, 0));
 }
