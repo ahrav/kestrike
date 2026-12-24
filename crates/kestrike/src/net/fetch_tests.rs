@@ -5249,3 +5249,102 @@ fn a_lost_error_behind_a_start_ends_the_get_with_the_owner_s_status_at_the_first
         "the owner's status ends the get at the reader's first retried ACK"
     );
 }
+
+/// A START that names bytes under the allocation 0, which no owner issues, ends the request where it would bind the manifest: `Failed` with `IntegrityError`, decided by the client itself with a CANCEL `Cancelled`, as a START above the caps is. Nothing of that manifest is held or handed out behind it, so no get completes with 0 in an allocation's place.
+#[test]
+fn a_start_of_bytes_under_the_allocation_zero_ends_the_request_and_binds_nothing() {
+    let crc = Crc32c::detect();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let pool = super::packet::test_pool(4, 1).unwrap();
+    let mut client = client(&releases, 1, 8, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = Header {
+        allocation: 0,
+        ..start_for(&get, 8192)
+    };
+    client.start(SESSION, &start, 5_000);
+    let terminal = client.core.terminal(&client.requests, id);
+    assert_eq!(
+        terminal.map(|terminal| (terminal.outcome, terminal.decided_by, terminal.decided_us)),
+        Some((
+            Outcome::Failed(Status::IntegrityError),
+            Decider::Cancel,
+            5_000
+        )),
+        "the client refuses the manifest at the START's time"
+    );
+    assert_eq!(
+        client.requests.fetch(id).map(|fetch| fetch.admitted()),
+        Some(1),
+        "the refused START counts as a frame the client admitted"
+    );
+    // The owner's DATA and COMPLETE of that manifest follow.
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 0, 5_000);
+    client.complete(
+        SESSION,
+        &Header {
+            kind: Kind::Complete,
+            index: 1,
+            ..start
+        },
+    );
+    assert!(
+        client.take(id).is_none(),
+        "no fragment of the refused manifest is handed out"
+    );
+    assert_eq!(
+        client.outcome(id),
+        Some(Outcome::Failed(Status::IntegrityError)),
+        "the COMPLETE of the refused manifest completes nothing"
+    );
+    let cancel = last_sent(&mut client, 5_000);
+    assert_eq!(
+        (cancel.kind, cancel.status),
+        (Kind::Cancel, Status::Cancelled as u16)
+    );
+    assert_eq!(client.report().outcomes.cancelled, 1);
+    assert!(client.close(id));
+    assert_eq!(client.reserved(), 0);
+}
+
+/// An object with no byte has no fragment to carry an allocation to the driver, so a START of no bytes binds under the allocation 0 as under any other, and its COMPLETE completes the get.
+#[test]
+fn a_start_of_no_bytes_under_the_allocation_zero_binds_and_completes() {
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 8, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = Header {
+        allocation: 0,
+        ..start_for(&get, 0)
+    };
+    client.start(SESSION, &start, 0);
+    assert_eq!(client.outcome(id), None, "the START ends nothing");
+    assert_eq!(
+        last_sent(&mut client, 0).kind,
+        Kind::Ack,
+        "the bound manifest's receipt goes out"
+    );
+    client.complete(
+        SESSION,
+        &Header {
+            kind: Kind::Complete,
+            ..start
+        },
+    );
+    let terminal = client.core.terminal(&client.requests, id);
+    assert_eq!(
+        terminal.map(|terminal| (terminal.outcome, terminal.decided_by)),
+        Some((Outcome::Complete, Decider::Owner))
+    );
+    assert!(
+        client.take(id).is_none(),
+        "an object with no byte has no fragment"
+    );
+    assert!(client.close(id));
+}
