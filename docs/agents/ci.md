@@ -5300,10 +5300,10 @@ at most 1 MiB more and ends the row's wait when the thread has written what
 it was handed; a signal recorded in that wait stops the row's group, as one
 recorded while the `cargo` runs does. Behind a recorded signal or a wait
 that failed, the hook reads at most 1 MiB more of the pipe, hands the thread
-what the queue takes and waits at most one second for the thread to end. A
-thread that still writes at that bound ends a push that no signal ended
-with exit 120, in the place of the refused row's line, so no later row
-starts beside it. Where a write fails, as on a standard output
+what the queue takes and waits at most one second for the thread to end.
+Where the row is refused for a failed read of its pipe and the thread still
+writes at that bound, the push ends with exit 120 in the place of the row's
+line, so no later row starts beside that thread. Where a write fails, as on a standard output
 opened for reading alone, the hook reads on, writes and keeps no more of
 that row's output and ends the push with exit 120 once
 the row's `cargo` has exited. A process of the row that outlives the row's
