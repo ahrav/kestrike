@@ -8514,14 +8514,24 @@ fn stalled_with<L>(
     printed: std::process::Stdio,
     take: impl Fn() -> std::io::Result<L>,
 ) -> (String, std::process::ExitStatus) {
-    stalled_by(case, env, printed, false, None, take)
+    stalled_by(case, env, printed, Term::Unsent, None, take)
+}
+
+/// `Term` is what a stalled case's driver does with SIGTERM.
+#[derive(Clone, Copy, PartialEq)]
+enum Term {
+    Unsent,
+    /// The driver sends SIGTERM after the child blocks on another write.
+    Sent,
+    /// The child starts with SIGTERM's action set to `SIG_IGN`, and the driver sends SIGTERM as for `Sent`.
+    SentOverIgnored,
 }
 
 fn stalled_by<L>(
     case: &str,
     (name, root): (&str, &Path),
     printed: std::process::Stdio,
-    signalled: bool,
+    term: Term,
     extra_env: Option<(&str, &Path)>,
     take: impl Fn() -> std::io::Result<L>,
 ) -> (String, std::process::ExitStatus) {
@@ -8556,6 +8566,18 @@ fn stalled_by<L>(
     command.env(name, root).stdin(marker).stderr(out);
     command.envs(extra_env);
     command.env_remove(super::extend::NOTIFY_SOCKET);
+    if term == Term::SentOverIgnored {
+        use std::os::unix::process::CommandExt;
+        let ignored = || {
+            // SAFETY: `SIG_IGN` is a valid action for SIGTERM, and `signal` is async-signal-safe.
+            match unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) } {
+                libc::SIG_ERR => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        };
+        // SAFETY: the hook runs in the forked child ahead of its exec and makes one async-signal-safe call.
+        unsafe { command.pre_exec(ignored) };
+    }
     let mut quiet = super::binding::spawn_quiet();
     let spawned = super::binding::spawned(&mut quiet, command.stdout(printed));
     drop(quiet);
@@ -8591,9 +8613,11 @@ fn stalled_by<L>(
     let returned = root.join("ended").exists();
     assert!(!returned, "{case}: the refusal returned past a full pipe");
     assert_eq!(fill(&mut filling), 0, "{case}: the pipe stayed full");
-    let filler = match signalled {
-        true => filler - term_behind_a_page(case, child.0.id(), &pipe, filler),
-        false => filler,
+    let filler = match term {
+        Term::Sent | Term::SentOverIgnored => {
+            filler - term_behind_a_page(case, child.0.id(), &pipe, filler)
+        }
+        Term::Unsent => filler,
     };
     drop((lock, filling));
     let (sent, text) = std::sync::mpsc::channel();
@@ -12334,6 +12358,24 @@ fn sent(status: &str, signal: libc::c_int) -> Option<Sent> {
     })
 }
 
+fn term_taken(
+    mut status: impl FnMut() -> std::io::Result<String>,
+    limit: std::time::Instant,
+) -> Result<Sent, (Option<Sent>, std::io::Result<String>)> {
+    loop {
+        let text = status();
+        let read = text.as_deref().ok();
+        let read = read.and_then(|text| sent(text, libc::SIGTERM));
+        if let Some(ended @ (Sent::Taken | Sent::Ended)) = read {
+            return Ok(ended);
+        }
+        if std::time::Instant::now() >= limit {
+            return Err((read, text));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 fn term_behind_a_page(case: &str, pid: u32, pipe: &std::io::PipeReader, filler: usize) -> usize {
     use std::io::Read;
     use std::os::fd::AsRawFd;
@@ -12377,20 +12419,11 @@ fn term_behind_a_page(case: &str, pid: u32, pipe: &std::io::PipeReader, filler: 
     // SAFETY: `pid` names the caller's unreaped child.
     let killed = unsafe { libc::kill(pid, libc::SIGTERM) };
     assert_eq!(killed, 0, "{case}: the signal");
-    // The poll waits for SIGTERM's shared pending bit to clear or for `State:` to report `Z (zombie)`.
-    loop {
-        let status = std::fs::read_to_string(format!("/proc/{pid}/status"));
-        let read = status.as_deref().ok();
-        let read = read.and_then(|text| sent(text, libc::SIGTERM));
-        if matches!(read, Some(Sent::Taken | Sent::Ended)) {
-            break;
-        }
-        let waited = began.elapsed() < STALL_LIMIT;
-        assert!(
-            waited,
+    let status = || std::fs::read_to_string(format!("/proc/{pid}/status"));
+    if let Err((read, status)) = term_taken(status, began + STALL_LIMIT) {
+        panic!(
             "{case}: the child's status shows the signal neither taken nor the child ended: {read:?} from {status:?}"
         );
-        std::thread::sleep(Duration::from_millis(1));
     }
     PAGE
 }
@@ -12449,6 +12482,10 @@ fn stalled_native_child(root: &Path) {
         std::panic::set_hook(Box::new(|_| {}));
     }
     put("held", "");
+    let started = term_action();
+    // SAFETY: `SIG_DFL` is a valid action for SIGTERM.
+    let reset = unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) };
+    assert_ne!(reset, libc::SIG_ERR, "{row}: SIGTERM's default action");
     let owner = || {
         super::commands::owner_held(&base, 1, |lock| {
             taken(state, 1, boot, false).unwrap();
@@ -12491,7 +12528,22 @@ fn stalled_native_child(root: &Path) {
     };
     // SAFETY: The owner's hold keeps the log callback installed during the call.
     let behind = parse() && unsafe { HeldLog::begin() }.is_some();
+    put("term", &format!("{started} {}", term_action()));
     put("ended", &format!("{exit} {behind}"));
+}
+
+fn term_action() -> &'static str {
+    let mut action = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: A null new-action pointer requests the installed action; `action` provides writable storage
+    // for one `sigaction`.
+    let read = unsafe { libc::sigaction(libc::SIGTERM, std::ptr::null(), action.as_mut_ptr()) };
+    assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: the successful call filled `action`.
+    match unsafe { action.assume_init() }.sa_sigaction {
+        libc::SIG_DFL => "default",
+        libc::SIG_IGN => "ignored",
+        _ => "caught",
+    }
 }
 
 /// `expected = None` matches only an absent `cell-unstopped` entry. `marked` returns an error if the entry is a symlink, FIFO, or directory.
@@ -12613,8 +12665,7 @@ fn the_stalled_case_s_signal_reads_taken_only_from_one_whole_status_whose_shared
     let driver = &driver[..driver.find("\n}\n").unwrap()];
     let order = [
         "libc::kill(pid, libc::SIGTERM)",
-        "sent(text, libc::SIGTERM)",
-        "if matches!(read, Some(Sent::Taken | Sent::Ended)) {\n            break;",
+        "if let Err((read, status)) = term_taken(status, began + STALL_LIMIT) {\n        panic!(",
     ];
     for step in order {
         assert_eq!(driver.matches(step).count(), 1, "{step}");
@@ -12622,6 +12673,55 @@ fn the_stalled_case_s_signal_reads_taken_only_from_one_whole_status_whose_shared
     let places = order.map(|step| driver.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
     assert!(driver.ends_with("\n    }\n    PAGE"), "the driver's end");
+}
+
+#[test]
+fn the_stalled_case_s_poll_returns_on_taken_or_ended_and_at_its_limit_with_its_last_reading() {
+    use std::time::{Duration, Instant};
+    let status = |state: &str, shared: &str| format!("State:\t{state}\nShdPnd:\t{shared}\n");
+    let pending = status("S (sleeping)", "0000000000004000");
+    let taken = status("S (sleeping)", "0000000000000000");
+    let zombie = status("Z (zombie)", "0000000000004000");
+    let polled = |script: &[&str], limit: Duration| {
+        let mut reads = 0;
+        let status = || {
+            reads += 1;
+            match script.get(reads - 1).or(script.last()) {
+                Some(text) => Ok((*text).to_owned()),
+                None => Err(std::io::Error::other("the row's status is unread")),
+            }
+        };
+        let began = Instant::now();
+        let polled = term_taken(status, began + limit);
+        (polled, reads, began.elapsed())
+    };
+    const FAR: Duration = Duration::from_secs(60);
+    let (read, reads, _) = polled(&[&pending, "", &pending, &taken], FAR);
+    assert_eq!(
+        (read.ok(), reads),
+        (Some(Sent::Taken), 4),
+        "pending, no reading, pending, then taken"
+    );
+    let (read, reads, _) = polled(&[&zombie], FAR);
+    assert_eq!((read.ok(), reads), (Some(Sent::Ended), 1), "a zombie");
+    let (read, reads, _) = polled(&[&taken], Duration::ZERO);
+    assert_eq!(
+        (read.ok(), reads),
+        (Some(Sent::Taken), 1),
+        "a taken reading behind a passed limit"
+    );
+    const NEAR: Duration = Duration::from_millis(50);
+    let (read, reads, spent) = polled(&[], NEAR);
+    assert!(
+        matches!(&read, Err((None, Err(_)))) && reads > 1 && spent >= NEAR,
+        "no reading until the limit: {read:?} behind {reads} reads in {spent:?}"
+    );
+    let (read, reads, spent) = polled(&[&pending], NEAR);
+    assert!(
+        matches!(&read, Err((Some(Sent::Pending), Ok(text))) if *text == pending),
+        "a pending reading until the limit: {read:?}"
+    );
+    assert!(reads > 1 && spent >= NEAR, "{reads} reads in {spent:?}");
 }
 
 #[test]
@@ -12679,6 +12779,14 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         ),
         ("unwind", ["true", ""], Ok(None), false, "", "unwound"),
         (
+            "ignored",
+            ["true", "true true"],
+            Ok(Some((0, true))),
+            false,
+            "",
+            "0",
+        ),
+        (
             "openssl",
             ["true", ""],
             Ok(Some((1, false))),
@@ -12713,7 +12821,11 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             }
             Ok(())
         };
-        let signalled = row != "openssl";
+        let term = match row {
+            "openssl" => Term::Unsent,
+            "ignored" => Term::SentOverIgnored,
+            _ => Term::Sent,
+        };
         // The signalled path frees one 4096-byte page and waits for the child to block on another
         // write before it signals. The `openssl` row's drain can fit in that page, and its child then
         // ends without blocking again, so the row reads its failed end record unsignalled.
@@ -12721,11 +12833,20 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             case,
             (STALLED_NATIVE, root),
             Stdio::null(),
-            signalled,
+            term,
             extra_env,
             take,
         );
         assert!(ended.success(), "{row}: {ended}");
+        let started = match term {
+            Term::SentOverIgnored => "ignored",
+            _ => "default",
+        };
+        assert_eq!(
+            state::read(root, "term").unwrap(),
+            Some(format!("{started} default")),
+            "{row}: SIGTERM's action at the child's start and behind the owner's end"
+        );
         let behind = state::read(root, "ended").unwrap();
         assert_eq!(behind, Some(format!("{exit} true")), "{row}: {ended}");
         let banner = "owner serving until 18446744073709551615.999999999s or SIGTERM\n";
