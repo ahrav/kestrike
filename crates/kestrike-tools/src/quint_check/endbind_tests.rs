@@ -172,7 +172,7 @@ fn compare(model: &[u8], say: &dyn Fn(&str)) {
 
 #[test]
 fn recorded_argv_and_texts_hold_and_model_copy_digests_hold_under_the_recorded_model_alone() {
-    let model = fs::read(source().join(MODEL)).unwrap();
+    let model = crate::quint_check::sweep_tests::read_bytes(&source(), MODEL).unwrap();
     compare(&model, &recorded_tests::noticed);
     let mut changed = model;
     changed.push(b'\n');
@@ -206,7 +206,8 @@ fn recorded_argv_and_texts_hold_and_model_copy_digests_hold_under_the_recorded_m
 
 #[test]
 fn each_mutation_names_one_unique_text_of_the_model() {
-    let model = crate::text::newlines(fs::read_to_string(source().join(MODEL)).unwrap());
+    let model = crate::quint_check::sweep_tests::source_text(&source(), MODEL);
+    let model = crate::text::newlines(model);
     let mut n = 0;
     for case in cases()
         .unwrap()
@@ -264,7 +265,7 @@ fn the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_reci
     assert_eq!(declared.traces().len(), 27);
     verify_fixtures(&directory, &source(), declared.key(), declared.traces()).unwrap();
     let changed = Scratch::new("endbind-model");
-    let mut model = fs::read(source().join(MODEL)).unwrap();
+    let mut model = crate::quint_check::sweep_tests::read_bytes(&source(), MODEL).unwrap();
     fs::write(changed.0.join(MODEL), &model).unwrap();
     verify_fixtures(&directory, &changed.0, declared.key(), declared.traces()).unwrap();
     model.push(b'\n');
@@ -478,7 +479,7 @@ fn a_missing_or_undecodable_model_names_its_path() {
             refusal.starts_with(&format!("{}: ", path.display())),
             "{refusal}"
         );
-        fs::copy(source().join(MODEL), &path).unwrap();
+        crate::quint_check::sweep_tests::restaged(&source(), MODEL, &dir.0).unwrap();
         assert_eq!(inputs(&typecheck, &dir.0).unwrap().len(), 2);
         seen.push(state.to_owned());
     }
