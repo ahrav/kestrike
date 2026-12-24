@@ -27,10 +27,12 @@
  *
  * `stop` runs the words behind `--`, waits for the service's exit on the state
  * directory's lock, which a `serve` holds from ahead of its first removal to
- * its exit, and ends at 0 only where those words ended at 0, no `end` record
- * stood ahead of them, the `end` record behind them reads `ok=true`, and the
- * host's free hugepages equal that record's first count. The wait has no
- * bound of its own: a service that keeps itself alive keeps the lock.
+ * its exit, and ends at 0 only where those words ended at 0, a whole `ready`
+ * record named a run ahead of them and no `end` record stood, the `end`
+ * record behind them is that run's, a `serve`'s with no stage held and
+ * `ok=true` as its last pair, and the host's free hugepages equal that
+ * record's first count. The wait has no bound of its own: a service that
+ * keeps itself alive keeps the lock.
  *
  * A record holds `key=value` pairs, one a line, and a line the same pairs a
  * space apart. `format`, `word` and `run` (the start's identity) open both;
@@ -1153,45 +1155,96 @@ static int serve(struct start *start)
 }
 
 /*
+ * Reads the record `name` of the held state directory `state` into `text`,
+ * of RECORD + 3 bytes, behind a line feed at its start, as the hosted
+ * program's reader takes a record: the entry opened without blocking and
+ * with no link followed, held on its descriptor to a regular file of root or
+ * of this user that neither its group nor others can write, whole inside a
+ * record's bound, with no NUL byte, and ended by a line feed. Returns the
+ * record's length, or -1.
+ */
+static ssize_t record_read(int state, const char *name, char *text)
+{
+	int file = openat(state, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+	struct stat entry;
+	ssize_t length = -1;
+
+	text[0] = '\n';
+	if (file >= 0 && fstat(file, &entry) == 0 && S_ISREG(entry.st_mode) &&
+	    (entry.st_uid == 0 || entry.st_uid == geteuid()) && (entry.st_mode & 022) == 0)
+		length = read(file, text + 1, RECORD + 1);
+	if (file >= 0)
+		close(file);
+	if (length < 1 || length > RECORD || text[length] != '\n')
+		return -1;
+	text[length + 1] = '\0';
+	return strlen(text) == (size_t)length + 1 ? length : -1;
+}
+
+/* Whether `pair`, a key with its value, is a whole line of the record `text`. */
+static int paired(const char *text, const char *pair)
+{
+	size_t length = strlen(pair);
+	const char *at = text;
+
+	while ((at = strstr(at + 1, pair)) != NULL && (at[-1] != '\n' || at[length] != '\n'))
+		;
+	return at != NULL;
+}
+
+/*
  * `stop`, as the head of this file states it, for the state directory at
- * `path` and the service manager's stop `words`. The step holds no runtime,
- * so its child is no copy of a process that holds one, and the words run
- * whatever the state directory reads.
+ * `path` and the service manager's stop `words`, by the hosted `stop`'s rule.
+ * Ahead of the words it notes the run that a whole `ready` record names, a
+ * `serve`'s, whose writer puts the start's time last, and whether an `end`
+ * record stands; only a lookup that finds the entry absent counts as absent.
+ * The words run whatever the state directory reads, and the step holds no
+ * runtime, so its child is no copy of a process that holds one. A stop that
+ * found no run has no start to bind the `end` record to.
  */
 static int stop(const char *path, char **words)
 {
-	char record[RECORD + 1], count[COUNT], *first;
+	char ready[RECORD + 3], end[RECORD + 3], run[RECORD] = "run=", count[COUNT];
 	uint64_t kilobytes = 0, pages = 0;
+	const char *why, *first, *last;
 	struct stat entry;
-	const char *why;
-	ssize_t length = -1;
 	pid_t child;
 	int state = private_open(path, S_IFDIR, 022, &why);
-	int stood = state >= 0 && fstatat(state, "end", &entry, AT_SYMLINK_NOFOLLOW) == 0;
-	int file, ended = -1;
+	ssize_t length = state < 0 ? -1 : record_read(state, "ready", ready);
+	int stood = state < 0 || fstatat(state, "end", &entry, AT_SYMLINK_NOFOLLOW) == 0 ? 1 :
+		    errno == ENOENT ? 0 : -1;
+	int ended = -1;
 
+	for (last = ready + (length < 0 ? 0 : length); last > ready && last[-1] != '\n'; last--)
+		;
+	first = length < 0 ? NULL : strstr(ready, "\nrun=");
+	if (first != NULL && paired(ready, "format=1") && paired(ready, "word=serve") &&
+	    strncmp(last, "start_us=", 9) == 0)
+		sscanf(first, "\nrun=%[^\n]", run + 4);
 	if (posix_spawnp(&child, words[0], NULL, NULL, words, environ) != 0 ||
 	    waitpid(child, &ended, 0) != child || !WIFEXITED(ended) || WEXITSTATUS(ended) != 0)
 		return failed("the stop's words did not run to an exit at 0", "");
 	if (state < 0)
 		return failed("--state: ", why);
-	if (stood)
-		return failed("an end record stood ahead of the stop's words: no served start was up",
-			      "");
+	if (stood > 0)
+		return failed("an end record stood ahead of the stop's words: ", "no served start was up");
+	if (stood < 0)
+		return failed("the end record could not be looked up ahead of the stop's words", "");
+	if (run[4] == '\0')
+		return failed("no whole ready record stood ahead of the stop's words: ",
+			      "the end record behind them is bound to no start");
 	/* A start holds this lock to its exit: in hand, the start has ended. */
 	if (!locked(state, LOCK_EX))
 		return failed("the state directory's lock was not taken", "");
-	file = openat(state, "end", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-	if (file >= 0) {
-		length = read(file, record, RECORD);
-		close(file);
-	}
-	if (length < 9)
+	length = record_read(state, "end", end);
+	if (length < 0)
 		return failed("the state directory holds no whole end record", "");
-	record[length] = '\0';
+	if (!paired(end, run))
+		return failed("the end record is another start's than the one that was up", "");
 	/* The verdict is the record's last pair, so a record cut short has none. */
-	first = strstr(record, "\nfirst=");
-	if (strcmp(record + length - 9, "\nok=true\n") != 0 || first == NULL ||
+	first = strstr(end, "\nfirst=");
+	if (!paired(end, "format=1") || !paired(end, "word=serve") || !paired(end, "held=none") ||
+	    length < 8 || strcmp(end + length - 8, "\nok=true\n") != 0 || first == NULL ||
 	    sscanf(first, "\nfirst=%" SCNu64 "kB:%" SCNu64, &kilobytes, &pages) != 2 ||
 	    pages > INT64_MAX)
 		return failed("the end record reads no stop that freed", "");

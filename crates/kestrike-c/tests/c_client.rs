@@ -455,18 +455,22 @@ mod program {
         }
     }
 
-    /// `stop` runs its words as a child and judges what they leave. It
-    /// ends at 0 only where the words ended at 0, no `end` record stood
-    /// ahead of them, the record behind them ends with the verdict
-    /// `ok=true`, and the host's free hugepages, which the case reads from
-    /// the kernel's own file, are the record's first count. It reads the
-    /// record behind the exit of the lock's holder: words that leave a
-    /// holder of the entry the first `stop` made, which writes the record a
-    /// second later, pass as well. Each
-    /// other state ends at 1 with its reason: words that end at 3, a record
-    /// that stood ahead of the words, a verdict of `false`, a record cut
-    /// ahead of its last line feed, a first count of one page more than the
-    /// host's, and no record.
+    /// `stop` runs its words as a child and judges what they leave, by the
+    /// hosted `stop`'s rule. It ends at 0 only where the words ended at 0,
+    /// a whole `ready` record named a run ahead of them and no `end` record
+    /// stood, the `end` record behind them is that run's, a `serve`'s with
+    /// no stage held and the verdict `ok=true` as its last pair, and the
+    /// host's free hugepages, which the case reads from the kernel's own
+    /// file, are the record's first count. It reads the record behind the
+    /// exit of the lock's holder: words that leave a holder of the entry
+    /// the first `stop` made, which writes the record a second later, pass
+    /// as well. Each other state ends at 1 with its reason: words that end
+    /// at 3, a record that stood ahead of the words, a record of another
+    /// run, a stage held, a verdict of `false`, a first count of one page
+    /// more than the host's, a record cut ahead of its last line feed, one
+    /// its group can write, no record, and a `ready` record cut ahead of
+    /// its last line feed. Where the host's count moved during the case,
+    /// each failure says so first.
     #[test]
     fn stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count() {
         let scene = Scene::made();
@@ -474,11 +478,18 @@ mod program {
         let pools = Path::new("/sys/kernel/mm/hugepages");
         let pool = entries(pools).into_iter().next().expect("a hugepage pool");
         let size = pool.strip_prefix("hugepages-").expect("a pool's name");
-        let free = fs::read_to_string(pools.join(&pool).join("free_hugepages"));
-        let free: u64 = free.expect("its count").trim().parse().expect("a number");
-        let record = |first: u64, verdict: &str| {
-            format!("format=1\nword=serve\nfirst={size}:{first}\nsecond={size}:0\nok={verdict}")
+        let count = || {
+            let free = fs::read_to_string(pools.join(&pool).join("free_hugepages"));
+            let free = free.expect("its count").trim().parse::<u64>();
+            free.expect("a number")
         };
+        let free = count();
+        let record = |run: &str, held: &str, first: u64, verdict: &str| {
+            let counts = format!("first={size}:{first}\nsecond={size}:0\nthird={size}:{first}");
+            format!("format=1\nword=serve\nrun={run}\nheld={held}\n{counts}\nok={verdict}")
+        };
+        let ready = format!("format=1\nword=serve\nrun=a\nfirst={size}:{free}\nstart_us=5\n");
+        fs::write(scene.state.join("ready"), &ready).expect("the ready record stands");
         let stop = |script: &str| {
             let words = ["stop", "--state", state, "--", "/bin/sh", "-c", script];
             let (status, _, err) = ran(client(), &words.map(str::to_owned));
@@ -487,23 +498,43 @@ mod program {
         };
         let leaves = |record: String| format!("printf '%s' '{record}' > '{state}/end'");
         let failed = |reason: &str| (Some(1), format!("c_client: {reason}\n"));
-        let leaving = leaves(record(free, "true\n"));
-        assert_eq!(stop(&leaving), (Some(0), String::new()));
+        let passed = (Some(0), String::new());
+        let leaving = leaves(record("a", "none", free, "true\n"));
         let held = format!("exec 9<'{state}/c_client.lock'; flock 9; (sleep 1; {leaving}) &");
-        assert_eq!(stop(&held), (Some(0), String::new()));
+        let mut runs = vec![(stop(&leaving), passed.clone()), (stop(&held), passed)];
         let unrun = failed("the stop's words did not run to an exit at 0");
-        assert_eq!(stop("exit 3"), unrun);
-        fs::write(&end, record(free, "true\n")).expect("a record stands");
+        runs.push((stop("exit 3"), unrun));
+        fs::write(&end, record("a", "none", free, "true\n")).expect("a record stands");
         let stood = "an end record stood ahead of the stop's words: no served start was up";
-        assert_eq!(stop("true"), failed(stood));
+        runs.push((stop("true"), failed(stood)));
+        let another = failed("the end record is another start's than the one that was up");
+        runs.push((stop(&leaves(record("b", "none", free, "true\n"))), another));
         let unfreed = failed("the end record reads no stop that freed");
-        assert_eq!(stop(&leaves(record(free, "false\n"))), unfreed);
-        assert_eq!(stop(&leaves(record(free, "true"))), unfreed);
+        let stage = leaves(record("a", "3", free, "true\n"));
+        runs.push((stop(&stage), unfreed.clone()));
+        runs.push((stop(&leaves(record("a", "none", free, "false\n"))), unfreed));
         let other = "the host's free hugepages are not the count ahead of the start: ";
         let other = failed(&format!("{other}{size}:{free}"));
-        assert_eq!(stop(&leaves(record(free + 1, "true\n"))), other);
+        runs.push((
+            stop(&leaves(record("a", "none", free + 1, "true\n"))),
+            other,
+        ));
         let none = failed("the state directory holds no whole end record");
-        assert_eq!(stop("true"), none);
+        let cut = leaves(record("a", "none", free, "true"));
+        runs.push((stop(&cut), none.clone()));
+        runs.push((stop(&format!("umask 002; {leaving}")), none.clone()));
+        runs.push((stop("true"), none));
+        fs::write(scene.state.join("ready"), ready.trim_end()).expect("a cut record stands");
+        let unbound = "no whole ready record stood ahead of the stop's words: the end record behind them is bound to no start";
+        runs.push((stop(&leaving), failed(unbound)));
+        let moved = if count() == free {
+            ""
+        } else {
+            "the host's count moved: "
+        };
+        for (run, (ended, expected)) in runs.into_iter().enumerate() {
+            assert_eq!(ended, expected, "{moved}run {run}");
+        }
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 }
