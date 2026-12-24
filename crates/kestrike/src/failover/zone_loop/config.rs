@@ -280,6 +280,8 @@ pub enum ConfigRefusal {
     AttachStuck,
     /// `detach_settle_us` is not above [`DETACH_SETTLE_FLOOR_US`], so an owner's poll could hold a listing longer
     /// than the settle time.
+    /// `DetachSettle` also reports a settle time at or below `tick_us`. The loop can spend a call only while less
+    /// than `tick_us` has elapsed since the survey's `now_us`.
     DetachSettle,
     /// `detach_settle_us × FENCE_PERIODS` does not fit `u64`, so the fence's working bound has no value.
     FenceBound,
@@ -473,7 +475,8 @@ impl ZoneConfig {
     /// one listing per tick; the target also has to cover attach, enrollment and designation time, which `validate`
     /// leaves to the operator.
     pub fn validate(self) -> Result<ZoneBounds, ConfigRefusal> {
-        self.validated(DETACH_SETTLE_FLOOR_US)
+        let floor_us = DETACH_SETTLE_FLOOR_US.max(self.tick_us);
+        self.validated(floor_us)
     }
 
     /// [`ZoneConfig::validate`] with `floor_us` in place of [`DETACH_SETTLE_FLOOR_US`], for a harness whose owners'

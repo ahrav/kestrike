@@ -404,7 +404,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         tick: &mut Tick<'_>,
         (shard, target, host): (Shard, Target, Option<Host>),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut (impl Attacher + ControlPlane + Provider),
     ) -> (Verdict, Option<Replaced>) {
         let Some(records) = records(tick.view, shard) else {
@@ -642,7 +642,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (shard, record): (Shard, &ShardRecord),
         others: usize,
-        (budget, provider): (&mut Budget, &impl Provider),
+        (budget, provider): (&mut Budget<'_>, &impl Provider),
     ) -> (Verdict, Option<Replaced>) {
         if !budget.spend_write() && others == 0 {
             return (Verdict::Wait(Reason::Budget), None);
@@ -669,7 +669,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         gate: &StandbyGate,
         request: Request,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         budget.spend_write();
         match self.reconciler.latch(gate, request) {
@@ -687,7 +687,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (now_us, surveyed_us): (u64, u64),
         (shard, receipt, others): (Shard, &Receipt, usize),
-        (budget, evidenced): (&mut Budget, bool),
+        (budget, evidenced): (&mut Budget<'_>, bool),
         effects: &mut impl Provider,
     ) -> (Verdict, Option<Replaced>) {
         let config = self.bounds.config();
@@ -716,8 +716,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return (Verdict::Wait(Reason::Settling), None);
             }
         }
-        if !budget.spend_write_and_call() {
-            return (Verdict::Wait(Reason::Budget), None);
+        if let Err(reason) = budget.spend_write_and_call() {
+            return (Verdict::Wait(reason), None);
         }
         let confirms = last.is_some_and(|last| last.attempt == receipt.attempt && last.empty);
         let mut sent = Sent {
@@ -836,7 +836,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         tick: &Tick<'_>,
         (observed, volume, host): (&ShardRecord, VolumeId, Host),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         if let Some(verdict) = admits(tick.view, observed, host) {
             return (verdict, None);
@@ -886,7 +886,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         now_us: u64,
         (observed, volume, instance): (&ShardRecord, VolumeId, InstanceId),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut impl Attacher,
     ) -> (Verdict, Option<Replaced>) {
         let shard = observed.shard;
@@ -901,8 +901,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Err(verdict) = self.shard_unmoved(observed) {
             return (verdict, None);
         }
-        if !budget.spend_call() {
-            return (Verdict::Wait(Reason::Budget), None);
+        if let Err(reason) = budget.spend_call() {
+            return (Verdict::Wait(reason), None);
         }
         let reply = effects.attach(volume, instance);
         if let AttachReply::Accepted | AttachReply::AlreadyListed | AttachReply::Unknown = reply {
@@ -927,7 +927,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         (shard, target): (Shard, Target),
         (volume, host, era): (VolumeId, Host, u32),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
@@ -987,7 +987,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (shard, target): (Shard, Target),
         volume: VolumeId,
         trigger: Trigger,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         let Some(request) = Retirement::new(volume, Role::Spare, target, trigger) else {
             return (self.conflicted(), None);
@@ -1033,7 +1033,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         (shard, target): (Shard, Target),
         (displaced, spare): (VolumeId, (VolumeId, Host)),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<Replaced>) {
         if self.moving().holds(spare.1) {
@@ -1066,13 +1066,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 timing,
             } => (first, second, timing),
             Fenced::Listed { due, overdue } => {
-                let (mut replied, mut spent) = (None, false);
+                let (mut replied, mut unspent) = (None, None);
                 for instance in due {
                     let Some(bound) = witness.bound(instance.as_str()) else {
                         continue;
                     };
-                    if !budget.spend_call() {
-                        spent = true;
+                    if let Err(reason) = budget.spend_call() {
+                        unspent = Some(reason);
                         break;
                     }
                     let reply = effects.detach(Witness::Displaced(bound));
@@ -1084,10 +1084,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if replied.is_none() {
                     self.fence_waited(tick, shard);
                 }
-                let verdict = match (overdue, replied, spent) {
+                let verdict = match (overdue, replied, unspent) {
                     (true, ..) => Verdict::Alarm(Reason::Fence),
                     (_, Some(DetachReply::Unknown), _) => Verdict::Wait(Reason::Unknown),
-                    (_, _, true) => Verdict::Wait(Reason::Budget),
+                    (_, _, Some(reason)) => Verdict::Wait(reason),
                     _ => Verdict::Wait(Reason::Settling),
                 };
                 return (verdict, replied.map(Replaced::Fenced));
@@ -1150,7 +1150,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         view: &ZoneView,
         (shard, volume): (Shard, VolumeId),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) {
         if !budget.writes_left() {
             return;
@@ -1200,7 +1200,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (shard, target): (Shard, Target),
         (observed, volume, others): (&Receipt, VolumeId, usize),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         if observed.attempt == u32::MAX {
             return (Verdict::Alarm(Reason::Attempts), None);
@@ -1252,7 +1252,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         (shard, target): (Shard, Target),
         (observed, volume): (&Receipt, VolumeId),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> Result<Retired, Verdict> {
         let request = Retirement::new(volume, Role::Spare, target, Trigger::VolumeState);
         let Some(request) = request else {

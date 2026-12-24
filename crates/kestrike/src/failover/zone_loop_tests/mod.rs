@@ -21,6 +21,7 @@ mod retention;
 mod single_reach;
 mod slot_host;
 mod spend;
+mod stalled_call;
 mod survey;
 mod takeover_fence;
 mod tick;

@@ -12,8 +12,23 @@
 //!   `Unserved` or of a failed rebuild of a rebuilt gate. A survey's observation, plan and status are private to
 //!   `zone_loop::plan`, whose `ZoneLoop::survey` is their one writer outside test builds (ISSUED-WHOLE), so the
 //!   plan `actuate` runs is the plan the loop made over that survey's observation. Any other call returns a
-//!   [`Discard`] before its first effect. `actuate` reads `now_us` once, at entry; the caller keeps the call's
-//!   steps within the tick.
+//!   [`Discard`] before its first effect. `actuate` reads its clock once on entry, for `now_us`, and again
+//!   before each provider call (CALL-IN-TICK).
+//! - CALL-IN-TICK: the loop spends a call only if the clock reads less than `tick_us` past the survey's `now_us`.
+//!   Each spend of a call reads the clock first: the spend before an attach request, a detach request, a
+//!   fence's detach request, and a create or settling read. On a reading `tick_us` or more past the survey's
+//!   time, or a failed read, the spend takes nothing, the step waits `Reason::Overrun`, and the next survey
+//!   plans it again. After a pause, the loop can spend a call only if the clock still reads less than `tick_us`
+//!   past the survey's `now_us`. `ZoneConfig::validate` requires `detach_settle_us` to exceed `tick_us`, the
+//!   window in which a loop can spend a call for a survey. A settle time that starts at a read of the records
+//!   or of a listing ends after the last spend any loop of the zone makes for a survey taken at or before that
+//!   read (RECORD-SETTLED; RELEASE-SETTLED in `zone_loop::reclaim`).
+//!   The caller owns the clock and passes it as [`Elapsed`]: the clock behind each survey's `now_us`, which in
+//!   `kestrike-reconciler` is the `CLOCK_BOOTTIME` reader `run::serve` takes. Time spent suspended counts
+//!   toward `tick_us`. The provider adapter dates its signatures by a wall clock that may step in either
+//!   direction; CALL-IN-TICK reads the loop's clock alone.
+//!   Two delays stay unbounded: a stop between a spend and the request's first byte, and a request the
+//!   provider executes late.
 //! - ONE-ATTEMPT: each planned step runs at most once per tick. A tick makes at most `writes_per_tick`
 //!   store-writing steps and at most `calls_per_tick` attach requests, detach requests and replacement creates
 //!   together; an attach or detach step spends a call only when it sends a request, and a replacement's create
@@ -241,7 +256,9 @@ use crate::failover::zone_loop::plan::{
     next_generation, peers, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
-use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
+use crate::failover::zone_loop::sources::{
+    AttachRefusal, AttachReply, Attacher, Elapsed, RequestSink,
+};
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
@@ -260,6 +277,8 @@ pub enum Discard {
     Rewound,
     /// `now_us` is `tick_us` or more past the survey's time.
     Overrun,
+    /// The clock returned no reading on entry.
+    Unread,
 }
 
 /// The condition a step's `Wait` or `Alarm` names.
@@ -311,6 +330,9 @@ pub enum Reason {
     /// The tick's write or call budget is spent, or an `Attach` or `Detach` step would send its request with only
     /// the call left that CALL-ROTATION keeps for the `Replace` steps.
     Budget,
+    /// CALL-IN-TICK: The step returns `Overrun` before sending its provider request if the clock reads `ends_us`
+    /// or later or returns no reading.
+    Overrun,
     /// A store error withdrew the reconciler's client.
     Withdrawn,
     /// Any other refusal of a `Reconciler` step.
@@ -781,40 +803,62 @@ fn outside(view: &ZoneView, step: &Step) -> bool {
 }
 
 /// The tick's remaining store-writing steps and its remaining attach and detach requests.
-pub(super) struct Budget {
+pub(super) struct Budget<'a> {
     writes: u32,
     calls: u32,
     /// The calls the `Attach` and `Detach` steps leave to the `Replace` steps (CALL-ROTATION).
     kept: u32,
+    /// The survey's time plus `tick_us`.
+    ends_us: u64,
+    clock: &'a mut dyn Elapsed,
 }
 
-impl Budget {
+impl Budget<'_> {
     pub(super) fn spend_write(&mut self) -> bool {
         let left = self.writes > 0;
         self.writes -= u32::from(left);
         left
     }
 
-    pub(super) fn spend_call(&mut self) -> bool {
-        let left = self.calls > 0;
-        self.calls -= u32::from(left);
-        left
+    /// CALL-IN-TICK: returns `Overrun` when the clock reads `ends_us` or later, or returns no reading.
+    fn in_tick(&mut self) -> Result<(), Reason> {
+        match self.clock.elapsed_us() {
+            Some(now_us) if now_us < self.ends_us => Ok(()),
+            _ => Err(Reason::Overrun),
+        }
     }
 
-    /// Spends one call for the request of an `Attach` or `Detach` step, or none once only the kept calls are
-    /// left.
-    pub(super) fn spend_shared_call(&mut self) -> bool {
-        let left = self.calls > self.kept;
-        self.calls -= u32::from(left);
-        left
+    /// Returns `Budget` when no call is left. Otherwise, spends one call after [`Budget::in_tick`] succeeds.
+    pub(super) fn spend_call(&mut self) -> Result<(), Reason> {
+        if self.calls == 0 {
+            return Err(Reason::Budget);
+        }
+        self.in_tick()?;
+        self.calls -= 1;
+        Ok(())
     }
 
-    /// Spends one write and one call together, or neither when either budget is spent.
-    pub(super) fn spend_write_and_call(&mut self) -> bool {
-        let left = self.writes > 0 && self.calls > 0;
-        self.writes -= u32::from(left);
-        self.calls -= u32::from(left);
-        left
+    /// Returns `Budget` once only the kept calls are left. Otherwise, spends one call for the request of an
+    /// `Attach` or `Detach` step after [`Budget::in_tick`] succeeds.
+    pub(super) fn spend_shared_call(&mut self) -> Result<(), Reason> {
+        if self.calls <= self.kept {
+            return Err(Reason::Budget);
+        }
+        self.in_tick()?;
+        self.calls -= 1;
+        Ok(())
+    }
+
+    /// Returns `Budget` when either allowance is exhausted. Otherwise, spends one write and one call together
+    /// after [`Budget::in_tick`] succeeds.
+    pub(super) fn spend_write_and_call(&mut self) -> Result<(), Reason> {
+        if self.writes == 0 || self.calls == 0 {
+            return Err(Reason::Budget);
+        }
+        self.in_tick()?;
+        self.writes -= 1;
+        self.calls -= 1;
+        Ok(())
     }
 
     /// Returns one spent call to the tick's budget.
@@ -877,10 +921,11 @@ impl Plan {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
+    /// Runs `survey`'s plan and returns each step's outcome in plan order,
     /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
     /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
     /// `Plan::capped` and an `Alarm(Fence)` for each `Detach` in `Plan::relisted`.
+    /// `actuate` takes `now_us` from `clock` on entry and checks `clock` again before each call spend.
     ///
     /// # Errors
     ///
@@ -889,9 +934,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         gate: &StandbyGate,
         survey: &Survey,
-        now_us: u64,
+        mut clock: impl Elapsed,
         effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink),
     ) -> Result<Vec<Outcome>, Discard> {
+        let now_us = clock.elapsed_us().ok_or(Discard::Unread)?;
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status().tick;
         let Ok(view) = &survey.observation().zone else {
@@ -918,6 +964,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             writes: config.writes_per_tick,
             calls: config.calls_per_tick,
             kept: 0,
+            ends_us: surveyed_us.saturating_add(config.tick_us),
+            clock: &mut clock,
         };
         // `stopped` holds each shard's lowest plan index among executed steps that returned a stopping verdict,
         // excluding `Step::Replace`.
@@ -1705,7 +1753,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         tick: &mut Tick<'_>,
         step: Step,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<AttachReply>, Option<Reclaim>) {
         let zone = self.bounds.config().zone;
@@ -1933,7 +1981,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         view: &ZoneView,
         (shard, host, target): (Shard, Host, Target),
         (now_us, fresh): (u64, &mut BTreeMap<VolumeId, Vec<String>>),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<AttachReply>) {
         let (Some(records), Some(entry)) = (records(view, shard), view.directory.host(host)) else {
@@ -1991,8 +2039,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return (Verdict::Wait(Reason::Settling), None);
             }
         }
-        if !budget.spend_shared_call() {
-            return (Verdict::Wait(Reason::Budget), None);
+        if let Err(reason) = budget.spend_shared_call() {
+            return (Verdict::Wait(reason), None);
         }
         let reply = effects.attach(volume, instance);
         let requested = self.request(volume, seq, shard, now_us);

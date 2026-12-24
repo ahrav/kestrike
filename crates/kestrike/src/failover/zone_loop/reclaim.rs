@@ -401,7 +401,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         shard: Shard,
         host: Host,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<Reclaim>) {
         let Some(records) = records(tick.view, shard) else {
@@ -487,11 +487,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if owner && !marked && foreign(&records.active, &peers, sighted.chain(survey)) {
             return (Verdict::Alarm(Reason::Foreign), None);
         }
-        if !budget.spend_shared_call() {
-            return (
-                contradicted(self.fencing(tick, owner, entry, Reason::Budget)),
-                None,
-            );
+        if let Err(reason) = budget.spend_shared_call() {
+            return (contradicted(self.fencing(tick, owner, entry, reason)), None);
         }
         let reply = effects.detach(witness);
         let sent = Sent {
@@ -524,7 +521,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         shard: Shard,
         host: Host,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut impl ControlPlane,
     ) -> (Verdict, Option<Reclaim>) {
         let Some(records) = records(tick.view, shard) else {
@@ -712,7 +709,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         record: &ShardRecord,
         (seq, instance): (u32, InstanceId),
         (at, ids, peers): (u64, &[String], &[Peer]),
-        (requested, budget): (u64, &mut Budget),
+        (requested, budget): (u64, &mut Budget<'_>),
     ) -> (Verdict, Option<Reclaim>) {
         let volume = record.active;
         let witness = match self.deposed(gate, record, peers) {

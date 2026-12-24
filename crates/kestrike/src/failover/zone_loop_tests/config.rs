@@ -443,6 +443,8 @@ fn an_absence_span_past_u64_refuses_and_one_below_it_validates() {
         config.tick_us = tick_us;
         config.absent_ticks = u32::MAX;
         config.standby_target_us = u64::MAX;
+        config.detach_settle_us = tick_us + 1;
+        config.debt_max_us = tick_us + 2;
         config.validate().err()
     };
     assert_eq!(span(1 << 32), None);
@@ -874,4 +876,27 @@ fn the_settle_floor_seam_refuses_a_settle_time_at_or_under_its_floor() {
     assert_eq!(judged(FLOOR_US), Err(ConfigRefusal::DetachSettle));
     assert_eq!(judged(FLOOR_US - 1), Err(ConfigRefusal::DetachSettle));
     assert_eq!(judged(FLOOR_US + 1), Ok(FLOOR_US + 1));
+}
+
+/// The loop can spend a call while less than `tick_us` has elapsed since the survey's `now_us`, so `validate`
+/// requires `detach_settle_us > tick_us`.
+#[test]
+fn validation_refuses_a_settle_time_at_or_under_a_tick_period_above_the_floor() {
+    const TICK: u64 = DETACH_SETTLE_FLOOR_US + 30_000_000;
+    let judged = |settle_us: u64| {
+        let mut config = config_with(8, TICK);
+        config.tick_us = TICK;
+        config.standby_target_us = u64::MAX;
+        config.debt_max_us = u64::MAX;
+        config.detach_settle_us = settle_us;
+        config
+            .validate()
+            .map(|bounds| bounds.config().detach_settle_us)
+    };
+    assert_eq!(
+        judged(DETACH_SETTLE_FLOOR_US + 1),
+        Err(ConfigRefusal::DetachSettle)
+    );
+    assert_eq!(judged(TICK), Err(ConfigRefusal::DetachSettle));
+    assert_eq!(judged(TICK + 1), Ok(TICK + 1));
 }

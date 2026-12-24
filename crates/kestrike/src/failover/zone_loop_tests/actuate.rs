@@ -27,7 +27,7 @@ use crate::failover::zone_loop::directory::{Color, DirectoryState, ShardEntry};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, RequestSink, Witness,
+    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, Elapsed, RequestSink, Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
@@ -343,6 +343,18 @@ impl Attacher for Calls<'_> {
 
 pub(super) type Loop = ZoneLoop<Probe, MemLog>;
 
+/// During one actuation, the cell's clock returns `entry` on the first read and `later` on subsequent reads.
+pub(super) struct Stalled {
+    entry: Option<u64>,
+    later: Option<u64>,
+}
+
+impl Elapsed for Stalled {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        self.entry.take().or(self.later)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Snapshot {
     pub(super) shards: Vec<(ShardRecord, VolumeRecord)>,
@@ -370,6 +382,9 @@ pub(super) struct Cell {
     /// census entry displaces at the record's generation and owner and its attempt or an earlier one, with none of its
     /// enrollment steps (the planted control of SLOT-HOST). `survey` returns the plan as the planner made it.
     pub(super) slot_host: bool,
+    /// After the first read, `Some(stall_us)` makes the clock return `now_us.saturating_add(stall_us)`; `None`
+    /// makes each subsequent read fail.
+    pub(super) stall_us: Option<u64>,
 }
 
 impl Cell {
@@ -414,6 +429,7 @@ impl Cell {
             ends: true,
             withholds: true,
             slot_host: true,
+            stall_us: Some(0),
         }
     }
 
@@ -518,7 +534,11 @@ impl Cell {
             world: &mut self.fixture.world,
             faults: &self.faults,
         };
-        let outcomes = self.zone.actuate(&gate, survey, self.now_us, &mut calls);
+        let clock = Stalled {
+            entry: Some(self.now_us),
+            later: (self.stall_us).map(|stall_us| self.now_us.saturating_add(stall_us)),
+        };
+        let outcomes = self.zone.actuate(&gate, survey, clock, &mut calls);
         let after = self.snapshot();
         self.breaks.extend(order_breaks(&before, &after));
         self.breaks
