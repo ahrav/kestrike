@@ -495,7 +495,7 @@ const LISTED_BY_ANOTHER_CRATE: [&str; 18] = [
     "hardware_lane::judge::tests::a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt",
     "hardware_lane::judge::tests::a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited",
     "hardware_lane::judge::tests::a_receipt_handed_over_away_from_its_run_directory_is_uncredited",
-    "hardware_lane::judge::tests::each_recorded_case_needs_an_exit_event_of_its_own",
+    "hardware_lane::judge::tests::each_recorded_case_needs_files_of_its_own",
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
     "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",

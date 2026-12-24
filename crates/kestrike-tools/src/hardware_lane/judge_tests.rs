@@ -1945,7 +1945,7 @@ fn owner_exit(events: &str) -> &str {
 /// that is gone or holds a line that is no JSON names the first case of both roles, which share
 /// the log. A log without the owner's exit event, one whose event of the owner's case is of another
 /// kind, episode, profile or role, and one with a second exit event of another status, ahead of the
-/// first or behind it, name the owner's case.
+/// first or behind it, or of no status name the owner's case.
 #[test]
 fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
     let owner = |defect: String| vec![uncredited("owner", OWNER_CASE, &defect)];
@@ -2059,11 +2059,26 @@ fn a_run_file_that_is_gone_or_says_otherwise_leaves_its_receipt_uncredited() {
             |_, _| owner("exited 0 by its receipt and 1 by its exit event".to_owned()),
         );
     }
+    refuses(
+        "a second exit event with no status",
+        |_, log| {
+            let events = planted_log(log);
+            let second = owner_exit(&events).replacen(r#", "status": 0"#, "", 1);
+            assert_ne!(
+                second,
+                owner_exit(&events),
+                "the planted event ends with its status"
+            );
+            fs::write(log, format!("{events}{second}\n")).expect("the log is written");
+        },
+        |_, _| owner("exited 0 by its receipt and None by its exit event".to_owned()),
+    );
 }
 
-/// The credit stands where the log says the same in another form: a blank line and a line that is
-/// a JSON array are no events, a second exit event of the same status agrees with the first, and an
-/// exit event of the status 0.0 equals the receipt's 0 by the pass's value equality.
+/// The credit stands where the log says the same in another form: an empty line, a line of U+001C
+/// alone and a line that is a JSON array are no events, a lone carriage return ends a line, a
+/// second exit event of the same status agrees with the first, and an exit event of the status 0.0
+/// equals the receipt's 0 by the pass's value equality.
 #[test]
 fn a_log_that_says_the_same_in_another_form_keeps_the_credit() {
     let (judged, ..) = paired(|_, log| {
@@ -2071,7 +2086,7 @@ fn a_log_that_says_the_same_in_another_form_keeps_the_credit() {
         let exit = owner_exit(&events);
         let float = exit.replacen(r#""status": 0"#, r#""status": 0.0"#, 1);
         assert_ne!(float, exit, "the planted event records the status 0");
-        let more = format!("{events}\n[]\n{exit}\n{float}\n");
+        let more = format!("{events}\n[]\n\u{1c}\n{exit}\r{float}\n");
         fs::write(log, more).expect("the log is written");
     });
     assert_eq!(
@@ -2081,10 +2096,11 @@ fn a_log_that_says_the_same_in_another_form_keeps_the_credit() {
 }
 
 /// The stopped owner's receipt records two cases. With the second case's exit event gone from the
-/// log, and with that event retold under the first case's id, the judge refuses the receipt by the
-/// second case: each recorded case needs an exit event of its own.
+/// log, with that event retold under the first case's id, and with the second case's standard
+/// error transcript gone, the judge refuses the receipt by the second case: each recorded case
+/// needs files of its own.
 #[test]
-fn each_recorded_case_needs_an_exit_event_of_its_own() {
+fn each_recorded_case_needs_files_of_its_own() {
     let section = object(member(object(receipt("stopped-owner")), "hardware"));
     let ids: Vec<&str> = array(member(section, "cases"))
         .iter()
@@ -2094,30 +2110,44 @@ fn each_recorded_case_needs_an_exit_event_of_its_own() {
         panic!("the stopped owner records two cases, not {ids:?}");
     };
     let named = |id: &str| format!(r#""case": "{id}""#);
-    for retold in [false, true] {
+    let transcript = format!("{}.stderr", second.replace("::", "-"));
+    for lost in [
+        "its event",
+        "its event to the first case's id",
+        "its transcript",
+    ] {
         let mut written = Written::new();
         let args = stopped_args(&mut written, receipt("stopped-owner"));
         let episode = string(member(section, "episode"));
-        let change = |_: &Path, log: &Path| {
+        let change = |run: &Path, log: &Path| {
+            if lost == "its transcript" {
+                let gone = fs::remove_file(run.join(&transcript));
+                return gone.expect("the planted transcript stood");
+            }
             let events = planted_log(log);
             let own = |line: &&str| line.contains(&named(second));
             let event = events.lines().find(own).expect("the second case's event");
-            let other = match retold {
-                true => format!("{}\n", event.replacen(&named(second), &named(first), 1)),
-                false => String::new(),
+            let other = match lost {
+                "its event" => String::new(),
+                _ => format!("{}\n", event.replacen(&named(second), &named(first), 1)),
             };
             let without = events.replacen(&format!("{event}\n"), &other, 1);
             assert_ne!(without, events, "the planted log holds the event on a line");
             fs::write(log, without).expect("the log is written");
         };
-        let (judged, _, log) = rejudged(&written, &args, STOPPED_CREDITED, episode, change);
-        let defect = format!("has no exit event in the observer's log '{log}'");
+        let (judged, run, log) = rejudged(&written, &args, STOPPED_CREDITED, episode, change);
+        let defect = match lost {
+            "its transcript" => {
+                format!("has no standard error transcript at '{run}/{transcript}': {GONE}")
+            }
+            _ => format!("has no exit event in the observer's log '{log}'"),
+        };
         let reason = uncredited("owner", second, &defect);
         let line = format!("spdk-volume-stop: not credited: {reason}\n");
         assert_eq!(
             (judged.code, judged.out.as_str(), judged.err.as_str()),
             (1, line.as_str(), ""),
-            "retold under the first case's id: {retold}"
+            "the second case loses {lost}"
         );
     }
 }
@@ -2183,12 +2213,12 @@ fn an_episode_that_is_no_file_name_names_no_observer_log() {
 }
 
 /// The reads rest on nothing the pass over a receipt's own values has judged. An absent section,
-/// `cases` that is no array, a case that is no object, an `id` that is no text and an `id` whose
-/// stem is no single file name are each a defect of their own, ahead of any file.
+/// `cases` that is no array or an empty one, a case that is no object, an `id` that is no text and
+/// an `id` whose stem is no single file name are each a defect of their own, ahead of any file.
 #[test]
 fn the_reads_refuse_a_section_the_pass_refuses() {
     let receipt = Path::new("/recorded/judged/receipt.json");
-    let unlisted = "the receipt records no list of cases";
+    let unlisted = "the receipt records no case";
     let unnamed = |id: &str| format!("a recorded case names no transcript by its id {id}");
     assert_eq!(
         super::run_files::defect(receipt, None).map(|defect| defect.to_string()),
@@ -2198,6 +2228,7 @@ fn the_reads_refuse_a_section_the_pass_refuses() {
     );
     for (cases, defect) in [
         ("5", unlisted.to_owned()),
+        ("[]", unlisted.to_owned()),
         ("[7]", unnamed("None")),
         (r#"[{"id": 7}]"#, unnamed("7")),
         (r#"[{"id": "../x"}]"#, unnamed("'../x'")),

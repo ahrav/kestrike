@@ -64,16 +64,17 @@ struct Exits {
 /// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
 /// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
 /// leaves no reason only where the section stands and its recorded `id`s are the declared ones in
-/// their order. `defect` rests on none of that: an absent section, `cases` other than an array, and
-/// a case whose `id` is no text or whose stem is no single file name are defects too.
+/// their order. `defect` rests on none of that: an absent section, `cases` other than an array that
+/// holds a case, and a case whose `id` is no text or whose stem is no single file name are defects
+/// too.
 pub(super) fn defect(receipt: &Path, section: Option<&Object>) -> Option<Text> {
     let run = receipt.parent().unwrap_or(Path::new(""));
     let found = match keyed(section, "cases") {
-        Value::Array(cases) => {
+        Value::Array(cases) if !cases.is_empty() => {
             let exits = exits(run, section);
             cases.iter().find_map(|case| case_defect(run, case, &exits))
         }
-        _ => Some(Text::from("the receipt records no list of cases")),
+        _ => Some(Text::from("the receipt records no case")),
     };
     let role = str_of(keyed(section, "role"));
     found.map(|defect| text!("role ", role, " uncredited by its run's files: ", defect))
