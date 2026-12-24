@@ -7,6 +7,7 @@ use super::select::{encoded, package_root, spelling};
 use super::{CRASH, REJECTED, REPRODUCED, Stop, WATCHDOG};
 use crate::json::{Integer, Object, Value};
 use crate::python;
+use crate::red_green::expected::opening;
 use crate::selector::{self, parse_summaries};
 use crate::text::{Text, text};
 
@@ -127,7 +128,10 @@ fn judged(
     out: &Path,
 ) -> Result<(), Stop> {
     let output = decoded(&read(step, out)?);
-    let summary = summaries(&output);
+    let summary: Vec<Text> = summaries(&output)
+        .into_iter()
+        .filter(|line| opening(line.as_bytes(), test.as_bytes()).is_none())
+        .collect();
     let listed = texts(&summary);
     entry.insert("summary", listed.clone());
     if status < 0 {
