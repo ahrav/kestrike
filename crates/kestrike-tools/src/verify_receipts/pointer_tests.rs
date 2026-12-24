@@ -2292,16 +2292,18 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
 /// A judge's value names an absolute path where it, or a part of it directly behind a `:`,
 /// opens with `/`, whatever follows the `/`: the rule refuses a row by name whose judge holds
 /// such a value as its record's id or as its own, and a row that assumes a record by such an
-/// id. `/:x`, `/`, `a:/` and `/a` are each refused in the three places, and `crates/a` and
-/// `a/b:c`, which hold a `/` behind no `:` and at no start, pass in each. A rule that read a
+/// id. `/:x`, `/`, `a:/` and `/a` are each refused in the three places, and `crates/a`,
+/// `a/b:c` and `a:b/c`, which hold a `/` at no start and directly behind no `:`, pass in each. A rule that read a
 /// value as a detail line is read, cut at each `:` with a `/` that stands alone passed,
-/// would pass the first three values in each place.
+/// would pass the first three values in each place, and one that refused each `/` behind a
+/// `:` would refuse the last.
 #[test]
 fn a_judge_s_value_that_opens_with_a_slash_or_holds_one_behind_a_colon_is_refused_by_name() {
     const CATALOG: &str = r#"{"records": [
         {"id": "unit", "job": "workspace", "tests": [], "controls": []},
         {"id": "crates/a", "job": "workspace", "tests": [], "controls": []},
-        {"id": "a/b:c", "job": "workspace", "tests": [], "controls": []}]}"#;
+        {"id": "a/b:c", "job": "workspace", "tests": [], "controls": []},
+        {"id": "a:b/c", "job": "workspace", "tests": [], "controls": []}]}"#;
     const FORM: &str =
         "word of [A-Za-z0-9_./:-] that holds no absolute path, at its start or behind a :";
     let rooted = ["/:x", "/", "a:/", "/a"];
@@ -2311,7 +2313,11 @@ fn a_judge_s_value_that_opens_with_a_slash_or_holds_one_behind_a_colon_is_refuse
         )
     };
     let (mut rows, mut expected) = (Vec::new(), Vec::new());
-    for (at, value) in rooted.into_iter().chain(["crates/a", "a/b:c"]).enumerate() {
+    for (at, value) in rooted
+        .into_iter()
+        .chain(["crates/a", "a/b:c", "a:b/c"])
+        .enumerate()
+    {
         let path = format!(
             "its judge holds an absolute path, {value}, which no receipt's key holds, so the command row gives no verdict on the row"
         );

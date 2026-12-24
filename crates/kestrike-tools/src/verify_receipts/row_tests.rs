@@ -425,6 +425,18 @@ fn the_command_takes_one_module_for_a_keyed_job_and_none_for_another() {
         let path =
             "the command's words hold an absolute path, /a_model, which no receipt's key holds";
         assert_eq!(rooted, Err(path.to_owned()), "{job}");
+        // The command's own words are read whole, as a judge's value is: a value that is a
+        // slash alone, or holds one directly behind a colon, is an absolute path, which the
+        // reading of a detail line passes; a slash behind no colon and at no start is none.
+        for value in ["/", "/:x", "a:/"] {
+            let refused = read(&[&named, &one, &["--record", value]]);
+            let path = format!(
+                "the command's words hold an absolute path, {value}, which no receipt's key holds"
+            );
+            assert_eq!(refused, Err(path), "{job} {value}");
+        }
+        let plain = read(&[&named, &one, &["--record", "a/b:c"]]);
+        assert_eq!(plain, Ok(format!("{own} --record a/b:c")), "{job}");
         let ledger = format!(
             r#"{{"rows": [{{"id": "r", "judge": "scripts/tool.sh verify-receipts row {own} --record m",
                 "statement": {{"path": "s.md"}},

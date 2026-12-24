@@ -86,6 +86,12 @@ fn a_place_is_cleared_outside_the_closed_directories_alone() {
         placed(&open.join("new.json"), &shut).ok(),
         Some(resolved.join("new.json"))
     );
+    // A closed directory that does not stand holds no place, and is no fault of the placement.
+    let absent = [scratch.0.join("absent")];
+    assert_eq!(
+        placed(&open.join("new.json"), &absent).ok(),
+        Some(resolved.join("new.json"))
+    );
     for inside in [closed.join("r.json"), scratch.0.join("link/r.json")] {
         let refused = placed(&inside, &shut).expect_err("a closed place is refused");
         assert!(
@@ -386,15 +392,28 @@ fn mounted(path: &Path) -> std::io::Result<(u64, u64)> {
     }
 }
 
+/// `elsewhere` reads the directory named `mount` as one of another file system that happens to
+/// bear the inode of its sibling `tree`: the tree's inode on another device.
+fn elsewhere(path: &Path) -> std::io::Result<(u64, u64)> {
+    match path.file_name().is_some_and(|name| name == "mount") {
+        true => identity(&path.with_file_name("tree"))
+            .map(|(device, inode)| (device.wrapping_add(1), inode)),
+        false => identity(path),
+    }
+}
+
 /// The receipt stands outside the tree, and the tree is told by what it is and not by the
 /// name that leads to it. A directory above the place that has the identity of a closed
 /// directory under another name, as a second mount of a closed tree gives it, makes the place
-/// one inside that tree: the placement refuses it and leaves the file that stands there, and
-/// a place that the second mount comes to hold behind the placement takes no receipt at the
-/// run's end and keeps a child's file. The same place under the host's own reading, where no
+/// one inside that tree: the placement refuses it and leaves the file that stands there. The
+/// run's end tells the closed directories through the same reading: a place whose directory
+/// comes to bear a closed directory's identity behind the placement takes no receipt and
+/// keeps a child's file. The same place under the host's own reading, where no
 /// name of it leads through the closed tree, is taken and its file removed, so the refusals
-/// are the identity's. A placement that compared the resolved names alone would take the
-/// first place and remove its file, and write the receipt at the second.
+/// are the identity's, and so is a place under a directory that bears the tree's inode on
+/// another device. A placement that compared the resolved names alone would take the
+/// first place and remove its file, and write the receipt at the second; one that compared
+/// the inode alone would refuse the place on the other device.
 #[test]
 fn a_place_below_a_closed_directory_under_another_name_is_refused_and_its_file_left() {
     let scratch = Scratch::new("row-receipt-mount");
@@ -414,7 +433,7 @@ fn a_place_below_a_closed_directory_under_another_name_is_refused_and_its_file_l
         seconds: 1.5,
         commit: "c",
     };
-    // The second mount comes behind the placement: the place was taken, and takes no receipt.
+    // The identity comes behind the placement: the place was taken, and takes no receipt.
     let taken = take(mounted).expect("a place outside the tree is taken");
     fs::write(scratch.0.join("mounted"), "").expect("the second mount stands");
     fs::write(&place, "a file of a child").expect("a child's file is written");
@@ -438,6 +457,9 @@ fn a_place_below_a_closed_directory_under_another_name_is_refused_and_its_file_l
     assert!(reason.starts_with(&names), "{reason}");
     let kept = fs::read_to_string(&place).expect("the file at the place stands");
     assert_eq!(kept, "a file of a child");
+    take(elsewhere).expect("a place under the tree's inode on another device is taken");
+    assert!(!place.exists(), "a place that is taken is cleared");
+    fs::write(&place, "a file of a child").expect("a child's file is written");
     take(identity).expect("the same place by its name alone is taken");
     assert!(!place.exists(), "a place that is taken is cleared");
 }

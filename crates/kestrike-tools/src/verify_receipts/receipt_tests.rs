@@ -367,6 +367,25 @@ fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
         let fault = planted.receipt("campaigns").unwrap_err();
         assert!(fault.contains(name), "{name}: {fault}");
     }
+    // The saved report is read once and through no link, as each other evidence file is: a
+    // read that followed the link for the report's members would end at what the link leads
+    // to, which holds no object.
+    let planted = Planted::new(&[("elsewhere", "0")]);
+    let evidence = planted.evidence();
+    symlink(evidence.join("elsewhere"), evidence.join("report.json")).unwrap();
+    let fault = planted.receipt("campaigns").unwrap_err();
+    assert!(
+        fault.contains("'report.json' is a symbolic link"),
+        "{fault}"
+    );
+    // A directory at the report's name is the evidence reader's fault, as at each other name.
+    let planted = Planted::new(&[]);
+    fs::create_dir(planted.evidence().join("report.json")).unwrap();
+    let fault = planted.receipt("campaigns").unwrap_err();
+    assert!(
+        fault.starts_with("OSError: ") && fault.contains("report.json: [Errno 21]"),
+        "{fault}"
+    );
     for report in ["[]", "3", r#""credited""#] {
         let planted = Planted::new(&[("report.json", report)]);
         let fault = planted.receipt("campaigns").unwrap_err();

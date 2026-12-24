@@ -53,8 +53,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     A module keys the records and the receipts of the jobs loom, genmc, kani and tlc, and the\n\
     judge of a row of one names it: a keyed job with no module or an empty one, another job\n\
     with a module, and --module given twice are exit 2 ahead of the receipt's placement, of the\n\
-    ledger's read and of any lane's judgment, as each refusal of the command's own words is, so\n\
-    an earlier receipt at the path --receipt names stays. A module other than the row's own\n\
+    ledger's read and of any lane's judgment, so an earlier receipt at the path --receipt names\n\
+    stays. A module other than the row's own\n\
     names another judge than the row's: the ledger's read refuses it behind the placement of\n\
     the receipt, so it clears an earlier receipt there. row hands the module to the read-only\n\
     path of credit, which decides whether the job and the module cover the record. No arm of\n\

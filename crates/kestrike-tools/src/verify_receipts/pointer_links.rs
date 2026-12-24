@@ -197,8 +197,9 @@ fn worded(word: &str, marks: &str) -> bool {
 /// parts, so `/` alone, `/:x` and `a:/` name one beside `/a`, and `crates/a` and `a/b:c` name
 /// none. The reading of a detail line and of prose, which cuts a text at the marks that
 /// stand around a path there and passes a `/` that stands alone, is
-/// [`super::row_receipt::absolute`], and each value that this reading passes that one passes
-/// as a word of a detail.
+/// [`super::row_receipt::absolute`]. Each caller holds a value to a word of
+/// `[A-Za-z0-9_./:-]` first, of which `:` alone is a mark of that reader, so a value that
+/// this reading passes holds no absolute path as a word of a detail either.
 pub(super) fn rooted(value: &str) -> bool {
     value.split(':').any(|part| part.starts_with('/'))
 }

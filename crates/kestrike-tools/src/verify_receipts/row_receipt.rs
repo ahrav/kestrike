@@ -5,10 +5,12 @@
 //! Invariants: a `key` holds the judge's words, the tool with the verifier's source digest and
 //! the digests of the row's statement file and mutant target, and no time, host, evidence path
 //! or absolute path. A receipt's place lies outside the checkout, its Git directories and the
-//! lane's evidence, which the run tells by what they are and not by a name that leads to them:
-//! neither the place, its directory nor a directory above it up to the root has the device and
+//! lane's evidence, which the run tells by what they are beside the names that lead to them:
+//! no closed directory's resolved name opens the place's, and neither the place, its directory
+//! nor a directory above it up to the root has the device and
 //! the inode of one of those closed directories, so a second mount of a closed tree under
-//! another name holds no receipt. The place lies in a directory that the caller alone controls: no directory in which the
+//! another name, which shows the tree's own device and inode as a bind mount does, holds no
+//! receipt. The place lies in a directory that the caller alone controls: no directory in which the
 //! resolution of the supplied path looks a name up, and none from the root to the receipt's
 //! own, is one that another user owns or can write, as the run's start reads them. The run
 //! holds the receipt's directory open from that reading to the write. It removes an earlier
@@ -26,9 +28,11 @@
 //! write and once behind it, and is not held between those readings or behind them: a
 //! directory that is moved and put back between two readings is not seen, and where the
 //! supplied path leads behind the last one is the caller's own matter. A closed directory is
-//! told by its own device and inode alone: a second mount of a directory below a closed one
-//! shows the identity of that lower directory, which the run does not read, so a place there
-//! is taken.
+//! told by its own device and inode alone. A second mount of a directory below a closed one
+//! shows the identity of that lower directory, which the run does not read, and a mount that
+//! gives a closed tree a device of its own, as a second network mount of one export or a
+//! stacking file system can, shows another identity than the tree's: a place under either is
+//! taken.
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions, Permissions};
@@ -109,16 +113,20 @@ pub(super) fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
     fs::metadata(path).map(|found| (found.dev(), found.ino()))
 }
 
-/// `holder` is the first directory of `closed` that holds `place`: one whose identity, by
-/// `read`, is that of the place, of its directory or of a directory above it up to the root.
-/// It compares no name, so a closed directory that a second mount shows under another name
-/// holds the places below that name as well. An entry that `read` cannot read has no identity
-/// and holds or is held by nothing.
-fn holder<'a>(place: &Path, closed: &'a [PathBuf], read: Identity) -> Option<&'a PathBuf> {
-    let above: Vec<(u64, u64)> = place.ancestors().filter_map(|at| read(at).ok()).collect();
-    closed
-        .iter()
-        .find(|inside| read(inside).is_ok_and(|inside| above.contains(&inside)))
+/// `above` is the identity, by `read`, of `place`, of its directory and of each directory above
+/// it up to the root: what a closed directory is told by, whatever name leads to it. An entry
+/// that `read` cannot read, as a place where no file stands yet, has none.
+fn above(place: &Path, read: Identity) -> Vec<(u64, u64)> {
+    place.ancestors().filter_map(|at| read(at).ok()).collect()
+}
+
+/// `holds` says whether the directory `inside` holds a place with the identities `above`: its
+/// own identity, by `read`, is one of them. It compares no name, so a closed directory that a
+/// second mount shows under another name holds the places below that name as well. A
+/// directory that `read` cannot read holds nothing by its identity; its resolved name, which
+/// the callers compare beside it, still does.
+fn holds(inside: &Path, above: &[(u64, u64)], read: Identity) -> bool {
+    read(inside).is_ok_and(|inside| above.contains(&inside))
 }
 
 /// A receipt's place that a run took: the receipt's path, by which a report names it, the path
@@ -165,11 +173,7 @@ impl Place {
     /// old name, is one inode by the words and stands elsewhere, so it is none; a directory
     /// that cannot be read or resolved is none.
     fn led(&self) -> bool {
-        let read = |path: &Path| {
-            fs::metadata(path)
-                .ok()
-                .map(|found| (found.dev(), found.ino()))
-        };
+        let read = |path: &Path| identity(path).ok();
         let stands = |path: &Path| realpath(path).is_ok_and(|at| at == self.parent);
         let (held, named) = (self.entry(OsStr::new(".")), directory(&self.supplied));
         let one = read(&held).is_some() && read(&held) == read(named);
@@ -185,13 +189,19 @@ impl Place {
     }
 
     /// `enclosed` refuses a place that lies, at the time of the call, inside one of the closed
-    /// directories, each read again by the name under which the placement read it and told by
-    /// its identity, as [`holder`] tells it: a name that came to lead, behind the placement, to
+    /// directories, each read again by the name under which the placement read it: its
+    /// resolved name opens the place's, or its identity is one above the place, as [`holds`]
+    /// tells it. A name that came to lead, behind the placement, to
     /// a directory that holds the receipt's place makes the receipt a file of the tree, of a
     /// Git directory or of the evidence. A closed directory that no longer resolves holds no
     /// place.
     fn enclosed(&self) -> Result<(), Fault> {
-        match holder(&self.path, &self.closed, self.read) {
+        let above = above(&self.path, self.read);
+        let held = |inside: &&PathBuf| {
+            realpath(inside.as_path()).is_ok_and(|inside| self.path.starts_with(inside))
+                || holds(inside, &above, self.read)
+        };
+        match self.closed.iter().find(held) {
             None => Ok(()),
             Some(inside) => {
                 let (shown, inside) = (self.supplied.display(), inside.display());
@@ -240,9 +250,11 @@ impl Place {
 /// its last component, read of the path's bytes as they are given, is empty, `.` or `..`, a
 /// spelling the system opens as a directory alone and which names no file to remove;
 /// its place lies inside one of
-/// `closed`: the checkout's top, its Git directories and the lane's evidence, each told by its
-/// device and its inode, as [`holder`] tells it, so that a closed directory under another
-/// name, as a second mount gives it, is refused as under its own; another user
+/// `closed`, the checkout's top, its Git directories and the lane's evidence, where a closed
+/// directory's resolved name opens the place's or its device and its inode are those of the
+/// place, of its directory or of a directory above it, as [`holds`] tells it, so that a
+/// place below a closed directory under another name, as a second mount gives it, is refused
+/// as one under its own; another user
 /// owns or can write the place's directory or a directory above it, by
 /// [`shared_directories`] over the resolved directory, the rule the command holds its
 /// temporary directory to, which holds for a place under a plain `/tmp`, or a directory in
@@ -263,8 +275,8 @@ pub(super) fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<Place, Fault>
 ///
 /// # Errors
 ///
-/// The refusals of [`placed`], a `shared` that fails, and a closed directory that `read`
-/// cannot read.
+/// The refusals of [`placed`], and a `shared` that fails. A closed directory that `read`
+/// cannot read holds a place by its resolved name alone.
 pub(super) fn placed_by(
     receipt: &Path,
     closed: &[PathBuf],
@@ -290,11 +302,11 @@ pub(super) fn placed_by(
     if !parent.is_dir() {
         return Err(unplaced());
     }
+    let identities = above(&place, read);
     for inside in closed {
-        read(inside).map_err(|error| Fault::system(inside, &error))?;
-        if holder(&place, std::slice::from_ref(inside), read).is_some() {
-            let inside = realpath(inside).unwrap_or_else(|_| inside.clone());
-            let inside = inside.display();
+        let resolved = realpath(inside).map_err(|error| Fault::system(inside, &error))?;
+        if place.starts_with(&resolved) || holds(inside, &identities, read) {
+            let inside = resolved.display();
             return Err(refusal(format!(
                 "--receipt {shown} lies inside {inside}: a receipt is written outside the tree, its Git directories and the lane's evidence"
             )));
