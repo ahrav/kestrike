@@ -3203,9 +3203,9 @@ fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
                 "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\nexec >&- 2>&-\n/usr/bin/sleep 0.5\n"
             }
             "end of file" => concat!(
-                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf held\n/usr/bin/sleep 0.2\n",
+                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf held\nexec 3>holder.end\n/usr/bin/sleep 0.2\n",
                 "( n=0; while kill -0 \"$$\" 2>/dev/null; do ",
-                "[ \"$n\" -lt 500 ] || exit 98; /usr/bin/sleep .01; n=$((n+1)); done ) 3>holder.end &\n",
+                "[ \"$n\" -lt 500 ] || exit 98; /usr/bin/sleep .01; n=$((n+1)); done ) &\n",
                 "printf '%s\\n' \"$!\" > holder.pid\nexit 0\n",
             ),
             _ => "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\n",
@@ -3279,7 +3279,7 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
     let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
     let env = java(
         &scratch.0,
-        "#!/bin/sh\ncase $5 in tla2sany.SANY) set -C; printf '%s\\n' \"$$\" > java.pid; printf '%s\\n' 'Semantic processing of module M'; /usr/bin/sleep 10 3>../../holder.end & printf '%s\\n' \"$!\" > holder.pid; exit 0;; tlc2.TLC) exit 97;; *) exit 98;; esac\n",
+        "#!/bin/sh\ncase $5 in tla2sany.SANY) set -C; printf '%s\\n' \"$$\" > java.pid; printf '%s\\n' 'Semantic processing of module M'; exec 3>../../holder.end; /usr/bin/sleep 10 & printf '%s\\n' \"$!\" > holder.pid; exit 0;; tlc2.TLC) exit 97;; *) exit 98;; esac\n",
     );
     let limit = Duration::from_millis(500);
     let limits = Limits {
@@ -3655,26 +3655,29 @@ fn a_recorded_signal_takes_the_place_of_a_failed_end_of_java() {
             thread::sleep(Duration::from_millis(5));
         }
         let mut failed = None;
-        let ended = job.supervise_with(&mut launched, None, |java| {
-            let ended = java.end();
-            failed = ended.as_ref().err().and_then(io::Error::raw_os_error);
-            if let Some(signal) = signal {
+        let ended = match signal {
+            None => job.supervise(&mut launched, None),
+            Some(signal) => job.supervise_with(&mut launched, None, |java| {
+                let ended = java.end();
+                failed = ended.as_ref().err().and_then(io::Error::raw_os_error);
                 interrupt.record(signal);
-            }
-            ended
-        });
-        assert_eq!(failed, Some(libc::EBADF), "the end of Java fails");
+                ended
+            }),
+        };
         match signal {
             None => assert!(
                 matches!(&ended, Err(RunFailure::Step { step, error }) if step == "the end of java" && error.raw_os_error() == Some(libc::EBADF)),
                 "{:?}",
                 ended.map(|(status, _)| status.code())
             ),
-            Some(signal) => assert!(
-                matches!(&ended, Err(RunFailure::Interrupted(recorded)) if *recorded == signal),
-                "{:?}",
-                ended.map(|(status, _)| status.code())
-            ),
+            Some(signal) => {
+                assert_eq!(failed, Some(libc::EBADF), "the end of Java fails");
+                assert!(
+                    matches!(&ended, Err(RunFailure::Interrupted(recorded)) if *recorded == signal),
+                    "{:?}",
+                    ended.map(|(status, _)| status.code())
+                );
+            }
         }
     }
 }

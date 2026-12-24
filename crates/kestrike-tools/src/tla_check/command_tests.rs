@@ -268,7 +268,7 @@ fn jar_and_version_limits_stop_before_the_result_record() {
         let held = fault == "held version output";
         if held {
             arguments[1] = string(
-                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > \"$KESTRIKE_TLC_STAMPS/java.pid\"\n/usr/bin/sleep 10 3>\"$KESTRIKE_TLC_STAMPS/holder.end\" &\nprintf '%s\\n' \"$!\" > \"$KESTRIKE_TLC_STAMPS/holder.pid\"\nexit 0\n",
+                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > \"$KESTRIKE_TLC_STAMPS/java.pid\"\nexec 3>\"$KESTRIKE_TLC_STAMPS/holder.end\"\n/usr/bin/sleep 10 &\nprintf '%s\\n' \"$!\" > \"$KESTRIKE_TLC_STAMPS/holder.pid\"\nexit 0\n",
             );
         }
         let Invocation {
