@@ -277,6 +277,8 @@ enum Process {
     Reaped(ExitStatus),
     /// The `ECHILD` of a wait, or the `ESRCH` of an open or of a signal by
     /// PID. The runner's signals and waits for the tool end here.
+    /// If a signal by PID returns `ESRCH` for a tool with a confirmed
+    /// descriptor, only a wait through that descriptor settles the tool.
     Released(io::Error),
 }
 
@@ -676,6 +678,14 @@ impl Tool {
         }
         match sent {
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {
+                if matches!(self.process, Process::Confirmed(_)) {
+                    self.settle_if_exited();
+                    return match &self.process {
+                        Process::Confirmed(_) => Err(error),
+                        Process::Unwaited(waited) => Err(again(waited)),
+                        _ => Ok(()),
+                    };
+                }
                 self.process = Process::Released(error);
                 Ok(())
             }

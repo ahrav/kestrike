@@ -2507,9 +2507,7 @@ const NARROWED: i64 = 0xFFFF_FFFF;
 
 type Reply = Result<i64, libc::c_int>;
 
-type Unstopped = Option<(ErrorKind, String)>;
-
-type StopRow<'r> = (&'r [(libc::c_long, Reply)], Vec<Act>, Unstopped);
+type StopRow<'r> = (&'r [(libc::c_long, Reply)], Vec<Act>, (ErrorKind, String));
 
 #[derive(Default)]
 struct Replies {
@@ -2529,6 +2527,13 @@ impl Replies {
         let held = held.lock().unwrap_or_else(PoisonError::into_inner);
         held.seen.iter().filter(|seen| **seen == call).count()
     }
+
+    fn take(held: &Mutex<Self>, call: libc::c_long) -> Option<Reply> {
+        let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.seen.push(call);
+        let next = held.queued.iter().position(|(queued, _)| *queued == call)?;
+        Some(held.queued.remove(next).1)
+    }
 }
 
 fn scripted<T: Send>(
@@ -2537,14 +2542,7 @@ fn scripted<T: Send>(
     body: impl FnOnce() -> T + Send,
 ) -> T {
     answered(&reporting(calls), body, |call| {
-        let call = libc::c_long::from(call.nr);
-        let mut replies = replies.lock().unwrap_or_else(PoisonError::into_inner);
-        replies.seen.push(call);
-        let next = replies
-            .queued
-            .iter()
-            .position(|(queued, _)| *queued == call)?;
-        Some(replies.queued.remove(next).1)
+        Replies::take(replies, libc::c_long::from(call.nr))
     })
 }
 
@@ -2802,14 +2800,15 @@ fn a_failed_descriptor_signal_settles_no_tool_and_the_wait_behind_it_does() {
 }
 
 #[test]
-fn a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer() {
+fn a_signal_by_pid_reads_as_sent_only_on_the_kill_s_own_answer() {
     exact_child::run(
-        "bind::tool_tests::a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer",
+        "bind::tool_tests::a_signal_by_pid_reads_as_sent_only_on_the_kill_s_own_answer",
         CHILD_DEADLINE,
         || {
             let refused = [BY_DESCRIPTOR, polled(By::Descriptor, Found::Running)];
             let unsent = std::io::Error::from_raw_os_error(libc::ESRCH);
             let sent = [refused.as_slice(), &[BY_PID]].concat();
+            let rewaited = [sent.as_slice(), &refused[1..]].concat();
             let undecoded = "`kill` returned -4096 beside no error number of the kernel's";
             let rows: [StopRow<'_>; 3] = [
                 (
@@ -2818,7 +2817,7 @@ fn a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer() {
                         (libc::SYS_kill, Ok(-4096)),
                     ],
                     sent.clone(),
-                    Some((ErrorKind::InvalidData, undecoded.to_owned())),
+                    (ErrorKind::InvalidData, undecoded.to_owned()),
                 ),
                 (
                     &[
@@ -2826,18 +2825,18 @@ fn a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer() {
                         (libc::SYS_rt_sigaction, Err(libc::ESRCH)),
                     ],
                     refused.to_vec(),
-                    Some((
+                    (
                         unsent.kind(),
                         format!("read the SIGCHLD disposition: {unsent}"),
-                    )),
+                    ),
                 ),
                 (
                     &[
                         (libc::SYS_pidfd_send_signal, Err(libc::EPERM)),
                         (libc::SYS_kill, Err(libc::ESRCH)),
                     ],
-                    sent,
-                    None,
+                    rewaited,
+                    (unsent.kind(), unsent.to_string()),
                 ),
             ];
             let script = "read line; echo 123456789; exec sleep 20";
@@ -2849,26 +2848,13 @@ fn a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer() {
                 libc::SYS_rt_sigaction,
             ];
             scripted(&replies, &reported, || {
-                for (tool, (answers, acts, unstopped)) in tools {
+                for (tool, (answers, acts, (kind, cause))) in tools {
                     let pid = tool.id();
                     let mut running = Running::new(tool).within(8);
                     assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
                     Replies::set(&replies, answers);
                     running.feed("go\n");
                     let error = running.run().expect_err("the run past its bound");
-                    let released = Stopped {
-                        pid,
-                        bound: Bound::Stdout,
-                        reaped: false,
-                    };
-                    let (record, kind, cause) = match unstopped {
-                        Some((kind, cause)) => (None, kind, cause),
-                        None => (
-                            Some(released),
-                            ErrorKind::FileTooLarge,
-                            "killed, its reap incomplete".to_owned(),
-                        ),
-                    };
                     assert_eq!(
                         (
                             stop_record(&error),
@@ -2877,7 +2863,7 @@ fn a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer() {
                             tool::acts()
                         ),
                         (
-                            record,
+                            None,
                             kind,
                             format!(
                                 "tool {pid} passed its standard-output bound: {cause}; its host \
@@ -2890,6 +2876,97 @@ fn a_signal_by_pid_reads_as_sent_or_released_only_on_the_kill_s_own_answer() {
                     await_state(pid, Some("sleep"), 'S');
                 }
             });
+        },
+    );
+}
+
+#[test]
+fn an_esrch_of_the_signal_by_pid_settles_a_confirmed_tool_only_behind_a_descriptor_wait() {
+    exact_child::run(
+        "bind::tool_tests::an_esrch_of_the_signal_by_pid_settles_a_confirmed_tool_only_behind_a_descriptor_wait",
+        CHILD_DEADLINE,
+        || {
+            let script = "read line; echo 123456789; exec sleep 20";
+            let [unconfirmed, released] = [(); 2].map(|()| spawn_sh(script));
+            let replies = Mutex::new(Replies::default());
+            let releasing = Mutex::new(false);
+            let reported = [
+                libc::SYS_pidfd_open,
+                libc::SYS_pidfd_send_signal,
+                libc::SYS_kill,
+            ];
+            let judge = |call: &libc::seccomp_data| {
+                let number = libc::c_long::from(call.nr);
+                let releasing = *releasing.lock().unwrap_or_else(PoisonError::into_inner);
+                if releasing && number == libc::SYS_kill {
+                    let pid = libc::pid_t::try_from(call.args[0]).expect("the tool's PID");
+                    // SAFETY: `SIG_IGN` is a valid disposition for `SIGCHLD`, the case's own
+                    // process confines the change to that case, and `kill` takes the PID and
+                    // the signal by value.
+                    let (ignored, killed) = unsafe {
+                        (
+                            libc::signal(libc::SIGCHLD, libc::SIG_IGN),
+                            libc::kill(pid, libc::SIGKILL),
+                        )
+                    };
+                    assert!(
+                        ignored != libc::SIG_ERR && killed == 0,
+                        "premise: the case ends tool {pid} with `SIGCHLD` ignored"
+                    );
+                    await_release(pid.unsigned_abs());
+                }
+                Replies::take(&replies, number)
+            };
+            let stopped = |tool: Child| {
+                let pid = tool.id();
+                let mut running = Running::new(tool).within(8);
+                let confirmed = tool::acts();
+                running.feed("go\n");
+                let error = running.run().expect_err("the run past its bound");
+                let unreaped = Stopped {
+                    pid,
+                    bound: Bound::Stdout,
+                    reaped: false,
+                };
+                assert_eq!(stop_record(&error), Some(unreaped), "{error}");
+                (pid, confirmed, tool::acts())
+            };
+            answered(
+                &reporting(&reported),
+                || {
+                    let refused = (libc::SYS_pidfd_open, Err(libc::EPERM));
+                    let unsent = (libc::SYS_kill, Err(libc::ESRCH));
+                    Replies::set(&replies, &[refused, refused, unsent]);
+                    let (pid, confirmed, acts) = stopped(unconfirmed);
+                    assert_eq!(
+                        (confirmed, acts),
+                        (vec![UNOPENED, RUNNING], vec![UNOPENED, RUNNING, BY_PID]),
+                        "new and the stop of a live tool whose opens were answered `EPERM` \
+                         and whose signal by PID `ESRCH`"
+                    );
+                    await_state(pid, Some("sleep"), 'S');
+
+                    let unsignalled = (libc::SYS_pidfd_send_signal, Err(libc::EPERM));
+                    Replies::set(&replies, &[unsignalled, unsent]);
+                    *releasing.lock().unwrap_or_else(PoisonError::into_inner) = true;
+                    let (_, confirmed, acts) = stopped(released);
+                    assert_eq!(
+                        (confirmed, acts),
+                        (
+                            vec![OPENED, RUNNING],
+                            vec![
+                                BY_DESCRIPTOR,
+                                polled(By::Descriptor, Found::Running),
+                                BY_PID,
+                                polled(By::Descriptor, ECHILD),
+                            ]
+                        ),
+                        "new and the stop of a tool whose descriptor signal was answered \
+                         `EPERM` and which the kernel released ahead of its signal by PID"
+                    );
+                },
+                judge,
+            );
         },
     );
 }
