@@ -289,3 +289,45 @@ fn a_host_s_first_report_refuses_the_end_that_is_due_on_the_tick_that_reads_it()
     let event = held.event(entry.1).unwrap();
     assert_eq!((event.kind, event.instance), (EventKind::Attach, None));
 }
+
+#[test]
+fn a_candidate_whose_own_row_a_statement_contradicts_takes_no_reservation() {
+    let chosen = {
+        let mut control = Cell::new(6, 1);
+        control.run_until(40, |cell| slot(cell, 1).is_some());
+        slot(&control, 1).unwrap().host
+    };
+    let mut cell = Cell::new(6, 1);
+    let stray = run_stray(&mut cell);
+    cell.fixture.stated.insert(chosen.get(), stray);
+    cell.run_until(80, |cell| cell.shard(1).standby.is_some());
+    let named = cell.shard(1).standby;
+    assert!(named.is_some_and(|named| named != chosen), "{named:?}");
+    assert!(cell.volume(1).latest(chosen).is_none());
+}
+
+#[test]
+fn no_capacity_end_serves_a_first_record_that_a_statement_refuses() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let (first, standby) = (cell.shard(1).owner, cell.shard(1).standby.unwrap());
+    let third = attach_third(&mut cell);
+    rebind(&cell, first, None);
+    let stray = run_stray(&mut cell);
+    cell.fixture.stated.insert(first.get(), stray);
+    cell.lose(standby.get());
+    let ending =
+        |outcome: &Outcome| matches!(outcome.step, Step::End { host, .. } if host == third);
+    for _ in 0..60 {
+        let at = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        assert!(!outcomes.iter().any(ending), "{at}");
+    }
+    assert!(cell.volume(1).live(third).is_some());
+
+    cell.fixture
+        .stated
+        .insert(first.get(), instance(first.get()));
+    let seen = run(&mut cell, 100, |cell| cell.volume(1).live(third).is_none());
+    assert_eq!(kinds(&reclaims_of(&seen, third))[0], Reclaim::Ended);
+}

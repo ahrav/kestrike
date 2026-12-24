@@ -308,7 +308,7 @@ use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
     self, Binding, ReconcileError, bind_stated, detach_ready, end_binds, end_misstated, end_ready,
-    end_refused, foreign, relist_ready, reservable,
+    end_refused, foreign, misstated, relist_ready, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
@@ -1160,7 +1160,24 @@ impl<'a> Zone<'a> {
         let unlisted = listing
             .zip(instance)
             .is_some_and(|(ids, instance)| ids.iter().all(|id| id != instance.as_str()));
-        era.is_none_or(|era| era >= MIN_ERA) && unlisted
+        let host = view.entry.host;
+        let disowned = || instance.is_some_and(|row| misstated(&self.stated(), host, row));
+        era.is_none_or(|era| era >= MIN_ERA) && unlisted && !disowned()
+    }
+
+    fn record_misstated(&self, volume: &VolumeRecord, host: Host) -> bool {
+        let Some(row) = self.view.directory.host(host) else {
+            return false;
+        };
+        let rows = peers(self.view.directory.hosts().iter());
+        let binding = Binding {
+            instance: row.instance,
+            unbound: &rows,
+            listing: self.view.listing(volume.volume),
+            stated: &self.stated(),
+        };
+        let recorded = bind_stated(volume, host, &binding);
+        matches!(recorded, Err(ReconcileError::RowMismatch))
     }
 
     /// Only the owner reaches the device of an `Instance` or `Attached` record ([`standbys::need`]). A `Shared` record
@@ -1919,16 +1936,18 @@ impl<'a> Zone<'a> {
         let incumbent = self.incumbent(records, ends);
         let current = slot.filter(|slot| slot.target == Target::of(record) && !failed(slot.host));
         let listing = self.view.listing(record.active);
-        let open = match current {
+        let chosen = |fixed: Option<Host>| match self.choose(&freed, need, fixed, &Tally::default())
+        {
+            Ok((picked, Attach::Open)) => Some(picked),
+            _ => None,
+        };
+        let candidate = match current {
             // SLOT-HOST: the entry host that replaces the named standby frees an attach only when `choose` accepts it
             // on the freed volume with a new attach.
-            Some(slot) if displaced == Some(slot.host) => matches!(
-                self.choose(&freed, need, Some(slot.host), &Tally::default()),
-                Ok((_, Attach::Open))
-            ),
+            Some(slot) if displaced == Some(slot.host) => chosen(Some(slot.host)),
             Some(slot) => {
                 let view = self.hosts.get(&slot.host);
-                !self.moving.holds(slot.host)
+                let open = !self.moving.holds(slot.host)
                     && !self.holds_device(slot.host, records)
                     && !view.is_some_and(|view| Self::unwithdrawn(view, records))
                     && Attach::reserving(
@@ -1937,14 +1956,12 @@ impl<'a> Zone<'a> {
                         slot.host,
                         self.bounds.bounds(),
                     ) == Attach::Open
-                    && view.is_some_and(|view| self.opens(view, listing))
+                    && view.is_some_and(|view| self.opens(view, listing));
+                open.then_some(slot.host)
             }
-            None => matches!(
-                self.choose(&freed, need, incumbent, &Tally::default()),
-                Ok((_, Attach::Open))
-            ),
-        };
-        open.then_some(host)
+            None => chosen(incumbent),
+        }?;
+        (!self.record_misstated(&freed.active, candidate)).then_some(host)
     }
 
     /// TAKEOVER-FENCE: Owner fencing requires `record.attempts > 0`, shared reach, and a pinned live standby attach on
