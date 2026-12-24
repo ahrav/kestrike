@@ -1710,8 +1710,7 @@ impl World {
 
     fn damage_outside_reads(&self) {
         let reads: Vec<(usize, Tenure, u8)> = (self.events.iter().enumerate())
-            .filter_map(|(at, event)| Some((at, event.answered()?)))
-            .map(|(at, (tenure, n))| (at, tenure, n))
+            .filter_map(|(at, event)| event.answered().map(|(tenure, n)| (at, tenure, n)))
             .collect();
         for (at, event) in self.events.iter().enumerate() {
             let row = match event {

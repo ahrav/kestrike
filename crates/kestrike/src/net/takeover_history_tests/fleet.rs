@@ -5013,19 +5013,29 @@ impl<'c> Fleet<'c> {
         if recovered {
             self.window = false;
         }
-        for mut flight in std::mem::take(&mut self.flights) {
-            let sent_to = flight.get.tenure;
-            let serving = live[flight.at].as_mut().filter(|s| s.tenure == sent_to);
-            if let (None, Some(serving)) = (flight.get.ended, serving) {
-                serving.observe(&mut self.cells[flight.at].world, &mut flight.get);
-            }
+        for flight in std::mem::take(&mut self.flights) {
+            let Some(flight) = self.landed(live, flight) else {
+                continue;
+            };
             let served_by = live[flight.at].as_ref().map(|serving| serving.tenure);
-            match flight.get.ended {
-                Some(ended) => self.land(flight, ended),
-                None if served_by == Some(sent_to) => self.flights.push(flight),
-                None => self.interrupt(flight),
+            match served_by == Some(flight.get.tenure) {
+                true => self.flights.push(flight),
+                false => self.interrupt(flight),
             }
         }
+    }
+
+    fn landed(&mut self, live: &mut Live<'_>, mut flight: Flight) -> Option<Flight> {
+        let sent_to = flight.get.tenure;
+        let serving = live[flight.at].as_mut().filter(|s| s.tenure == sent_to);
+        if let (None, Some(serving)) = (flight.get.ended, serving) {
+            serving.observe(&mut self.cells[flight.at].world, &mut flight.get);
+        }
+        let Some(ended) = flight.get.ended else {
+            return Some(flight);
+        };
+        self.land(flight, ended);
+        None
     }
 
     fn land(&mut self, flight: Flight, ended: GetEnd) {
@@ -5213,7 +5223,7 @@ impl<'c> Fleet<'c> {
             Purpose::Sweep => {
                 self.swept += u32::from(served);
                 self.swept_missing += u32::from(missing);
-                self.swept_whole += u32::from(served || whole);
+                self.swept_whole += u32::from(whole);
             }
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),

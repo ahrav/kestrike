@@ -957,15 +957,9 @@ impl Fleet<'_> {
             .into_iter()
             .partition(|f| f.purpose == Purpose::Background && cells[f.at].holder == member);
         self.flights = kept;
-        for mut flight in cut {
-            let sent_to = flight.get.tenure;
-            let serving = live[flight.at].as_mut().filter(|s| s.tenure == sent_to);
-            if let (None, Some(serving)) = (flight.get.ended, serving) {
-                serving.observe(&mut self.cells[flight.at].world, &mut flight.get);
-            }
-            match flight.get.ended {
-                Some(ended) => self.land(flight, ended),
-                None => self.interrupt(flight),
+        for flight in cut {
+            if let Some(flight) = self.landed(live, flight) {
+                self.interrupt(flight);
             }
         }
     }
