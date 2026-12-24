@@ -541,6 +541,33 @@ fn the_head_pins_the_bytes_of_the_recorded_receipt() {
     assert_eq!(about("receipt_sha256"), hexdigest(receipt.as_bytes()));
 }
 
+/// `f18`, the inputs file of the two rows whose value is off its kind, names `f17` as its receipt.
+/// The command refuses both rows that take `f18` before it checks the receipt.
+/// If `f18` holds a stale digest for `f17`, every replay passes and the `sha256` assertion fails.
+#[test]
+fn the_second_inputs_file_names_the_bytes_of_the_second_receipt() {
+    let evidence = members(recorded("evidence"));
+    let held = |name: &str| {
+        word(
+            evidence
+                .get(name)
+                .unwrap_or_else(|| panic!("the evidence holds {name}")),
+        )
+    };
+    let inputs = json::parse_unique(held("f18")).expect("the second inputs file is JSON");
+    let receipt = members(
+        members(&inputs)
+            .get("receipt")
+            .expect("the second inputs file names its receipt"),
+    );
+    assert_eq!(receipt.get("path").map(word), Some("{dir}/f17"));
+    assert_eq!(
+        receipt.get("sha256").map(word),
+        Some(hexdigest(held("f17").as_bytes()).as_str()),
+        "the digest in f18 follows a change of the bytes of f17"
+    );
+}
+
 #[test]
 fn a_receipt_of_the_frame_script_s_digest_is_not_admitted_beside_the_frame_s_own() {
     let tree = one_tree();
