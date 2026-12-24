@@ -180,10 +180,16 @@ by hand in a fresh file that only the operator can read, and record and send
 a refusal line as
 [step 2 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
 does for a `verdict` run: a refused configuration by its exit status and its
-opening words alone. The `configuration file: ...` line prints the parser's
-message for the file that `--config` names, and that message can quote a
-value, as `invalid type: string "...", expected u64`, so a path that names
-the wrong file makes the line quote that file's text. A line on the
+opening words alone. From this build on the `configuration file: ...` line
+quotes no value of the file that `--config` names: it states a data error
+by its kind and its place, as `a value of the wrong type at line 3 column 14`,
+and names an unknown field by the name the file gives it, so a path that
+names the wrong file makes the line print a member's name of that file. A
+line that an earlier build wrote prints the parser's message, which can
+quote a value, as `invalid type: string "...", expected u64`, and a journal
+can hold such lines: the rule above stands for a line that carries the
+words `invalid type`, `invalid value` or `unknown variant`, and for a line
+whose build is not known. A line on the
 directory file or on the status key file quotes none of its file's text.
 
 ### Tick timing
@@ -628,7 +634,7 @@ file, the directory file and the status key file. The service writes
 so an input under one of those names would be replaced. `init` and `run`
 refuse an input whose file stands in the state directory, with exit 2 and
 a line that names the field, as
-`configuration field "directory": its file stands in the state directory /var/lib/kestrike-reconciler, which the service writes`,
+`configuration field "directory": its file stands in the state directory /var/lib/kestrike-reconciler or is reached through it, which the service writes`,
 or `configuration file: it stands in the state directory ...` for the
 configuration file itself. Behind the lock on the state directory they
 opened, and ahead of their first write there, they walk each input's path
@@ -641,7 +647,12 @@ and refuse where either
 walk passes the state directory: a file in it, a file in a directory below
 it, as `<state>/sub/directory.json`, whose walk looks the name `sub` up in
 it, a link in it to a file outside, a path that goes through a link that
-stands in it, and a link that named a file there at the load. They compare
+stands in it, and a link that named a file there at the load. With the same
+line they refuse an input that is the same file, by device and inode
+number, as the entry at a name the service writes there, `watermark`,
+`watermark.tmp`, `status.json`, `status.sealed`, `.status.json.staged` or
+`.status.sealed.staged`, as a bind mount of `status.json` at the input's
+path or a hard link to it outside the directory is. They compare
 the load's walks first: where the load's walk of an input passed the state
 directory, the line is the one above, also where a walk behind the lock
 fails. In every other case a walk that fails behind the lock prints the
@@ -1278,7 +1289,19 @@ configuration as the service's user, its standard error captured as
 [Commands](#commands) states: exit 2 is the loader's refusal, as
 of a `tick_us` below one millisecond (`TickFloor`), which would stop the
 unit at that restart, so correct the value first; `verdict` makes one
-provider read, and it compares no input with the state directory. A stop waits for the tick in progress,
+provider read, and it compares no input with the state directory. A
+`verdict` that loads does not show that `run` will load. `verdict` opens
+the configuration file, the directory file and the status key file through
+the kernel's own resolution of each path, which follows a symbolic link of
+procfs. `run` walks each of the three paths and refuses one that passes
+such a link, also where the link stands in a middle component or in another
+link's target, and its walk fails where it must hold more directories open
+than the process may hold descriptors ([State directory](#state-directory)).
+A `verdict` run by hand also resolves the paths in its shell's view of the
+mounts, which can differ from the unit's. So before you take the working
+unit down, check each of the three installed paths for a link of procfs, a
+component at a time and through each link's target, as `namei -- <path>`
+prints them, and correct a path that passes one first. A stop waits for the tick in progress,
 up to `TimeoutStopSec` ([Tick timing](#tick-timing)).
 
 The run opens the store table once, by `DescribeTable`, and reads the
