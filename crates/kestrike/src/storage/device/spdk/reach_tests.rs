@@ -29,7 +29,7 @@ const LOCAL: [(usize, DeviceKind); 3] = [
 ];
 
 /// `KINDS` selects one recorded row per `DeviceKind`.
-const KINDS: [(usize, DeviceKind); 3] = [
+pub(super) const KINDS: [(usize, DeviceKind); 3] = [
     (0, DeviceKind::Ebs),
     (1, DeviceKind::Nvme),
     (2, DeviceKind::Hdd),
@@ -1172,15 +1172,18 @@ fn an_instance_storage_entry_whose_capacity_the_namespace_lacks_refuses_before_a
             Call::Namespace,
             Call::NamespaceData,
             Call::NamespaceFacts,
+            Call::Disconnect,
+            Call::Admin,
+            Call::Registers,
             Call::Detach
         ],
-        "the refusal follows the connect and the identity and geometry reads alone"
+        "the refusal follows the connect, the identity and geometry reads and the rollback's stop alone"
     );
     assert!(!attached().contains(bdf));
 }
 
 /// `relocked` takes `bdf`'s device lock under `setup`'s host root again and returns the error kind of a refusal.
-fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
+pub(super) fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
     let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
     DeviceLock::acquire(&locks, bdf)
         .map(drop)

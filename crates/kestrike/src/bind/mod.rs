@@ -223,7 +223,12 @@
 
 mod authority;
 #[cfg(test)]
+mod authority_mounts_tests;
+#[cfg(test)]
 pub(crate) mod authority_tests;
+mod behind_open;
+#[cfg(test)]
+mod behind_open_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
@@ -426,7 +431,7 @@ pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use lock::LOCK_NAME;
-pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
+pub(crate) use lock::{DEVICE_LOCKS, OwnerLockShare, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
