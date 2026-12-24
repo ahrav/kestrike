@@ -220,12 +220,12 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,801 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,802 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
 a case that the loss family's generator writes under its `rooted` wrapper, a
-case of the tenure family's reclaim wrapper, a search for which the command
+case of the tenure family's reclaim wrapper over a reclaim root's prefix, a search for which the command
 the detect and route families share passes a step and whose case brings no
 definition of its own and no recipe, or a case of a join projection it states
 the step the runner passes to the checker (`step`), the turns that step
@@ -1674,63 +1674,90 @@ arm's Register, which the fence's two turns ahead of the takeover put past their
 Report #2 meet the reclaim actions on the recipes only (`endedHolderRestartReachesFb`,
 `armRereadRefusesEndedAttach`, `armPreemptAfterOwnKeyRemovedRefuses`, `armPreemptAfterHolderPairDropped`). The
 no-move clause of `EndedPreemptSparesLiveAttach` rests on the issuer checks
-above and on READY-COVERS-RECLAIM. A landing moves the reservation where its
-issuer's key is registered and the key it names holds. The named key does not
-hold at the decision, and in each recorded schedule that reaches the move it
-takes the reservation by a Preempt-and-Abort of the issuer's key, which ends
-the issuer's registration, and a process of the issuer's host registers that
-key again ahead of the landing. READY-COVERS-RECLAIM holds that Register
-behind the landing: while a decided ended-key preempt stands
-(`preemptStands(h)`: decided under a key of host `h` and not yet landed), no
-process of `h` passes its ready step or registers its key. Three steps wait:
-`restartReady`, `takeoverReport1`, whose Register is the takeover's first
-device step, and the lineage arm's `restartRegister` where it issues its
-Register. The landing is enabled in every state that holds a decided
-preempt, so each wait ends at the landing.
+above and, for a host that holds one unended process at every step, on
+READY-COVERS-RECLAIM. A landing moves the reservation where its issuer's key
+is registered and the key it names holds. The named key does not hold at the
+decision. READY-COVERS-RECLAIM: while a decided ended-key preempt stands
+(`preemptStands(h)`: decided under a key of host `h` and not yet landed),
+three steps of `h` wait: `restartReady`, `takeoverReport1`, whose Register is
+the takeover's first device step, and the lineage arm's `restartRegister`
+where it issues its Register. Below `BOUND` a state that holds a decided
+preempt enables its landing, and the landing, where a schedule takes it, ends
+the wait. The cases check the order of the steps and no progress.
 
-The rule is the product's. The owner's reclaim step submits the ended-key
-preempt through its volume's command table (`Volume::owner_reclaim`). The
-owner shuts down only with that table quiesced (`Owner::shutdown`, through
-`serve::teardown`), which takes each command's terminal or a proven
-controller stop (PROVEN-STOP in `storage::device::spdk::connect`). The
-supervisor starts a volume's next incarnation only once the earlier one ended
-(ONE-AT-A-TIME in `host::supervise`, STARTING-ORDER in `host`), and that
-incarnation's restart and takeover connect and wait for the controller's
-ready ahead of their first Report and Register (step 3 of
-`failover::restart`, step 4 of `failover::takeover`, both through
-`host::fencer`). The wait states the guest's custody of the command: its
-terminal, or a proven stop of its controller. A landing behind either lies
-outside the wait and is the device's to exclude. `docs/storage-assumptions.md`
-names the premises that would exclude it: STOPPED-ENDS-LANDING, stated there
-for a write with no observed completion, and END-foreign, under which the
-stale Preempt-and-Abort of the issuer's key would end the attempts that
-registration submitted before it. That record lists END as not established.
-The model takes neither premise for the decided preempt, and the wait
-establishes neither. For such a landing
-`failover::late_ended_preempt_tests` runs the product's takeover, poll,
-reclaim and restart code over a modeled reservation table: the landing moves
-the reservation at the three points between the lineage arm's Register and
-its Preempt-and-Abort, and the restart then refuses once with no flip
-request or is admitted, by the table's answer to a preempt of an absent key.
+The first two waits state the product's order, and the third is the model's
+own. The owner's reclaim step submits the ended-key preempt through its
+volume's command table (`Volume::owner_reclaim`). An owner that shuts down in
+order releases its driver only with that table quiesced (`Owner::shutdown`,
+through `serve::teardown`), which takes each command's terminal or a proven
+controller stop (PROVEN-STOP in `storage::device::spdk::connect`). An
+incarnation that ends by a fault or a signal takes no terminal and proves no
+stop: for it the order rests on the next incarnation's connect and on the
+contract that `restart::Device::ready` states, that the driver reports ready
+only after every request of the earlier incarnation completed at the card,
+taken as a premise. The supervisor starts a volume's next incarnation only
+once the earlier one ended (ONE-AT-A-TIME in `host::supervise`,
+STARTING-ORDER in `host`), and that incarnation's restart and takeover
+connect and wait for the controller's ready ahead of their first Report and
+Register (step 3 of `failover::restart`, step 4 of `failover::takeover`, both
+through `host::fencer`). `takeover::Device::ready` states that the controller
+reports ready and states no drain, so the takeover's wait rests on the
+connect it shares with the restart. `takeoverReport1` folds into one step the
+Register that the product issues behind Report #1 and its holder check, and
+only where that Report does not list the own pair. The wait of
+`restartRegister` has no counterpart in the product, whose restart registers
+there behind its own ready step. It stands in for ONE-AT-A-TIME, which
+`takeoverStart` leaves out, so that a restart stopped ahead of its Register
+waits out a preempt that a later takeover process of its host decided. The
+pairing of the three waits with these items is by reading: no replay trace
+decides an ended-key preempt, and the replay's device double reports ready at
+once.
 
-Three schedules reach the move with a wait removed, and each stops at its
-wait:
+The product's wait ends with the guest's custody of the command: its
+terminal, or a proven stop of its controller. The model's waits end at the
+landing, so the model places the preempt's effect at the device ahead of the
+issuer host's next ready step and Register. The two agree only where no
+decided preempt takes effect behind the end of its issuer's custody.
+`docs/storage-assumptions.md` names the premises that would give that:
+STOPPED-ENDS-LANDING, stated there for a write with no observed completion,
+and END-foreign, under which the stale Preempt-and-Abort of the issuer's key
+would end the attempts that registration submitted before it. That record
+lists END as not established, and the waits establish neither. The no-move
+clause holds under that premise: for this clause "however late it lands"
+reaches to the issuer host's next ready step or Register and no further.
+
+`failover::late_ended_preempt_tests` runs the product's takeover, owner poll,
+reclaim decision, the resolution of the preempt's target and the same-host
+restart over a modeled reservation table. The test queues the resolved
+preempt and chooses when it lands; the submission through the volume's
+command table runs in no case of it. TAKEOVER-FENCE refuses the schedule's
+first step, the takeover of a live owner with no mark, and the schedule runs
+with the mark supplied by the takeover tests' hook. Behind the stale takeover
+preempt the owner's restart reads the ended key, whose entry carries no mark,
+as the holder and refuses `RecordedHolder` with no flip request ahead of its
+bump. It issues no Register, so the landing ends with status `0x83` at each
+point of that restart and the reservation stays with the ended key.
+
+Each schedule below names a standby's takeover of a live owner, which
+TAKEOVER-FENCE forbids, so each of its cases runs on the model with
+`unfenced()`, as the witness does. Three schedules reach the move with waits
+removed, and each stops at a wait:
 
 - `witnessEndedPreemptMovesHolder`, at `EMAX = 5` and `REQUESTS = 5`, with
-  four takeover processes that each commit, two of `h1` unended at once:
-  owner `h1` decides its preempt of `h2`'s ended key; a process of `h2` that
-  paused after its Report #1 preempts `h1`'s key, which makes `h2`'s key the
-  holder and removes `h1`'s registration; a superseded takeover process of
-  `h1` registers `h1`'s key again; and the decided preempt lands on the
-  holder's key and moves the reservation to `h1`. The takeover's Register
-  waits there: `takeoverRegisterWaitsOutDecidedPreempt` offers that Register
-  beside the landing, the landing alone is enabled and changes nothing, and
+  four takeover processes that each commit and three unended processes of
+  `h1` at once, its first attempt and two takeovers: owner `h1` decides its
+  preempt of `h2`'s ended key; a process of `h2` that paused after its
+  Report #1 preempts `h1`'s key, which makes `h2`'s key the holder and
+  removes `h1`'s registration; a superseded takeover process of `h1`
+  registers `h1`'s key again; and the decided preempt lands on the holder's
+  key and moves the reservation to `h1`. The takeover's Register waits there:
+  `takeoverRegisterWaitsOutDecidedPreempt` offers that Register beside the
+  landing, the landing alone is enabled and changes nothing, and
   `reclaim-takeover-register-ignores-decided-preempt`, whose Register does
-  not wait, breaks the property on the witness's recipe. The reach case of
-  the witness and the two cases built on its schedule
-  (`rejudgedHolderReportRecordsNoAbsence` and
-  `reclaim-rejudge-report-records-absence`) carry that same edit, the one
-  form in which their recipe runs whole.
+  not wait, breaks the property on the witness's recipe. Four cases carry
+  that same edit, the one form in which their recipe runs whole: the reach
+  case of the witness, `rejudgedHolderReportRecordsNoAbsence`, its `-reached`
+  companion and `reclaim-rejudge-report-records-absence`.
 - `readyWaitsOutDecidedPreempt`, at the same constants, with one unended
   process a host at every step: `h2`'s takeover stops behind its Report #1
   with `h1`'s key captured; `h1`'s first attempt withdraws; `h1` takes the
@@ -1742,9 +1769,13 @@ wait:
   restart's ready step beside the landing, and the landing alone is enabled:
   its issuer holds no registration, so it changes nothing. `-ignores-preempt`,
   whose ready step does not wait, takes the ready step and reaches another
-  end (`waitEnd`). `restartBehindLandedPreemptReachesFb` runs the restart on
-  behind the landing: it takes the lineage arm and reaches FB at `E = 5` with
-  `h1`'s key the one registration and `v1` retained.
+  end (`waitEnd`). With the ready step's wait alone removed the restart stops
+  at the arm's Register, whose wait covers every standing preempt, and the
+  property holds: the two Register waits carry the no-move clause in the
+  model, and the ready step's wait states the product's order.
+  `restartBehindLandedPreemptReachesFb` runs the restart on behind the
+  landing: it takes the lineage arm and reaches FB at `E = 5` with `h1`'s key
+  the one registration and `v1` retained.
   `reclaim-no-wait-on-decided-preempt`, whose three waits are removed, runs
   the restart through the arm's Register ahead of the landing and breaks the
   property in 31 steps.
@@ -1759,31 +1790,53 @@ wait:
   whose ready step and takeover Register wait and whose arm Register does
   not, breaks the property in 40 steps.
 
+One schedule reaches the move with the three waits and the landing's issuer
+check in place: `tenure-reach-witnessEndedPreemptMovesHolder-registerAheadOfDecision`,
+39 steps at `EMAX = 7` and `REQUESTS = 7`, with six takeover processes and,
+from its seventh step on, a second unended process of `h1`. `h1`'s takeover 3
+commits and stops ahead of its Register; `h3` takes the reservation; `h2`'s
+takeover 5 captures `h3`'s key at its Report #1 and stops; `h1`'s takeover 7
+preempts `h3`, reaches FB and serves; a later takeover of `h3` registers
+`h3`'s key again, and `h3`'s first takeover, which captured `h1`'s key,
+unseats `h1`; takeover 3 then registers `h1`'s key while `h3`'s key holds;
+`h2`'s entry ends and takeover 7, still serving the record's tenure, decides
+the preempt of `h2`'s key; takeover 5 preempts `h3`'s key, which makes
+`h2`'s ended key the holder and leaves `h1` registered; and the landing
+moves the reservation to `h1`. The waits hold a Register between the
+decision and the landing, and this one precedes the decision: `endedPreempt`
+decides whichever key holds. The product decides the preempt only on a Report
+that shows its own pair the sole holder (`EndedPreempt::resolve`), its
+supervisor starts one incarnation of a volume at a time, and its takeover
+starts behind the fence's mark. `reclaim-landing-ignores-issuer` and
+`reclaim-ended-preempt-moves-holder` break the clause a third way, by
+removing the landing's issuer check.
+
 `tenure-reclaim-afterDecidedPreempt` searches `reclaimSafety` for 10 turns of
 `reclaimStep` past the decision of the second schedule, at `EMAX = 5` and
 `REQUESTS = 5`, and its mutant, whose three waits are removed, breaks the
-property past that prefix. The wait takes one state from each `serving` root:
-in nine turns `h1` decides the preempt of `h3`'s ended key, `h2`'s takeover
-write commits and `h1`, named again, has its own takeover write acknowledged,
-and the Register of the tenth turn now waits for the landing.
+property past that prefix. The prefix leaves one process number and one
+increment of `E`, so the search admits one further attempt and one further
+committed write, holds at most one unended process a host, and meets the
+ready step's wait alone; the takeover's and the arm's Register waits rest on
+their directed runs and controls.
 
 The model lets a host start a takeover beside an unended process of the same
 host: `takeoverStart` holds no guard on that host's earlier processes. The
 product's supervisor forbids it (ONE-AT-A-TIME), and the model leaves that
 guard out on purpose: a store request outlives the process that issued it,
-and the recorded recipes run the wider schedule. With the guard beside the
-three waits, 55 of the 336 recipe cases recorded ahead of the waits stop at a
-takeover's start (19 passing runs, 16 `-reached` companions, 9 controls, 10
-mutants and the reach case of the witness), and so do 6 of the 13 recipe
-cases of the waits. In a schedule with one unended process a host the waits
-close the clause by argument: the issuer's serving process is past its
-Register, each other process of its host ended before it started, and a
-later one registers only behind the landing, so the issuer's key takes no
-Register between the decision and the landing; a holder other than the
-issuer's key means the issuer's registration ended, and the landing of an
-unregistered issuer changes nothing. In a schedule with a
-second unended process of a host the clause is established by the cases
-above and by the roots, within their bounds. `rc.retiredOn`, `rc.grants`, `rc.drops`, `rc.detaches`,
+and recorded recipes start a takeover beside an unended process of the same
+host. In a schedule with one unended process a host at every step the waits
+close the clause by argument. The issuer's serving process confirmed its own
+key holding at its FB. Each other process of its host ended before that
+process started, and a later one registers only behind the landing, so the
+issuer's key takes no Register from that FB to the landing. Each step of the
+model that takes the reservation from a key ends that key's registration in
+the same step. So where another key holds at the landing, the issuer's
+registration ended behind its FB and did not return, and the landing of an
+unregistered issuer changes nothing. In a schedule with a second unended
+process of a host the clause is not closed: the reach case above moves the
+reservation, and the roots and `tenure-reclaim-afterDecidedPreempt` reach no
+move within their bounds. `rc.retiredOn`, `rc.grants`, `rc.drops`, `rc.detaches`,
 `rc.unshown`, `rc.roleEnds`, `rc.spared` and `rc.endedPolls` record what the reclaim properties judge;
 `rc.roleEnds` holds every end decided on a shard read that named the entry's host owner or standby or held
 `E = 0`, which `EndedHoldsNoRole` requires empty.
@@ -1792,7 +1845,7 @@ above and by the roots, within their bounds. `rc.retiredOn`, `rc.grants`, `rc.dr
 |---|---|
 | `EndedAttachNeverRetires` | Every attachment a retiring poll found outside its admitted set, and every holder or registrant a retiring Report found outside its recorded pairs and ended keys, is `UNRECORDED`: no retirement follows from a listed attachment of a retained entry, a registrant with a recorded pair or a registrant under an ended key, holding or not. The active volume is retired exactly when such a check found one: a check that finds one retires in its step, and none retires with nothing found; `reclaim-poll-outside-unobserved`, whose poll ends with no verdict on a foreign attachment, and `reclaim-report-retires-kept`, whose Report retires while its own pair holds, break that clause. A third clause reads the Report's inputs apart from its verdict: a Report on which a holder or registrant under a key no entry names stands leaves the volume retired. `reclaim-report-keeps-unrecorded-holder`, whose Report keeps serving on any holder, and `reclaim-report-holder-ignores-key`, whose recorded-holder check drops its key test, each keep serving on `unrecordedHolderReportRetires`'s `x` and break it. No root search retires the volume, since the reclaim scheduler holds no foreign attach: the roots check that nothing in them retires, and the recipes reach the retiring arms. `reclaim-report-ignores-recorded-pair`, whose Report reads a registrant with a recorded pair as foreign, breaks it when a paused successor registers under its live attach; `reclaim-judges-ignore-ended-key` breaks it at the Report that judges `lateRegisterAfterDrop`'s late registrant; `reclaim-remove-while-listed` marks an entry gone while it is listed and breaks it at the next poll. `reclaim-report-retires-dropped-key-holder` and `reclaim-restart-retires-dropped-key-holder`, whose serving Report and restart Report #1 read a holder as recorded by its pair alone, break it on `droppedKeyHolderReportHolds` and `droppedKeyHolderRestartHolds`, where an ended key whose pair the record dropped holds the reservation. |
 | `EndedGrantsNothing` | No enrollment, takeover CAS or FB belongs to an attach whose entry was ended at the record read it relied on, judged by the entry under the process's key; no enrollment to an attach whose request had not landed (`reclaim-enroll-before-landed`); no takeover CAS to an attach without its enrolled pair; and no designation names a host whose newest attach was ended (`reclaim-designation-names-ended`) or unenrolled (`reclaim-designation-names-unenrolled`) when it was written. A takeover's Register relies on the volume read after its Report #1, which `takeoverReport1` joins to the Register in one step, while Rust rereads the volume and then registers, so an end that lands between that reread and the Register is outside the step. `takeoverRegister` records a grant row for a takeover Register under a key that no live entry holds at that read; `reclaim-takeover-registers-ended-key`, whose `takeoverReport1` registers whatever its own entry reads, registers under the entry the fence ended and breaks it. `reclaim-enroll-admits-ended` enrolls the ended entry of `failedAttachLandsLate` and breaks it; `reclaim-ended-attach-takes-over` lets a named standby with an ended entry submit its CAS and breaks it on `designationRacesEnd`; `reclaim-reread-judges-newest-attach`, whose Reports judge the host's newest attach, gives `staleCasAfterReattach`'s stale CAS an FB under a gone attach's key; `reclaim-report2-skips-reread`, whose Report #2 does not reread the entry, grants the FB of `endLandsBeforeReport2Refuses`, where the end lands between the takeover's preempt and Report #2. Report #1's reread guards the preempt, which the property does not record: `designationRacesEndAfterCas-skips-reread` drops it, and that run's end, the ended standby refused with no preempt, is unreached. |
-| `EndedPreemptSparesLiveAttach` | No ended-key preempt, however late it lands, removes a live entry's registration or moves the reservation. `reclaim-key-reused-across-attaches`, whose new entry of a host reuses its earlier key, breaks it on `pausedOwnerEndedPreemptAfterReattach` with the preempt landing after the reattached host registered and before its takeover preempt. The clause that the reservation stays rests on the landing's issuer check and on READY-COVERS-RECLAIM, the wait of a restart's ready step, of a takeover's Register and of the lineage arm's Register while a decided ended-key preempt of their host stands. `reclaim-ended-preempt-moves-holder` replaces two texts: the owner names the holder's key, and the device takes the preempt from an unregistered issuer; either replacement alone moves nothing in its schedule. `reclaim-landing-ignores-issuer` removes the issuer check alone, and `reclaim-takeover-register-ignores-decided-preempt`, `reclaim-arm-register-ignores-decided-preempt` and `reclaim-no-wait-on-decided-preempt` remove the takeover's wait, the arm's wait and all three; each moves the reservation on its recipe. The ready step's wait has the control `readyWaitsOutDecidedPreempt-ignores-preempt`, which takes the ready step the run offers beside the landing. `witnessEndedPreemptMovesHolder` is reached with the takeover's wait removed. The roots and `tenure-reclaim-afterDecidedPreempt` reach no landing that moves the reservation. |
+| `EndedPreemptSparesLiveAttach` | No ended-key preempt, however late it lands, removes a live entry's registration, and none moves the reservation in a schedule that holds one unended process a host. `reclaim-key-reused-across-attaches`, whose new entry of a host reuses its earlier key, breaks it on `pausedOwnerEndedPreemptAfterReattach` with the preempt landing after the reattached host registered and before its takeover preempt. The clause that the reservation stays holds for a host with one unended process at every step, and under the premise that no decided preempt takes effect behind the end of its issuer's custody; it rests on the landing's issuer check and on READY-COVERS-RECLAIM, the wait of a restart's ready step, of a takeover's Register and of the lineage arm's Register while a decided ended-key preempt of their host stands. The two Register waits carry the clause in the model, and the ready step's wait states the product's order. `reclaim-ended-preempt-moves-holder` replaces two texts: the owner names the holder's key, and the device takes the preempt from an unregistered issuer; either replacement alone moves nothing in its schedule. `reclaim-landing-ignores-issuer` removes the issuer check alone, and `reclaim-takeover-register-ignores-decided-preempt`, `reclaim-arm-register-ignores-decided-preempt` and `reclaim-no-wait-on-decided-preempt` remove the takeover's wait, the arm's wait and all three; each moves the reservation on its recipe. The ready step's wait has the control `readyWaitsOutDecidedPreempt-ignores-preempt`, which takes the ready step the run offers beside the landing and breaks that run's end, with the property kept. `witnessEndedPreemptMovesHolder` is reached with the takeover's wait removed, and, with every wait in place, by `tenure-reach-witnessEndedPreemptMovesHolder-registerAheadOfDecision`, whose second unended process of the issuer's host registers the issuer's key ahead of the decision. Each of these cases runs on the model with `unfenced()`. The roots and `tenure-reclaim-afterDecidedPreempt` reach no landing that moves the reservation. |
 | `EndedOwnerServesNothing` | No attempt serves or drains a tenure after a poll of that tenure read its own entry ended or gone: `pollEntries`, on a listing with no outside instance, withdraws every attempt of the owner at the record's generation that has not ended (`UNENDED`) with no retirement when the record shows the entry under the key of the owner's tenure ended or gone (`pollWithdrawn`). `rc.endedPolls` records each such tenure from the record read alone. `witnessOwnerEntryEnded` reaches the withdrawal, and `reclaim-poll-serves-ended-owner`, whose poll keeps serving on that record, breaks it at the poll. The key of the owner's tenure is `tenureKey`, which follows a committed bump under a newer attach of the owner's host (`rc.rekeys`): on `rekeyedRestartPollKeepsServing` the poll judges the live entry under the new key and keeps the owner serving. `reclaim-tenure-key-ignores-bump`, whose tenure key leaves the bump out, judges the gone first entry, records that tenure in `rc.endedPolls` and withdraws the restart whose bump activated it, so this property holds there and the end that run's poll leaves fails (`pollEnd`). |
 | `EndedOwnerKeepsNothing` | No poll keeps serving the tenure whose own entry its record read found ended or gone: the keep verdict and `rc.endedPolls` judge the same read. `reclaim-poll-judges-newest-attach`, whose poll judges the host's newest entry in place of the one under the tenure's key, keeps the tenure of `staleCasAfterReattach`'s stale CAS serving on `h2`'s reattach and breaks it; `EndedOwnerServesNothing` holds there, since that tenure's process refused at Report #1. |
 | `AttachAfterGone` | No host holds two retained entries. |
@@ -1856,7 +1909,8 @@ searches, the searches of `witnessFourthEntry`, `reclaim-no-end` and
 `-two-rounds` control, and six for the depth-five chain
 `takeoverChainDepthFive` with its `-reached` companion and its three controls.
 The cases of READY-COVERS-RECLAIM run at `EMAX` and `REQUESTS` 5, and its
-two cases of the arm's Register with their `-reached` companion at 7.
+two cases of the arm's Register with their `-reached` companion and the
+reach case `registerAheadOfDecision` at 7.
 Each of four prefix roots runs `reclaimSafety`, `safety` and the nine reclaim
 properties, exhaustively at three and four hosts under `EMAX = 3` and
 `REQUESTS = 4`, so a root's search commits at most two takeovers, its
@@ -2446,6 +2500,9 @@ leaves out:
   closure and the driver, and the replay's driver double holds no medium
   command of an earlier incarnation, so of `NoPredecessorEffectAfterFB` the
   link shows the order of the fencer's own calls and its release alone;
+- `endedPreempt` and `endedPreemptLands`: no committed trace decides an
+  ended-key preempt, and the replay's driver double reports ready at once,
+  so the link shows none of the three waits of READY-COVERS-RECLAIM;
 - the branches of Report #1 no committed trace reaches: nobody holding, an
   unrecorded holder and a recorded pair of the host's own earlier attach;
 - a command that never completes: a failed call completes with a status, so
