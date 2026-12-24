@@ -72,23 +72,18 @@
   `--timestamp=unix`, as that of systemd 252 does.
 - **Target proof:** the unit on `{reconciler_host}` whose configuration names `{zone_name}`.
 - **Action:** `systemctl status kestrike-reconciler` and
-  `journalctl -u kestrike-reconciler --since '{since}'`, both ahead of any read of `status.json`. Where the
-  journal's last `Main process exited` line reads `status=2/INVALIDARGUMENT` or `status=4/NOPERMISSION` and
-  no status line of a later run stands behind it (`journalctl -u kestrike-reconciler -n 50`), make no read
+  `journalctl -u kestrike-reconciler --since '{since}'`, both ahead of any read of `status.json`. A document
+  counts, and is read, only where the run that is read has published:
+  [reading the reconciler status](README.md#reading-the-reconciler-status) states that condition, its proof
+  from the journal of the invocation and the read that follows no link. Where that proof prints no status
+  line, make no read
   of `status.json` or of any other name in `{state_dir}`, in this step, in a later one or for the
-  Verification row, whatever the program's line ahead of that exit reads. Read that line and go to step 3's
+  Verification row, whatever the program's line in the journal reads. For a run that ended, read the line
+  ahead of its exit and go to step 3's
   branch for the exit and the line; where no line was read, start and repair nothing and escalate to
   `{escalation_owner}` with the unit's state. The reads of `{state_dir}` that a branch of step 3 names for the exit stand:
   each prints an owner, a mode, a link count, a name, a mount or the holder of a lock, and none the content of a
-  file. `init` and `run` print `configuration field "directory": its file stands in the state directory ...`,
-  the same line for `"status_key"`, or `configuration file: it stands in the state directory ...` only where
-  the load passed every earlier check, the state directory opened under its lock and the comparison ran. A
-  start that exits 2 on an earlier check of the load, as on `zone configuration refused: TickFloor`, or 4
-  on the state directory, compared nothing: it prints no such line, also where an input file stands in
-  `{state_dir}`. The shared read of `status.json` follows a symbolic link, and
-  where the directory file stands under that name, or a link to it does, the read prints the report key and
-  the planned-request key of every listed host. The rule ends at a status line of a later run: that run
-  passed the comparison at its start and replaced the name `status.json` by the rename of its publish. In
+  file. In
   every other case read the last status line and the last `status.json`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)).
 - **Expected invariant:** one of: the unit runs, prints a line every tick and admits its directory file (a
@@ -182,7 +177,11 @@
   line that holds the words inside another text does not match. Then take the reply
   once more. The last line prints the exit statuses of `journalctl` and of `grep`: `0 0` beside the line, `0 1`
   where the journal read whole and holds no such line, and a first status above 0 where `journalctl` failed,
-  which is no read of the journal. The
+  which is no read of the journal. Exactly one printed line is the read: a run prints the line once
+  (`announced` in `crates/kestrike-reconciler/src/run.rs`). Where the match prints two lines or more, record
+  the schema as unread with the lines: the journal takes each line of the unit's output as an entry of its
+  own, so a text with a line break that a line of the run quotes can stand as a whole line of this form, and
+  the match takes it as it takes the run's own. The
   line is the running service's, and the start is that run's, only where both replies read `active` and print
   one `InvocationID` and one start. Each start
   of the unit is one
@@ -940,7 +939,8 @@
     holds an overrun line behind the unit's last `Started` line, the `<d>` of the last such line and one tick
     period. A run whose ticks fit their period, or take no longer than that `<d>`, publishes a document inside
     the interval. At each end of the interval take step 1's reply of `systemctl show` and the `tick` of
-    `status.json`. Both replies read `active` under one `InvocationID` and the second `tick` is the higher:
+    `status.json`. The wait is that one interval, taken once: the second reading ends this branch by one of the
+    three outcomes below, and the branch waits for no further interval and no later document. Both replies read `active` under one `InvocationID` and the second `tick` is the higher:
     the run published, so its loop works. [A late status](#a-late-status) reads its lines; where the journal
     holds no status line of the later tick, escalate to `{escalation_owner}` with the readings. Leave the unit
     running. Both replies read `active` under one `InvocationID` and the `tick` is unchanged: the readings show
@@ -1172,14 +1172,12 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 `status_schema=<n>` line, which a run prints once ahead of its first status line.
 
 - `tick <n> took <d> us, longer than tick_us (<t> us)`: an overrun. The tick published its status late by its
-  own length. Its evidence stands, and the loop's dwells and error runs go on across it. The line shows the
+  own length. The line shows the
   tick's length and no cause: slow reads and many reads print it, and a tick that stood still prints it beside
   the line on no progress.
 - `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`: a slow publish. The
   publish of the tick's status files and the print of its lines took `<p>` behind the tick's reads, and the
-  status came late by that time, whatever the reads took. The tick's evidence stands, and the dwells and error
-  runs go on across it, unless the tick also prints the line on no progress: a publish or a print that blocked
-  past that line's bound is a standstill. The line gives the sum of the publish and the print.
+  status came late by that time, whatever the reads took. The line gives the sum of the publish and the print.
 - `tick <n> made no progress for <s> us, longer than two reads' deadlines and one tick period (<b> us), so its listings count from its start`:
   a standstill inside a tick. `<s>` is the longest time between two of the tick's marks of progress. The run
   takes a mark at the tick's start, behind each listing and each store read, behind the seal, behind the
@@ -1200,8 +1198,23 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
   tick that ran over and on the restart: a gap. The tick started past the bound behind the one before, whatever
   held the loop between the two, and the zone's dwells, absence counts and error runs started again at that tick.
 
-The four can stand in one span of the journal. Record a gap line or a line on no progress and its escalation
-first, then read the others.
+Read the lines of one tick together. One tick can print all four: the gap line at its start and, behind its
+status line, the overrun line, the line on a slow publish and the line on no progress, in that order
+([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). A line and a document are of one
+tick only where both are of one run and their numbers agree: the `<n>` of a line that reads `tick <n>`, the
+`tick=<n>` of the status line and the `tick` of `status.json`. The gap line carries no number: its tick is the
+one whose status line stands next behind it. The set of lines a tick printed decides what stands of it:
+
+- An overrun line, a line on a slow publish or both, and no line on no progress: the run counted the tick's
+  whole length as its work. Its evidence stands, and the loop's dwells and error runs go on across it.
+- A line on no progress, or the line on a failed reading of the clock in its place, beside any other line: the
+  tick stood still, and that line's entry above decides what stands. Behind a line on no progress, the tick's
+  overrun line or its line on a
+  slow publish shows where it stood: ahead of the tick's end inside `<d>`, or in the publish or the print
+  inside `<p>`.
+- A gap line, beside any other line: the dwells, counts and runs started again at that tick.
+
+Record a gap line or a line on no progress and its escalation first, then read the others.
 
 The times in these lines count on the loop's clock on `{reconciler_host}`, and the row counts on the
 evaluator's receive clock. Between two accepted statuses the evaluator reads the time between the two publishes,
@@ -1221,36 +1234,45 @@ escalation of an unknown disposition.
 Read `systemctl is-active kestrike-reconciler`, the journal since the last status line and the last
 `status.json`, as step 1 reads them.
 
-- The unit is not active: step 1 routes it. `status-absent` fires 40 s behind this row for the same silence.
-- The unit is active and its last lines of the four are overrun lines: the zone's ticks run long. Record each
-  line's `<d>`, and the document's `ended_us - observed_us`, `overran`, `complete` and count of shard rows.
-  On a document whose `complete.store` reads true and whose rows hold no `Unobserved` state, `<d>` divided by
-  the tick's count of store reads is an upper reading of the mean store read's time, since `<d>` holds the two
-  listings as well. Count one read for the census, one for each shard whose row reads `Initial` and three for
-  each other shard: 1,000 shards with records make 3,001 reads, and 1,000 new shards 1,001
-  ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives the added reads, which this
-  count leaves out, so the tick made at least as many).
-  A document that admitted no directory goes by step 1's Deviation. `complete.store` false, or a `store-unread`
+- The unit is not active: step 1 routes it. For the same silence `status-absent` fires 40 s behind this row at
+  the shipped windows of 20 s and 60 s; [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)
+  gives the two rows' order under a raised window.
+- The unit is active and a tick printed a gap line or a line on no progress, alone or beside other lines: the
+  host or the process stood
+  still, between two ticks under a gap line alone and inside the tick that printed the line on no progress.
+  Record every line of the four that those ticks printed and escalate to `{escalation_owner}`. A volume in
+  state `error` and an instance's dwell count
+  again from the tick that printed the gap line. Leave the unit running.
+- The unit is active and its ticks printed overrun lines, with or without lines on a slow publish, and neither
+  a gap line nor a line on no progress: the zone's ticks run long. Record each
+  line's `<d>` and, from the document whose `tick` equals that line's `<n>`, `ended_us - observed_us`,
+  `overran`, `complete` and the count of shard rows. Record each line `tick <n>: store: ...` of those ticks as
+  well: the absence of that line shows that every store read of the tick answered, and `complete.store` true
+  leaves the restart read unshown
+  ([the reconciler guide](../../agents/reconciler.md#store-reads)).
+  A document that admitted no directory goes by step 1's Deviation. `complete.store` false, such a line on a
+  failed store read, or a `store-unread`
   ticket beside this one: the store fails reads, [RB-store-degraded](RB-store-degraded.md) step 1.
   `complete.instances` or `complete.volumes` false: step 2. `complete.store`, `complete.instances` and
   `complete.volumes` true, whatever `complete.reports` reads, which is false while the directory lists a host in
-  the zone: the reads answer; escalate the measured overrun to `{escalation_owner}` with the readings. The row
+  the zone, and no line on a failed store read: the reads answer; escalate the measured overrun to
+  `{escalation_owner}` with the readings. Where no row of that document reads `Unobserved`, add `<d>` divided
+  by the least count of store reads that
+  [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) takes from the document's rows: an
+  upper reading of the mean store read's time, since `<d>` holds the two listings as well. The row
   fires again on each status while the ticks stay longer than its window: add the repeats to that escalation.
   `status-absent` beside these lines of an active unit: compare each `<d>` with that row's 60 s. A `<d>` above
   it explains the row where the two statuses' collection delays do not take the excess back; a shorter one
   leaves step 1's reads of the seal and the delivery to do.
   Leave the unit running.
-- The unit is active and the journal holds a line on a slow publish, on the tick of the late status or the one
+- The unit is active and its ticks printed lines on a slow publish and none other of the four, on the tick of
+  the late status or the one
   ahead of it: the tick's reads ended and its publish or its print took long, so the status came late with no
   overrun line and no gap line. Record each line's `<p>` beside the document's `ended_us - observed_us`, which
   can read a short tick. The publish writes the status files into `{state_dir}` and the print writes the unit's
   standard output and standard error: escalate to `{escalation_owner}` with the lines. The row fires again on
   each status that comes more than its window behind the one before: add the repeats to that escalation. Leave
   the unit running.
-- The unit is active and the journal holds a gap line or a line on no progress: the host or the process stood
-  still, between two ticks under a gap line alone and inside the tick that printed the line on no progress.
-  Record the lines and escalate to `{escalation_owner}`. A volume in state `error` and an instance's dwell count
-  again from the tick that printed the gap line.
 - The unit is active, prints a status line each tick period and none of the four lines: the status does not
   reach the evaluator, step 1's Deviation on a fresh `status.json` beside a row that still fires.
 
@@ -1263,7 +1285,10 @@ with the window before reading a fault.
 ### The status-absent window
 
 `status-absent` reads a zone's status absent after 60 s without a new accepted status on the evaluator's receive
-clock. `status-late` reads the same series with a window of 20 s, so one long silence fires that row first, and
+clock. `status-late` reads the same series with a window of 20 s, so at those two shipped windows one long
+silence fires that row first
+([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) gives the order under a raised
+window), and
 [a late status](#a-late-status) is read first. Keep `tick_us`, plus the tick's own duration and the collection delay, below that window. The unit's
 restart delay (`RestartSec=75`) stands above the window, so each run that published a status, ended and was
 restarted by the unit raises the row once, a single restart among them, where the evaluator received the two
@@ -1293,8 +1318,7 @@ directory and the host disagree on, after a key change on one side, or a report 
   `part.events.refused.tag`, and the service prints one status line per tick and
   no line for a refused report (`serve` in `crates/kestrike-reconciler/src/run.rs`).
 - **Action:** first read the unit's state and journal as step 1's Action does, ahead of any read of
-  `status.json` in this step and in step F2: where that Action allows no read of `status.json`, as behind an
-  exit 2 or 4 of the unit's last run with no status line of a later run, make none,
+  `status.json` in this step and in step F2: where that Action allows no read of `status.json`, make none,
   of it or of any other name in `{state_dir}`, and go where that Action sends. Then compare
   the host's entry in `report_keys` of `{directory_file}` with the key the host derives
   (`TBD - BLOCKS EXECUTION`: no command prints a host's report key); read the directory's `version` history for a

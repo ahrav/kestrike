@@ -230,10 +230,9 @@ every shard, so a large zone or a slow endpoint makes a tick longer than
 endpoint's addresses from the answer its client keeps for 30 s and renews
 from an age of 5 s, so it waits for a name lookup, inside its own
 deadline, only where the client keeps no such answer
-([Name service and network path](#name-service-and-network-path)). A tick makes one store
-read of the census and three for each listed shard, and
-[A tick that runs over](#a-tick-that-runs-over) states each added read,
-its condition and the greatest count for a shard, five. For `debt_max_us` from
+([Name service and network path](#name-service-and-network-path)).
+[A tick that runs over](#a-tick-that-runs-over) counts a tick's store
+reads. For `debt_max_us` from
 its first tick, a new loop adds the restart read of ATTACH-DEBT
 (`crates/kestrike/src/failover/zone_loop/plan.rs`) to each tick whose
 volume listing read and whose store reads all answered
@@ -242,18 +241,12 @@ volume listing read and whose store reads all answered
 returned a census or its absence, and each shard's record reads, each
 volume record lookup and each receipt reread returned a record, an absence
 or bytes that do not decode. A census that does not decode leaves the
-store reads unanswered. On each such tick the read costs one store read
-for each due volume: a listed volume that carries a layout tag, or one
+store reads unanswered. On each such tick the read takes the record of
+each due volume: a listed volume that carries a layout tag, or one
 that an earlier tick left unread, that the tick read in no shard's
-records. It costs one more read, of the shard's receipt, where such a
-volume's record holds the one attach event of a volume that has held no
-tenure (`reconcile::unused`) and names a listed shard whose shard record
-the tick read, and at most five, once a tick, for each shard the directory
-omits that such a
-record names. The loop remembers no volume as read: each such tick of that
-time reads every due volume again. In a zone of two hosts and three shards
-with one shard omitted, a tick's own nine store reads grow by six for two
-due volumes of which one names the omitted shard. A due volume that a tick
+records. [A tick that runs over](#a-tick-that-runs-over) counts the reads
+of such a pass. The loop remembers no volume as read: each such tick of that
+time reads every due volume again. A due volume that a tick
 does not read stays due until a tick reads it, also where a later listing
 states no layout for it: a volume whose read fails, each due volume of a
 tick whose store reads did not all answer or whose volume listing failed,
@@ -300,9 +293,8 @@ or until a later read of the shard's records shows no pending receipt that
 names the volume. A tick that takes longer
 than `tick_us` is named on standard error with its duration, the same
 duration its `status.json` reads as `ended_us - observed_us` with
-`overran` true. A tick that starts outside the listing gap of the
-previous one is named on standard error
-([A tick that runs over](#a-tick-that-runs-over)); its `overran` follows its own duration. No deadline bounds a whole
+`overran` true; [A tick that runs over](#a-tick-that-runs-over) gives
+each line the run prints on a tick's timing. No deadline bounds a whole
 tick, so `TimeoutStopSec` bounds a stop only for a zone whose tick fits
 within it.
 
@@ -366,9 +358,13 @@ status: at 7 ms a read, 1,000 shards take 21.007 s of store reads, more
 than two tick periods at the default `tick_us`. The figure assumes one
 read at a time and a read that takes 7 ms. This tree holds no measurement
 of a deployed store. A zone's own journal gives an upper reading of its
-mean read time, for a tick whose `complete.store` reads true: the overrun
+mean read time, for a tick whose every store read answered, which
+[Store reads](#store-reads) tells from the journal: the overrun
 line's duration, which also holds the directory read, both listings and the
-seal, divided by that tick's count of store reads.
+seal, divided by that tick's count of store reads. The tick's `status.json`
+gives a least count where `complete.store` reads true and no row reads
+`Unobserved`: one read for the census, one for each row that reads
+`Initial` and three for each other row.
 
 The run prints four lines on standard error about a tick's timing. Each
 stands apart from the `status_schema=<n>` line, which a run prints once, on
@@ -403,6 +399,19 @@ standard output, ahead of its first status line.
   included. The zone's
   dwells, absence counts and error runs start again from this tick's
   listings, and every host's answered window restarts.
+
+One tick can print all four lines. It prints the gap line at its start,
+ahead of its reads. It prints the other three behind its publish and its
+status line, in this order: the overrun line, the line on a slow publish,
+then the line on no progress or the line on a failed reading of the clock.
+A tick that prints the line on no progress prints the overrun line or the
+line on a slow publish as well, since the time it stood still falls ahead
+of the reading `ended_us` or behind it. The three lines carry the tick's
+number, which the tick's status line prints as `tick=<n>` and its
+`status.json` as `tick`. A line and a document are of one tick where both
+are of one run and those numbers are equal. The gap line carries no
+number: its tick is the one whose status line the run prints next behind
+it.
 
 The listing gap is LISTING-FRESH (`gap_origin` in
 `crates/kestrike/src/failover/zone_loop/evidence.rs`). A complete listing
@@ -539,13 +548,8 @@ for a stop, a start or a repair of the service.
 
 ### Store reads
 
-A tick reads the census record once. Then, for each shard the directory
-lists, it reads the shard record, the record of the shard's active volume
-and the shard's replacement receipt: one read and three for each shard,
-3,001 for 1,000 shards. A shard that names a spare adds the spare's volume
-record, and a receipt of a later generation that names another volume adds
-that volume's record. The restart read and the lookups of
-[Tick timing](#tick-timing) come on top. Every read is one strongly
+[A tick that runs over](#a-tick-that-runs-over) counts a tick's store
+reads, 3,001 for 1,000 shards. Every read is one strongly
 consistent `GetItem` with a deadline of 1 s
 (`crates/kestrike-aws/src/config.rs`), sent once.
 
@@ -557,10 +561,33 @@ whose start passes the list's end starts at the first shard again
 (READ-ROTATION in `crates/kestrike/src/failover/zone_loop/observe.rs`).
 The document's rows stay in the directory's order.
 
-A read that fails leaves its shard `Unobserved` with source `Store` on that
-tick and clears `complete.store`. The tick skips the shard's remaining reads
-and the next tick reads the shard again. A failed census read leaves every
-shard of the zone `Unobserved` on that tick. An `Unobserved` row's `ticks`
+What a failed read, one the store leaves unanswered, changes in the
+tick's status goes by the read (`ZoneLoop::observe` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`):
+
+- The census read: every shard of the zone reads `Unobserved` with source
+  `Store` on that tick, and `complete.store` reads false.
+- A read of a listed shard's records: the shard reads `Unobserved` with
+  source `Store` on that tick, and `complete.store` reads false. The tick
+  skips the shard's remaining reads and the next tick reads the shard
+  again.
+- A lookup, or a read of the count of unnamed volumes: `complete.store`
+  reads false, and each shard's row stands as the shard's own reads left
+  it.
+- A read of the restart read: `complete.store` and every row stand as the
+  tick's other reads left them, and the volume stays due
+  ([Tick timing](#tick-timing)).
+
+So `complete.store` true shows that the census, each listed shard's
+records, the lookups and the count read. It shows nothing of the restart
+read, and no row does. The tick's line on a failed store read does
+([Failed reads](#failed-reads)): the run counts every failed store read,
+of any of the four kinds, and a tick whose every
+store read answered prints no line `tick <n>: store: ...`. A record of a
+listed shard that does not decode, and a volume record of a listed shard
+that the store does not hold, change the status as a failed read of that
+shard's records does and print no such line: the store answered. An
+`Unobserved` row's `ticks`
 counts the consecutive ticks of the run, this one included, on which the
 shard has read `Unobserved`, under any source.
 
@@ -1345,25 +1372,15 @@ on standard output, ahead of the status line of the first tick whose
 sealed status it published. A run that ends before it publishes a sealed
 status prints no such line. Under the unit the line stands in the journal, so a
 reader of the journal learns the schema without the state directory, which
-is private to the service's user:
-`systemctl is-active --quiet kestrike-reconciler && journalctl -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep -x 'status_schema=[0-9][0-9]*'`.
-The match takes the line whole, with nothing ahead of it and digits alone
-behind the `=`, so a line of the run that only holds those words is passed over.
-Each start of the unit is one invocation, so the match prints the running
-service's line alone and leaves out the line of an earlier run, a run of
-another build among them. The read is made only while the unit reads
-`active`, which `is-active` checks first: a unit that was stopped while it
-is enabled, a unit that ended `failed` and a unit that waits for its
-restart each keep the `InvocationID` of their last run, so the match alone
-prints the line of that ended run. The two commands read the unit one
-behind the other, and a unit that ends between them leaves the line of an
-ended run: a read that stands as evidence takes `ActiveState` and
-`InvocationID` in one reply ahead of the match and once more behind it, as
-step 1 of `docs/runbooks/failover/RB-control-plane.md` does. That line is
-the one read of the schema the running service seals. Where the read
-prints no line, record the running schema as unread: the unit is not
-active, the run has published no sealed status yet, its build prints no
-such line, or the journal has dropped the line of a long run.
+is private to the service's user.
+[Step 1 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+owns that read and states it whole: one reply of `systemctl show` that
+reads `active` ahead of the match and an equal one behind it, the match of
+the whole line in the journal of the running invocation, and exactly one
+matching line. That line is
+the one read of the schema the running service seals. Every other outcome
+of that step's read is recorded as the running schema unread: a unit that
+is not active, no matching line, and more than one.
 The `od` command above reads the schema of the file it is given, and
 `status.sealed` is a leftover file: it stays in the state directory from
 the run that last published one, an ended run and a run of another build
