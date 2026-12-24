@@ -5390,6 +5390,8 @@ struct Unwound {
     poisoned_at_once: bool,
     /// `poisoned()` after the 200 complete polls that followed them.
     poisoned_after_polls: bool,
+    /// Two PARKED counts read after 1,500 further complete polls: the answers the owner queued, shared or dropped, and the answers the reader counted.
+    answers: (u64, u64),
     /// The outcome of a GET of a published key sent after those polls.
     later_get: Option<Outcome>,
     /// Lookups that reached their pin while the later GET was handled.
@@ -5526,6 +5528,16 @@ fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
     let poisoned_after_polls = owner.poisoned();
     let custody_after_polls = owner.census().live();
     let _ = client.retire(missing);
+    // The 1,500 polls give the held GET 150 ms to resend.
+    for at in turn..turn + 1_500 {
+        turn_once(&mut client, &mut owner, &net, &control, at);
+    }
+    turn += 1_500;
+    let parked = owner.report().parked;
+    let answers = (
+        parked.answers + parked.answers_shared + parked.answers_dropped,
+        client.fetch_report().parked_answers,
+    );
 
     let (lookups, read) = (owner.lookups(), last_read(&control));
     let later_get = client
@@ -5584,6 +5596,7 @@ fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
         unwound,
         poisoned_at_once,
         poisoned_after_polls,
+        answers,
         later_get: client.outcome(later_get),
         later_lookups,
         later_read,
@@ -5699,6 +5712,26 @@ fn turns_that_all_complete_leave_admission_open() {
     assert_eq!(
         seen.custody_drained, 0,
         "custody ends once the closed owner's volume drains the read: {seen:?}"
+    );
+}
+
+/// After a turn unwinds, the owner refuses reads, and both PARKED counts remain zero for the held GET. When all turns complete, both counts reach at least one.
+#[test]
+fn an_owner_whose_turn_unwound_answers_no_get_that_waits_on_its_read() {
+    let open = unwound_turn(false, false);
+    assert!(
+        !open.unwound && open.answers.0 >= 1 && open.answers.1 >= 1,
+        "premise: an owner whose turns all completed answers the held GET inside the 180 ms: {open:?}"
+    );
+    let seen = unwound_turn(true, false);
+    assert!(
+        seen.unwound && seen.poisoned_after_polls,
+        "premise: a turn unwound and the owner stays poisoned: {seen:?}"
+    );
+    assert_eq!(
+        seen.answers,
+        (0, 0),
+        "an owner that refuses reads behind an unwound turn answers no frame of the GET it holds on a read: {seen:?}"
     );
 }
 
@@ -7696,17 +7729,19 @@ fn withdrawn_close_effects_keep_custody_with(disk_held: bool) {
     assert!(owner.shutdown().is_ok());
 }
 
+struct Clock(Rc<std::cell::Cell<u64>>);
+
+impl crate::storage::ServingClock for Clock {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.0.get())
+    }
+}
+
 /// The availability withhold returns `Missing` for new GETs while a previously admitted device read completes and the tenure stays `Serving`. Clearing the peer input restores hits for the same key.
 #[test]
 fn a_withheld_get_answers_missing_and_an_admitted_read_completes() {
     use crate::failover::serving::{Event, State};
     use crate::failover::withhold::{M_US, W_US};
-    struct Clock(Rc<std::cell::Cell<u64>>);
-    impl crate::storage::ServingClock for Clock {
-        fn now_us(&self) -> Option<u64> {
-            Some(self.0.get())
-        }
-    }
     let object = payload(40_000, 61);
     let storage = storage(8);
     let buffers = arena(8);
@@ -7786,6 +7821,87 @@ fn a_withheld_get_answers_missing_and_an_admitted_read_completes() {
     collect(&mut client, served, &mut bytes);
     assert_eq!(client.outcome(served), Some(Outcome::Complete));
     assert_eq!(bytes, object);
+}
+
+/// When `withhold` is true, the owner starts withholding after the device holds the GET's read. After 180 ms of turns, the helper samples `(withheld, (owner PARKED answer total, client parked_answers))` before releasing the read.
+fn held_get_answers(withhold: bool) -> (bool, (u64, u64)) {
+    use crate::failover::serving::Event;
+    use crate::failover::withhold::{M_US, W_US};
+    let object = payload(40_000, 62);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 62, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let time = Rc::new(std::cell::Cell::new(0));
+    owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    owner.authority_event(Event::Refresh { at: 0 }, turn * 100);
+    owner.authority_event(Event::ReadFailed { sent_at: 1 }, turn * 100);
+    let held = client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let (token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+    if withhold {
+        time.set(W_US + 1);
+        let peer = Event::Peer {
+            read_at: Some(M_US + 2),
+        };
+        owner.authority_event(peer, turn * 100);
+    }
+    let idle = |_: &mut [&mut Client<'_, LinkEnd<'_>>]| false;
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        1_800,
+        idle,
+    );
+    let parked = owner.report().parked;
+    let answers = (
+        parked.answers + parked.answers_shared + parked.answers_dropped,
+        client.fetch_report().parked_answers,
+    );
+    let withheld = owner.authority_report().withheld;
+    assert_eq!(client.outcome(held), None, "premise: the GET still waits");
+    control.release(token);
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        50,
+        idle,
+    );
+    (withheld, answers)
+}
+
+/// While the device holds the GET's read, the availability withhold keeps both PARKED answer counts at zero for 180 ms. When the owner admits reads, both counts reach at least one within that interval.
+#[test]
+fn a_withholding_owner_answers_no_get_that_waits_on_its_read() {
+    let (withheld, answers) = held_get_answers(false);
+    assert!(
+        !withheld && answers.0 >= 1 && answers.1 >= 1,
+        "premise: an owner that admits reads answers the held GET inside the 180 ms: {answers:?}"
+    );
+    assert_eq!(
+        held_get_answers(true),
+        (true, (0, 0)),
+        "an owner that refuses reads under the availability withhold answers no frame of the GET it holds on a read"
+    );
 }
 
 #[test]

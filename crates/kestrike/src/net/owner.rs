@@ -3497,7 +3497,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let bound = (self.bound.get(usize::from(id.slot())))
             .is_some_and(|read| read.is_some_and(|read| read.request == id));
-        if bound && let Some(answer) = self.serve.answer_read(&mut self.requests, id, now_us) {
+        if bound
+            && self.read_admission().is_ok()
+            && let Some(answer) = self.serve.answer_read(&mut self.requests, id, now_us)
+        {
             self.parked.count_answer(answer);
         }
     }
