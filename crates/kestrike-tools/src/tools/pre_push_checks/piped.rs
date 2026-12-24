@@ -1,12 +1,13 @@
 use std::ffi::OsStr;
-use std::io::{self, PipeReader, PipeWriter, Read, Write};
-use std::os::fd::AsFd;
+use std::fs::File;
+use std::io::{self, PipeWriter, Read, Write};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::bounded_start::nonblocking;
 use crate::selector::{Line, READ_BYTES, parse_summaries};
 use crate::stream::{SLICE, Unbuffered, writable};
 use crate::text::{Text, strip_str};
@@ -143,7 +144,7 @@ impl Kept {
 /// `Piped` reads a row's standard output. A dedicated forwarder thread writes the row's bytes to
 /// the tool's standard output. [`Piped::pass`] queues up to `PASS / CHUNK` chunks for the forwarder.
 pub(super) struct Piped {
-    pipe: PipeReader,
+    pipe: File,
     kept: Kept,
     held: Option<Vec<u8>>,
     sender: Option<SyncSender<Vec<u8>>>,
@@ -164,7 +165,10 @@ impl Piped {
         mut write: impl FnMut(&[u8]) -> Result<(), Exit> + Send + 'static,
     ) -> io::Result<(Self, PipeWriter)> {
         let (pipe, writer) = io::pipe()?;
-        nonblocking(pipe.as_fd())?;
+        let pipe = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(format!("/proc/self/fd/{}", pipe.as_raw_fd()))?;
         let (sender, chunks) = mpsc::sync_channel::<Vec<u8>>(PASS / CHUNK);
         let forwarder = thread::Builder::new()
             .spawn(move || chunks.into_iter().try_for_each(|chunk| write(&chunk)))?;
@@ -302,9 +306,6 @@ fn sliced(
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
-    use std::os::fd::{AsRawFd, OwnedFd};
-    use std::os::unix::fs::OpenOptionsExt;
     use std::sync::{Arc, Mutex};
 
     use super::super::cancel::tests::serial;
@@ -410,7 +411,7 @@ mod tests {
         assert_eq!(fed(&feeder(&writer), 0, 1), 1);
         piped.pass().expect("the pipe reads while the row runs");
         let directory = File::open("/").expect("the root directory opens");
-        piped.pipe = PipeReader::from(OwnedFd::from(directory));
+        piped.pipe = directory;
         assert!(!piped.drained(), "the output drains behind the row's end");
         let error = piped
             .pass()
@@ -599,7 +600,7 @@ mod tests {
             Piped::with(|_| Ok(())).expect("the pipe and the forwarder start");
         assert!(matches!(piped.judged(failed()), Err(Unwaited::Failed(_))));
         let directory = File::open("/").expect("the root directory opens");
-        piped.pipe = PipeReader::from(OwnedFd::from(directory));
+        piped.pipe = directory;
         let error = piped.pass().expect_err("a directory gives no byte");
         assert_eq!(error.raw_os_error(), Some(libc::EISDIR));
         assert!(

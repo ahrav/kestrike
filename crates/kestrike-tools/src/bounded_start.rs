@@ -531,7 +531,7 @@ fn polled(fd: BorrowedFd<'_>) -> io::Result<libc::c_short> {
 
 /// `nonblocking` sets `O_NONBLOCK` on the open file description of `end` and keeps its other
 /// status flags. The child's write end of a pipe is another description and keeps blocking.
-pub(crate) fn nonblocking(end: BorrowedFd<'_>) -> io::Result<()> {
+fn nonblocking(end: BorrowedFd<'_>) -> io::Result<()> {
     let fd = end.as_raw_fd();
     // SAFETY: `end` borrows an open descriptor for the whole call, and `F_GETFL` returns its status
     // flags as an integer.
