@@ -761,7 +761,9 @@ fn stored(path: &Path, mut file: File, text: &str) -> Result<(), (u8, String)> {
 /// `run` first catches SIGXFSZ for the process, so a write that a soft file size limit stops returns an
 /// error in the place of ending the run by the signal: a sentence that standard error does not take is
 /// passed over, and a record or lines not written whole are exit 3. The handler stays installed for the
-/// process behind the return, a usage fault among the returns.
+/// process behind the return, a usage fault among the returns. Descriptors 1 and 2 keep naming the same
+/// open files from the call to its return, since the command compares its two standard streams once: a
+/// caller that gives a stream another file meanwhile starts the tool in a child.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     entered(args, catch_file_size_signal)
 }

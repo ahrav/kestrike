@@ -353,6 +353,9 @@ pub(super) struct Ended {
 /// are exit 3. The handler stays installed for the process behind the return, a usage fault
 /// among the returns, and where it cannot be installed SIGXFSZ stays blocked in the calling
 /// thread: a caller that keeps a signal policy of its own starts the tool in a child.
+/// Descriptors 1 and 2 keep naming the same open files from the call to its return, since the
+/// command compares its two standard streams once: a caller that gives a stream another file
+/// meanwhile starts the tool in a child.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     entered(args, catch_file_size_signal)
 }
