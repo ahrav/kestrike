@@ -961,6 +961,46 @@ fn the_parentless_commits_of_a_shallow_base_are_read_by_one_child() {
     assert_eq!(batches.get(), 1);
 }
 
+/// A commit of a range to which Git gives no parent is a root only where its stored header
+/// is whole. The commit here is a root, which the range lists with Git itself. The first
+/// stand-in answers the batch that reads the commit with a commit of no bytes: the range has
+/// no verdict, in the line that names the commit, where a `chain` that takes a commit with
+/// no whole header for a root lists it. The second answers with the header of a root and
+/// ends short of the bytes that its reply names: the range ends with the batch's own line
+/// for such a reply, where a reader that takes what it has read of a reply that ends early
+/// lists the commit.
+#[test]
+fn a_commit_that_the_batch_gives_with_no_whole_header_is_no_root_of_a_range() {
+    let repo = passing("no-python-range-header");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let root = repo.git(&["commit-tree", "-m", "root", &tree]);
+    let started = Cell::new(0);
+    let listed = |batch: &str| {
+        let script = format!(
+            r#"case "$1 $2" in
+        "cat-file --batch") {batch};;
+        *) exec git "$@";;
+    esac"#
+        );
+        chain(&scripted(&repo, &script, &started), &root, &head)
+    };
+    assert_eq!(listed(r#"exec git "$@""#), Ok(vec![(root.clone(), None)]));
+    let headless = format!(
+        "the commit {root} is stored with no whole header, which shows no parent and no root, \
+         so the range has no verdict"
+    );
+    let empty = r#"read -r id; printf '%s commit 0\n\n' "$id""#;
+    assert_eq!(listed(empty), Err(headless));
+    let short = format!(
+        "git cat-file --batch: the reply for the object {root} is {:?}, which is not that \
+         commit's header and bytes",
+        format!("{root} commit 100\n")
+    );
+    let cut = r#"read -r id; printf '%s commit 100\ntree %s\n\n' "$id" "$id""#;
+    assert_eq!(listed(cut), Err(short));
+}
+
 /// The fault lines of a range are charged to one room across its commits. Each of the two
 /// commits here holds the file `a.py`, so each draws one line of 40 bytes, which takes its
 /// bytes, the three words of its `String` and 32 bytes for the allocator's record. A room of
