@@ -344,14 +344,30 @@ fn the_owner_s_room_is_absent_or_a_count_that_holds_its_records() {
 /// residents and one free slot, and a thirteenth key's reservation is
 /// refused by the index.
 ///
-/// Empty, a storage's free slots are its slot count: eight with no room, and
-/// nine at a room of eight, which is therefore not the storage of no room.
+/// Empty, a storage's free slots are its slot count, and its index's visible
+/// limit is its room's key count. The case reads both of the storage that
+/// `owner_storage` builds from the room that `room` returns for a word. No
+/// word gives the fixture's eight slots and eight keys. The word `8` gives
+/// nine slots and eight keys, so it is not the storage of no word. The word
+/// `256` gives 257 slots and 256 keys: a room above the twelve keys the case
+/// fills is read as its count and built with that count as the key limit.
 #[test]
 fn the_owner_s_storage_with_its_room_set_holds_the_twelfth_key() {
     let slots =
         |storage: &Storage<TestPlatform>| storage.pool_report().unwrap().ledger.unwrap().slots;
-    assert_eq!(slots(&owner_storage(None)).free, 8);
-    assert_eq!(slots(&owner_storage(Some(8))).free, 9);
+    // The word as the environment holds it, the room it asks, and the empty storage's free slots and visible keys.
+    for (word, asked, free, visible) in [
+        (None, None, 8, 8),
+        (Some("8"), Some(8), 9, 8),
+        (Some("256"), Some(256), 257, 256),
+    ] {
+        let read = room(word.map(std::ffi::OsStr::new));
+        assert_eq!(read, asked, "the room of the word {word:?}");
+        let storage = owner_storage(read);
+        assert_eq!(slots(&storage).free, free, "the free slots of {word:?}");
+        let limit = storage.index_geometry().unwrap().shards()[0].visible;
+        assert_eq!(limit, visible, "the visible keys of {word:?}");
+    }
     let storage = owner_storage(Some(12));
     let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
     let capacity = RAW + HARDWARE_METADATA_UNITS as usize * crate::storage::IO_UNIT;
