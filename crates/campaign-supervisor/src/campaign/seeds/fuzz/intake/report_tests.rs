@@ -156,4 +156,40 @@ freed by thread T0 here:
     let unreported =
         "INFO: Seed: 1\n    #0 0xaaaae43c5620 in kestrike::a::first /src/a.rs:606:22\n";
     assert_eq!(place(unreported), None);
+
+    for (line, named) in [
+        (OVERREAD, "AddressSanitizer: heap-buffer-overflow"),
+        (used, "AddressSanitizer: heap-use-after-free"),
+        (
+            "AddressSanitizer: SEGV on unknown address 0x00000008 (pc 0xaaaaea109470 bp \
+             0xffffc4017890 sp 0xffffc4017840 T0)",
+            "AddressSanitizer: SEGV",
+        ),
+        (
+            "AddressSanitizer: attempting double-free on 0xfc2f8ba078b0 in thread T0:",
+            "AddressSanitizer: attempting double-free",
+        ),
+        ("libFuzzer: deadly signal", "libFuzzer: deadly signal"),
+        (
+            "libFuzzer: fuzz target exited",
+            "libFuzzer: fuzz target exited",
+        ),
+        (
+            "libFuzzer: out-of-memory (malloc(2147483649))",
+            "libFuzzer: out-of-memory",
+        ),
+        ("Sanitizer: wild-jump at pc", "Sanitizer: wild-jump"),
+    ] {
+        let named = Some(named.to_owned());
+        assert_eq!(error_type(&reported(line, &overread)), named, "{line}");
+    }
+    let timeout = error_type(TIMEOUT);
+    assert_eq!(timeout.as_deref(), Some("libFuzzer: timeout"));
+    let last = error_type(&both);
+    assert_eq!(last.as_deref(), Some("libFuzzer: deadly signal"));
+    assert_eq!(error_type(unreported), None);
+    assert_eq!(
+        error_type(&reported("0xfc1f86414499 is its first word", &overread)),
+        None
+    );
 }

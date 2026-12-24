@@ -151,6 +151,19 @@ pub(super) fn place(output: &str) -> Option<String> {
         .find(|function| !passed(function))
 }
 
+/// An `ERROR: ` line names its error ahead of the word `on`, `after` or
+/// `at` and ahead of its first address, count or time, as in
+/// `AddressSanitizer: heap-buffer-overflow on address 0x...`.
+pub(super) fn error_type(output: &str) -> Option<String> {
+    let (stated, _) = last(output)?;
+    let words = stated.split_whitespace().take_while(|word| {
+        !["on", "after", "at"].contains(word)
+            && !word.contains(|digit: char| digit.is_ascii_digit())
+    });
+    let named = words.collect::<Vec<_>>().join(" ");
+    (!named.is_empty()).then_some(named)
+}
+
 #[cfg(test)]
 #[path = "report_tests.rs"]
 mod tests;
