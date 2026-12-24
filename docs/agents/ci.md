@@ -6145,15 +6145,22 @@ pull request that cites a mutation report, follow
   of that checkout does not choose the program. The hosted review runs its
   workflow's own format step and has no shell. Take the command from the
   `REVIEW.md` of the base branch, not from the pull request's. The
-  checkout's `rustfmt.toml` still configures the formatter. A check that did
-  not run ends with status 127 and a line that opens `xargs: rustup:` where
-  `rustup` is missing, and with status 123 under rustup's `error:` lines and
-  no `Diff in` header where the pinned toolchain or its rustfmt is missing;
-  status 123 with a `Diff in` header is a mismatch. Report such a check as
-  not run: start no bare `rustfmt` in its place and install nothing during
-  the review. The entry of 2026-12-24 under "Guidance" in
-  `docs/DECISIONS.md` gives the reason and names the one host shape in which
-  the command starts a plain `rustfmt` of the host.
+  checkout's `rustfmt.toml` still configures the formatter. The claim holds
+  where the reviewer's path names absolute directories outside the checkout
+  and rustup's home lies outside it: a path entry that is relative or lies
+  inside the checkout lets the checkout choose each program of the command,
+  and no word of the command cures that. A check that did not run prints a
+  line that opens `xargs: rustup:` where `rustup` is missing, and rustup's
+  `error:` line that the toolchain or its rustfmt `is not installed` where
+  the pinned toolchain or its rustfmt is missing; a mismatch prints a
+  `Diff in` header. Those lines tell the two apart on every host. The
+  statuses are those of GNU `xargs` with rustup 1.29.4: 127 where `rustup`
+  is missing, and 123 both where the pinned toolchain or its rustfmt is
+  missing and for a mismatch. Report a check that did not run as not run:
+  start no bare `rustfmt` in its place and install nothing during the
+  review. The entry of 2026-12-24 under "Guidance" in `docs/DECISIONS.md`
+  gives the reason and names the one host shape in which the command starts
+  a plain `rustfmt` of the host.
 
 ### Intake
 
