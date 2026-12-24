@@ -397,13 +397,15 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     load.suffix.unread = vec![0; 6];
     (load.suffix.missed, load.suffix.overlong) = (7, 8);
     (load.slot_superseded, load.slot_withheld) = (9, 10);
+    load.suffix.disputed = vec![0; 2];
+    load.disputed_units = 17;
     let mut recorder = Recorder::default();
     recorder.warm_load(&load);
     recorder.warm_converted(11);
     recorder.warm_installed(12);
     recorder.record_peaks((13, 14, 15));
     recorder.record_held_units(16);
-    let clock_hold = super::report::ClockHold { reads: 17, ns: 18 };
+    let clock_hold = super::report::ClockHold { reads: 18, ns: 19 };
     recorder.warm_held(clock_hold);
     let clocked = crate::storage::portable::ClockReason::WriterOrder;
     let seeded = (Some(LoadCause::Clock), Some(clocked), false, Some(clocked));
@@ -436,6 +438,8 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 suffix_dropped: 5,
                 suffix_unread: 6,
                 suffix_missed: 7,
+                disputed_blocks: 2,
+                disputed_units: 17,
                 suffix_overlong: 8,
                 slot_superseded: 9,
                 slot_withheld: 10,

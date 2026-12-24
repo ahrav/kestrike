@@ -41,19 +41,27 @@ its children stop. Until a stop is requested it starts an upload of its
 health record to hosts/<instance-id>/health.json at least every half
 stint length and every 300 seconds while its poll runs, and at a stop it
 stores a record in phase stopped last; the host's role needs write
-access to its own hosts/<instance-id>/. It exits
-2 when it cannot start: another runner holds the state directory, the
+access to its own hosts/<instance-id>/. Its --state is an absolute path.
+It exits
+2 when it cannot start: another runner holds the state directory or
+serves the instance, or the
 instance id, the state, the cgroup layout or the signal handlers fail. It
 exits 1 when a stint ends with an error, such as a failed write of its
 state; a new root that cannot be recorded pauses the runner in phase
 blocked instead. check reads assignment.json from the bucket, prints the
 partition and exits 0, or 2 when it refuses it. status prints the health
 record and exits 0, 1 for a warning, or 2 for a critical condition.
-publish stores each new head of main once, until SIGTERM or SIGINT.
+publish stores each new head of main once, until SIGTERM or SIGINT, and
+keeps its record at publisher.json: running with the pass's step while a
+pass runs, and how the last pass ended otherwise.
 report prints the host set's totals, one row per host under hosts and one
 count per host state under host_counts, and exits 0, 1 for a flag, 2 for
-a silent or unhealthy host or a root flagged alarm, no_pass, unreached or
-no_window, or 3 when the bucket cannot be read. A host is missing (1) when its record cannot be
+a silent or unhealthy host, a root flagged alarm, no_pass, unreached,
+no_window or blocker or a publisher or watch flag, or 3 when the bucket
+cannot be read. A publisher flag is raised for a publisher.json whose
+outcome is refused, skipped or failed or that is older than twice its
+interval plus 120 seconds, and a watch flag for a reports/latest.json
+older than twice its interval plus its cycle's seconds. A host is missing (1) when its record cannot be
 read or parsed or contradicts its key, or when it uploads snapshots with
 no record; silent (2) when its record has a stint length of 1 to
 4294967295 seconds and is older than two of them; stopped, with no flag,
@@ -63,13 +71,14 @@ by its status verdict. A planned restart raises no flag while the stored
 record stays within two stint lengths of its written. Deleting a host's
 record retires the host once its newest snapshot is older than two stint
 lengths. --build ID, a build's SHA-256 in lowercase hex, limits the
-totals and the per-root flags to that build's roots; host flags and
+totals and the per-root flags to that build's roots; host flags, the
+publisher and watch flags and
 unreadable envelopes of every build still set the exit code. watch runs
 one cycle, waits --interval seconds and repeats, until SIGTERM or SIGINT,
 then exits 0. Each cycle that reaches its report step replaces
-reports/latest.json once with the report document, the cycle's seconds
-up to that put, the whole seconds of the cycle before it and the second
-written. The watch creates one events/failure-<id>.json per new failure
+reports/latest.json once with the report document, the watch's interval,
+the cycle's seconds up to that put, the whole seconds of the cycle before
+it and the second written. The watch creates one events/failure-<id>.json per new failure
 identity, holding its profile, key, build, count, roots and rerun line;
 one events/hosts-<unix seconds>.json per cycle in which a host turned
 unhealthy, silent or missing, listing each opened alert with its host
@@ -273,12 +282,21 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
     };
     match kind {
-        Kind::Run => Ok(Command::Run(Run {
-            state: path("--state")?,
-            disk_reserve: number("--disk-reserve", DEFAULT_DISK_RESERVE)?,
-            system_memory: number("--system-memory", DEFAULT_SYSTEM_MEMORY)?,
-            host: host()?,
-        })),
+        Kind::Run => {
+            let state = path("--state")?;
+            if !state.is_absolute() {
+                return Err(format!(
+                    "--state {} must be an absolute path",
+                    state.display()
+                ));
+            }
+            Ok(Command::Run(Run {
+                state,
+                disk_reserve: number("--disk-reserve", DEFAULT_DISK_RESERVE)?,
+                system_memory: number("--system-memory", DEFAULT_SYSTEM_MEMORY)?,
+                host: host()?,
+            }))
+        }
         Kind::Check => Ok(Command::Check(Check {
             host: host()?,
             system_memory: number("--system-memory", DEFAULT_SYSTEM_MEMORY)?,
@@ -429,6 +447,8 @@ mod tests {
             "status --bucket sims",
             "status",
             "run --state /s",
+            "run --state s --bucket sims",
+            "run --state ./s --bucket sims",
             "run --state /s --bucket Sims",
             "run --state /s --bucket sims --confirm-slots 0",
             "check --bucket sims --confirm-slots 0",

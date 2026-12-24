@@ -357,25 +357,35 @@ fn shown(found: Outcome, lister: &Path) -> Outcome {
     }
 }
 
+/// `traced` puts the walks under `root` under trace until [`reads_of`] takes their reads.
+fn traced(root: &Path) {
+    READS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(root.to_path_buf(), Vec::new());
+}
+
+/// `reads_of` ends the trace of `root` that [`traced`] began and returns its reads in order, each
+/// as its path under `<root>` and what the read names.
 fn reads_of(root: &Path) -> Vec<(Text, Text)> {
     let shown = Text::from_os(root.as_os_str());
-    let mut reads = READS
+    let reads = READS
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut own = Vec::new();
-    reads.retain(|(walked, path, what)| {
-        if walked != root {
-            return true;
-        }
-        let path = Text::from_os(path.as_os_str()).replace(&shown, &Text::from("<root>"));
-        own.push((path, Text::from(*what)));
-        false
-    });
-    own
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(root)
+        .expect("the root stands under trace");
+    reads
+        .into_iter()
+        .map(|(path, what)| {
+            let path = Text::from_os(path.as_os_str()).replace(&shown, &Text::from("<root>"));
+            (path, Text::from(what))
+        })
+        .collect()
 }
 
 fn walked(name: &str, files: &[(Vec<u8>, Vec<u8>)], rows: &[(&[u8], &str)]) -> Walked {
     let mut built = built(name, files);
+    traced(&built.root);
     for (source, reply) in rows {
         let digest = hexdigest(source);
         fs::write(built.scratch.0.join("rust").join(digest), reply).expect("the reply is written");
@@ -1459,6 +1469,7 @@ fn a_target_outside_the_root_is_a_fault() {
         Outcome::Raises(Text::from("ValueError"))
     );
     let mut built = built("not_below_root", &recorded_files("not_below_root"));
+    traced(&built.root);
     let found = parent_gates(&mut built.sources, &built.target);
     let target = Text::from_os(built.target.as_os_str()).repr();
     let root = Text::from_os(built.root.as_os_str()).repr();
@@ -1750,6 +1761,7 @@ fn chain(beside: bool, count: usize) -> Chain {
     }
     tracked_tree(&root);
     let mut sources = sources(&root).with_cargo(tools.into_os_string());
+    traced(&root);
     let found = outcome(parent_gates(&mut sources, &root.join(&target)), &root);
     let read = reads_of(&root);
     fs::remove_dir_all(root.join(".git")).expect("the index is removed");
@@ -2360,6 +2372,7 @@ fn a_fault_of_the_walk_above_a_declaring_file_ends_the_walk_where_a_refusal_is_r
         .collect();
         let mut built = built("plain_line", &files);
         built.target = built.root.join(format!("src/{long}/d/a.rs"));
+        traced(&built.root);
         let found = outcome(built.gated(), &built.root);
         (found, reads_of(&built.root), long)
     };
@@ -2589,7 +2602,6 @@ fn stopped_in(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Result<bool, (bool, O
     let mut built = built(name, files);
     let target = Text::from_os(built.target.as_os_str());
     let found = stopped_gates(&mut built.sources, &target);
-    reads_of(&built.root);
     found.map_err(|stopped| {
         let absent = matches!(stopped, Stopped::Absent(_));
         (absent, outcome(Err(stopped.refusal()), &built.root))
