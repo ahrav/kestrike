@@ -76,15 +76,17 @@ use crate::native::mock::{self, Forged, MockPort, iova};
 use crate::native::registration_tests::Recorder;
 use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
-    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, OpsReport, Port, PortError,
-    RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, StartError, StartupReport, Station,
-    StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up, watched,
+    DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Native, OpsReport, Port,
+    PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages, StartError,
+    StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up, run,
+    watched,
 };
 use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
 };
 use crate::storage::{
-    BufferArena, BufferConfig, Crc32c, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec,
+    BufferArena, BufferConfig, Crc32c, EngineBudget, HugepageSize, NodeMask, Platform, PoolKind,
+    PoolSpec,
 };
 
 pub(super) const OWNER_PORT: u16 = 7000;
@@ -627,7 +629,7 @@ pub(super) fn served<C>(
 /// release.
 pub(super) fn served_under<C>(
     mappings: &Mappings,
-    lock: &OwnerLock,
+    _lock: &OwnerLock,
     (port, peers): (u16, &[(Ipv4Addr, u16)]),
     supervisor: Arc<dyn Supervisor>,
     caller: &mut C,
@@ -636,13 +638,12 @@ pub(super) fn served_under<C>(
     C: CallerStage<TestPlatform>,
     C::Error: std::fmt::Debug,
 {
-    let Ended { body, release } = bring_up(
+    stopped_or_held(
+        &mut Native::default(),
         &config(port, peers),
         mappings,
-        lock,
         supervisor,
         TestPlatform::linux(),
-        &mut EngineBudget::unlimited(),
         &mut Edges(caller),
         |dataplane, stage| {
             check_report(&dataplane.startup);
@@ -664,12 +665,48 @@ pub(super) fn served_under<C>(
             (Returned::Port(port), ())
         },
     );
-    if let Err(error) = body {
-        panic!("the start failed at {error:?}: {release:?}");
-    }
+}
+
+/// The shared runner's one start over `stages`, with `caller` as the
+/// role's stage, for `body`: it returns the body's value behind a release
+/// that ran to its end.
+///
+/// # Panics
+///
+/// Where a stage refused the start, with the start's error and the
+/// release's outcome, and where the release held, with the held release.
+pub(crate) fn stopped_or_held<P, S, C, R>(
+    stages: &mut S,
+    config: &DataplaneConfig<'_>,
+    mappings: &Mappings,
+    supervisor: Arc<dyn Supervisor>,
+    platform: P,
+    caller: &mut C,
+    body: impl for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
+) -> R
+where
+    P: Platform,
+    S: Stages<P>,
+    C: CallerStage<P>,
+    C::Error: std::fmt::Debug,
+{
+    let mut budget = EngineBudget::unlimited();
+    let Ended { body, release } = run(
+        stages,
+        config,
+        mappings,
+        None,
+        supervisor,
+        platform,
+        &mut budget,
+        caller,
+        body,
+    );
+    let value = body.unwrap_or_else(|error| panic!("the start failed at {error:?}: {release:?}"));
     if let Err(held) = release {
         panic!("the release held: {held:?}");
     }
+    value
 }
 
 /// [`served`] for a role with no device beside the port, under a supervisor
