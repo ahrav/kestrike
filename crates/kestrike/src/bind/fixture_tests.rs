@@ -6,7 +6,8 @@
 //! The stand-in writer of the fixture module: a file that [`executable_beside`]
 //! wrote starts while a copy of this process lives that the call's step forked
 //! ahead of the writer's child, and the module's copy of the writer has the
-//! text of the measurement cell's.
+//! text of the measurement cell's. The writer opens no file of the stand-in's
+//! directory in this process, and the step runs ahead of the child's write.
 
 use std::any::Any;
 use std::fs;
@@ -16,16 +17,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::fixture::{
-    EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, executable_beside, inotify_premise,
-    not_run, output_quiet, quiet_noting, quiet_within, run_body, spawn_quiet, status_quiet,
-    tools_from,
+    EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, data_opened, executable_beside,
+    inotify_premise, not_run, output_quiet, quiet_noting, quiet_within, run_body, spawn_quiet,
+    status_quiet, tools_from, written_by_a_child,
 };
 use super::lock_state_path_tests::Sleeper;
 use crate::exact_child::{self, ExactChild, Outcome};
@@ -602,6 +603,69 @@ fn the_fixture_module_s_stand_in_writer_has_the_text_of_the_cell_s() {
         "../storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs"
     ));
     assert_eq!(here, cell);
+}
+
+/// [`written_by_a_child`] opens no file of the stand-in's directory in this process, and it gives the new
+/// file mode 0755 and renames it to the path. The `run` of this case starts no child: it renames a file made
+/// outside the directory to the new file's name, so each open that the watch of the directory reads from the
+/// call's entry to its return is this process's. A writer that wrote the new file here ahead of its child's
+/// start, or that opened the new file or the stand-in behind the child's end, would hold a descriptor that a
+/// copy of this process forked at that instant keeps; the case that forks a copy forks it at the child's
+/// start alone.
+#[test]
+fn the_stand_in_writer_opens_no_file_of_the_stand_in_s_directory_in_this_process() {
+    const TEXT: &str = "#!/bin/sh\nexit 7\n";
+    let scratch = crate::scratch::own_dir(&super::fixture::temp_base(), "stand-in-opens", 0o700);
+    let (dir, made) = (scratch.join("dir"), scratch.join("made"));
+    fs::create_dir(&dir).unwrap();
+    fs::write(&made, TEXT).unwrap();
+    let watched = data_opened(&dir, || fs::write(dir.join("other"), TEXT).unwrap());
+    let path = dir.join("stand-in");
+    let opened = data_opened(&dir, || {
+        written_by_a_child(&path, TEXT, |_| {
+            fs::rename(&made, path.with_added_extension("staged"))?;
+            Ok(Output {
+                status: ExitStatus::default(),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        });
+    });
+    let stands = fs::read_to_string(&path).ok();
+    let mode = fs::metadata(&path).ok();
+    let mode = mode.map(|found| found.permissions().mode() & 0o7777);
+    fs::remove_dir_all(&scratch).unwrap();
+    assert!(
+        watched,
+        "premise: the watch reads this process's open of a file of the directory"
+    );
+    assert_eq!(
+        (opened, stands.as_deref(), mode),
+        (false, Some(TEXT), Some(0o755)),
+        "(this process opened a file of the directory during the call, the text at the path, its mode)"
+    );
+}
+
+/// The step of [`executable_beside`] runs ahead of the writer's child: where the step runs, neither the
+/// stand-in nor the new file beside it stands, and the stand-in stands once the call has returned. So what
+/// the step forks lives through the child's whole write. A step run behind the child's end would find the
+/// new file, and what it forked would live through no write.
+#[test]
+fn the_step_of_executable_beside_runs_where_neither_the_stand_in_nor_the_new_file_stands() {
+    let scratch = crate::scratch::own_dir(&super::fixture::temp_base(), "stand-in-step", 0o700);
+    let path = scratch.join("stand-in");
+    let mut ahead = None;
+    executable_beside(&path, "#!/bin/sh\n", || {
+        ahead = Some([&path, &path.with_added_extension("staged")].map(|file| file.exists()));
+    });
+    let stands = path.exists();
+    fs::remove_dir_all(&scratch).unwrap();
+    assert_eq!(
+        (ahead, stands),
+        (Some([false, false]), true),
+        "(the stand-in and the new file beside it stand where the step runs, the stand-in stands behind \
+         the call)"
+    );
 }
 
 /// Expiry tests use `BRIEF` as the wait bound.

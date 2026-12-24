@@ -5512,6 +5512,50 @@ fn a_stand_in_written_over_a_file_held_open_for_writing_starts_while_the_handle_
     );
 }
 
+/// [`executable`] writes no byte of a stand-in on the thread that calls it: across the call, the count of
+/// bytes that the thread passed to its own writes, the `wchar` of `/proc/thread-self/io`, rises by less than
+/// the stand-in's length in bytes. A helper that wrote the text itself, through the path or to a new file
+/// that it then renamed, would raise the count by that length, as the premise's write of the same text
+/// does.
+///
+/// The count is the thread's own. It holds no write of another thread, the test harness's among them, and
+/// none of a child: the kernel adds a reaped child's count to the process's count, which
+/// `/proc/self/io` gives, and to no thread's. The helper hands the text to its writer as an argument of the
+/// child's command, which is no write; a helper that sent the text to a child through a pipe would write it
+/// on this thread and fail here as well. The bound is the stand-in's length and not zero, so a write of
+/// fewer bytes on this thread during the call passes. Where `/proc/thread-self/io` cannot be read or gives
+/// no count as `wchar`, the case fails with a message that names that premise.
+#[test]
+fn a_stand_in_s_text_is_written_by_no_write_of_the_thread_that_calls_the_helper() {
+    const PREMISE: &str =
+        "premise: /proc/thread-self/io gives the count of bytes this thread wrote as `wchar`";
+    let written = || {
+        let io = std::fs::read_to_string("/proc/thread-self/io").expect(PREMISE);
+        let count = io.lines().find_map(|line| line.strip_prefix("wchar: "));
+        count.expect(PREMISE).parse::<usize>().expect(PREMISE)
+    };
+    let scratch = Scratch::new();
+    let text = format!("#!/bin/sh\nexit 7\n#{}\n", "x".repeat(4096));
+    let before = written();
+    std::fs::write(scratch.path().join("written-here"), &text).unwrap();
+    let here = written() - before;
+    let path = scratch.path().join("stand-in");
+    let before = written();
+    executable(&path, &text);
+    let by_the_helper = written() - before;
+    let stands = std::fs::read_to_string(&path).is_ok_and(|stands| stands == text);
+    assert!(
+        here >= text.len(),
+        "premise: the count rises by the length of a text this thread writes: {here}"
+    );
+    assert_eq!(
+        (by_the_helper < text.len(), stands),
+        (true, true),
+        "(the count rose by less than the text's length across the helper's call, the stand-in holds the \
+         text): the count rose by {by_the_helper}"
+    );
+}
+
 fn held_by(kind: &std::path::Path) -> Vec<(String, String)> {
     let mut held: Vec<(String, String)> = (std::fs::read_dir(kind).unwrap())
         .map(|entry| {
