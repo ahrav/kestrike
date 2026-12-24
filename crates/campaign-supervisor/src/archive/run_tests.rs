@@ -209,8 +209,10 @@ fn a_refused_pause_ends_a_capture_and_its_interruption_stop_goes_on_to_the_group
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         stat.rsplit(") ").next()?.starts_with('T').then_some(())
     };
+    let mut seen = false;
     crate::sys::tests::answered(libc::SYS_clock_nanosleep, move |_| {
-        while stopped().is_none() && Instant::now() < limit {
+        while !seen && Instant::now() < limit {
+            seen = stopped().is_some();
             std::thread::yield_now();
         }
         Some(-i64::from(libc::EPERM))
