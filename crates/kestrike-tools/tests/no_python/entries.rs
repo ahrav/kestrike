@@ -1210,6 +1210,106 @@ fn a_range_the_tool_cannot_read_has_no_verdict() {
     );
 }
 
+/// The tool's run in a clone of the scratch repository, made in a directory of its own. `tip`
+/// and `base` are the words that `git clone` and the fetch of the branch `base` take ahead of
+/// the source, a depth among them.
+fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -> Run {
+    let clone = repo.temp.join(name);
+    let path = clone.to_str().expect("the scratch path is UTF-8");
+    let source = format!("file://{}", repo.repo.display());
+    let first: &[&str] = &["clone", "-q"];
+    repo.git(&[first, tip, &[source.as_str(), path]].concat());
+    let second: &[&str] = &["-C", path, "fetch", "-q"];
+    repo.git(&[second, base, &["origin", "base:base"]].concat());
+    let mut command = repo.command(BINARY);
+    command
+        .current_dir(&clone)
+        .arg(&repo.temp)
+        .arg(NAME)
+        .args(args);
+    finished(spawn_with_input(&mut command, ""))
+}
+
+/// A shallow history leaves out the parents of its boundary commits, and Git then gives such a
+/// commit no parent, as it gives a root. The tip here adds a shell file against its parent:
+/// with the whole history the range draws that fault. A shallow clone of depth one holds the
+/// tip as a boundary commit and the base as a ref of its own, and there the range has no
+/// verdict in one line that names the commit, whose stored header names its parent. A range
+/// that takes such a commit for a root reads it by its tree alone and passes it.
+#[test]
+fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
+    let repo = passing("no-python-range-shallow");
+    repo.git(&["branch", "base"]);
+    let tip = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    let range = ["--commit", "HEAD", "--since", "base"];
+    let fault = lines(&tip, &["tools/helper.sh: the commit adds a shell file"]);
+    assert_eq!(
+        read(tool(&repo, &range, "")),
+        (Some(1), String::new(), fault)
+    );
+    let refusal = format!(
+        "{NAME}: the commit {tip} has a parent that this repository's history leaves out, so the \
+         range has no verdict\n"
+    );
+    let depth = ["--depth", "1"];
+    assert_eq!(
+        read(cloned(&repo, "shallow", &depth, &depth, &range)),
+        (Some(2), String::new(), refusal)
+    );
+}
+
+/// A shallow history may be cut on the base's side. Here a first commit holds the port list
+/// and the file `old.py`; the tip, one child of it, removes the file, and the base, another
+/// child, changes a note. With both histories whole the range of the tip since the base holds
+/// the tip alone, which passes. A clone that holds the tip's history whole and fetches the
+/// base at depth one leaves the base's parent out of what the base reaches, so Git lists the
+/// first commit in the range. The tool gives the range no verdict in one line that names the
+/// base and the first commit, the oldest listed, and asks for the base's history. A range
+/// that judges what Git lists reads the first commit by its tree alone, as a root, and
+/// reports `old.py` as a fault of this range at exit 1.
+#[test]
+fn a_range_whose_base_is_cut_from_its_history_has_no_verdict() {
+    let repo = passing("no-python-range-base-cut");
+    repo.git(&["checkout", "-q", "--orphan", "whole"]);
+    let first = repo.commit(&[("old.py", "x = 1\n")]);
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    let base = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "whole"]);
+    repo.git(&["rm", "-q", "old.py"]);
+    let tip = repo.commit(NOTHING);
+    let range = ["--commit", "HEAD", "--since", "base"];
+    assert_eq!(read(tool(&repo, &range, "")), passed(&tip));
+    let refusal = format!(
+        "{NAME}: the history of the base {base} is cut in this repository, and the commit \
+         {first} may stand below the cut, so the range has no verdict: fetch the base's history \
+         and run again\n"
+    );
+    assert_eq!(
+        read(cloned(&repo, "cut", &[], &["--depth", "1"], &range)),
+        (Some(2), String::new(), refusal)
+    );
+}
+
+/// A shallow history that is cut below the place where the range leaves its base keeps its
+/// verdict. The clone here holds the tip and the base at depth two, so both are cut at their
+/// common parent. The tip descends from that boundary commit and cannot stand below it, and
+/// the range gives the tip's fault at exit 1, as the whole history does. A reader that
+/// refuses every base whose history is cut gives this range no verdict.
+#[test]
+fn a_range_above_the_cut_of_a_shallow_base_keeps_its_verdict() {
+    let repo = passing("no-python-range-base-above");
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "-"]);
+    let tip = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    let range = ["--commit", "HEAD", "--since", "base"];
+    let fault = lines(&tip, &["tools/helper.sh: the commit adds a shell file"]);
+    let judged = (Some(1), String::new(), fault);
+    assert_eq!(read(tool(&repo, &range, "")), judged);
+    let depth = ["--depth", "2"];
+    assert_eq!(read(cloned(&repo, "above", &depth, &depth, &range)), judged);
+}
+
 #[test]
 fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
     let repo = passing("no-python-range-shell");
@@ -1250,7 +1350,9 @@ fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
 /// limit on one source holds, so the tool has no verdict on it; the commit of the range deletes
 /// that source. The hosted step passes the commit, as the tool on that commit alone does. A
 /// range check that reads the parent as it reads a commit of the range ends with the parent's
-/// refusal and keeps the clean commit from its verdict.
+/// refusal and keeps the clean commit from its verdict. A piece's slot is four words, so the
+/// pieces pass the limit at 32 bytes a slot and fit it where a pointer has 32 bits.
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn a_first_parent_whose_rust_source_passes_a_limit_keeps_no_commit_from_its_verdict() {
     let repo = passing("no-python-range-parent");

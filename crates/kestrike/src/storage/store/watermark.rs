@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
@@ -774,7 +774,7 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// file the path names, so every other name of the replaced file keeps its bytes. An in-place raise of a file with
 /// more than one hard link returns `InvalidData`.
 pub struct FileLog {
-    path: PathBuf,
+    dir: crate::bind::HeldDirectory,
     name: std::ffi::OsString,
     table: Option<Table>,
 }
@@ -893,14 +893,15 @@ impl FileLog {
         &self,
         directory: std::os::fd::BorrowedFd<'_>,
     ) -> io::Result<(File, Vec<u8>, Watermark, usize)> {
-        let refused = |error: io::Error| {
-            io::Error::new(
+        let refused = |error: io::Error| match crate::bind::Misplaced::of(&error) {
+            Some(_) => error,
+            None => io::Error::new(
                 error.kind(),
                 format!(
                     "it holds marks and the log {:?} beside it does not load: {error}",
                     self.name
                 ),
-            )
+            ),
         };
         let owner = owner().map_err(|error| {
             io::Error::new(
@@ -911,17 +912,15 @@ impl FileLog {
             )
         })?;
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
-        let file = held.regular(&self.name, true).map_err(refused)?;
-        let bytes =
-            crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| private(meta, owner))
-                .map_err(refused)?;
+        let file = held.regular_placed(&self.name, true).map_err(refused)?;
+        let bytes = own_bytes(&file, owner, || ()).map_err(refused)?;
         let (mark, _, slots, _) = Watermark::decode_slots(&bytes)
             .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;
+        if !held.links(&self.name, &file).map_err(refused)? {
+            return Err(refused(replaced(&held, &self.name)));
+        }
         if file.metadata().map_err(refused)?.nlink() > 1 {
             return Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked)));
-        }
-        if !held.links(&self.name, &file).map_err(refused)? {
-            return Err(refused(io::ErrorKind::NotFound.into()));
         }
         Ok((file, bytes, mark, slots))
     }
@@ -964,10 +963,10 @@ impl FileLog {
     /// Reserving that suffix keeps record paths distinct from staging paths.
     /// `new` returns `InvalidInput` for a `path` of `PATH_MAX` bytes or more, because the kernel rejects a path of
     /// that length with `ENAMETOOLONG`.
+    /// `new` propagates errors from opening the parent directory of `path`.
     pub fn new(path: PathBuf) -> io::Result<Self> {
         let (_, name) = crate::bind::HeldDirectory::split(&path)?;
         crate::bind::check_record_name(name)?;
-        let name = name.to_owned();
         let bytes = path.as_os_str().len();
         if bytes >= libc::PATH_MAX as usize {
             return Err(io::Error::new(
@@ -978,11 +977,41 @@ impl FileLog {
                 ),
             ));
         }
+        let (dir, name) = crate::bind::HeldDirectory::containing(&path)?;
         Ok(Self {
-            path,
-            name,
+            dir,
+            name: name.to_owned(),
             table: None,
         })
+    }
+
+    pub fn in_dir(directory: std::os::fd::BorrowedFd<'_>, name: &str) -> io::Result<Self> {
+        let name = std::ffi::OsStr::new(name);
+        crate::bind::HeldDirectory::admits(name)?;
+        crate::bind::check_record_name(name)?;
+        Ok(Self {
+            dir: crate::bind::HeldDirectory::duplicate(directory)?,
+            name: name.to_owned(),
+            table: None,
+        })
+    }
+
+    pub(crate) fn pinned(&self) -> io::Result<File> {
+        self.dir.placed(&self.name)
+    }
+
+    #[cfg(any(test, kestrike_lab))]
+    pub(crate) fn loaded(&self, pinned: &File) -> io::Result<Watermark> {
+        let owner = owner()?;
+        decoded(
+            &crate::bind::reopened_regular(&self.name, pinned, false)?,
+            owner,
+        )
+    }
+
+    pub fn entry(&self) -> io::Result<std::fs::Metadata> {
+        let read = crate::bind::past_pin("metadata read of the pinned log");
+        self.pinned()?.metadata().map_err(read)
     }
 
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free
@@ -1015,7 +1044,7 @@ impl FileLog {
             let index = table.slots.get(&entry).copied().unwrap_or(next);
             slots.push((entry, index, held));
         }
-        unshared(&self.path, &table.file)?;
+        unshared(&self.dir, &self.name, &table.file)?;
         for &(entry, index, held) in &slots {
             let offset = SLOT * (1 + index);
             table
@@ -1023,8 +1052,8 @@ impl FileLog {
                 .write_all_at(&slot(index, entry, held), offset as u64)?;
         }
         table.file.sync_data()?;
-        if !names(&self.path, &table.file)? {
-            return Err(io::ErrorKind::NotFound.into());
+        if !self.dir.links(&self.name, &table.file)? {
+            return Err(replaced(&self.dir, &self.name));
         }
         table
             .slots
@@ -1037,14 +1066,19 @@ impl WatermarkLog for FileLog {
     /// Loads a log file of this process's user with mode 0600, of either format this build reads, at most
     /// `MAX_SLOTS` slots and so at most `LOAD_LIMIT` bytes. An opened file of another kind, owner, mode or size,
     /// one whose read returns fewer bytes than the length looked at ahead of it,
-    /// or one that does not decode, refuses with `InvalidData`. The open's and the read's errors pass as they are:
+    /// or one that does not decode, refuses with `InvalidData`, and the error names which of them the load met
+    /// (`Shared` for the owner and mode, [`Unloaded`] for the others). The open's and the read's errors pass as
+    /// they are:
     /// `NotFound` for an absent file, and the open's own error, of no stable kind, for a link at the path. A load
     /// writes nothing.
+    ///
+    /// LOG-MOUNT: `load` returns `InvalidData` carrying `Misplaced` when the file's mount ID differs from its
+    /// parent directory's.
     fn load(&self) -> io::Result<Watermark> {
         let owner = owner()?;
-        let bytes =
-            crate::bind::Mappings::read_bytes(&self.path, LOAD_LIMIT, |meta| private(meta, owner))?;
-        Watermark::decode(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
+        let file = (self.dir.regular_placed(&self.name, false))
+            .map_err(|error| Unloaded::read(error, false))?;
+        decoded(&file, owner)
     }
 
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
@@ -1052,7 +1086,7 @@ impl WatermarkLog for FileLog {
     /// behind each the log holds no open file.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;
-        self.table = Some(written(&self.path, mark, mark.doubled(), None)?);
+        self.table = Some(written(&self.dir, &self.name, mark, mark.doubled(), None)?);
         Ok(())
     }
 
@@ -1105,6 +1139,8 @@ impl WatermarkLog for FileLog {
     /// through the written descriptor: a mode other than 0600, or a second name, returns `PermissionDenied` with
     /// the new file in place at the path. Each is read at its look and held against no change behind it.
     ///
+    /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
+    ///
     /// `InvalidData` and `NotFound` from a reload state the log's own contents: a file that does not load, a
     /// lost log, a path that names another file. The record's errors keep to that. An `InvalidData` or a
     /// `NotFound` that the writer gives for its own staging entry or its directory, with the format 3 file in
@@ -1113,30 +1149,33 @@ impl WatermarkLog for FileLog {
     /// other error of the record returns as the writer gave it. A failed lookup of the user the log runs as, ahead
     /// of the open, states nothing of the log: with either kind it returns as kind `Other`, the lookup's error its
     /// cause.
+    ///
+    /// LOG-MOUNT: `reload` returns `InvalidData` carrying `Misplaced` when the opened file's mount ID differs
+    /// from its parent directory's. That check precedes the read and every write.
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
         let owner = owner()?;
-        let file = crate::bind::HeldDirectory::regular_at(&self.path, true)?;
+        let file = (self.dir.regular_placed(&self.name, true))
+            .map_err(|error| Unloaded::read(error, false))?;
         // The read is the load's, made on the descriptor the reload writes through.
-        let bytes = crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| {
+        let bytes = own_bytes(&file, owner, || {
             #[cfg(test)]
             if let Some(change) = SIZED.take() {
                 change();
             }
-            private(meta, owner)
         })?;
         let (mark, slots, capacity, version) =
-            Watermark::decode_slots(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+            Watermark::decode_slots(&bytes).map_err(|_| io::Error::from(Unloaded::Decode))?;
         #[cfg(test)]
         if let Some(change) = DECODED.take() {
             change();
         }
-        unshared(&self.path, &file)?;
+        unshared(&self.dir, &self.name, &file)?;
         let table = match version == FORMAT {
             true => {
                 file.write_all_at(&bytes, 0)?;
                 file.sync_data()?;
-                crate::bind::Mappings::sync_directory_of(&self.path)?;
+                crate::bind::Mappings::sync_in(&self.dir)?;
                 Table {
                     file,
                     slots,
@@ -1148,11 +1187,11 @@ impl WatermarkLog for FileLog {
                 // decoder's slot map, which holds no index of a file of this format, so they do not stand beside
                 // the encoding the record lays out.
                 drop((bytes, slots));
-                written(&self.path, &mark, capacity, Some(&file)).map_err(unconverted)?
+                written(&self.dir, &self.name, &mark, capacity, Some(&file)).map_err(unconverted)?
             }
         };
-        if !names(&self.path, &table.file)? {
-            return Err(io::ErrorKind::NotFound.into());
+        if !self.dir.links(&self.name, &table.file)? {
+            return Err(replaced(&self.dir, &self.name));
         }
         self.table = Some(table);
         Ok(mark)
@@ -1183,14 +1222,20 @@ impl WatermarkLog for FileLog {
 /// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the path, where its
 /// mode is not 0600 or it has a second name at `written`'s look; that look's own error; the writer's error
 /// otherwise.
-fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> io::Result<Table> {
+fn written(
+    dir: &crate::bind::HeldDirectory,
+    name: &std::ffi::OsStr,
+    mark: &Watermark,
+    slots: usize,
+    read: Option<&File>,
+) -> io::Result<Table> {
     if slots > MAX_SLOTS {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let bytes = mark.encoded(slots);
     let file = match read {
-        Some(read) => crate::bind::Mappings::write_kept_over(path, &bytes, read)?,
-        None => crate::bind::Mappings::write_private(path, &bytes)?,
+        Some(read) => crate::bind::Mappings::write_kept_over(dir, name, &bytes, read)?,
+        None => crate::bind::Mappings::kept_in(dir, name, &bytes, true, None)?,
     };
     let meta = file.metadata()?;
     if meta.mode() & 0o7777 != 0o600 || meta.nlink() > 1 {
@@ -1216,6 +1261,7 @@ fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> 
 /// file than the one read, ahead of the record's rename, or than the one written, behind it, is such a state and
 /// returns as `NotFound`. Any other `InvalidData` or `NotFound` of the record is the writer's refusal over its
 /// own staging entry or its directory, with the read file in place, and returns as kind `Other`.
+/// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 fn unconverted(error: io::Error) -> io::Error {
     use crate::bind::Unconfirmed;
     let kind = match (Unconfirmed::of(&error), error.kind()) {
@@ -1234,23 +1280,44 @@ fn unconverted(error: io::Error) -> io::Error {
     }
 }
 
-/// Whether `path` names `file` now, by device and inode: a file renamed over the path, or the path's removal or
-/// rename aside, leaves the open file under no name a later load of the path reads.
-///
-/// # Errors
-///
-/// A metadata read's error, `NotFound` among them for a path that names nothing.
-fn names(path: &Path, file: &File) -> io::Result<bool> {
-    let (held, named) = (file.metadata()?, std::fs::symlink_metadata(path)?);
-    Ok((held.dev(), held.ino()) == (named.dev(), named.ino()))
+fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u8>> {
+    let (mut seen, mut shared) = (false, false);
+    let read = read_log(file, |meta| {
+        looked();
+        seen = true;
+        shared = !private(meta, owner);
+        !shared
+    });
+    match shared {
+        true => Err(io::Error::new(io::ErrorKind::InvalidData, Shared)),
+        false => read.map_err(|error| Unloaded::read(error, seen)),
+    }
 }
 
 fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
     meta.mode() & 0o777 == 0o600 && meta.uid() == owner
 }
 
+fn decoded(file: &File, owner: u32) -> io::Result<Watermark> {
+    let bytes = own_bytes(file, owner, || ())?;
+    Watermark::decode(&bytes).map_err(|_| Unloaded::Decode.into())
+}
+
+fn read_log(file: &File, accept: impl FnOnce(&std::fs::Metadata) -> bool) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    let failed = READ_ERRNO.take().map(io::Error::from_raw_os_error);
+    #[cfg(not(test))]
+    let failed = None;
+    let read = || crate::bind::Mappings::read_opened(file, LOAD_LIMIT, accept);
+    failed
+        .map_or_else(read, Err)
+        .map_err(crate::bind::past_pin("read of the opened log"))
+}
+
 #[cfg(test)]
 thread_local! {
+    /// Setting `READ_ERRNO` to `Some(errno)` makes the next `read_log` call on this thread fail with that errno.
+    pub(crate) static READ_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// The errno a case scripts for the next lookup of the user the log runs as, which fails with it.
     pub(crate) static OWNER_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
@@ -1261,6 +1328,7 @@ thread_local! {
 ///
 /// The lookup's error. A load's and a reload's `NotFound` and `InvalidData` state the log's own contents, so a
 /// lookup that fails with either kind returns as kind `Other` with the lookup's error as its cause.
+/// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 fn owner() -> io::Result<u32> {
     let unread = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::InvalidData => io::Error::other(error),
@@ -1277,19 +1345,30 @@ fn owner() -> io::Result<u32> {
 
 /// An in-place write changes the bytes under every hard link of the file, so a reload and an in-place raise check
 /// the link count through the open `file` before they write.
-fn unshared(path: &Path, file: &File) -> io::Result<()> {
+fn unshared(
+    dir: &crate::bind::HeldDirectory,
+    name: &std::ffi::OsStr,
+    file: &File,
+) -> io::Result<()> {
+    if !dir.links(name, file)? {
+        return Err(replaced(dir, name));
+    }
     if file.metadata()?.nlink() > 1 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, Linked));
-    }
-    if !names(path, file)? {
-        return Err(io::ErrorKind::NotFound.into());
     }
     Ok(())
 }
 
+fn replaced(dir: &crate::bind::HeldDirectory, name: &std::ffi::OsStr) -> io::Error {
+    match dir.placed(name) {
+        Ok(_) => io::ErrorKind::NotFound.into(),
+        Err(error) => error,
+    }
+}
+
 #[cfg(test)]
 thread_local! {
-    pub(super) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    pub(crate) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     /// A change a case makes behind the reload's look at its file's metadata and ahead of its read.
     pub(super) static SIZED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub(super) static SYNCED: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1312,6 +1391,72 @@ impl std::fmt::Display for Linked {
 }
 
 impl std::error::Error for Linked {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shared;
+
+impl FileLog {
+    pub(crate) fn unowned(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Shared>())
+    }
+}
+
+impl std::fmt::Display for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the watermark file is not a regular file of this user with mode 0600")
+    }
+}
+
+impl std::error::Error for Shared {}
+
+/// The condition on which a load or a reload refused the log's file with `InvalidData`, beside the owner and
+/// mode, which `Shared` names, as the error's cause. It displays as that kind does, so the error's text is the
+/// kind's own with or without the cause, and a caller that names the condition reads it through
+/// [`Unloaded::of`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unloaded {
+    /// The path names no regular file.
+    Kind,
+    /// The file is longer than `LOAD_LIMIT`, or its read returned other bytes than the length looked at.
+    Length,
+    /// The bytes do not decode as a watermark.
+    Decode,
+}
+
+impl Unloaded {
+    /// The condition behind `error`, where `error` is a load's or a reload's refusal of the log's file.
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+
+    /// The error of a log file's open or read: an `InvalidData` that carries no cause names its condition by
+    /// `seen`, whether the read looked at the opened file's owner and mode: the open and the read refuse a
+    /// file that is not regular ahead of that look, and one of another length behind it. Every other error
+    /// returns as it is, an `InvalidData` that carries a cause of its own among them.
+    fn read(error: io::Error, seen: bool) -> io::Error {
+        if error.kind() != io::ErrorKind::InvalidData || error.get_ref().is_some() {
+            return error;
+        }
+        match seen {
+            false => Self::Kind.into(),
+            true => Self::Length.into(),
+        }
+    }
+}
+
+impl From<Unloaded> for io::Error {
+    fn from(cause: Unloaded) -> Self {
+        Self::new(io::ErrorKind::InvalidData, cause)
+    }
+}
+
+impl std::fmt::Display for Unloaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", io::ErrorKind::InvalidData)
+    }
+}
+
+impl std::error::Error for Unloaded {}
 
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]
