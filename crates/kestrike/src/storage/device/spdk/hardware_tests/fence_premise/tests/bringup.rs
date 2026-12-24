@@ -13,7 +13,9 @@ use crate::storage::device::spdk::attach_tests::{CONFIG, configure, configure_wi
 use crate::storage::device::spdk::connect;
 use crate::storage::device::spdk::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use crate::storage::device::spdk::disk_tests::{Call, SCRIPT, Scripted, calls};
-use crate::storage::device::spdk::hardware_tests::{Refused, arena_on, masks, readied};
+use crate::storage::device::spdk::hardware_tests::{
+    ParkOnUnwind, Refused, arena_on, masks, readied,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{Disk, PoolKind};
 
@@ -74,6 +76,84 @@ fn a_step_that_fails_behind_the_attach_ends_its_driver_through_the_proven_stop()
                 !attached().contains(BDF),
                 "the proven stop detached the controller"
             );
+        },
+    );
+}
+
+#[test]
+fn a_step_that_fails_under_the_unwinding_policy_unwinds_only_behind_the_proven_stop() {
+    in_child(
+        "a_step_that_fails_under_the_unwinding_policy_unwinds_only_behind_the_proven_stop",
+        || {
+            const STOPPED: &str = "0000:ab:0e.0";
+            const KEPT: &str = "0000:ab:0f.0";
+            let unwound = std::thread::spawn(|| {
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let registration = registration_tests::ready(&env, &arena);
+                drop(readied(
+                    scripted(STOPPED),
+                    registration,
+                    Refused::Unwinds(WITHIN),
+                ));
+            })
+            .join();
+            let reason = unwound.expect_err("a refused map fails the bring-up");
+            let reason = reason.downcast_ref::<String>().expect("the failure's text");
+            assert!(reason.starts_with("map and verify: "), "{reason}");
+            assert!(
+                !attached().contains(STOPPED),
+                "the proven stop detached the controller ahead of the unwind"
+            );
+
+            let (holding, held) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let registration = registration_tests::ready(&env, &arena);
+                let attach = scripted(KEPT);
+                SCRIPT.with_borrow_mut(|script| {
+                    script.registers.extend(std::iter::repeat_n(masks(), 4096));
+                });
+                let parking = holding.clone();
+                connect::HELD.set(Some(Box::new(move |why: &str| {
+                    let detached = calls().contains(&Call::Detach);
+                    parking.send(Some((why.to_owned(), detached))).unwrap();
+                })));
+                drop(readied(
+                    attach,
+                    registration,
+                    Refused::Unwinds(Duration::ZERO),
+                ));
+                holding.send(None).unwrap();
+            });
+            let unproven = "the controller's stop stayed unproven".to_owned();
+            assert_eq!(held.recv_timeout(DEADLINE / 4), Ok(Some((unproven, false))));
+            assert!(attached().contains(KEPT));
+        },
+    );
+}
+
+#[test]
+fn a_case_that_unwinds_under_the_parking_guard_parks_and_one_that_returns_does_not() {
+    in_child(
+        "a_case_that_unwinds_under_the_parking_guard_parks_and_one_that_returns_does_not",
+        || {
+            let ran = |unwinds: bool| {
+                let (holding, held) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let parking = holding.clone();
+                    connect::HELD.set(Some(Box::new(move |why: &str| {
+                        parking.send(Some(why.to_owned())).unwrap();
+                    })));
+                    let guard = ParkOnUnwind;
+                    assert!(!unwinds, "a check of the case failed");
+                    drop(guard);
+                    holding.send(None).unwrap();
+                });
+                held.recv_timeout(DEADLINE / 4)
+            };
+            assert_eq!(ran(false), Ok(None), "a case that returns parks nothing");
+            let parked = "a hardware case unwound with its controller attached".to_owned();
+            assert_eq!(ran(true), Ok(Some(parked)));
         },
     );
 }
@@ -177,7 +257,7 @@ fn an_attach_whose_rollback_leaves_its_stop_unproven_parks_in_the_hold_with_its_
             );
             let rows = [
                 (Refused::Stops(WITHIN), "0000:ab:12.0"),
-                (Refused::Unwinds, "0000:ab:12.1"),
+                (Refused::Unwinds(WITHIN), "0000:ab:12.1"),
             ];
             for (refused, bdf) in rows {
                 let (holding, held) = std::sync::mpsc::channel();
@@ -308,7 +388,7 @@ fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
             };
             let ran = crate::exact_child::on_standard_error(at_limit.as_fd(), || {
                 [
-                    brought_up("0000:ab:12.0", Refused::Unwinds),
+                    brought_up("0000:ab:12.0", Refused::Unwinds(WITHIN)),
                     brought_up("0000:ab:13.0", Refused::Stops(WITHIN)),
                 ]
             });

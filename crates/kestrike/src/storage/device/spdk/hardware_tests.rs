@@ -308,14 +308,24 @@ fn start_under<'a, 'l>(
         arena,
         (config, policy),
         (own, limits),
-        Refused::Unwinds,
+        Refused::Unwinds(PATIENCE),
     );
     let (registration, mut disk) = attached.expect("an attach that unwinds returns no failure");
-    let canary = arena.acquire(PoolKind::ReadResponse).unwrap();
-    drop(
-        disk.canary(&registration, canary, Duration::from_secs(5))
-            .unwrap(),
-    );
+    let refused = Refused::Unwinds(PATIENCE);
+    let canary = match arena.acquire(PoolKind::ReadResponse) {
+        Ok(canary) => canary,
+        Err(error) => {
+            let reason = format!("canary buffer: {error:?}");
+            panic!("{}", refused.stopped(reason, (disk, registration)));
+        }
+    };
+    match disk.canary(&registration, canary, Duration::from_secs(5)) {
+        Ok(buffer) => drop(buffer),
+        Err(error) => {
+            let reason = format!("canary: {error:?}");
+            panic!("{}", refused.stopped(reason, (disk, registration)));
+        }
+    }
     (registration, disk)
 }
 
@@ -323,9 +333,7 @@ fn start_under<'a, 'l>(
 #[derive(Clone, Copy)]
 #[cfg(test)]
 enum Refused {
-    /// Unwinds at the step, with the driver and the registration as the step left them: the standing hardware
-    /// cases, whose guards follow their attach.
-    Unwinds,
+    Unwinds(Duration),
     /// Returns the failure as a value. An attach that failed and kept its controller attached parks with the
     /// registration, the arena and the locks live. A step that failed behind the attach ends the driver and its
     /// registration through the shared proven stop within the patience, which parks with both where the disable
@@ -342,7 +350,7 @@ impl Refused {
     /// With `reason`, where a failure unwinds.
     fn clean(self, reason: String) -> String {
         match self {
-            Self::Unwinds => panic!("{reason}"),
+            Self::Unwinds(_) => panic!("{reason}"),
             Self::Stops(_) => reason,
         }
     }
@@ -352,27 +360,21 @@ impl Refused {
     /// proves it before it unregisters and detaches, and parks with both where the disable stays unproven within
     /// the patience. Returns `reason`, followed by the stop's own failure where a step behind the proven disable
     /// failed, so a bring-up that failed never reads as a success.
-    ///
-    /// # Panics
-    ///
-    /// With `reason`, where a failure unwinds: the unwind drops the driver and then its registration, as the
-    /// step's unwrap did.
     fn stopped<N: Native>(
         self,
         reason: String,
         held: (SpdkDisk<'_, N>, ArenaRegistration<'_>),
     ) -> String {
-        let Self::Stops(patience) = self else {
-            panic!("{reason}")
-        };
+        let (Self::Unwinds(patience) | Self::Stops(patience)) = self;
         let (disk, registration) = held;
-        match super::connect::stop(disk, registration, patience) {
+        let reason = match super::connect::stop(disk, registration, patience) {
             Ok(watchdog) => {
                 drop(watchdog);
                 reason
             }
             Err(teardown) => format!("{reason}; behind the proven disable, {teardown}"),
-        }
+        };
+        self.clean(reason)
     }
 }
 
@@ -652,6 +654,18 @@ impl Drop for AbortOnUnwind {
     fn drop(&mut self) {
         if std::thread::panicking() {
             std::process::abort();
+        }
+    }
+}
+
+/// Parks the thread in [`connect::hold`](super::connect::hold) when dropped during an unwind, which keeps
+/// buffers live while the controller may still write to them.
+struct ParkOnUnwind;
+
+impl Drop for ParkOnUnwind {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            super::connect::hold("a hardware case unwound with its controller attached");
         }
     }
 }
@@ -2724,6 +2738,7 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
         SpdkDisk::<Spdk>::attach(&host, &lock, &metadata, registration, CONFIG, limits)
     })
     .unwrap();
+    let guard = ParkOnUnwind;
     assert!(disk.medium_withheld(), "the attach closes the medium gate");
     registration.map().unwrap();
     registration.verify().unwrap();
@@ -2773,6 +2788,7 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     );
     round_trip(&storage, &mut volume, 11);
     shut(volume, registration);
+    drop(guard);
     let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
     env.finish(&watchdog).unwrap();
     assert!(matches!(
