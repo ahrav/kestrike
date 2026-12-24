@@ -36,7 +36,7 @@ pub enum Family {
     RecoveryBlock,
     /// A checkpoint unit of a slot on a cache volume.
     CheckpointUnit,
-    /// The store client's watermark log on the host.
+    /// The store client's watermark log on the host and the log's staged file beside it.
     Watermark,
     /// The signed attachment assignment.
     Assignment,
