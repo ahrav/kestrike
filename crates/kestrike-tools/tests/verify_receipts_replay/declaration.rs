@@ -50,6 +50,11 @@ const SAVED: [&str; 5] = [
     "quint-shards.json",
 ];
 
+/// A glob spelling of the directory of the shard runs in the upload's list. The upload action
+/// would expand it to the files of the shard runs, and the admission, which expands no glob,
+/// reads it as no name of the directory.
+const GLOB: [&str; 1] = ["shards/**"];
+
 /// How a run ends in the crash of a declaration that cannot be read, with the checkout's top
 /// written as [`said`] writes it.
 const UNREADABLE: &str =
@@ -86,16 +91,22 @@ fn refused() -> String {
 }
 
 /// `checkout` builds the pointer cases' fixture at `checkout` below `scratch` and returns its
-/// top. Its workflow's `evidence-quint` upload lists the directory of the shard runs where
-/// `listed` holds, and the join's five saved files in the directory's place otherwise.
-fn checkout(scratch: &Path, listed: bool) -> PathBuf {
+/// top. Its workflow's `evidence-quint` upload lists the directory of the shard runs, or the
+/// names of `unlisted` in the directory's place.
+fn checkout(scratch: &Path, unlisted: Option<&[&str]>) -> PathBuf {
     let top = scratch.join("checkout");
     fs::create_dir(&top).expect("the checkout's directory is made");
     pointer::fixture(&top);
-    if !listed {
-        super::unlisted(&top, &SAVED);
+    if let Some(names) = unlisted {
+        super::unlisted(&top, names);
     }
     top
+}
+
+/// `saved` is the upload's list for [`checkout`]: the directory of the shard runs where
+/// `listed` holds, and the join's five saved files in the directory's place otherwise.
+fn saved(listed: bool) -> Option<&'static [&'static str]> {
+    (!listed).then_some(&SAVED[..])
 }
 
 /// `admitted` runs the admission over the fixture of [`checkout`] with `first` as its Quint
@@ -105,7 +116,7 @@ fn checkout(scratch: &Path, listed: bool) -> PathBuf {
 /// run, so a run that asked Git nothing fails the case.
 fn admitted(first: &str, listed: bool, between: Option<Between<'_>>) -> (u8, Vec<String>) {
     let (scratch, _removed) = CommandLine.scratch();
-    let (top, bin) = (checkout(&scratch, listed), scratch.join("bin"));
+    let (top, bin) = (checkout(&scratch, saved(listed)), scratch.join("bin"));
     fs::create_dir(&bin).expect("the stand-in's directory is made");
     pointer::write(&top, EXPECTED, first);
     committed(&top).expect("the fixture is committed as the base");
@@ -275,14 +286,20 @@ fn unrecorded(top: &Path) {
     pointer::write(top, WORKFLOW, &uncredited);
 }
 
-/// `placed` runs `admit` over the fixture of [`checkout`] with `place` where its declaration
-/// stood, with the fixture's one Quint record in its catalog where `record` holds and over the
-/// checkout of [`unrecorded`] otherwise. It returns the run's exit status with the lines of its
-/// standard error that [`said`] keeps. The declaration that a link leads to is
-/// the fixture's own, which the admission passes.
+/// `placed` is [`placed_under`] with the upload's list of [`saved`] for `listed`.
 fn placed(place: Place, listed: bool, record: bool) -> (u8, Vec<String>) {
+    placed_under(place, saved(listed), record)
+}
+
+/// `placed_under` runs `admit` over the fixture of [`checkout`], whose upload lists the
+/// directory of the shard runs or the names of `unlisted` in its place, with `place` where its
+/// declaration stood, with the fixture's one Quint record in its catalog where `record` holds
+/// and over the checkout of [`unrecorded`] otherwise. It returns the run's exit status with the
+/// lines of its standard error that [`said`] keeps. The declaration that a link leads to is
+/// the fixture's own, which the admission passes.
+fn placed_under(place: Place, unlisted: Option<&[&str]>, record: bool) -> (u8, Vec<String>) {
     let (scratch, _removed) = CommandLine.scratch();
-    let top = checkout(&scratch, listed);
+    let top = checkout(&scratch, unlisted);
     if !record {
         unrecorded(&top);
     }
@@ -406,21 +423,50 @@ fn a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no
 
 /// An entry that is absent stays an absent declaration: with no entry at the file, or none at
 /// its directory, a checkout with no Quint record and no workflow credit for the lane is
-/// admitted under an upload that lists the
-/// directory of the shard runs. Every use that needs the file ends in the crash of an absent
-/// file: the catalog's lookup over a Quint record, under both answers, and with no Quint
-/// record the check of the `blocked` mapping under an upload of the five saved files.
+/// admitted, under an upload that lists the directory of the shard runs and under one that
+/// lists the five saved files in its place. The one use that needs the file ends in the crash
+/// of an absent file: the catalog's lookup over a Quint record, under both answers. An
+/// admission that held the `blocked` mapping to the lane's validation wherever the upload's
+/// list names no shards directory, whatever the count of Quint records, would end the run of
+/// the five saved files over no record in that crash.
 #[test]
 fn an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash() {
     let absent = format!(
         "{UNREADABLE}[Errno 2] No such file or directory: '<top>/verification/quint/expected.json'"
     );
     for place in [Place::NoFile, Place::NoDirectory] {
-        assert_eq!(placed(place, true, false), (0, Vec::new()), "{place:?}");
-        for (listed, record) in [(true, true), (false, true), (false, false)] {
-            let ended = placed(place, listed, record);
+        for listed in [true, false] {
+            let admitted = placed(place, listed, false);
+            assert_eq!(admitted, (0, Vec::new()), "{place:?}, listed {listed}");
             let crash = (2, vec![absent.clone()]);
-            assert_eq!(ended, crash, "{place:?}, listed {listed}, record {record}");
+            assert_eq!(
+                placed(place, listed, true),
+                crash,
+                "{place:?}, listed {listed}"
+            );
         }
     }
+}
+
+/// A run with no Quint record and no declaration ends with no error under a glob spelling of
+/// the directory of the shard runs, `shards/**`, with no entry at the file and with none at
+/// its directory. The glob keeps its answer: the admission expands no glob, so the list names
+/// no shards directory, and over the fixture's one Quint record, which the emptied `blocked`
+/// mapping of a declaration that stands does not withhold, the same list ends at the same exit
+/// status with the one `saved-join-only` notice. An admission that read the declaration under
+/// such a list whatever the count of Quint records would end the first two runs in the crash
+/// of an absent file, and one that took the glob for the directory would print no notice in
+/// the third.
+#[test]
+fn a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling() {
+    for place in [Place::NoFile, Place::NoDirectory] {
+        let admitted = placed_under(place, Some(&GLOB), false);
+        assert_eq!(admitted, (0, Vec::new()), "{place:?}");
+    }
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = checkout(&scratch, Some(&GLOB));
+    pointer::write(&top, EXPECTED, &declaration(&[("blocked", "{}")]));
+    let environ = [("PATH".into(), "/usr/bin:/bin".into())];
+    let (code, _, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
+    assert_eq!((code, said(&top, stderr)), (0, vec![super::noticed()]));
 }
