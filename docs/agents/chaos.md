@@ -220,7 +220,7 @@ The receipt of a run records, under each tool's name, the build's digest of the 
 library and of the judges' library, and the SHA-256 of each ledger row it names. Before you make a run whose receipt is to
 merge, merge the destination branch into the branch that makes the run, so that a
 later merge changes none of them. The check is the second command above at the merged
-tip: it prints nothing.
+tip: it prints no finding that the destination's own tip lacks.
 
 The pre-push hook refuses a receipt or run record that holds 12 digits in a row, or
 three groups of 4 joined by `-`, with no letter or digit beside them, since that is the
