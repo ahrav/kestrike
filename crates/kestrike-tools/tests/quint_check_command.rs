@@ -744,11 +744,21 @@ struct Tally {
     skipped: Vec<String>,
 }
 
+/// The rows [`held`] may skip, in the document's order. Each names a model whose blob in the checkout
+/// differs from the recorded one.
+const SKIPPED: [&str; 5] = [
+    "the-session-family-runs-a-case",
+    "the-preserve-family-runs-a-case",
+    "the-suffix-family-runs-a-case",
+    "the-watermark-family-runs-a-case",
+    "the-join-family-runs-a-case",
+];
+
 /// `held` replays each row of `rows` whose models hold the blobs `models` records, `blob_of` giving
 /// the checkout's blob id for a path. Up to [`WORKERS`] threads replay those rows, each row in a
 /// scratch directory of its own, and the differences stand in the rows' order. It returns an error
-/// for an empty list, for a list it skips whole, for each difference a row shows, and for a start
-/// that changed the tree.
+/// for an empty list, for a list it skips whole, for a skipped row outside [`SKIPPED`], for each
+/// difference a row shows, and for a start that changed the tree.
 fn held(
     models: &BTreeMap<String, String>,
     rows: &[Row],
@@ -767,6 +777,14 @@ fn held(
         return Err(format!(
             "no row was replayed: each of the {} rows names a model that differs from its recorded blob",
             rows.len()
+        ));
+    }
+    if let Some(name) = skipped
+        .iter()
+        .find(|name| !SKIPPED.contains(&name.as_str()))
+    {
+        return Err(format!(
+            "{name}: a model differs from its recorded blob, and the replay skips the rows of SKIPPED alone"
         ));
     }
     let launch = launch(&current);
@@ -855,6 +873,25 @@ fn each_row_replays_through_the_launcher() {
         tally.skipped.len()
     );
     assert_eq!(tally.replayed + tally.skipped.len(), ROWS);
+    assert_eq!(tally.skipped, SKIPPED);
+}
+
+#[test]
+fn a_row_skipped_for_a_changed_model_outside_the_named_rows_is_refused() {
+    let Recorded { models, rows } = document();
+    let listed = ["no-argument", "the-watchdog-family-runs-a-case"].map(|name| named(&rows, name));
+    assert!(listed[0].models.is_empty());
+    assert_eq!(listed[1].models, ["quint/watchdog.qnt"]);
+    let changed = |path: &str| {
+        (path != "quint/watchdog.qnt")
+            .then(|| blob_of(path))
+            .flatten()
+    };
+    assert_eq!(
+        held(&models, &listed, &changed).unwrap_err(),
+        "the-watchdog-family-runs-a-case: a model differs from its recorded blob, and the replay \
+         skips the rows of SKIPPED alone"
+    );
 }
 
 #[test]
@@ -952,12 +989,18 @@ fn an_altered_expectation_fails_the_replay() {
         panic!("the row records the text of results.json");
     };
     *results = results.replace("\"complete\": false", "\"complete\": true");
-    let unaltered = [exit.name.clone(), stdout.name.clone(), written.name.clone()]
-        .map(|name| named(&rows, &name));
+    let mut digest = named(&rows, "the-watchdog-family-runs-a-case");
+    let copy = "out/watchdog-typecheck/watchdog.qnt";
+    let Some(Entry::Digest { bytes, .. }) = digest.written.get_mut(copy) else {
+        panic!("the row records its model's copy by digest and length");
+    };
+    *bytes += 1;
+    let altered = [exit, stdout, written, digest];
+    let unaltered = altered.each_ref().map(|row| named(&rows, &row.name));
     held(&models, &unaltered, &blob_of).expect("the unaltered rows replay");
-    let found = held(&models, &[exit, stdout, written], &blob_of).unwrap_err();
+    let found = held(&models, &altered, &blob_of).unwrap_err();
     let lines: Vec<&str> = found.lines().collect();
-    assert_eq!(lines.len(), 3, "{found}");
+    assert_eq!(lines.len(), 4, "{found}");
     assert_eq!(lines[0], "no-argument: the exit status is 2, recorded 0");
     assert!(
         lines[1].starts_with("the-workers-option: standard output is "),
@@ -965,6 +1008,10 @@ fn an_altered_expectation_fails_the_replay() {
     );
     assert!(
         lines[2].starts_with("a-case-that-ends-incomplete: out/results.json is "),
+        "{found}"
+    );
+    assert!(
+        lines[3].starts_with(&format!("the-watchdog-family-runs-a-case: {copy} is ")),
         "{found}"
     );
 }
