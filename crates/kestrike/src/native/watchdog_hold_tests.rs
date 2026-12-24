@@ -19,6 +19,7 @@ struct Probe {
     owner: Mutex<Option<ThreadId>>,
     read: AtomicBool,
     timing: AtomicBool,
+    taken: AtomicBool,
 }
 
 impl Timer for Arc<Probe> {
@@ -58,8 +59,8 @@ impl Drop for Stop<'_> {
     }
 }
 
-fn probe(shared: &Shared, clock: &Probe, started: &AtomicBool, stop: &AtomicBool) -> bool {
-    let mut stamped = false;
+fn probe(shared: &Shared, clock: &Probe, started: &AtomicBool, stop: &AtomicBool) -> (bool, bool) {
+    let (mut taken, mut stamped) = (false, false);
     let mut spins = 0_u32;
     let begun = Instant::now();
     started.store(true, Ordering::SeqCst);
@@ -68,15 +69,20 @@ fn probe(shared: &Shared, clock: &Probe, started: &AtomicBool, stop: &AtomicBool
         if spins.is_multiple_of(4096) && begun.elapsed() >= BOUND {
             break;
         }
-        if let Ok(state) = shared.0.try_lock() {
-            stamped |= clock.read.load(Ordering::SeqCst) && state.armed.is_some();
+        if let Ok(state) = shared.0.try_lock()
+            && clock.read.load(Ordering::SeqCst)
+        {
+            stamped |= state.armed.is_some();
+            taken = true;
+            clock.taken.store(true, Ordering::SeqCst);
         }
         std::hint::spin_loop();
     }
-    stamped
+    (taken, stamped)
 }
 
-/// A thread that takes the lock after the disarm's clock reading finds the stamp cleared.
+/// A thread that takes the lock after the disarm's clock reading finds the stamp cleared. The case
+/// detects a second hold only when that thread takes the lock between the two holds.
 #[test]
 fn a_disarm_holds_the_lock_from_its_reading_of_the_clock_to_its_clear_of_the_stamp() {
     for round in 0..ROUNDS {
@@ -97,7 +103,7 @@ fn a_disarm_holds_the_lock_from_its_reading_of_the_clock_to_its_clear_of_the_sta
             thread::yield_now();
         }
         let (started, stop) = (AtomicBool::new(false), AtomicBool::new(false));
-        let stamped = thread::scope(|scope| {
+        let (taken, stamped) = thread::scope(|scope| {
             let prober = scope.spawn(|| probe(&shared, &clock, &started, &stop));
             let stopping = Stop(&stop);
             while !started.load(Ordering::SeqCst) {
@@ -105,6 +111,10 @@ fn a_disarm_holds_the_lock_from_its_reading_of_the_clock_to_its_clear_of_the_sta
             }
             *clock.owner.lock().unwrap() = Some(thread::current().id());
             let expired = watchdog.disarm();
+            let disarmed = Instant::now();
+            while !clock.taken.load(Ordering::SeqCst) && disarmed.elapsed() < BOUND {
+                thread::yield_now();
+            }
             drop(stopping);
             assert!(!expired, "round {round}: the reading finds time left");
             prober.join().unwrap()
@@ -112,6 +122,10 @@ fn a_disarm_holds_the_lock_from_its_reading_of_the_clock_to_its_clear_of_the_sta
         assert!(
             clock.read.load(Ordering::SeqCst),
             "round {round}: the disarm read the clock"
+        );
+        assert!(
+            taken,
+            "round {round}: the second thread took the lock behind the disarm's reading"
         );
         assert!(
             !stamped,

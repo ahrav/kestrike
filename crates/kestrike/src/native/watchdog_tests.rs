@@ -77,8 +77,8 @@ impl Hold {
 
 /// A clock the test sets and an untimed wait the test wakes; every wait
 /// records the timeout the worker asked for. While the hold from
-/// [`Script::cross`] is active, the wait returns only once an expiry is
-/// latched or the watchdog dropped.
+/// [`Script::cross`] is active, the wait returns after a wake only if
+/// `state.decided()` is true.
 #[derive(Default)]
 struct Script {
     now: Mutex<Duration>,

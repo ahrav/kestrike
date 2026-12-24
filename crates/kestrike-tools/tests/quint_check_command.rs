@@ -772,21 +772,24 @@ fn held(
             .iter()
             .all(|model| blob_of(model).as_ref() == models.get(model))
     });
-    let skipped: Vec<String> = skipped.into_iter().map(|row| row.name.clone()).collect();
     if current.is_empty() {
         return Err(format!(
             "no row was replayed: each of the {} rows names a model that differs from its recorded blob",
             rows.len()
         ));
     }
-    if let Some(name) = skipped
-        .iter()
-        .find(|name| !SKIPPED.contains(&name.as_str()))
-    {
-        return Err(format!(
-            "{name}: a model differs from its recorded blob, and the replay skips the rows of SKIPPED alone"
-        ));
+    for row in &skipped {
+        let name = &row.name;
+        if !SKIPPED.contains(&name.as_str()) {
+            return Err(format!(
+                "{name}: a model differs from its recorded blob, and the replay skips the rows of SKIPPED alone"
+            ));
+        }
+        if let Some(model) = row.models.iter().find(|model| blob_of(model).is_none()) {
+            return Err(format!("{name}: the checkout holds no {model}"));
+        }
     }
+    let skipped: Vec<String> = skipped.into_iter().map(|row| row.name.clone()).collect();
     let launch = launch(&current);
     let before = listing(&launch.tree);
     let next = AtomicUsize::new(0);
@@ -877,20 +880,25 @@ fn each_row_replays_through_the_launcher() {
 }
 
 #[test]
-fn a_row_skipped_for_a_changed_model_outside_the_named_rows_is_refused() {
+fn a_skipped_row_outside_the_named_rows_or_with_a_missing_model_is_refused() {
     let Recorded { models, rows } = document();
     let listed = ["no-argument", "the-watchdog-family-runs-a-case"].map(|name| named(&rows, name));
     assert!(listed[0].models.is_empty());
     assert_eq!(listed[1].models, ["quint/watchdog.qnt"]);
-    let changed = |path: &str| {
-        (path != "quint/watchdog.qnt")
-            .then(|| blob_of(path))
-            .flatten()
+    let changed = |path: &str| match path {
+        "quint/watchdog.qnt" => Some("0".repeat(40)),
+        path => blob_of(path),
     };
     assert_eq!(
         held(&models, &listed, &changed).unwrap_err(),
         "the-watchdog-family-runs-a-case: a model differs from its recorded blob, and the replay \
          skips the rows of SKIPPED alone"
+    );
+    let listed = ["no-argument", "the-join-family-runs-a-case"].map(|name| named(&rows, name));
+    let missing = |path: &str| (path != "quint/joins.qnt").then(|| blob_of(path)).flatten();
+    assert_eq!(
+        held(&models, &listed, &missing).unwrap_err(),
+        "the-join-family-runs-a-case: the checkout holds no quint/joins.qnt"
     );
 }
 

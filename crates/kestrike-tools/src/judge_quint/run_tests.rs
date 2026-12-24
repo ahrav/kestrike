@@ -397,9 +397,10 @@ fn every_recorded_document_names_the_blob_of_the_script() {
                 assert_eq!(string(get(recorded, field)), expected, "{field}");
             }
             let note = string(get(recorded, "note"));
+            let top = manifest.join("../..");
             for model in ["quint/loss.qnt", "quint/watchdog.qnt"] {
-                let bytes = fs::read(manifest.join("../..").join(model)).expect("the model reads");
-                let blob = crate::red_green::tree::blob_id::<sha1::Sha1>(&bytes);
+                let read = super::read_below(&top, Path::new(model)).expect("the model reads");
+                let blob = crate::red_green::tree::blob_id::<sha1::Sha1>(read.bytes());
                 let stands = format!("{model} stands at blob {blob}");
                 assert!(note.contains(&stands), "the note lacks: {stands}");
             }
