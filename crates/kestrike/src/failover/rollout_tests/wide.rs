@@ -131,6 +131,23 @@ fn the_admission_refuses_each_stored_format_from_5_to_7_ahead_of_the_standby_che
 }
 
 #[test]
+fn negative_control_a_gate_without_its_standby_checks_admits_the_handoff_of_a_format_6_shard() {
+    let mut world = solo();
+    let mut idle = gate();
+    end_at(&mut world, 1, NARROW_END + 1);
+    let command = handoff(&world, 1, 7);
+    let admitted = with_plant(Plant::StandbyUnchecked, || {
+        tick(&mut idle, &mut world, vec![command])
+    });
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "the handoff is admitted toward a standby whose build has no listed row: {:?}",
+        admitted.decisions
+    );
+    assert!(changed(), "the plant replaced the gate's own refusal");
+}
+
+#[test]
 fn a_standby_is_ready_for_a_shard_only_where_its_build_writes_the_record_s_stored_format() {
     let mut world = solo();
     let mut idle = gate();
