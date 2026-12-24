@@ -29,7 +29,9 @@ use crate::verify_receipts::starts::Limit;
 /// Children that read `receipt.json` of an artifact as its document's receipt, and answer a
 /// judgment with `refusals`. Each call advances the clock by `step`, and each reading of the
 /// clock first advances it by the next of `pauses`. An artifact that holds a file `scan` is a
-/// selected barrier lane's: a read that does not judge answers it as a scan.
+/// selected barrier lane's: a read that does not judge answers it as a scan. The children
+/// answer so whatever the event selects, which the ordinary reader does not: under an
+/// unselected barrier lane their scan is a faulty child's reply.
 struct Planted {
     now: Duration,
     step: Duration,
@@ -1146,6 +1148,49 @@ fn a_selected_barrier_scan_is_read_once_more_with_the_judgment_behind_every_othe
             .iter()
             .all(|(_, reading)| !reading.selected && !reading.judge)
     );
+}
+
+/// A scan reply earns the read asked to judge only where the event selects the barrier lane.
+/// The reader answers no scan under an unselected lane, so the scan that the test children
+/// answer here is a faulty child's: the artifact is refused as no artifact document after its
+/// one read, and the reply makes it the barrier lane's, though its name does not open with
+/// `evidence-barriers-`. With 200 s a child, a second read of it would take the time of the
+/// selected lane's judgment: that judgment runs, and the lane is complete.
+#[test]
+fn a_scan_reply_under_an_unselected_barrier_lane_earns_no_judging_read() {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    plant(
+        lanes,
+        "evidence-campaigns-77-2",
+        &[("receipt.json", &receipt("campaigns", None, NAMES, 2))],
+    );
+    plant(lanes, "evidence-other-77-2", &[("scan", "")]);
+    let unselected = domains(&[("campaigns", None, Some(NAMES), None)]);
+    let mut children = Planted::new();
+    children.step = Duration::from_secs(200);
+    let verdict = judged(lanes, &unselected, &mut children).unwrap();
+    let classified = Reading {
+        selected: false,
+        judge: false,
+    };
+    assert_eq!(
+        children.readings,
+        [
+            ("evidence-campaigns-77-2".to_owned(), classified),
+            ("evidence-other-77-2".to_owned(), classified),
+        ]
+    );
+    assert_eq!(
+        children.judged,
+        [("evidence-campaigns-77-2".to_owned(), 200)]
+    );
+    assert_eq!(reason(&verdict, "campaigns"), "complete");
+    assert_eq!(
+        reason(&verdict, "barriers"),
+        "an artifact for barriers, which the schedule event does not select, is left unread: evidence-other-77-2: reading evidence-other-77-2 returned no artifact document"
+    );
+    assert!(!verdict.complete);
 }
 
 #[test]

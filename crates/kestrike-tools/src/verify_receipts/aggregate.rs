@@ -276,9 +276,11 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 ///
 /// An artifact is a directory directly below `lanes`; they are read in the order of their
 /// names. Where `domains` selects the barrier lane, an artifact the first read answers as that
-/// lane's scan is read once more, with the judgment, behind every other artifact. An artifact
-/// the read refuses, and one with no receipt, is kept by name for its lane's reason. A receipt
-/// of another attempt than the expected one is listed in `other` and left out. A receipt whose
+/// lane's scan is read once more, with the judgment, behind every other artifact. A scan that
+/// any other read answers, one under an unselected barrier lane or one of the second read, is
+/// no document: the artifact is refused and marked as the barrier lane's. An artifact the
+/// read refuses, and one with no receipt, is kept by name for its lane's reason. A receipt of
+/// another attempt than the expected one is listed in `other` and left out. A receipt whose
 /// artifact's name does not end in `-<run>-<attempt>` of its own `ci` carries the refusal
 /// `identity`, and credit does not judge it again.
 ///
@@ -297,10 +299,11 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 /// receipt gets one more entry.
 ///
 /// Where `domains` leaves the barrier lane out, a refused artifact is that lane's where the
-/// read marked it or its name opens with `evidence-barriers-`. With such an artifact and no
-/// receipt for the lane, the lane `barriers` is incomplete with the first such artifact and
-/// its refusal. With such an artifact the job `barriers` gets no pending entry, so an unread
-/// barrier artifact never reads as a lane that did not run.
+/// read marked it, where it answered a scan, or where its name opens with
+/// `evidence-barriers-`. With such an artifact and no receipt for the lane, the lane
+/// `barriers` is incomplete with the first such artifact and its refusal. With such an
+/// artifact the job `barriers` gets no pending entry, so an unread barrier artifact never
+/// reads as a lane that did not run.
 ///
 /// # Errors
 ///
@@ -359,12 +362,15 @@ pub fn aggregate(
             Err(crash) => Artifact::unmarked(crash.sentence().clone()),
         };
         let (receipt, mut codes) = match read {
-            Artifact::Scan if !judge => {
+            Artifact::Scan if selected && !judge => {
                 queue.push_back((evidence, true));
                 continue;
             }
-            // A read that judges returns the judgment, so a second `scan` is no document.
+            // A scan is the first reply for a selected barrier lane's artifact alone. Under an
+            // unselected lane, and from the read asked to judge, a `scan` is no document; the
+            // reply names the artifact as the barrier lane's, so it is refused under the mark.
             Artifact::Scan => {
+                marked.insert(name.clone());
                 refused.push((name, text!(what, " returned no artifact document")));
                 continue;
             }
