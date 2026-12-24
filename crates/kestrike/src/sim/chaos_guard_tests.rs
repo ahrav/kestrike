@@ -34,7 +34,9 @@
 //! under the one key with the fewest `..`. A literal that
 //! holds a backslash and an inner attribute that names `path` are findings
 //! wherever they lead: the walk decodes no escape and applies no inner
-//! attribute, so it would take the path's text for a file under `src`. A
+//! attribute, so it would take the path's text for a file under `src`. An
+//! import that renames `include` is a finding wherever it stands: the walk
+//! reads no call under the new name. A
 //! file whose first line opens with `#!` and opens no inner attribute is a
 //! finding, as in that guard's walk: the compiler drops the line, and the
 //! tokens can read it as the opening of a comment over the file's code. A
@@ -794,7 +796,8 @@ type Declaration = Result<(String, String, Vec<String>), String>;
 /// finding. So are an inner attribute that names `path` and an `include!`
 /// whose literal holds a backslash or a control character: the walk applies
 /// no inner attribute, decodes no escape and reads the literal's text as
-/// written.
+/// written. So is an import that renames `include`: the walk reads no call
+/// under the new name.
 ///
 /// A declaration inside a skipped range, which only a test build compiles,
 /// is not walked for attempts. In a file under `src` it is not handed over:
@@ -892,6 +895,11 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<(bool, Declaration)> {
                     None => Err(format!("{file}: `include!` names a path outside `src`")),
                 })
             }
+            // An import can give the macro another name, and the walk reads no
+            // call under that name.
+            ("include", Some("as"), _) => Some(Err(format!(
+                "{file}: an import renames `include`, which the walk does not read"
+            ))),
             ("#", Some("!"), _) if attribute_names_path(&tokens[i + 1..]) => Some(Err(format!(
                 "{file}: an inner attribute names a `path` the walk does not read"
             ))),
@@ -1021,7 +1029,8 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
 /// also walks the declarations in the ranges this walk skips; it follows
 /// one form of `path`, out of `src` or not, and refuses every other form
 /// and `include!`; and it records a declaration with two files and walks
-/// both, where this walk takes the first.
+/// both, where this walk takes the first. Both refuse an import that
+/// renames `include`.
 fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<'a>>, Vec<String>) {
     let mut sources: BTreeMap<&str, &str> = BTreeMap::new();
     let mut found = Vec::new();
@@ -2281,6 +2290,13 @@ fn each_attempt_fixture_fails_its_own_rule() {
             "include!(\"../../benches/probe/entry.rs\");",
             "`include!` names a path outside `src`",
         ),
+        // An import can give `include` another name, and the walk reads no
+        // call under that name, so the import is the finding. A walk that
+        // matched the macro's own name alone would pass this tree.
+        (
+            "use core::include as inc;\ninc!(\"../../benches/probe/entry.rs\");",
+            "an import renames `include`, which the walk does not read",
+        ),
         // The shared reader judges a source whole: an `include!` anywhere in
         // it, here in a function that only a test build compiles, can bring
         // in a declaration the reader does not see, so no path of that
@@ -2361,7 +2377,9 @@ fn each_attempt_fixture_fails_its_own_rule() {
     // holds the letters `path` or `include`: behind such a line the tokens
     // read a qualified call of the macro as part of a comment, and a walk
     // that asked the line of the files it reads for their paths alone
-    // passes the last tree. A file that only a test build
+    // passes the last tree. An import there that renames `include` is a
+    // finding: a call under the new name takes in a file the walk does not
+    // read. A file that only a test build
     // compiles is read where it holds an `include!` and no `path`, and it
     // owns its directory: a `path` below its inline module leaves `src`
     // from there, where it would stay under `src` from a directory of the
@@ -2371,7 +2389,7 @@ fn each_attempt_fixture_fails_its_own_rule() {
     let dropped = format!("#!/*\n{tests_file}");
     let below_inline =
         "mod inner {\n    #[path = \"../../benches/probe/entry.rs\"]\n    mod probe;\n}";
-    let gated: [Gated<'_>; 11] = [
+    let gated: [Gated<'_>; 12] = [
         (
             "#[cfg(test)]\n#[path = \"../../benches/probe/entry.rs\"]\nmod probe;",
             &[],
@@ -2421,6 +2439,14 @@ fn each_attempt_fixture_fails_its_own_rule() {
                 "include!(\"../../benches/probe/entry.rs\");",
             )],
             &["storage/tests.rs: `include!` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\nmod tests;",
+            &[(
+                "storage/tests.rs",
+                "use core::include as inc;\ninc!(\"../../benches/probe/entry.rs\");",
+            )],
+            &["storage/tests.rs: an import renames `include`, which the walk does not read"],
         ),
         (
             "#[cfg(test)]\n#[path = \"../gate_tests.rs\"]\nmod tests;",
