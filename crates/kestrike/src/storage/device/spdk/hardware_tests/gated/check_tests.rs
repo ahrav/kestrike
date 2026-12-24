@@ -40,6 +40,20 @@ fn the_gated_result_is_the_cell_s_object_with_the_version_as_text_and_the_readin
             "{fact}"
         );
     }
+    let mut returned = passed.clone();
+    returned["order"] = json!("unshown");
+    assert_eq!(
+        resulted(&returned, None),
+        Some(texted(&returned)),
+        "a passed return that no fact fails keeps the cell's order"
+    );
+    for fact in [UNREAD, UNSTORED] {
+        assert_eq!(
+            resulted(&returned, Some(fact)),
+            Some(texted(&cell(false, fact))),
+            "{fact}: a result that the fact fails holds the six members and no order"
+        );
+    }
     let mut unversioned = passed.clone();
     for version in [json!(null), json!("32772"), json!(-1), json!(1.5)] {
         unversioned["format_version"] = version;

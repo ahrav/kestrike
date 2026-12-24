@@ -255,3 +255,76 @@ fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_th
     );
     assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed, 0));
 }
+
+const LANE: &str = "CONTRACT_CASE=unit::one\nLIBRARY_PEAK_MIB=64\nLIBRARY_TREE_PEAK_MIB=128\n\
+                    UNIT_TEST_PROCESSES=('replay-[0-9a-f]+' 'other-[0-9a-f]+')\n";
+
+fn declared(name: &str, script: &str) -> Result<super::Bounds, String> {
+    let top = Scratch::new(name);
+    std::fs::create_dir(top.0.join("scripts")).expect("the scripts directory is made");
+    std::fs::write(top.0.join(super::LANE_SCRIPT), script).expect("the lane script is written");
+    super::bounds(&top.0).map_err(|fault| format!("{}: {}", fault.class(), fault.reason()))
+}
+
+#[test]
+fn the_lane_s_settings_are_read_where_each_stands_on_one_line() {
+    let bounds = declared("bounds-once", LANE).expect("the script declares each setting once");
+    assert_eq!(bounds.contract_case, "unit::one");
+    assert_eq!(bounds.peak_mib, 64u64.into());
+    assert_eq!(bounds.tree_mib, Some(128u64.into()));
+    assert_eq!(bounds.processes, ["replay-[0-9a-f]+", "other-[0-9a-f]+"]);
+    let untold = LANE.replace("LIBRARY_TREE_PEAK_MIB=128\n", "");
+    let bounds = declared("bounds-no-tree", &untold).expect("the tree's bound may be absent");
+    assert_eq!(bounds.tree_mib, None);
+}
+
+#[test]
+fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
+    for (name, second) in [
+        ("LIBRARY_TREE_PEAK_MIB", "LIBRARY_TREE_PEAK_MIB=4096\n"),
+        (
+            "LIBRARY_TREE_PEAK_MIB",
+            "  LIBRARY_TREE_PEAK_MIB=$((1 << 20))\n",
+        ),
+        (
+            "LIBRARY_TREE_PEAK_MIB",
+            "export LIBRARY_TREE_PEAK_MIB=4096\n",
+        ),
+        (
+            "LIBRARY_TREE_PEAK_MIB",
+            "declare -r -i LIBRARY_TREE_PEAK_MIB=4096\n",
+        ),
+        ("LIBRARY_PEAK_MIB", "\tLIBRARY_PEAK_MIB+=0\n"),
+        ("CONTRACT_CASE", "local CONTRACT_CASE=unit::two\n"),
+        (
+            "UNIT_TEST_PROCESSES",
+            "UNIT_TEST_PROCESSES=('else-[0-9a-f]+')\n",
+        ),
+    ] {
+        let fault = format!("AttributeError: scripts/rust-lane.sh assigns {name} on 2 lines");
+        for script in [format!("{LANE}{second}"), format!("{second}{LANE}")] {
+            let refused = declared("bounds-twice", &script).map(|_| ());
+            assert_eq!(refused, Err(fault.clone()), "{script}");
+        }
+    }
+    let commented = format!("{LANE}# LIBRARY_TREE_PEAK_MIB=4096\nOTHER_LIBRARY_PEAK_MIB=1\n");
+    assert!(declared("bounds-comment", &commented).is_ok());
+}
+
+#[test]
+fn a_process_list_in_another_form_than_single_quoted_patterns_is_a_fault() {
+    let fault = "ValueError: scripts/rust-lane.sh lists UNIT_TEST_PROCESSES in another form than \
+                 patterns in single quotes parted by white space";
+    let listed = "('replay-[0-9a-f]+' 'other-[0-9a-f]+')";
+    assert_eq!(LANE.matches(listed).count(), 1);
+    for other in [
+        "(\"replay-[0-9a-f]+\" \"other-[0-9a-f]+\")",
+        "('replay-[0-9a-f]+' \"other-[0-9a-f]+\")",
+        "('replay-[0-9a-f]+' other-[0-9a-f]+)",
+        "('replay-[0-9a-f]+''other-[0-9a-f]+')",
+        "(replay)",
+    ] {
+        let refused = declared("bounds-list", &LANE.replace(listed, other)).map(|_| ());
+        assert_eq!(refused, Err(fault.to_owned()), "{other}");
+    }
+}

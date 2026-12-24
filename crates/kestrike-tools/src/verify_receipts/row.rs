@@ -56,8 +56,10 @@ use super::pointer_links::{
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
+use super::row_loom::Loom;
 use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
+use super::row_tlc::Tlc;
 use super::row_workspace::{STARTUP_FILES, Workspace};
 use super::unheld::LANE_SCRIPT;
 use super::values::{members, said};
@@ -229,6 +231,22 @@ pub(super) trait Arm {
         Ok(())
     }
 
+    /// `search` supplies the search description for `Credited` and `Mismatch` details, read
+    /// from the lane run's `evidence` and `receipt`. `Ok(None)` preserves the verdict and its
+    /// detail. If `search` returns a `Fault`, the caller propagates it.
+    fn search(
+        &self,
+        _evidence: &Path,
+        _receipt: &Value,
+        _clean_tree: bool,
+    ) -> Result<Option<String>, Fault> {
+        Ok(None)
+    }
+
+    fn closing(&self, _run: &Run<'_>) -> Result<(), Fault> {
+        Ok(())
+    }
+
     /// `entry` is the entry of the test or case `name` of a credited selection in the detail
     /// line.
     fn entry(&self, checkout: &Checkout<'_>, name: &str) -> Result<String, Fault>;
@@ -260,7 +278,7 @@ pub(super) trait Arm {
 }
 
 /// The arms, one a lane.
-const ARMS: [&dyn Arm; 2] = [&Workspace, &Quint];
+const ARMS: [&dyn Arm; 4] = [&Workspace, &Quint, &Loom, &Tlc];
 
 /// `word` reads the value of one of the command's options as text.
 fn word(value: &OsStr) -> Result<&str, Fault> {
@@ -708,6 +726,27 @@ pub(super) fn verdict(
     })
 }
 
+fn searched(
+    mut judged: Verdict,
+    assumed: &[&str],
+    search: impl FnOnce() -> Result<Option<String>, Fault>,
+) -> Result<Verdict, Fault> {
+    let credited = judged.outcome == Outcome::Credited;
+    if !(credited || judged.outcome == Outcome::Mismatch) {
+        return Ok(judged);
+    }
+    let Some(search) = search()? else {
+        return Ok(judged);
+    };
+    let assumes: String = assumed.iter().map(|id| format!("; assumes {id}")).collect();
+    let head = judged.detail.strip_suffix(&assumes).filter(|_| credited);
+    judged.detail = match head {
+        Some(head) => format!("{head}; {search}{assumes}"),
+        None => format!("{}; {search}", judged.detail),
+    };
+    Ok(judged)
+}
+
 /// `live` judges the row on one lane run, through the read-only path of `credit` with the
 /// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
 /// `stored` names, where the arm binds it to a commit by [`Arm::bound`], or a run of the lane's
@@ -724,24 +763,27 @@ fn live(
     assumed: &[&str],
     mutated: bool,
 ) -> Result<Verdict, Fault> {
-    let judged_from = |evidence: &Path| {
+    let judged_from = |evidence: &Path, clean_tree: bool| {
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
         let module = run.judge.module.map(Text::from);
         let saved = named(evidence, "receipt.json");
         let (saved, read_only) = (Some(saved.as_os_str()), true);
         let lane = ("credit", &job, module.as_ref(), evidence, saved, read_only);
         let lane = judged(run.checkout, lane, Vec::new(), &revision, run.environ)?;
-        verdict(run, arm, &lane, assumed, mutated)
+        let judged = verdict(run, arm, &lane, assumed, mutated)?;
+        searched(judged, assumed, || {
+            arm.search(evidence, &lane.receipt, clean_tree)
+        })
     };
     if let Some(evidence) = stored {
         arm.bound(evidence)?;
-        return judged_from(evidence);
+        return judged_from(evidence, false);
     }
     arm.unstored()?;
     Scratch::within(run.top, run.environ, run.commit, |copy| {
         let evidence = copy.beside("evidence");
         match arm.recipe(run, copy, &evidence)? {
-            None => judged_from(&evidence),
+            None => judged_from(&evidence, true),
             Some(reason) => {
                 let stopped = Outcome::Incomplete;
                 Ok(Verdict::ended(run.judge, stopped, "interrupted", &reason))
@@ -1244,6 +1286,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     if judged.outcome != Outcome::Failure {
         keyed(id, &one_line(&judged.detail))?;
         let closing = unmoved(top, environ, &commit).and_then(|()| unnamed(top, environ));
+        let closing = closing.and_then(|()| arm.closing(&run));
         judged = match (closing, INTERRUPT.recorded()) {
             (Ok(()), _) => {
                 compared = true;

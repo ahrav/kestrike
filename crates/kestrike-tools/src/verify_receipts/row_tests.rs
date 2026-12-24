@@ -18,10 +18,15 @@ use super::super::evidence::named;
 use super::super::pointer::WORKSPACE;
 use super::super::pointer_links::{Judge, Selection};
 use super::super::pointer_sides::Tree;
+use super::super::row_loom::LOOM;
 use super::super::row_receipt::Outcome;
+use super::super::row_tlc::TLC;
 use super::super::row_workspace::Workspace;
 use super::super::values::said;
-use super::{ARMS, Mutant, Run, asked, commit, live, reported, stated, unnamed};
+use super::{
+    ARMS, Fault, Mutant, Run, Verdict, asked, commit, live, refusal, reported, searched, stated,
+    unnamed,
+};
 use crate::args::{Parsed, Values};
 use crate::environ::Environ;
 use crate::json::{self, Text, Value};
@@ -125,14 +130,13 @@ fn an_unknown_or_ambiguous_target_is_refused() {
     }
 }
 
-/// Each lane whose records a row links through the pointer rule has one arm, so a row of the
-/// lane is judged by that lane's own judge and by no other. A job of another lane has none,
-/// each keyed job among them, and the command refuses it with no fallback judge: an arm that
-/// came to serve a keyed job fails the case.
+/// Each arm routes a pointer-linked row to its lane's judge. The command refuses jobs
+/// outside all arms.
 #[test]
 fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
-    let served = [(WORKSPACE, 1), (QUINT, 1), ("", 0)];
-    for (job, arms) in served.into_iter().chain(KEYED.map(|job| (job, 0))) {
+    let served = [(WORKSPACE, 1), (QUINT, 1), (LOOM, 1), (TLC, 1), ("", 0)];
+    let unserved = KEYED.into_iter().filter(|job| ![LOOM, TLC].contains(job));
+    for (job, arms) in served.into_iter().chain(unserved.map(|job| (job, 0))) {
         let serving = ARMS.iter().filter(|arm| arm.jobs().contains(&job));
         assert_eq!(serving.count(), arms, "the arms of the job {job:?}");
     }
@@ -573,4 +577,61 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
     let first = lane.refusals.first();
     let first = first.map(|refused| (refused.code, said(&refused.reason).to_string()));
     assert_eq!(first, Some(("unbound-input", differs.to_owned())));
+}
+
+#[test]
+fn a_credited_or_mismatched_verdict_states_the_arm_s_search_and_no_other_outcome_asks_for_it() {
+    let verdict = |outcome, detail: &str| Verdict {
+        outcome,
+        detail: detail.to_owned(),
+        said: String::new(),
+    };
+    let stated = |outcome, detail: &str, assumed: &[&str]| {
+        let judged = searched(verdict(outcome, detail), assumed, || {
+            Ok(Some("search s".into()))
+        });
+        judged
+            .map(|judged| judged.detail)
+            .map_err(|fault| fault.reason().to_string())
+    };
+    let credited = "r: loom credited at c; t ... ok";
+    assert_eq!(
+        stated(
+            Outcome::Credited,
+            &format!("{credited}; assumes a; assumes b"),
+            &["a", "b"]
+        ),
+        Ok(format!("{credited}; search s; assumes a; assumes b"))
+    );
+    assert_eq!(
+        stated(Outcome::Credited, credited, &[]),
+        Ok(format!("{credited}; search s"))
+    );
+    assert_eq!(
+        stated(
+            Outcome::Mismatch,
+            "r: loom missing-result: t has no ok outcome; assumes a",
+            &["a"]
+        ),
+        Ok("r: loom missing-result: t has no ok outcome; assumes a; search s".to_owned())
+    );
+    for outcome in [Outcome::Incomplete, Outcome::Failure] {
+        let unasked = || -> Result<Option<String>, Fault> { panic!("the search is not asked") };
+        let judged = searched(verdict(outcome, "r: loom timeout"), &[], unasked);
+        assert_eq!(
+            judged.ok().map(|judged| judged.detail).as_deref(),
+            Some("r: loom timeout")
+        );
+    }
+    let silent = searched(verdict(Outcome::Credited, credited), &[], || Ok(None));
+    assert_eq!(
+        silent.ok().map(|judged| judged.detail).as_deref(),
+        Some(credited)
+    );
+    for outcome in [Outcome::Credited, Outcome::Mismatch] {
+        let unstated = || Err(refusal("the lane run states no effective search"));
+        let refused = searched(verdict(outcome, credited), &[], unstated);
+        let reason = refused.err().expect("no verdict").reason().to_string();
+        assert_eq!(reason, "the lane run states no effective search");
+    }
 }

@@ -1,10 +1,13 @@
-//! The root codec against golden blocks built at hand-computed offsets, the decode order WHOLE-OR-ABSENT fixes, and the bootstrap decision over every pair of slot probes.
+//! The tests check the root codec against golden blocks with hand-computed offsets and use the same blocks to check the root-slot reader. They verify the decode order required by WHOLE-OR-ABSENT and the bootstrap decision for every pair of slot probes.
 
+use super::super::device::BlockWrite;
 use super::super::record::Crc32c;
-use super::MetadataOutcome;
-use super::block::{FormatId, Layout, Undecodable};
+use super::block::{
+    FormatId, Header, Layout, Role, RootRead, Roots, Undecodable, roots, seal, verified,
+};
 use super::layout::Slot;
 use super::root::{Decision, Probed, Root, decide, decode, encode};
+use super::{MetadataOutcome, ROOT_AREA};
 
 const LAYOUT: Layout = Layout {
     unit: 4096,
@@ -607,4 +610,261 @@ fn a_root_on_a_16_kib_unit_encodes_to_its_golden_bytes() {
         decode(crc, layout, KIB16, Slot::B),
         Ok((FORMAT, golden(9..10)))
     );
+}
+
+const SLOT_WHOLE: RootRead = Ok((FORMAT, 7, 3));
+const SLOT_INVALID: RootRead = Err(Undecodable::Invalid);
+
+fn root_area(blocks: &[(usize, &[u8])]) -> [u8; ROOT_AREA] {
+    let mut area = [0; ROOT_AREA];
+    for (at, block) in blocks {
+        area[*at..*at + block.len()].copy_from_slice(block);
+    }
+    area
+}
+
+fn slots(area: &[u8; ROOT_AREA]) -> Roots {
+    roots(Crc32c::detect(), area)
+}
+
+#[test]
+fn the_golden_roots_read_whole_at_slot_a_and_at_the_unit_slot_a_records() {
+    let read = slots(&root_area(&[(0, EMPTY), (4096, ONE)]));
+    assert_eq!(
+        (read.a, read.b),
+        (SLOT_WHOLE, [Some(SLOT_WHOLE), None, None, None])
+    );
+    assert!(read.whole());
+    assert_eq!(
+        read.to_string(),
+        "slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3; \
+         slot B at 4096 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3"
+    );
+}
+
+#[test]
+fn a_zeroed_slot_reads_invalid_and_the_other_slot_still_reads_whole() {
+    let b_alone = slots(&root_area(&[(4096, ONE)]));
+    assert_eq!(
+        (b_alone.a, b_alone.b),
+        (SLOT_INVALID, [Some(SLOT_WHOLE), None, None, None])
+    );
+    assert!(b_alone.whole());
+
+    let a_alone = slots(&root_area(&[(0, EMPTY)]));
+    assert_eq!(
+        (a_alone.a, a_alone.b),
+        (SLOT_WHOLE, [Some(SLOT_INVALID), None, None, None])
+    );
+    assert!(a_alone.whole());
+
+    let neither = slots(&root_area(&[]));
+    assert_eq!((neither.a, neither.b), (SLOT_INVALID, [None; 4]));
+    assert!(!neither.whole());
+    assert_eq!(
+        neither.to_string(),
+        "slot A at 0 not whole (invalid); no slot B: no block from 4096 to 16384 records its offset as its unit"
+    );
+}
+
+#[test]
+fn a_flipped_crc_byte_reads_its_slot_invalid() {
+    const CRC_AT: usize = 64;
+    let mut area = root_area(&[(0, EMPTY), (4096, ONE)]);
+    area[CRC_AT] ^= 1;
+    let a_flipped = slots(&area);
+    assert_eq!(
+        (a_flipped.a, a_flipped.b),
+        (SLOT_INVALID, [Some(SLOT_WHOLE), None, None, None])
+    );
+
+    area[4096 + CRC_AT] ^= 1;
+    let both = slots(&area);
+    assert_eq!(
+        (both.a, both.b),
+        (SLOT_INVALID, [Some(SLOT_INVALID), None, None, None])
+    );
+    assert!(!both.whole());
+    assert_eq!(
+        both.to_string(),
+        "slot A at 0 not whole (invalid); slot B at 4096 not whole (invalid)"
+    );
+}
+
+#[test]
+fn a_slot_whose_root_payload_the_decoder_refuses_reads_invalid() {
+    let crc = Crc32c::detect();
+    let mut backwards = block(FORMAT, &golden(10..10), Slot::A);
+    backwards[88..96].copy_from_slice(&9u64.to_le_bytes());
+    reseal(&mut backwards);
+    let ahead = Root {
+        sequence: 0,
+        incarnation: 8,
+        ..golden(9..10)
+    };
+    let ahead = block(FORMAT, &ahead, Slot::B);
+    for (refused, slot, sequence) in [(&backwards, Slot::A, 3), (&ahead, Slot::B, 0)] {
+        assert_eq!(
+            verified(crc, refused, BlockWrite::Atomic, slot.block()),
+            Ok((FORMAT, 7, sequence)),
+            "premise: the header and the crc of the block at {slot:?} hold"
+        );
+        assert_eq!(
+            decode(crc, LAYOUT, refused, slot),
+            Err(Undecodable::Invalid),
+            "premise: the decoder refuses the payload of the block at {slot:?}"
+        );
+    }
+
+    let both = slots(&root_area(&[(0, &backwards), (4096, &ahead)]));
+    assert_eq!(
+        (both.a, both.b),
+        (SLOT_INVALID, [Some(SLOT_INVALID), None, None, None])
+    );
+    assert!(!both.whole());
+    assert_eq!(
+        both.to_string(),
+        "slot A at 0 not whole (invalid); slot B at 4096 not whole (invalid)"
+    );
+
+    let beside = slots(&root_area(&[(0, &backwards), (4096, ONE)]));
+    assert_eq!(
+        (beside.a, beside.b),
+        (SLOT_INVALID, [Some(SLOT_WHOLE), None, None, None])
+    );
+    assert!(beside.whole());
+}
+
+#[test]
+fn a_16_kib_unit_slot_a_puts_slot_b_at_16384() {
+    let layout = Layout {
+        unit: 16384,
+        metadata_units: 16,
+    };
+    let mut slot_a = vec![0xA5; 16384];
+    encode(
+        Crc32c::detect(),
+        layout,
+        FORMAT,
+        &golden(9..10),
+        Slot::A,
+        &mut slot_a,
+    );
+    let read = slots(&root_area(&[(0, &slot_a), (16384, KIB16)]));
+    assert_eq!(
+        (read.a, read.b),
+        (SLOT_WHOLE, [None, None, None, Some(SLOT_WHOLE)])
+    );
+    assert_eq!(
+        read.to_string(),
+        "slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3; \
+         slot B at 16384 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 sequence 3"
+    );
+
+    let b_alone = slots(&root_area(&[(16384, KIB16)]));
+    assert_eq!(
+        (b_alone.a, b_alone.b),
+        (SLOT_INVALID, [None, None, None, Some(SLOT_WHOLE)])
+    );
+
+    let misplaced = slots(&root_area(&[(8192, KIB16)]));
+    assert_eq!((misplaced.a, misplaced.b), (SLOT_INVALID, [None; 4]));
+}
+
+#[test]
+fn a_sealed_root_reads_whole_and_a_root_of_another_version_reads_foreign() {
+    let sealed = slots(&root_area(&[(
+        0,
+        include_bytes!("fixtures/root-sealed-1.block"),
+    )]));
+    assert_eq!(
+        sealed.a,
+        Ok((
+            FormatId([7; 16]),
+            0x0000_0005_0000_0006,
+            0x0A0B_0C0D_0E0F_1011
+        ))
+    );
+
+    let previous = slots(&root_area(&[(0, PREVIOUS[0]), (4096, PREVIOUS[1])]));
+    let foreign = Err(Undecodable::Foreign { version: 0x8003 });
+    assert_eq!(
+        (previous.a, previous.b),
+        (foreign, [Some(foreign), None, None, None])
+    );
+    assert!(!previous.whole());
+    assert_eq!(
+        previous.to_string(),
+        "slot A at 0 version 0x8003 of another encoding, crc holds; \
+         slot B at 4096 version 0x8003 of another encoding, crc holds"
+    );
+
+    let mut torn = root_area(&[(0, PREVIOUS[0]), (4096, PREVIOUS[1])]);
+    torn[64] ^= 1;
+    assert_eq!(
+        slots(&torn).to_string(),
+        "slot A at 0 not whole (invalid); slot B at 4096 version 0x8003 of another encoding, crc holds"
+    );
+
+    let mut other_role = PREVIOUS[0].to_vec();
+    other_role[10] = 2;
+    other_role[64..68].fill(0);
+    let crc = Crc32c::detect().checksum(&other_role);
+    other_role[64..68].copy_from_slice(&crc.to_le_bytes());
+    let mut area = root_area(&[(0, &other_role), (4096, PREVIOUS[1])]);
+    let read = slots(&area);
+    assert_eq!(read.a, Err(Undecodable::Unsupported { version: 0x8003 }));
+    assert!(!read.whole());
+    assert_eq!(
+        read.to_string(),
+        "slot A at 0 version 0x8003 of another encoding, crc holds, another role; \
+         slot B at 4096 version 0x8003 of another encoding, crc holds"
+    );
+    area[200] ^= 1;
+    assert_eq!(
+        slots(&area).to_string(),
+        "slot A at 0 not whole (invalid); slot B at 4096 version 0x8003 of another encoding, crc holds"
+    );
+}
+
+#[test]
+fn a_slot_a_that_records_no_root_block_length_reads_invalid_and_slot_b_still_reads_whole() {
+    const UNIT_AT: usize = 12;
+    for recorded in [0u32, 5, 40_960] {
+        let mut area = root_area(&[(0, EMPTY), (4096, ONE)]);
+        area[UNIT_AT..UNIT_AT + 4].copy_from_slice(&recorded.to_le_bytes());
+        let read = slots(&area);
+        assert_eq!(
+            (read.a, read.b),
+            (SLOT_INVALID, [Some(SLOT_WHOLE), None, None, None]),
+            "a recorded unit of {recorded}"
+        );
+    }
+
+    let header = Header {
+        role: Role::Root,
+        format: FORMAT,
+        generation: 7,
+        sequence: 3,
+        index: 0,
+    };
+    for unit in [4608u32, 20_480] {
+        let layout = Layout {
+            unit,
+            metadata_units: 16,
+        };
+        let mut slot_a = vec![0; unit as usize];
+        seal(Crc32c::detect(), layout, header, &mut slot_a);
+        assert_eq!(
+            verified(Crc32c::detect(), &slot_a, BlockWrite::Atomic, 0),
+            Ok((FORMAT, 7, 3)),
+            "premise: the block of {unit} bytes is whole over its own length"
+        );
+        let read = slots(&root_area(&[(0, &slot_a)]));
+        assert_eq!(
+            (read.a, read.b),
+            (SLOT_INVALID, [None; 4]),
+            "a slot A whole over {unit} bytes"
+        );
+    }
 }

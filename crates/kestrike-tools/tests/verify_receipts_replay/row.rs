@@ -51,6 +51,11 @@ const STATEMENT: &str = "verification/e/statements.md";
 const TARGET: &str = "crates/replay/src/lib.rs";
 /// The recorded row of `credit` whose evidence the fixture's lane run holds.
 const RUN: &str = "credit-workspace";
+const PEAK: (&str, &str, &str) = (
+    "e/peak-rss.txt",
+    "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\n",
+    "replay-0a1b2c3d4e5f6a7b\texit 0\t32768\t32768\n",
+);
 /// The words every judge of the fixture's ledger opens with.
 const OPENING: &str = "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json";
 /// The mutant of the fixture's rows: the one line of the target that the stand-in test
@@ -391,7 +396,7 @@ fn ledger(mutant: [&str; 2]) -> String {
         plain(UNFROZEN, project(UNFROZEN, PROJECTS[2].0)),
         plain(UNTRACKED, record(UNTRACKED, "unit-one")).replace(STATEMENT, LATER),
         plain(OTHER_ARM, record(OTHER_ARM, "unit-one"))
-            .replace("--job workspace", "--job loom --module credit_model"),
+            .replace("--job workspace", "--job genmc --module pr"),
         plain(FORMLESS, record(FORMLESS, "unit-one;id")),
         plain(OF_OTHER, tests(OF_OTHER, "--test unit::one"))
             .replace("--target lib", "--target replay_it"),
@@ -497,7 +502,7 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// directory `moved` of the checkout that the command judges, and leaves a link to the moved
 /// directory at the old name, so that a path through that name leads to the same directory,
 /// now inside the checkout.
-const LANE: &str = r#"
+const LANE: &str = r#"LIBRARY_TREE_PEAK_MIB=128
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace | workspace:second-member) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
   workspace:home-lock | workspace:ancestor-lock | workspace:unread-config \
@@ -1122,10 +1127,12 @@ fn fixture(case: &Case, top: &Path, git_directory: &Path) -> (String, Value) {
         panic!("the recorded file holds its checkout and its rows");
     };
     let lane = rows.iter().find(|row| text(member(row, "name")) == RUN);
-    let evidence = member(lane.expect("the recorded run"), "work").clone();
-    let Value::Object(files) = &evidence else {
+    let mut evidence = member(lane.expect("the recorded run"), "work").clone();
+    let Value::Object(files) = &mut evidence else {
         panic!("the recorded run holds its evidence");
     };
+    assert_eq!(files.get(PEAK.0).map(text).as_deref(), Some(PEAK.1));
+    files.insert(PEAK.0, Value::String(PEAK.2.into()));
     let head = built(case, top, git_directory, &checkout, files);
     (head, evidence)
 }
@@ -2359,7 +2366,7 @@ const CASES: &[Case] = &[
         mutant: [OLD, "fetch_add(2, Ordering::Relaxed)\\n"], said: "a mutant is one line", ..REFUSED },
     Case { name: "a lane no arm serves",
         shows: "exit 2 for a job with no arm: no fallback judge",
-        row: OTHER_ARM, said: "no arm of row serves the job loom", ..REFUSED },
+        row: OTHER_ARM, said: "no arm of row serves the job genmc", ..REFUSED },
     Case { name: "a keyed job's judge with no module",
         shows: "exit 2 and no receipt for words of a keyed job that name no module, ahead of the place, of the row's read and of the arm's lookup: an earlier receipt stays",
         words: &["row", "--ledger", LEDGER, "--row", OTHER_ARM, "--job", "loom", "--record", "unit-one"], kept: true,
@@ -2370,11 +2377,11 @@ const CASES: &[Case] = &[
         said: "row takes --module by the job: the job \"loom\" takes --module with a value, the module that keys its records, and the command's words name none", ..REFUSED },
     Case { name: "a module given twice",
         shows: "exit 2 and no receipt for two modules: the last is not taken for the judge's, and an earlier receipt stays",
-        row: OTHER_ARM, words: &["{judge}", "--module", "credit_model"], kept: true, said: "row takes --module once", ..REFUSED },
+        row: OTHER_ARM, words: &["{judge}", "--module", "pr"], kept: true, said: "row takes --module once", ..REFUSED },
     Case { name: "a module other than the row's",
         shows: "exit 2 and no receipt for a module that the row's judge does not name: the row is judged on no run of another module",
-        words: &["row", "--ledger", LEDGER, "--row", OTHER_ARM, "--job", "loom", "--module", "grace_model", "--record", "unit-one"],
-        said: "the judge of the row e-names-a-lane-with-no-arm is `scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-names-a-lane-with-no-arm --job loom --module credit_model --record unit-one`, not the command's words", ..REFUSED },
+        words: &["row", "--ledger", LEDGER, "--row", OTHER_ARM, "--job", "genmc", "--module", "scheduled", "--record", "unit-one"],
+        said: "the judge of the row e-names-a-lane-with-no-arm is `scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-names-a-lane-with-no-arm --job genmc --module pr --record unit-one`, not the command's words", ..REFUSED },
     Case { name: "a module for a record of the workspace lane",
         shows: "exit 2 and no receipt for a module on a job that no module keys, for a record: an earlier receipt stays",
         words: &["{judge}", "--module", "credit_model"], kept: true,
