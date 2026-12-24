@@ -29,8 +29,8 @@ use crate::git::REPOSITORY_VARIABLES;
 use crate::ownership::{PathError, ignored};
 use crate::paths;
 use crate::process::refuse_ignored_sigchld;
-use crate::text::{Text, strip_str, text};
-use crate::tools::record_places::top::strayed;
+use crate::text::{Text, escaped, strip_str, text};
+use crate::tools::record_places::top::Launch;
 
 /// The score's path under the checkout's top: a file of the build directory, which the repository's
 /// `.gitignore` names.
@@ -41,6 +41,7 @@ const SCORE: &str = "target/plants/score.json";
 pub struct Inputs {
     options: Options,
     env: Environ,
+    given: Environ,
     top: PathBuf,
     head: String,
     plants: Vec<Plant>,
@@ -59,6 +60,10 @@ impl Inputs {
     /// kept, with `GIT_NO_REPLACE_OBJECTS=1`.
     pub fn env(&self) -> &Environ {
         &self.env
+    }
+
+    pub fn given(&self) -> &Environ {
+        &self.given
     }
 
     /// The checkout's top level, its links resolved.
@@ -207,7 +212,7 @@ pub(super) fn checkout(
     launcher: &Path,
     env: Environ,
     here: io::Result<PathBuf>,
-) -> Result<(Environ, PathBuf, PathBuf, String), Stop> {
+) -> Result<(Environ, Environ, PathBuf, PathBuf, String), Stop> {
     let mut env = first_of_each(env);
     set(&mut env, "GIT_NO_REPLACE_OBJECTS", OsString::from("1"));
     let overrides: Vec<&str> = REPOSITORY_VARIABLES
@@ -223,14 +228,26 @@ pub(super) fn checkout(
     let here = here
         .map_err(|error| Stop::failed(format!("the invoking directory cannot be read: {error}")))?;
     refuse_ignored_sigchld().map_err(Stop::failed)?;
-    let found = rev_parse(
-        &env,
-        &here,
-        &["--show-toplevel"],
-        "the invoking directory is outside a Git checkout",
-    )?;
-    if let Some(refusal) = strayed(launcher, &here, found.as_bytes()) {
-        return Err(Stop::rejected(refusal));
+    let launch =
+        Launch::at(launcher, &here, env).map_err(|sentence| Stop::rejected(escaped(&sentence)))?;
+    let level = [OsStr::new("rev-parse"), OsStr::new("--show-toplevel")];
+    let above = launch.refused(|given| {
+        let done = git::text(given, &here, &level).ok()?;
+        (done.code == 0).then(|| done.stdout.into_bytes())
+    });
+    if let Some(refusal) = above {
+        return Err(Stop::rejected(escaped(&refusal)));
+    }
+    let env = launch.environ().clone();
+    let done = git::text(&env, &here, &level).map_err(Stop::git)?;
+    if done.code != 0 {
+        return Err(Stop::rejected(
+            "the invoking directory is outside a Git checkout",
+        ));
+    }
+    let found = Path::new(strip_str(&done.stdout));
+    if let Some(refusal) = launch.strayed(found) {
+        return Err(Stop::rejected(escaped(&refusal)));
     }
     let top = paths::resolve(&here.join(found))
         .map_err(|error| Stop::failed(format!("the checkout's top: {error}")))?;
@@ -240,7 +257,7 @@ pub(super) fn checkout(
         &["--verify", "HEAD^{commit}"],
         "the checkout names no HEAD commit",
     )?;
-    Ok((env, here, top, head))
+    Ok((env, launch.given().clone(), here, top, head))
 }
 
 fn checked(
@@ -249,7 +266,7 @@ fn checked(
     env: Environ,
     here: io::Result<PathBuf>,
 ) -> Result<Inputs, Stop> {
-    let (env, here, top, head) = checkout(launcher, env, here)?;
+    let (env, given, here, top, head) = checkout(launcher, env, here)?;
     let plants = load_plants(&env, &top, &head, options.plants())?;
     score_directories(&top)?;
     let lock = lock(&top)?;
@@ -260,6 +277,7 @@ fn checked(
     Ok(Inputs {
         options,
         env,
+        given,
         top,
         head,
         plants,

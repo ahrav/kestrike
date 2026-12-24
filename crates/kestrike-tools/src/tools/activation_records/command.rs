@@ -15,7 +15,7 @@ use crate::process::refuse_ignored_sigchld;
 use crate::stream::{block_file_size_signal, catch_file_size_signal, emit};
 use crate::text::{escaped, newlines};
 use crate::tools::no_python::{SETS, STORED};
-use crate::tools::record_places::top::launched;
+use crate::tools::record_places::top::{Launch, level};
 
 const USAGE: &str = "usage: activation-records [-h] {check} ...";
 const CHECK_USAGE: &str =
@@ -86,10 +86,14 @@ fn runbook_text(top: &Path, rev: &OsStr) -> Result<(String, String), String> {
     for (name, value) in SETS {
         set(&mut environ, name, value.into());
     }
-    launched(top, &environ).map_err(|error| error.to_string())?;
+    let launch = Launch::new(top, environ)?;
+    if let Some(sentence) = launch.refused(level) {
+        return Err(sentence);
+    }
+    let environ = launch.environ();
     let stored = |args: &[&str]| {
         let args: Vec<&str> = STORED.iter().chain(args).copied().collect();
-        git(&environ, &args).map_err(|error| error.to_string())
+        git(environ, &args).map_err(|error| error.to_string())
     };
     let unnamed = || format!("--commit {rev:?} names no single commit");
     let named = stored(&["rev-parse", "--verify", "--end-of-options", rev])?;
@@ -137,7 +141,7 @@ fn runbook_text(top: &Path, rev: &OsStr) -> Result<(String, String), String> {
     }
     // A text that is no UTF-8 is no text file; any other failure of the read is Git's to name.
     let read = [STORED[0], STORED[1], "cat-file", "blob", object];
-    let text = git(&environ, &read).map_err(|error| match error {
+    let text = git(environ, &read).map_err(|error| match error {
         GitError::NotUtf8(_) => absent(),
         failed => failed.to_string(),
     })?;

@@ -20,8 +20,9 @@ it names a test of the library's target. `docs/agents/simulation.md` ("Score the
 rule for `expected` and the meaning of each cause. Plants stay patch files:
 the runner applies them only in its scratch worktrees.
 
-The runner reads the repository whose top level is the checkout's top, the
-top of the checkout whose launcher started it.
+The runner reads the repository Git finds from the invoking directory. From an
+invoking directory at or below the checkout's top, the top of the checkout
+whose launcher started the runner, Git's search ends at that top.
 The run judges the invoking checkout's `HEAD`, and the plant store must match
 it: a path under the store that `git status` reports, ignored files included,
 is rejected. The runner runs on Linux alone: it reads the umask the
@@ -264,9 +265,9 @@ another repository or index; a checkout whose `Cargo.lock` is missing, a link or
 that names no executable; a work directory inside the checkout, under an
 ancestor another user can write, or one that cannot be created; an
 invoking directory outside a Git checkout; or an invoking directory at or
-below the checkout's top where that top stands below the top level of the
-repository Git finds, as in a copy of the tree that holds no `.git` entry
-inside another checkout. Exits 0, 1 and 3 write the score
+below the checkout's top where that top stands below another repository's top
+level, as in a copy of the tree that holds no `.git` entry inside another
+checkout, or where Git prints a top level outside that top. Exits 0, 1 and 3 write the score
 and print its sentence and one `ID: RESULT (REASON)` line a plant. On
 SIGINT, SIGTERM or SIGHUP the run records the first signal and ignores
 further ones, starts no further child, sends the running `campaign` command

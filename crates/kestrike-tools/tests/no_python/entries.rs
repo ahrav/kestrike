@@ -127,7 +127,7 @@ pub(super) fn restored(repo: &Repo, commit: &str) {
 
 pub(super) fn tool(repo: &Repo, args: &[&str], input: &str) -> Run {
     let mut command = repo.command(BINARY);
-    command.arg(&repo.repo).arg(NAME).args(args);
+    command.arg(&repo.temp).arg(NAME).args(args);
     finished(spawn_with_input(&mut command, input))
 }
 
@@ -236,7 +236,7 @@ fn hook(repo: &Repo, name: &str, args: &[&str], input: &str) -> (Run, String) {
         .arg(format!(".githooks/{name}"))
         .args(args)
         .env("TOOLS_BINARY", BINARY)
-        .env("TOOLS_TOP", &repo.repo);
+        .env("TOOLS_TOP", &repo.temp);
     let run = finished(spawn_with_input(&mut command, input));
     (run, fs::read_to_string(record).unwrap_or_default())
 }
@@ -580,7 +580,7 @@ fn the_index_is_read_whole_from_below_the_top() {
     let below = repo.repo.join("crates/demo/src");
     let mut command = repo.command(BINARY);
     command
-        .arg(&repo.repo)
+        .arg(&repo.temp)
         .arg(NAME)
         .arg("--staged")
         .current_dir(below);
@@ -682,7 +682,7 @@ fn a_batch_that_fills_its_standard_error_ends_with_the_verdict() {
     searched.extend(std::env::split_paths(&path));
     let mut command = repo.command(BINARY);
     command
-        .arg(&repo.repo)
+        .arg(&repo.temp)
         .arg(NAME)
         .arg("--staged")
         .env("STAND_PATH", &path)
@@ -758,7 +758,7 @@ fn the_pre_commit_hook_reads_the_index_git_gives_it_for_the_commit() {
         "x",
     ])
     .env("TOOLS_BINARY", BINARY)
-    .env("TOOLS_TOP", &repo.repo);
+    .env("TOOLS_TOP", &repo.temp);
     let run = finished(spawn_with_input(&mut git, ""));
     let fault = format!("{LANE}: the line starts a Python interpreter: {LANE_LINE}");
     assert_eq!(
@@ -818,7 +818,7 @@ pub(super) fn answered(repo: &Repo, args: &[&str], word: &str, reply: &[u8], exi
     searched.extend(std::env::split_paths(&path));
     let mut command = repo.command(BINARY);
     command
-        .arg(&repo.repo)
+        .arg(&repo.temp)
         .arg(NAME)
         .args(args)
         .env("STAND_PATH", &path)
@@ -1034,7 +1034,7 @@ fn a_failed_write_of_the_verdict_is_exit_120() {
         .expect("the full device opens");
     let mut command = repo.command(BINARY);
     command
-        .arg(&repo.repo)
+        .arg(&repo.temp)
         .arg(NAME)
         .arg("--staged")
         .stdin(std::process::Stdio::null())

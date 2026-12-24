@@ -274,38 +274,49 @@ other failures, even when standard error is closed or full.
 
 Eight tools ask Git from the caller's working directory: `tracker-references`, `no-python`,
 `scan-research-artifacts`, `scan-weakened-tests`, `activation-records`, `mutants-diff`, `red-green`
-and `plant-runner`, in its run and in `judge`. Each reads the repository whose top level is `<top>`,
-the checkout's top that the launcher names. From a working directory at or below `<top>`, a tool
-whose `<top>` stands below the top level of the repository Git finds ends with exit 2 and one line
-on standard error, ahead of its other reads of the repository and of every write. The line holds,
-behind the tool's own lead, `<top> is not the top level of its repository, <top level>`. A copy of
-the tree that holds no `.git` entry and stands below another repository's top is such a `<top>`: an
-archive unpacked inside a checkout, a copy of named paths, a vendored tree. Git searches upward from
-the working directory, so without the refusal each tool would judge the other repository's commits
-and index, `mutants-diff` would write its report and its lock under that repository's
-`target/mutants/`, and `plant-runner` would judge that repository's plant store.
+and `plant-runner`, in its run and in `judge`. Each reads the repository Git finds from that
+directory. `<top>`, the checkout's top that the launcher names, bounds that search: from a working
+directory at or below `<top>`, every Git child of the tool that reads the source repository starts
+with the directory above `<top>` first in `GIT_CEILING_DIRECTORIES`, ahead of the caller's entries,
+so Git finds a repository at `<top>` or below it, or none. `Launch` of
+`crates/kestrike-tools/src/tools/record_places/top.rs` makes that environment. `ceiling` of
+`crates/kestrike-tools/src/kani/top.rs` gives the value, as it does for the Quint lane's readers
+and for `record-places`; the tool's module declares that file by its path on a system where the
+library builds no `kani`.
 
-`crates/kestrike-tools/src/tools/record_places/top.rs`, a module the crate builds on every system,
-holds the rule once, beside `ceiling` and `below`, which `record-places` and the Quint lane's readers
-use. `launched` of that file serves the first five tools, which read no top level of their own. It
-starts `git -C <top> rev-parse --git-dir` with Git's search ended at `<top>` by
-`GIT_CEILING_DIRECTORIES`, and passes where Git finds a repository there. Behind a failed read it
-starts `git -C <top> rev-parse --show-toplevel` and refuses with the top level Git names, or with
-Git's own words where that read fails too, as where no repository or no work tree stands at or above
-`<top>`. `mutants-diff`, `red-green` and `plant-runner` read the top level from the working
-directory as their first Git step, and `strayed` of the same file compares that answer: a top level
-outside `<top>` is the refusal, and no further Git child starts.
+The form this closes is a copy of the tree that holds no `.git` entry and stands below another
+repository's top: an archive unpacked inside a checkout, a copy of named paths, a vendored tree.
+With no bound, each tool there judged the other repository's commits and index, `mutants-diff`
+wrote its report and its lock under that repository's `target/mutants/`, and `plant-runner` read
+that repository's plant store. Such a start ends with exit 2 and one line on standard error, ahead
+of the tool's other reads of a repository and of its writes. The line holds, behind the tool's own
+lead, `<top> is not the top level of its repository, <top level>`. The tool makes one read for that
+line, `git rev-parse --show-toplevel` in the caller's environment, and only where no directory from
+the working directory up to `<top>` holds a `.git` entry and `GIT_DIR` is unset. Each tool starts
+it through its own reader, so `no-python` and `tracker-references` stop it after 120 seconds with
+no sign, as they stop their other reads. Where that read names no repository above `<top>`, the tool
+goes on and its own first read fails in Git's words. A start with a `.git` entry on that way starts
+no further Git child.
+
+`mutants-diff`, `red-green` and `plant-runner` write below the top level Git names, so they also
+refuse, with the same line, a top level that Git prints outside `<top>`, as under a `core.worktree`
+that names another tree.
 
 These starts read as before: a start from a directory outside `<top>`, which names another checkout
-by its directory; a start in a repository of its own below `<top>`; a linked worktree, whose `.git`
-entry is a file; a `<top>` named through a symbolic link; and, for the five tools of `launched`, a
-`GIT_WORK_TREE` or a `core.worktree` that names another tree. A `<top>` below a directory whose path
-holds a colon, which `GIT_CEILING_DIRECTORIES` cannot name, is held to the top level Git names. The
-five tools start one Git child more ahead of their own, or two behind a failed first read.
+by its directory and takes no bound; a start in a repository of its own below `<top>`; a linked
+worktree, whose `.git` entry is a file; a `<top>` named through a symbolic link; and, for the five
+tools that read commits and the index alone, a `GIT_DIR`, a `GIT_WORK_TREE` or a `core.worktree`.
 
-Two further tools ask Git from the working directory and hold no such check. `reproduce-test` takes
-the working directory as its tree, writes below it, and records the revision and the status Git
-names there. `lane-summary` names that revision in a report's heading.
+Limits. A `<top>` below a directory whose path holds a colon takes no bound, since the variable
+separates its entries by colons. There the refusal stands for a start with no `.git` entry on its
+way, also where the repository above names `<top>` as its work tree, and a `.git` entry that Git
+does not take as a repository lets the search go above `<top>`. The bound ends Git's search upward
+and says nothing of the repository found: a start in a repository of its own below `<top>` reads
+that repository.
+
+Two further tools ask Git from the working directory and take no bound. `reproduce-test` takes the
+working directory as its tree and records the revision and the status Git names there.
+`lane-summary` names that revision in a report's heading.
 
 ## Adding a tool
 

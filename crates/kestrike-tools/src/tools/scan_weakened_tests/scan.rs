@@ -11,7 +11,7 @@ use crate::git::{blob_texts, caller_environ, git, git_text, merge_base};
 use crate::json::Integer;
 use crate::stream::{block_file_size_signal, catch_file_size_signal, emit};
 use crate::text::{escaped, strip_str};
-use crate::tools::record_places::top::launched;
+use crate::tools::record_places::top::{Launch, level};
 
 use super::cases::{CASES, removed};
 use super::declarations::{conditions, declarations, plain};
@@ -25,11 +25,11 @@ use super::{Change, Class, Failure, Finding, Shown};
 const TOOL: &str = super::NAME;
 const USAGE: &str = "usage: scan-weakened-tests [-h] --base BASE [--head HEAD]";
 const HELP: &str = "usage: scan-weakened-tests [-h] --base BASE [--head HEAD]\n\nReport changes that weaken \
-                    a Rust test or its budget.\nThe tool reads the repository whose top level is the \
-                    checkout's top. From a\nworking directory at or below that top, it exits 2 where \
-                    the top stands below\nthe top level of the repository Git finds.\n\noptional \
-                    arguments:\n  -h, --help   show this help message and exit\n  --base BASE\n  \
-                    --head HEAD\n";
+                    a Rust test or its budget.\nThe tool reads the repository Git finds from the \
+                    working directory. From a\nworking directory at or below the checkout's top, \
+                    Git's search ends at that\ntop, and the tool exits 2 where the top stands below \
+                    another repository's top\nlevel.\n\noptional arguments:\n  -h, --help   show \
+                    this help message and exit\n  --base BASE\n  --head HEAD\n";
 const TIMEOUT_FILES: [&str; 2] = [".github/workflows/agent-checks.yml", "scripts/rust-lane.sh"];
 const STREAM_FAILED: u8 = 120;
 const LOG_BATCH: usize = 1024;
@@ -421,13 +421,17 @@ pub(crate) fn entered(top: &Path, args: &[OsString], catch: fn() -> io::Result<(
         }
         Parsed::Refused { code, text } => return fail(&text, code),
     };
-    let environ = caller_environ();
-    if let Err(error) = launched(top, &environ) {
-        return fail(&format!("{TOOL}: {}\n", escaped(&error.to_string())), 2);
+    let refused = |sentence: &str| fail(&format!("{TOOL}: {}\n", escaped(sentence)), 2);
+    let launch = match Launch::new(top, caller_environ()) {
+        Ok(launch) => launch,
+        Err(sentence) => return refused(&sentence),
+    };
+    if let Some(sentence) = launch.refused(level) {
+        return refused(&sentence);
     }
     let rev = |name: &str, absent: &str| values.get(name).unwrap_or(OsStr::new(absent)).to_owned();
     scan_range(
-        &environ,
+        launch.environ(),
         &rev("--base", ""),
         &rev("--head", "HEAD"),
         io::stdout().as_fd(),

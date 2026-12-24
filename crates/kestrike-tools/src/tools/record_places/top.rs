@@ -1,140 +1,112 @@
 //! [`ceiling`] ends Git's search for a repository at the checkout's top.
 
-use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
-use std::process::Output;
+use std::path::{Path, PathBuf};
 
 use crate::environ::{self, Environ};
-use crate::git::{self, GitError};
-use crate::paths;
-
-/// Git stops its search for a repository before it enters a directory this variable lists.
-pub(crate) const CEILING: &str = "GIT_CEILING_DIRECTORIES";
-
-/// `git -C <top> rev-parse --show-toplevel` names the top level of the repository Git finds from
-/// `top`.
-pub(crate) const LEVEL: [&str; 2] = ["rev-parse", "--show-toplevel"];
-
-/// `ceiling` returns the value of [`CEILING`] for a Git child that reads `top`. The directory
-/// above the resolved `top` precedes the entries `environ` holds and bounds Git's search, which
-/// can go as far up as `top` from a directory below it. `ceiling` returns `None` for a `top` that
-/// resolves to the root directory.
-///
-/// # Errors
-///
-/// If [`paths::resolve`] fails, the error names `top` and the resolver's error. If the path of
-/// the directory above `top` holds a colon, the error names that directory: the variable
-/// separates its entries by colons.
-pub(crate) fn ceiling(top: &Path, environ: &Environ) -> Result<Option<OsString>, String> {
-    let resolved = paths::resolve(top)
-        .map_err(|error| format!("{} cannot be resolved: {error}", top.display()))?;
-    let Some(above) = resolved.parent() else {
-        return Ok(None);
-    };
-    if above.as_os_str().as_bytes().contains(&b':') {
-        return Err(format!(
-            "{} holds a colon, so {CEILING} cannot end Git's search at {}",
-            above.display(),
-            top.display()
-        ));
-    }
-    let mut value = above.as_os_str().to_owned();
-    if let Some(held) = environ::get(environ, CEILING).filter(|held| !held.is_empty()) {
-        value.push(":");
-        value.push(held);
-    }
-    Ok(Some(value))
-}
-
-pub(crate) fn below(top: &Path, found: &Output) -> Option<String> {
-    if !found.status.success() {
-        return None;
-    }
-    let level = named(&found.stdout);
-    let same = level.is_absolute()
-        && matches!(
-            (paths::resolve(top), paths::resolve(level)),
-            (Ok(held), Ok(named)) if held == named
-        );
-    if same {
-        return None;
-    }
-    Some(refusal(top, level))
-}
-
-fn named(printed: &[u8]) -> &Path {
-    Path::new(OsStr::from_bytes(
-        printed.strip_suffix(b"\n").unwrap_or(printed),
-    ))
-}
-
-fn refusal(top: &Path, level: &Path) -> String {
-    format!(
-        "{} is not the top level of its repository, {}",
-        top.display(),
-        level.display()
-    )
-}
-
+use crate::git;
 #[cfg(target_os = "linux")]
-pub(crate) fn strayed(top: &Path, here: &Path, printed: &[u8]) -> Option<String> {
-    let level = named(printed);
-    let within = |path: &Path| {
-        matches!(
-            (paths::resolve(path), paths::resolve(top)),
-            (Ok(path), Ok(top)) if path.starts_with(&top)
-        )
-    };
-    (within(here) && !(level.is_absolute() && within(level))).then(|| refusal(top, level))
+pub(crate) use crate::kani::top::{CEILING, LEVEL, ceiling, named, refusal};
+use crate::paths;
+#[cfg(not(target_os = "linux"))]
+pub(crate) use pinned::{CEILING, LEVEL, ceiling, named, refusal};
+
+#[cfg(not(target_os = "linux"))]
+#[expect(dead_code)]
+#[path = "../../kani/top.rs"]
+mod pinned;
+
+pub(crate) struct Launch {
+    top: PathBuf,
+    here: PathBuf,
+    held: Option<PathBuf>,
+    unbounded: Option<String>,
+    orphan: bool,
+    environ: Environ,
+    given: Environ,
 }
 
-pub(crate) fn launched(top: &Path, environ: &Environ) -> Result<(), GitError> {
-    let here = std::env::current_dir().map_err(|error| {
-        GitError::Failed(format!("the working directory cannot be read: {error}"))
-    })?;
-    launched_from(top, &here, environ)
-}
-
-pub(crate) fn launched_from(top: &Path, here: &Path, environ: &Environ) -> Result<(), GitError> {
-    let resolved = |path: &Path| {
-        paths::resolve(path).map_err(|error| {
-            GitError::Failed(format!("{} cannot be resolved: {error}", path.display()))
-        })
-    };
-    if !resolved(here)?.starts_with(resolved(top)?) {
-        return Ok(());
+impl Launch {
+    pub(crate) fn new(top: &Path, environ: Environ) -> Result<Self, String> {
+        let here = std::env::current_dir()
+            .map_err(|error| format!("the working directory cannot be read: {error}"))?;
+        Self::at(top, &here, environ)
     }
-    let read = |environ: &Environ, words: [&str; 2]| {
-        let args = [OsStr::new("-C"), top.as_os_str()]
-            .into_iter()
-            .chain(words.map(OsStr::new));
-        let args: Vec<&OsStr> = args.collect();
-        let found = git::output(environ, &args)?;
-        let failure = git::failed(&args, &found.stderr);
-        Ok::<_, GitError>((found, failure))
-    };
-    let bounded = match ceiling(top, environ) {
-        Ok(Some(value)) => {
-            let mut bounded = environ.clone();
-            environ::set(&mut bounded, CEILING, value);
-            let (found, failure) = read(&bounded, ["rev-parse", "--git-dir"])?;
-            if found.status.success() {
-                return Ok(());
-            }
-            Some(failure)
+
+    pub(crate) fn at(top: &Path, here: &Path, environ: Environ) -> Result<Self, String> {
+        let resolved = |path: &Path| {
+            paths::resolve(path)
+                .map_err(|error| format!("{} cannot be resolved: {error}", path.display()))
+        };
+        let (held, from) = (resolved(top)?, resolved(here)?);
+        let mut launch = Self {
+            top: top.to_owned(),
+            here: here.to_owned(),
+            held: None,
+            unbounded: None,
+            orphan: false,
+            environ: environ.clone(),
+            given: environ,
+        };
+        if !from.starts_with(&held) {
+            return Ok(launch);
         }
-        Ok(None) | Err(_) => None,
-    };
-    let (found, failure) = read(environ, LEVEL)?;
-    if !found.status.success() {
-        return Err(failure);
+        match ceiling(top, &launch.given) {
+            Ok(Some(value)) => environ::set(&mut launch.environ, CEILING, value),
+            Ok(None) => {}
+            Err(sentence) => launch.unbounded = Some(sentence),
+        }
+        let entry = from
+            .ancestors()
+            .take_while(|directory| directory.starts_with(&held))
+            .any(|directory| directory.join(".git").symlink_metadata().is_ok());
+        launch.orphan = !entry && environ::get(&launch.given, "GIT_DIR").is_none();
+        launch.held = Some(held);
+        Ok(launch)
     }
-    match (below(top, &found), bounded) {
-        (Some(refusal), _) => Err(GitError::Failed(refusal)),
-        (None, Some(failure)) => Err(failure),
-        (None, None) => Ok(()),
+
+    pub(crate) fn environ(&self) -> &Environ {
+        &self.environ
     }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn given(&self) -> &Environ {
+        &self.given
+    }
+
+    fn holds(&self, level: &Path) -> bool {
+        let found = level.is_absolute().then(|| paths::resolve(level));
+        matches!(
+            (found, &self.held),
+            (Some(Ok(found)), Some(held)) if found.starts_with(held)
+        )
+    }
+
+    pub(crate) fn refused(&self, read: impl FnOnce(&Environ) -> Option<Vec<u8>>) -> Option<String> {
+        if !self.orphan {
+            return None;
+        }
+        let printed = read(&self.given)?;
+        let level = named(&printed);
+        if !self.holds(level) {
+            return Some(refusal(&self.top, level));
+        }
+        self.unbounded.as_ref().map(|sentence| {
+            format!(
+                "{sentence}, and no directory from {} up to it holds a .git entry",
+                self.here.display()
+            )
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn strayed(&self, level: &Path) -> Option<String> {
+        (self.held.is_some() && !self.holds(level)).then(|| refusal(&self.top, level))
+    }
+}
+
+pub(crate) fn level(given: &Environ) -> Option<Vec<u8>> {
+    let found = git::output(given, &LEVEL).ok()?;
+    found.status.success().then_some(found.stdout)
 }
 
 #[cfg(all(test, target_os = "linux"))]

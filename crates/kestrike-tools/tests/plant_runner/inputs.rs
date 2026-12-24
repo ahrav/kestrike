@@ -877,6 +877,18 @@ fn a_run_hands_on_the_record_and_environment_as_given() {
         OsString::from("GIT_NO_REPLACE_OBJECTS"),
         OsString::from("1"),
     ));
+    assert_eq!(inputs.given(), &expected);
+    let above = fs::canonicalize(&repository.top).expect("the checkout resolves");
+    let mut bounded = above
+        .parent()
+        .expect("the checkout has a parent")
+        .as_os_str()
+        .to_owned();
+    if let Some(held) = kestrike_tools::environ::get(&expected, "GIT_CEILING_DIRECTORIES") {
+        bounded.push(":");
+        bounded.push(held);
+    }
+    kestrike_tools::environ::set(&mut expected, "GIT_CEILING_DIRECTORIES", bounded);
     assert_eq!(inputs.env(), &expected);
 }
 

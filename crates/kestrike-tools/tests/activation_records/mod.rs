@@ -113,7 +113,7 @@ impl Runbooks {
         fs::write(&file, record).expect("the record is written");
         let mut command = self.repo.command(BINARY);
         command
-            .arg(&self.repo.repo)
+            .arg(&self.repo.temp)
             .args([NAME, "check", "--record"])
             .arg(&file)
             .args(["--commit", &commit])
@@ -479,7 +479,7 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     let fifo = fifo.to_str().expect("the scratch path is UTF-8");
     let tool = |args: &[&str]| {
         let mut command = scratch.repo.command(BINARY);
-        command.arg(&scratch.repo.repo).arg(NAME).args(args);
+        command.arg(&scratch.repo.temp).arg(NAME).args(args);
         command
     };
     let check = |args: &[&str]| {
@@ -553,7 +553,7 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     window
         .arg("--ignore-signal=CHLD")
         .arg(BINARY)
-        .arg(&scratch.repo.repo)
+        .arg(&scratch.repo.temp)
         .args([NAME, "check", "--record", &record]);
     let ignored = finished(spawn_with_input(&mut window, ""));
     let line = "activation-records: the runbook is unread: SIGCHLD is ignored, so the child's exit \
@@ -621,7 +621,7 @@ fn a_partial_clone_that_lacks_the_runbooks_object_is_left_unread_and_fetches_not
     let mut command = scratch.repo.command(BINARY);
     command
         .current_dir(&clone)
-        .arg(&scratch.repo.repo)
+        .arg(&scratch.repo.temp)
         .args([NAME, "check", "--record"])
         .arg(&record)
         .args(["--commit", &commit]);

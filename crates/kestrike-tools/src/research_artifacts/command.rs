@@ -7,18 +7,20 @@ use std::path::Path;
 
 use super::{TOOL, scan};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
-use crate::git::{GitError, caller_environ};
+use crate::git::caller_environ;
 use crate::stream::emit;
-use crate::tools::record_places::top::launched;
+use crate::text::escaped;
+use crate::tools::record_places::top::{Launch, level};
 
 const USAGE: &str = "usage: scan-research-artifacts [-h] [--head HEAD]";
 
 const HELP: &str = concat!(
     "usage: scan-research-artifacts [-h] [--head HEAD]\n\n",
     "Refuse a commit whose tree holds a benchmark target or a profiler's output.\n",
-    "The tool reads the repository whose top level is the checkout's top. From a\n",
-    "working directory at or below that top, it exits 2 where the top stands below\n",
-    "the top level of the repository Git finds.\n\n",
+    "The tool reads the repository Git finds from the working directory. From a\n",
+    "working directory at or below the checkout's top, Git's search ends at that\n",
+    "top, and the tool exits 2 where the top stands below another repository's top\n",
+    "level.\n\n",
     "optional arguments:\n",
     "  -h, --help   show this help message and exit\n",
     "  --head HEAD\n",
@@ -59,16 +61,19 @@ pub fn command(top: &Path, args: &[OsString]) -> u8 {
             }
         },
         Parsed::Run(values) => {
-            let environ = caller_environ();
-            if let Err(error) = launched(top, &environ) {
-                let code = match error {
-                    GitError::Start(_) => 1,
-                    _ => 2,
-                };
-                return emit(stderr.as_fd(), &format!("{TOOL}: {error}\n")).map_or(120, |()| code);
+            let refused = |sentence: &str| {
+                let line = format!("{TOOL}: {}\n", escaped(sentence));
+                emit(stderr.as_fd(), &line).map_or(120, |()| 2)
+            };
+            let launch = match Launch::new(top, caller_environ()) {
+                Ok(launch) => launch,
+                Err(sentence) => return refused(&sentence),
+            };
+            if let Some(sentence) = launch.refused(level) {
+                return refused(&sentence);
             }
             let head = values.get("--head").unwrap_or(OsStr::new("HEAD"));
-            scan(&environ, head, stdout.as_fd(), stderr.as_fd())
+            scan(launch.environ(), head, stdout.as_fd(), stderr.as_fd())
         }
     }
 }

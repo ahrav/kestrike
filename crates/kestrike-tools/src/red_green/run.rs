@@ -44,7 +44,7 @@ use crate::process::{self, INTERRUPT, Interrupt, Interrupted};
 use crate::python;
 use crate::temp_dir::{self, TempDirError};
 use crate::text::{Text, text};
-use crate::tools::record_places::top::strayed;
+use crate::tools::record_places::top::{Launch, named};
 
 pub use super::options::TOOL;
 
@@ -449,7 +449,7 @@ pub(super) struct Checked {
 struct Checks<'a> {
     facts: &'a Facts<'a>,
     env: &'a Environ,
-    top: &'a Path,
+    launch: &'a Launch,
 }
 
 impl Checks<'_> {
@@ -594,15 +594,24 @@ impl Checks<'_> {
         process::refuse_ignored_sigchld()
             .map_err(|sentence| Halt::Rejected(Text::from(sentence)))?;
         self.stop()?;
-        let top = self.git(&["rev-parse", "--show-toplevel"].map(OsStr::new))?;
+        let level = ["rev-parse", "--show-toplevel"].map(OsStr::new);
+        let named_above = self.launch.refused(|given| {
+            let read = git_step(given, &level, None, self.facts.interrupt);
+            let done = read.ok()?.ok()?;
+            (done.code == 0).then_some(done.stdout)
+        });
+        self.stop()?;
+        if let Some(refusal) = named_above {
+            return Err(Halt::Rejected(Text::from(refusal)));
+        }
+        let top = self.git(&level)?;
         if top.code != 0 {
             return Err(Halt::Rejected(Text::from(
                 "the invoking directory is not in a Git checkout",
             )));
         }
-        let here =
-            std::env::current_dir().map_err(|error| Halt::Failed(text!(error.to_string())))?;
-        if let Some(refusal) = strayed(self.top, &here, &top.stdout) {
+        let checkout = named(&top.stdout);
+        if let Some(refusal) = self.launch.strayed(checkout) {
             return Err(Halt::Rejected(Text::from(refusal)));
         }
         options::check_expect(&options).map_err(Halt::Rejected)?;
@@ -629,8 +638,6 @@ impl Checks<'_> {
         }
         let carried = self.carried(&head, &options.carry)?;
         self.only_carried(&base, &head, &options.carry)?;
-        let checkout = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
-        let checkout = Path::new(OsStr::from_bytes(checkout));
         let parent = match &options.artifacts {
             Some(artifacts) => PathBuf::from(os(artifacts)),
             None => checkout.join("target/red-green"),
@@ -844,18 +851,27 @@ pub fn run_with(top: &Path, args: &[OsString], facts: &Facts<'_>) -> u8 {
     if let Err(error) = install(facts.interrupt) {
         return failed(&text!("the signal handlers: ", error.to_string()));
     }
-    let env = git::push_environ();
+    let launch = match Launch::new(top, git::push_environ()) {
+        Ok(launch) => launch,
+        Err(sentence) => {
+            return match warn(&text!(TOOL, " rejected: ", sentence)) {
+                Ok(()) => 2,
+                Err(_) => 1,
+            };
+        }
+    };
+    let env = launch.environ();
     let checks = Checks {
         facts,
-        env: &env,
-        top,
+        env,
+        launch: &launch,
     };
     let checked = checks.checked(options);
     if let Err(Interrupted(signal)) = facts.interrupt.check() {
         return interrupted(signal);
     }
     match checked {
-        Ok(checked) => finish(&checked, facts, &env),
+        Ok(checked) => finish(&checked, facts, env),
         Err(Halt::Rejected(reason)) => match warn(&text!(TOOL, " rejected: ", reason)) {
             Ok(()) => 2,
             Err(_) => 1,

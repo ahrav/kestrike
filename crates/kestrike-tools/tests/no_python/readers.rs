@@ -141,7 +141,7 @@ fn the_index_is_read_from_below_the_top_under_a_relative_git_dir_and_work_tree()
     let below = |modes: &[&str]| {
         let mut command = repo.command(BINARY);
         command
-            .arg(&repo.repo)
+            .arg(&repo.temp)
             .arg(NAME)
             .arg("--staged")
             .current_dir(repo.repo.join("crates"))
@@ -212,7 +212,7 @@ fn limited(repo: &Repo, kilobytes: &str) -> Command {
             kilobytes,
             BINARY,
         ])
-        .arg(&repo.repo)
+        .arg(&repo.temp)
         .arg(NAME);
     command
 }
@@ -397,7 +397,7 @@ fn a_git_that_ignores_the_lazy_fetch_variable_fetches_no_object_of_a_partial_clo
     assert!(!held(&clone), "the clone lacks the blob");
     let mut command = repo.command(BINARY);
     command
-        .arg(&repo.repo)
+        .arg(&repo.temp)
         .arg(NAME)
         .arg("--staged")
         .current_dir(&clone);
@@ -584,7 +584,7 @@ fn a_start_with_sigchld_ignored_is_refused_in_one_line() {
     let mut command = repo.command("sh");
     command
         .args(["-c", "trap '' CHLD; exec \"$@\"", "sh", BINARY])
-        .arg(&repo.repo)
+        .arg(&repo.temp)
         .args([NAME, "--staged"]);
     let run = finished(spawn_with_input(&mut command, ""));
     let sentence = "no-python: SIGCHLD is ignored, so the child's exit cannot be read\n";
@@ -619,7 +619,7 @@ fn a_git_that_follows_a_replace_ref_under_the_repository_s_setting_gives_the_sto
         (&["--commit", &head], &head),
     ] {
         let mut command = repo.command(BINARY);
-        command.arg(&repo.repo).arg(NAME).args(args);
+        command.arg(&repo.temp).arg(NAME).args(args);
         stood(&mut command, &repo, REPLACING_GIT);
         let run = finished(spawn_with_input(&mut command, ""));
         let caught = (Some(1), String::new(), lines(words, &fault));

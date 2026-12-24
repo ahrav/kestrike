@@ -544,7 +544,7 @@ fn judged(
     let stopped = |stop: Stop| match stop {
         Stop::Rejected(reason) | Stop::Failed(reason) => reason,
     };
-    let (env, here, top, head) = checkout(launcher, env, here).map_err(stopped)?;
+    let (env, _, here, top, head) = checkout(launcher, env, here).map_err(stopped)?;
     let plants = load_plants(&env, &top, &head, &options.plants).map_err(stopped)?;
     let expected: Vec<Expected> = plants
         .iter()
