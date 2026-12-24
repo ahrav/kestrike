@@ -10,6 +10,7 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 | --- | --- |
 | change code or run the checks | [AGENTS.md](AGENTS.md), which names the guide under [docs/agents/](docs/agents/) for each kind of work |
 | review a change | [REVIEW.md](REVIEW.md) |
+| run or read the checks of a protocol model | [tla/README.md](tla/README.md) for the TLA+ models and [quint/README.md](quint/README.md) for the Quint models |
 | learn what a write keeps across a crash, a host loss and a handoff, and which storage assumptions that rests on | [docs/durability-guarantees.md](docs/durability-guarantees.md) and [docs/storage-assumptions.md](docs/storage-assumptions.md) |
 | operate a host | [docs/runbooks/failover/README.md](docs/runbooks/failover/README.md) |
 | learn why a rule or a design stands | [docs/DECISIONS.md](docs/DECISIONS.md) |
