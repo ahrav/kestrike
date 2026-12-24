@@ -208,10 +208,15 @@ type Fired = Vec<(&'static str, &'static str)>;
 
 struct Pages {
     fired: BTreeMap<String, (&'static str, i64)>,
-    reports: usize,
-    checked: usize,
+    /// `paged` stores the distinct `alarm.series` values for `hold-no-holder` firings.
+    paged: BTreeSet<String>,
+    /// `parked` stores one set per report of `host` from the event on: the `(shard, volume)` pairs of its
+    /// entries whose phase is `parked` and whose recovery check is `unheld`.
+    parked: Vec<Held>,
     entries: BTreeSet<String>,
 }
+
+type Held = BTreeSet<(u64, String)>;
 
 impl Pages {
     fn rows(&self) -> Vec<(&str, &str)> {
@@ -238,8 +243,11 @@ fn pages(row: &Row, cells: &[usize], host: u64) -> Pages {
     let event = row.case.event.expect("the case's event");
     let event = i64::try_from(event).expect("the event's round");
     let from_event = |at_us: u64| i64::try_from(at_us / ROUND_US).expect("a round") - event;
-    let mut fired = BTreeMap::new();
+    let (mut fired, mut paged) = (BTreeMap::new(), BTreeSet::new());
     for alarm in alarms::fired(&catalog, &inputs) {
+        if alarm.row == "hold-no-holder" {
+            paged.insert(alarm.series.clone());
+        }
         let first = fired
             .entry(alarm.row.clone())
             .or_insert((alarm.severity, i64::MAX));
@@ -248,7 +256,8 @@ fn pages(row: &Row, cells: &[usize], host: u64) -> Pages {
     let shard_of = |cell: &usize| u64::try_from(*cell).expect("a cell") + 1;
     let shards: Vec<u64> = cells.iter().map(shard_of).collect();
     let label = |value: &serde_json::Value| value.as_str().unwrap_or("-").to_owned();
-    let (mut reports, mut checked, mut entries) = (0, 0, BTreeSet::new());
+    let (mut parked, mut entries) = (Vec::new(), BTreeSet::new());
+    let observed = 0..i64::try_from(row.case.observe).expect("the case's rounds");
     for input in &inputs {
         let Input::Record {
             at_us,
@@ -258,19 +267,24 @@ fn pages(row: &Row, cells: &[usize], host: u64) -> Pages {
         else {
             continue;
         };
-        if from_event(*at_us) < 0 || view["writer"]["host"].as_u64() != Some(host) {
+        let sealed = observed.contains(&from_event(*at_us));
+        if !sealed || view["writer"]["host"].as_u64() != Some(host) {
             continue;
         }
-        reports += 1;
         let listed = view["entries"].as_array().expect("the report's entries");
+        let held = |entry: &&serde_json::Value| {
+            entry["phase"] == "parked" && entry["recovery"]["check"] == "unheld"
+        };
+        let pair = |entry: &serde_json::Value| {
+            let shard = entry["shard"].as_u64().expect("an entry's shard");
+            (shard, label(&entry["volume"]))
+        };
+        parked.push(listed.iter().filter(held).map(pair).collect());
         let own = |entry: &&serde_json::Value| {
             let shard = entry["shard"].as_u64();
             shard.is_some_and(|shard| shards.contains(&shard))
         };
-        let own: Vec<_> = listed.iter().filter(own).collect();
-        let check = |entry: &&serde_json::Value| !entry["recovery"]["check"].is_null();
-        checked += usize::from(own.iter().any(check));
-        for entry in own {
+        for entry in listed.iter().filter(own) {
             entries.insert(format!(
                 "{}/{}/{}/{}",
                 label(&entry["phase"]),
@@ -282,10 +296,18 @@ fn pages(row: &Row, cells: &[usize], host: u64) -> Pages {
     }
     Pages {
         fired,
-        reports,
-        checked,
+        paged,
+        parked,
         entries,
     }
+}
+
+fn held(row: &Row, cells: &[usize]) -> Held {
+    let pair = |cell: &usize| {
+        let shard = u64::try_from(*cell).expect("a cell") + 1;
+        (shard, row.case.volumes[*cell].as_str().to_owned())
+    };
+    cells.iter().map(pair).collect()
 }
 
 fn with_row(rows: &[(&'static str, &'static str)], row: (&'static str, &'static str)) -> Fired {
@@ -315,22 +337,38 @@ fn still(row: &Row) {
     );
     assert_eq!(report.evidence.volumes.flip_requests, 0, "{:?}", case.trace);
     assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{:?}", case.trace);
+    assert_eq!(standing(row), [""; 0], "{:?}", case.trace);
 }
 
-fn paged_series(row: &Row) -> BTreeSet<String> {
-    let catalog = crate::failover::report::alarm_tests::catalog();
-    let (inputs, _) = alarms::inputs(&row.report.alarm_log);
-    let fired = alarms::fired(&catalog, &inputs).into_iter();
-    let paged = fired.filter(|fired| fired.row == "hold-no-holder");
-    let hosted = |series: String| series.rsplit_once('/').map(|(shard, _)| shard.to_owned());
-    paged.filter_map(|fired| hosted(fired.series)).collect()
+fn standing(row: &Row) -> Vec<String> {
+    let (case, hosts) = (&row.case, &row.report.hosts);
+    let mut faults = Vec::new();
+    for park in hosts.parks.iter().filter(|park| park.exit == unheld()) {
+        let until = park.left.as_ref().map_or(u64::MAX, |(round, _)| *round);
+        let inside = |round: u64| (park.round..=until).contains(&round);
+        let named = |shard: u32, round: u64| shard == park.shard && inside(round);
+        for &(round, shard) in &case.nominated {
+            if named(shard, round) {
+                faults.push(format!("shard {shard} was nominated in round {round}"));
+            }
+        }
+        for &(round, host, shard, _) in &hosts.addressed_witnesses {
+            if named(shard, round) {
+                let sent = format!("host {host} addressed a witness of shard {shard}");
+                faults.push(format!("{sent} in round {round}"));
+            }
+        }
+    }
+    faults
 }
 
 fn parked_series(row: &Row) -> BTreeSet<String> {
-    let parked = unheld_parks(row).into_iter();
-    parked
-        .map(|(shard, host)| format!("{host}/{shard}"))
-        .collect()
+    let series = |(shard, host): (u32, u64)| {
+        let cell = usize::try_from(shard).expect("a shard") - 1;
+        let volume = serde_json::Value::from(row.case.volumes[cell].as_str());
+        format!("{host}/{shard}/{volume}")
+    };
+    unheld_parks(row).into_iter().map(series).collect()
 }
 
 fn gate_end(report: &Report) -> (crate::failover::rollout::State, Option<&str>) {
@@ -338,8 +376,8 @@ fn gate_end(report: &Report) -> (crate::failover::rollout::State, Option<&str>) 
     (*state, reason.as_deref())
 }
 
-fn rebooted(root: u64, member: Option<usize>, read: (Option<u64>, u64), form: (Boot, bool)) -> Row {
-    let case = Case {
+fn reboot(member: Option<usize>, read: (Option<u64>, u64), form: (Boot, bool)) -> Case {
+    Case {
         boot: Some(form.0),
         down: Some(2),
         plain: true,
@@ -348,8 +386,12 @@ fn rebooted(root: u64, member: Option<usize>, read: (Option<u64>, u64), form: (B
         silent: form.1,
         observe: read.1,
         ..Case::default()
-    };
-    armed(&Config::restart(root, restarting::Cell::Latency), case)
+    }
+}
+
+fn rebooted(root: u64, member: Option<usize>, read: (Option<u64>, u64), form: (Boot, bool)) -> Row {
+    let cell = restarting::Cell::Latency;
+    armed(&Config::restart(root, cell), reboot(member, read, form))
 }
 
 fn handed_over(root: u64, grace: Option<u64>, silent: bool) -> Row {
@@ -370,6 +412,7 @@ fn a_rebooted_owner_s_parked_restart_pages_two_rounds_behind_the_crash() {
         let kept = rebooted(root, None, (None, OBSERVE), (Boot::Kept, false));
         assert_eq!(pages(&kept, &[3], H3).rows(), kept_rows);
         assert_eq!(kept.case.not_live, [0, 0, 0, 20, 0, 0]);
+        assert_eq!(kept.case.through, kept.case.not_live);
         assert!(kept.case.removed.is_empty());
         assert!(kept.report.hosts.parks.is_empty());
 
@@ -378,12 +421,12 @@ fn a_rebooted_owner_s_parked_restart_pages_two_rounds_behind_the_crash() {
         let rows = with_row(&kept_rows, ("hold-no-holder", PAGE));
         assert_eq!(read.rows(), rows, "{:?}", paged.case.trace);
         assert_eq!(read.first("hold-no-holder"), Some((PAGE, 2)));
-        assert_eq!((read.reports, read.checked), (40, 40));
+        assert_eq!(read.parked, vec![held(&paged, &[3]); 40]);
         assert_eq!(read.entries, rows_of(&[PARKED_UNHELD]));
         assert_eq!(paged.case.removed, [(3, true)]);
         assert_eq!(paged.case.tables[3], "-[]t0");
         assert_eq!(paged.case.not_live, [0, 0, 0, 400, 0, 0]);
-        assert_eq!(parked_series(&paged), paged_series(&paged));
+        assert_eq!(parked_series(&paged), read.paged);
         assert_eq!(unheld_parks(&paged), [(4, H3)]);
         still(&paged);
 
@@ -392,7 +435,7 @@ fn a_rebooted_owner_s_parked_restart_pages_two_rounds_behind_the_crash() {
         let rows = with_row(&kept_rows, ("producer-missing", TICKET));
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
         assert_eq!(read.first("producer-missing"), Some((TICKET, 22)));
-        assert_eq!((read.reports, read.checked), (40, 0));
+        assert_eq!(read.parked, vec![Held::new(); 40]);
         assert!(read.entries.is_empty(), "{:?}", read.entries);
         assert_eq!(silent.case.not_live, paged.case.not_live);
         let at = "shard 4 host 1004".to_owned();
@@ -416,17 +459,17 @@ fn past_the_restart_grace_a_parked_restart_keeps_its_record_and_a_silent_one_los
             let paged = rebooted(root, *member, read, (Boot::Crash, false));
             let found = pages(&paged, cells, *host);
             assert_eq!(found.first("hold-no-holder"), Some((PAGE, 2)));
-            assert_eq!((found.reports, found.checked), (60, 60));
+            assert_eq!(found.parked, vec![held(&paged, cells); 60]);
             assert_eq!(found.entries, rows_of(&[PARKED_UNHELD]));
             assert_eq!(paged.case.not_live, dark, "{:?}", paged.case.trace);
-            assert_eq!(parked_series(&paged), paged_series(&paged));
+            assert_eq!(parked_series(&paged), found.paged);
             still(&paged);
 
             let silent = rebooted(root, *member, read, (Boot::Crash, true));
             let found = pages(&silent, cells, *host);
             assert_eq!(found.first("hold-no-holder"), None);
             assert_eq!(found.first("producer-missing"), Some((TICKET, 22)));
-            assert_eq!(found.checked, 0);
+            assert_eq!(found.parked, vec![Held::new(); 60]);
             assert_eq!(takeovers(&silent.report), *taken, "{:?}", silent.case.trace);
             let moved: Vec<usize> = (0..6)
                 .map(|cell| usize::from(cells.contains(&cell)))
@@ -438,8 +481,8 @@ fn past_the_restart_grace_a_parked_restart_keeps_its_record_and_a_silent_one_los
 }
 
 #[test]
-fn a_handoff_target_parked_behind_the_outgoing_host_s_boot_pages_and_halts_the_gate_on_its_refusal()
-{
+fn a_handoff_target_parked_behind_the_outgoing_host_s_removed_registration_pages_and_halts_the_gate()
+ {
     use crate::failover::rollout::State;
     let both = [
         ("owner-stalled", TICKET),
@@ -454,14 +497,23 @@ fn a_handoff_target_parked_behind_the_outgoing_host_s_boot_pages_and_halts_the_g
         let page = read.round("hold-no-holder").expect("the page");
         assert!((10..=11).contains(&page), "the page fired at {page}");
         assert_eq!(read.round("wave-halted"), Some(page + 2));
-        assert_eq!(read.checked + 1, read.reports);
+        let (ahead, parked) = read.parked.split_at(1);
+        assert_eq!(ahead, [Held::new()]);
+        assert_eq!(parked, vec![held(&paged, &[HANDED_AT]); 59]);
         assert!(read.entries.contains(PARKED_UNHELD), "{:?}", read.entries);
         let halted = (State::Halted, Some("RestartRefused"));
         assert_eq!(gate_end(&paged.report), halted);
         assert_eq!(paged.case.removed, [(HANDED_AT, true)]);
+        let removed = "the outgoing host's registration is removed and no host crashes";
+        let traced = |line: &String| line.contains(removed);
+        assert_eq!(
+            paged.case.trace.iter().filter(|line| traced(line)).count(),
+            1
+        );
+        assert_eq!(paged.report.hosts.host_losses, 0);
         assert_eq!(paged.case.tables[HANDED_AT], "-[]t0");
         assert_eq!(paged.case.not_live, [0, 0, 600, 0, 0, 0]);
-        assert_eq!(parked_series(&paged), paged_series(&paged));
+        assert_eq!(parked_series(&paged), read.paged);
         assert_eq!(unheld_parks(&paged), [(3, H5)]);
         still(&paged);
 
@@ -471,7 +523,7 @@ fn a_handoff_target_parked_behind_the_outgoing_host_s_boot_pages_and_halts_the_g
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
         let halt = read.round("wave-halted").expect("the gate's halt");
         assert!((574..=575).contains(&halt), "the gate halted at {halt}");
-        assert_eq!(read.checked, 0);
+        assert_eq!(read.parked, vec![Held::new(); 60]);
         let halted = (State::Halted, Some("ProgressUnverified"));
         assert_eq!(gate_end(&silent.report), halted);
         assert_eq!(silent.case.not_live, paged.case.not_live);
@@ -496,15 +548,18 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         let read = pages(&paged, &[HANDED_AT], H5);
         let severity = read.first("hold-no-holder").map(|(severity, _)| severity);
         assert_eq!(severity, Some(PAGE));
+        let (ahead, parked) = read.parked.split_at(1);
+        assert_eq!(ahead, [Held::new()]);
+        assert_eq!(parked, vec![held(&paged, &[HANDED_AT]); 59]);
         assert_eq!(paged.case.not_live, [0, 0, 600, 0, 0, 0]);
-        assert_eq!(parked_series(&paged), paged_series(&paged));
+        assert_eq!(parked_series(&paged), read.paged);
         assert_eq!(unheld_parks(&paged), [(3, H5)]);
         still(&paged);
 
         let silent = handed_over(root, Some(100), true);
         let read = pages(&silent, &[HANDED_AT], H5);
         assert_eq!(read.first("hold-no-holder"), None);
-        assert_eq!(read.checked, 0);
+        assert!(read.parked.iter().all(Held::is_empty), "{:?}", read.parked);
         assert_eq!(takeovers(&silent.report), taken, "{:?}", silent.case.trace);
         assert_eq!(moves(&silent.case), [1, 1, 3, 0, 1, 0]);
         assert_eq!(silent.case.not_live[HANDED_AT], 600);
@@ -530,6 +585,7 @@ fn a_returned_zone_s_parked_restarts_page_on_each_of_its_six_volumes() {
         let kept = armed(&Config::zone_loss(root), zone(Boot::Kept, false));
         assert_eq!(pages(&kept, &[0, 1, 2], H0).rows(), tickets);
         assert_eq!(kept.case.not_live, [78, 78, 78, 78, 78, 78, 0, 0]);
+        assert_eq!(kept.case.through, kept.case.not_live);
         assert!(kept.report.hosts.parks.is_empty());
 
         let paged = armed(&Config::zone_loss(root), zone(Boot::Crash, false));
@@ -537,20 +593,26 @@ fn a_returned_zone_s_parked_restarts_page_on_each_of_its_six_volumes() {
         let rows = with_row(&tickets, ("hold-no-holder", PAGE));
         assert_eq!(read.rows(), rows, "{:?}", paged.case.trace);
         assert_eq!(read.first("hold-no-holder"), Some((PAGE, 60)));
-        assert!(read.reports > 0 && read.checked == read.reports);
+        let all = held(&paged, &[0, 1, 2]);
+        assert!(!read.parked.is_empty(), "a report of the returned host");
+        assert!(
+            read.parked.iter().all(|set| *set == all),
+            "{:?}",
+            read.parked
+        );
         assert_eq!(read.entries, rows_of(&[PARKED_UNHELD]));
         assert_eq!(paged.case.removed.len(), 6);
         assert_eq!(paged.case.not_live, [400, 400, 400, 400, 400, 400, 0, 0]);
         let parked = parked_series(&paged);
         assert_eq!(parked.len(), 6, "{parked:?}");
-        assert_eq!(parked, paged_series(&paged));
+        assert_eq!(parked, read.paged);
         still(&paged);
 
         let silent = armed(&Config::zone_loss(root), zone(Boot::Crash, true));
         let read = pages(&silent, &[0, 1, 2], H0);
         let rows = with_row(&tickets, ("producer-missing", TICKET));
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
-        assert_eq!(read.checked, 0);
+        assert!(read.parked.iter().all(Held::is_empty), "{:?}", read.parked);
         assert_eq!(silent.case.not_live, paged.case.not_live);
     }
 }
@@ -571,7 +633,7 @@ fn a_serving_owner_whose_registration_ends_withdraws_with_a_ticket_and_no_page()
                 let read = pages(&row, &[3], H3);
                 assert_eq!(read.rows(), rows, "{name}: {:?}", row.case.trace);
                 assert_eq!(read.first("shard-blocked"), Some((TICKET, 14)), "{name}");
-                assert_eq!(read.checked, 0, "{name}");
+                assert!(read.parked.iter().all(Held::is_empty), "{name}");
                 let withdrawn = |entry: &&String| entry.starts_with("withdrawn/");
                 let withdrawn: Vec<&String> = read.entries.iter().filter(withdrawn).collect();
                 assert_eq!(withdrawn, ["withdrawn/unheld/false/-"], "{name}");
@@ -582,4 +644,117 @@ fn a_serving_owner_whose_registration_ends_withdraws_with_a_ticket_and_no_page()
             }
         }
     }
+}
+
+#[test]
+fn control_a_park_s_status_under_another_volume_pages_on_another_series() {
+    let case = Case {
+        renamed: true,
+        ..reboot(None, (None, OBSERVE), (Boot::Crash, false))
+    };
+    let row = armed(&Config::restart(1, restarting::Cell::Latency), case);
+    let read = pages(&row, &[3], H3);
+    assert_eq!(read.first("hold-no-holder"), Some((PAGE, 2)));
+    let series = |volume: &str| format!("{H3}/4/{}", serde_json::Value::from(volume));
+    let other = ended::other_volume();
+    assert_eq!(read.paged, rows_of(&[&series(other.as_str())]));
+    let parked = parked_series(&row);
+    assert_eq!(parked, rows_of(&[&series(row.case.volumes[3].as_str())]));
+    assert_ne!(parked, read.paged);
+    let hosted = |series: &BTreeSet<String>| -> BTreeSet<String> {
+        let cut = |series: &String| series.rsplit_once('/').map(|(shard, _)| shard.to_owned());
+        series.iter().filter_map(cut).collect()
+    };
+    assert_eq!(hosted(&parked), hosted(&read.paged));
+}
+
+#[test]
+fn control_a_takeover_that_starts_against_a_standing_park_and_refuses_ahead_of_its_write_fails_it()
+{
+    let read = (Some(100), 600);
+    let mut paged = rebooted(1, None, read, (Boot::Crash, false));
+    assert_eq!(standing(&paged), [""; 0]);
+    let silent = rebooted(1, None, read, (Boot::Crash, true));
+    let nominated: Vec<(u64, u32)> = (silent.case.nominated.iter().copied())
+        .filter(|(_, shard)| *shard == 4)
+        .collect();
+    let witnesses: Vec<_> = (silent.report.hosts.addressed_witnesses.iter().copied())
+        .filter(|(.., shard, _)| *shard == 4)
+        .collect();
+    let [(nominated_in, _)] = nominated[..] else {
+        panic!("one nomination of shard 4: {nominated:?}");
+    };
+    let [(sent_in, host, ..)] = witnesses[..] else {
+        panic!("one witness of shard 4: {witnesses:?}");
+    };
+    let takes = |attempt: &&hosts::Attempt| (attempt.shard, attempt.host) == (4, host);
+    let attempt = silent.report.hosts.takeovers.iter().find(takes);
+    let attempt = attempt.expect("the silent park's takeover").clone();
+    assert_eq!(attempt.refused.as_deref(), Some("Holder"));
+    let unwritten = |consumed: hosts::Consumed| hosts::Consumed {
+        wrote: None,
+        ..consumed
+    };
+    paged.case.nominated.extend(nominated);
+    paged.report.hosts.addressed_witnesses.extend(witnesses);
+    paged.report.hosts.takeovers.push(hosts::Attempt {
+        refused: Some("Stopped".to_owned()),
+        commands: Vec::new(),
+        consumed: attempt.consumed.map(unwritten),
+        ..attempt
+    });
+    assert_eq!(takeovers(&paged.report), []);
+    assert!(moves(&paged.case).iter().all(|&moved| moved == 0));
+    assert!(paged.case.flips.iter().all(|&flips| flips == 0));
+    let faults = [
+        format!("shard 4 was nominated in round {nominated_in}"),
+        format!("host {host} addressed a witness of shard 4 in round {sent_in}"),
+    ];
+    assert_eq!(standing(&paged), faults);
+}
+
+#[test]
+fn control_a_parked_entry_dropped_behind_its_first_page_fails_the_comparison_of_each_report() {
+    let case = Case {
+        drops: Some((1, 20)),
+        ..reboot(Some(0), (None, OBSERVE), (Boot::Crash, false))
+    };
+    let row = armed(&Config::restart(1, restarting::Cell::Latency), case);
+    let read = pages(&row, &[0, 1, 2], H0);
+    assert_eq!(read.first("hold-no-holder"), Some((PAGE, 2)));
+    let (all, rest) = (held(&row, &[0, 1, 2]), held(&row, &[0, 2]));
+    assert_eq!(read.parked, [vec![all; 2], vec![rest; 38]].concat());
+    assert!(read.parked.iter().all(|set| !set.is_empty()));
+    assert_eq!(read.entries, rows_of(&[PARKED_UNHELD]));
+}
+
+#[test]
+#[should_panic(
+    expected = "a case moves the crash, or sets its down time, for a plain restart alone"
+)]
+fn control_a_restart_that_is_not_plain_refuses_a_case_that_moves_its_crash() {
+    let case = Case {
+        plain: false,
+        down: None,
+        ..reboot(Some(0), (None, OBSERVE), (Boot::Crash, false))
+    };
+    armed(&Config::restart(1, restarting::Cell::Latency), case);
+}
+
+#[test]
+#[should_panic(
+    expected = "a case moves the crash, or sets its down time, for a plain restart alone"
+)]
+fn control_a_restart_that_is_not_plain_refuses_a_case_that_sets_its_down_time() {
+    let case = Case {
+        plain: false,
+        ..reboot(None, (None, OBSERVE), (Boot::Crash, false))
+    };
+    armed(&Config::restart(1, restarting::Cell::Latency), case);
+}
+
+#[test]
+#[should_panic(expected = "the case's restart grace, in rounds, fits a time in microseconds")]
+fn control_a_restart_grace_that_does_not_fit_fails_the_case() {
+    rebooted(1, None, (Some(u64::MAX), OBSERVE), (Boot::Crash, false));
 }

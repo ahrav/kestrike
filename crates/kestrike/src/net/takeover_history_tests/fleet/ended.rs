@@ -5,6 +5,8 @@ use std::cell::RefCell;
 
 use crate::failover::evidence::Pair;
 use crate::failover::records::{Host, VolumeId};
+use crate::failover::report::VolumeEntry;
+use crate::host::link::Status;
 use crate::storage::Readiness;
 
 use super::hosts::Up;
@@ -45,6 +47,10 @@ pub(crate) struct Case {
     pub(crate) plain: bool,
     pub(crate) observe: u64,
     pub(crate) silent: bool,
+    /// When true, [`renamed`] rewrites a status and its entry to [`other_volume`].
+    pub(crate) renamed: bool,
+    /// For `(cell, rounds)`, [`dropped`] clears the entry of `cell`'s status starting at round `event + rounds`.
+    pub(crate) drops: Option<(usize, u64)>,
     pub(crate) armed: Option<u64>,
     /// The round of the event.
     pub(crate) event: Option<u64>,
@@ -55,6 +61,12 @@ pub(crate) struct Case {
     pub(crate) owners: Vec<(usize, u64, u32, u64)>,
     /// Each cell's count of rounds with no live endpoint.
     pub(crate) not_live: Vec<u32>,
+    /// Each cell's count of rounds from the event through its last round with no live endpoint.
+    pub(crate) through: Vec<u32>,
+    /// Each cell's placed volume.
+    pub(crate) volumes: Vec<VolumeId>,
+    /// Each nomination records `(round, shard)`.
+    pub(crate) nominated: Vec<(u64, u32)>,
     pub(crate) flips: Vec<usize>,
     pub(crate) tables: Vec<String>,
     pub(crate) trace: Vec<String>,
@@ -70,6 +82,7 @@ impl Case {
         self.event = Some(round);
         self.done = Some(round.saturating_add(self.observe));
         self.not_live = vec![0; cells];
+        self.through = vec![0; cells];
         self.flips = vec![0; cells];
     }
 }
@@ -100,7 +113,43 @@ pub(super) fn plain() -> bool {
 
 pub(super) fn grace() -> Option<u64> {
     let rounds = with(|case| case.grace).flatten()?;
-    rounds.checked_mul(super::ROUND_US)
+    let grace = rounds.checked_mul(super::ROUND_US);
+    Some(grace.expect("the case's restart grace, in rounds, fits a time in microseconds"))
+}
+
+pub(crate) fn other_volume() -> VolumeId {
+    VolumeId::new("vol-0e000000000000001").expect("a volume ID")
+}
+
+pub(super) fn renamed(status: Status) -> Status {
+    if with(|case| case.renamed) != Some(true) {
+        return status;
+    }
+    let volume = other_volume();
+    Status {
+        volume,
+        entry: status.entry.map(|entry| VolumeEntry { volume, ..entry }),
+        ..status
+    }
+}
+
+pub(super) fn dropped(at: usize, round: u64, status: Status) -> Status {
+    let dropped = with(|case| {
+        let (cell, rounds) = case.drops?;
+        let from = case.event?.checked_add(rounds)?;
+        Some(cell == at && round >= from)
+    });
+    match dropped.flatten() {
+        Some(true) => Status {
+            entry: None,
+            ..status
+        },
+        _ => status,
+    }
+}
+
+pub(super) fn nominated(round: u64, shards: impl Iterator<Item = u32>) {
+    with(|case| case.nominated.extend(shards.map(|shard| (round, shard))));
 }
 
 fn pairs_of(cell: &Cell, member: usize) -> Vec<Pair> {
@@ -215,7 +264,7 @@ impl Fleet<'_> {
         let table = table_of(cell, self.topology.members.len());
         with(|case| {
             case.trace.push(format!(
-                "round {round}: transfer committed, the outgoing host booted, removed {held:?}, table {table}"
+                "round {round}: the record names the transfer's target, the outgoing host's registration is removed and no host crashes, removed {held:?}, table {table}"
             ));
             case.removed = held.map(|held| (at, held)).into_iter().collect();
             case.begin(round, cells);
@@ -342,15 +391,26 @@ impl Fleet<'_> {
             read.push((owner, stands && ready, requests));
         }
         let line = format!("hosts {ups} | {}", parts.join(" "));
+        let volumes: Vec<VolumeId> = (self.cells.iter())
+            .map(|cell| cell.placement.volume)
+            .collect();
         with(|case| {
-            if case.done.is_some_and(|done| round < done) {
+            case.volumes = volumes;
+            if let Some(event) = case
+                .event
+                .filter(|_| case.done.is_some_and(|done| round < done))
+            {
                 case.tables = tables;
+                let since = u32::try_from(round - event + 1).unwrap_or(u32::MAX);
                 for (cell, &((owner, tries), live, requests)) in read.iter().enumerate() {
                     let mut seen = case.owners.iter();
                     if !seen.any(|&(of, host, at, _)| (of, host, at) == (cell, owner, tries)) {
                         case.owners.push((cell, owner, tries, round));
                     }
                     case.not_live[cell] = case.not_live[cell].saturating_add(u32::from(!live));
+                    if !live {
+                        case.through[cell] = since;
+                    }
                     case.flips[cell] = requests;
                 }
             }

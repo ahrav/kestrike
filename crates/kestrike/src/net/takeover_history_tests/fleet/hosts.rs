@@ -1228,18 +1228,25 @@ fn owners(action: Action) -> Episode {
 
 fn restart_script(cell: super::restarting::Cell) -> Vec<Episode> {
     use super::restarting::{Cell, DOWN_ROUNDS};
-    let crashed = super::ended::member().unwrap_or(FAULTED);
-    let down = |trigger, rounds| Episode {
+    let down = |member, trigger, rounds| Episode {
         trigger,
-        scope: vec![crashed],
+        scope: vec![member],
         action: Action::Crash,
         heal: Some(rounds),
     };
     let acknowledged = |fleet: &Fleet<'_>| fleet.cells.iter().all(|cell| cell.acknowledged);
-    let rounds = super::ended::down().unwrap_or(DOWN_ROUNDS);
-    let mut script = vec![down(Trigger::When(acknowledged), rounds)];
-    let plain = super::ended::plain();
-    let window = cell.window().filter(|_| !plain).map(|action| Episode {
+    let (member, rounds) = (super::ended::member(), super::ended::down());
+    if super::ended::plain() {
+        let crash = Trigger::When(acknowledged);
+        let rounds = rounds.unwrap_or(DOWN_ROUNDS);
+        return vec![down(member.unwrap_or(FAULTED), crash, rounds)];
+    }
+    assert!(
+        member.is_none() && rounds.is_none(),
+        "a case moves the crash, or sets its down time, for a plain restart alone"
+    );
+    let mut script = vec![down(FAULTED, Trigger::When(acknowledged), DOWN_ROUNDS)];
+    let window = cell.window().map(|action| Episode {
         trigger: Trigger::When(acknowledged),
         ..super::degraded::window(
             vec![super::restarting::owner_actor(FAULTED) as usize],
@@ -1266,7 +1273,7 @@ fn restart_script(cell: super::restarting::Cell) -> Vec<Episode> {
     // no restart of it. A failed step-1 record read ends its incarnation `Rerun::Records` as a failed role read does.
     match cell {
         Cell::Unknown { .. } | Cell::LostWrite => {
-            script.push(down(Trigger::When(restart_healed), 1))
+            script.push(down(FAULTED, Trigger::When(restart_healed), 1))
         }
         Cell::Outage | Cell::Latency | Cell::StaleCurrentRead | Cell::RecordReadFails => {}
     }
@@ -4266,6 +4273,10 @@ impl<'c> Fleet<'c> {
             .gray
             .extend(gray.into_iter().map(|peer| (own_host, peer)));
         let nominated = watch.census().nominations.saturating_sub(published);
+        if nominated > 0 {
+            let shards = watch.published().iter().map(|made| made.shard.get());
+            super::ended::nominated(self.round - self.host_start, shards);
+        }
         if !healthy {
             for cell in self.cells.iter().filter(|cell| cell.holder == member) {
                 self.log.exempt.insert(cell.placement.shard.get());
@@ -4730,7 +4741,7 @@ impl<'c> Fleet<'c> {
             if let Some(status) = parked.refused.filter(|_| !silent)
                 && !statuses.iter().any(|built| built.volume == status.volume)
             {
-                statuses.push(status);
+                statuses.push(super::ended::dropped(parked.at, self.round, status));
                 self.log.parks[parked.entry].published += 1;
             }
             if self.config.planted_at(Plant::ParkedWithdraws, parked.at) {

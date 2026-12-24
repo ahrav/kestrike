@@ -283,7 +283,7 @@ impl<'c> Fleet<'c> {
             published: 0,
         });
         let host = self.topology.members[member].host;
-        let refused = self.cells[at].take_unheld(host);
+        let refused = (self.cells[at].take_unheld(host)).map(super::ended::renamed);
         self.parks.push(Parked {
             at,
             member,
