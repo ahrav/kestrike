@@ -682,6 +682,33 @@ fn a_refused_visit_carries_the_side_list_mark_its_guard_read() {
         visit(s, counter)
     });
     assert_eq!(ended, refused(Idle, Unread));
+    for standing in [Standing::GateHeld, Standing::GatePoisoned] {
+        let later = pass_standing(Stood::Active, standing, |s, counter| {
+            s.capture_visit(counter + 1, 4, |_| panic!("the sink runs"))
+        });
+        assert_eq!(later, refused(Superseded, Unread), "{standing:?}");
+        let none = pass_standing(Stood::Active, standing, |s, counter| {
+            s.capture_visit(counter, 0, |_| panic!("the sink runs"))
+        });
+        let unsized_batch = refused(CaptureError::InvalidConfig, Clear);
+        assert_eq!(none, unsized_batch, "{standing:?}");
+    }
+}
+
+#[test]
+fn a_removal_behind_a_finished_walk_leaves_the_mark_of_a_full_side_list_clear() {
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let ids: Vec<_> = (0..3)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let counter = s.start_capture(4, true, 1).unwrap();
+    s.remove(&key(1), ids[1], TRIES, &mut budget()).unwrap();
+    assert_eq!(s.capture_side_len(counter), Ok(1), "the side list is full");
+    assert_eq!(s.capture_visit(counter, 4, |_| {}), Ok(4));
+    assert_eq!(s.capture_visit(counter, 4, |_| {}), Ok(0));
+    s.remove(&key(2), ids[2], TRIES, &mut budget()).unwrap();
+    assert_eq!(s.capture_side_overflowed(counter), Ok(false));
+    assert_eq!(s.capture_saved(counter).map(|saved| saved.len()), Ok(1));
 }
 /// A saved removal whose extent words would exceed `extent_words` abandons the pass while the entry count is still under `q_cap`.
 #[test]

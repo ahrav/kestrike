@@ -2738,10 +2738,25 @@ fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
         assert_eq!(refused, Err(Exit::Fault(format!("capture {cause}"))));
         assert_eq!(engine.used(), HELD, "{cause}");
     }
-    let mut engine = EngineBudget::new(1 << 26);
+    let mut alone = EngineBudget::unlimited();
+    crate::storage::CapturePolicy::new(config, 0, &mut alone).expect("the policy's charge");
+    let charge = alone.used();
+    assert!(charge > 0, "the policy charges its side list");
+    let mut engine = EngineBudget::new(HELD + charge);
     engine.charge(HELD).expect("the budget holds the charge");
     assert!(build(capturing(), &mut engine).is_ok());
-    assert!(engine.used() > HELD, "an accepted policy's side list");
+    assert_eq!(
+        (engine.used(), engine.limit()),
+        (HELD + charge, HELD + charge)
+    );
+    let mut short = EngineBudget::new(HELD + charge - 1);
+    short.charge(HELD).expect("the budget holds the charge");
+    let refused = build(capturing(), &mut short);
+    assert!(
+        matches!(&refused, Err(Exit::Fault(text)) if text.starts_with("capture Memory(")),
+        "{refused:?}"
+    );
+    assert_eq!((short.used(), short.limit()), (HELD, HELD + charge - 1));
 }
 
 /// The capture policy's time ceiling starts at the turn-clock reading the duties were built at, converted from

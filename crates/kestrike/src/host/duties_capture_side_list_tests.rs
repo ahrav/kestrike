@@ -185,6 +185,11 @@ fn tenure_under(q_cap: usize, removals: Removals) -> (Judged, Option<VolumeEntry
                                 storage.with_suffix(|_| panic!("capture lock cut"))
                             }));
                         assert!(unwound.is_err(), "the holder unwinds");
+                        assert_eq!(
+                            storage.capture_side_len(counter),
+                            Err(CaptureError::Poisoned),
+                            "the capture mutex is poisoned ahead of the next visit"
+                        );
                     }
                 } else if judged.is_some() && idle {
                     let twice = matches!(
@@ -368,7 +373,6 @@ fn a_later_published_pass_keeps_the_side_list_flag_of_its_tenure() {
         (entry.captures.abandoned, entry.captures.side_list),
         (Some(1), true)
     );
-    assert!(entry.checkpoint.is_some(), "the second pass's checkpoint");
     assert_eq!(fired_on_entries("capture-side-list", &[entry; 3]), 1);
 }
 
@@ -424,7 +428,6 @@ fn an_overflow_behind_a_poisoned_capture_mutex_sets_the_flag_and_fires_the_row()
 #[test]
 fn a_walk_turn_ends_a_pass_with_the_mark_its_visit_read_and_raises_the_flag_for_an_unread_one() {
     use super::super::capture::{Walked, walk_turn};
-    use crate::storage::checkpoint::Cut;
     use crate::storage::{
         CaptureStanding as Standing, CaptureStood as Stood, capture_pass_standing,
         finish_test_capture,

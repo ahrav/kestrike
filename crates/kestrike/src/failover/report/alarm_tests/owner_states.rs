@@ -21,7 +21,7 @@ use super::{
     Deltas, Kind, PINNED, accepted, catalog, controls, evaluate, fired, fired_on_entries,
     firing_times, report, report_rows_fired, report_rows_firing, row, with_value,
 };
-use crate::failover::report::{Ended, Metadata, Phase, RecoveryNext, VolumeEntry};
+use crate::failover::report::{Captures, Ended, Metadata, Phase, RecoveryNext, VolumeEntry};
 use crate::failover::serving::State;
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 
@@ -343,7 +343,11 @@ fn the_side_list_row_fires_once_a_run_of_flagged_reports_across_tenures() {
     entries.clear();
     let (on, at) = firing_times(&side, &omitted);
     assert_eq!(on, [at[0], at[2]], "an omitted entry ends the run");
-    let cleared = [flagged(2), tenure(2, twin.clean), flagged(2)];
+    let again = Captures {
+        abandoned: Some(2),
+        ..twin.fault
+    };
+    let cleared = [flagged(2), tenure(4, twin.clean), tenure(4, again)];
     let (on, at) = firing_times(&side, &cleared);
     assert_eq!(on, [at[0], at[2]], "a clear flag ends the run");
     let behind = [flagged(2), flagged(4)];

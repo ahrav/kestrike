@@ -805,6 +805,7 @@ mod runs {
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
             assert_eq!(document["format"], json!(5));
+            assert_eq!(document["owed"], json!(0));
             assert_eq!(document["gate"], Value::Null);
             assert_eq!(document["tick"], json!(tick));
             assert_eq!(document["client"], json!("Admitted"));

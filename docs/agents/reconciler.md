@@ -442,7 +442,9 @@ The files:
   count), `owed` (the count of abandons the loop owes at the tick's
   survey; the loop keeps at most `OWED_MAX` of them, 64 in
   `crates/kestrike/src/failover/zone_loop/replace.rs`, and at that count
-  an abandon for a further shard refuses `Reason::Owed`), `gate` (the
+  an abandon for a further shard refuses `Reason::Owed`; this service runs
+  the loop's survey alone and abandons nothing, so its document reads
+  `0`), `gate` (the
   deploy gate's `state` and `reason` under their
   variant names in `crates/kestrike/src/failover/rollout/gate.rs`,
   `null` while the loop's deploy phase is not open, which this service never

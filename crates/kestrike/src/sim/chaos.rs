@@ -157,7 +157,7 @@ pub(crate) const CATALOG: [Row; 3] = [
         name: "capture-busy",
         function: "Pool::capture_membership_lock",
         file: "storage/capture.rs",
-        attempt: Some(Attempt::TryLock),
+        attempt: None,
         outcome: "`GateError::Contended`, with the mutex untouched",
         permits: "`GateError::Contended` if another holder has the mutex",
         cause: "a second holder of the capture mutex: a checkpoint writer \
@@ -286,7 +286,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 43] = [
+pub(crate) const DECLINED: [Candidate; 44] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -436,6 +436,17 @@ pub(crate) const DECLINED: [Candidate; 43] = [
              `upload`, `contended`, `cluster-swarm` and `cluster-pressure`, of the \
              `recovery-16k`, `recovery-512` and `recovery-torn` profiles at 1 and 20 \
              `restarts`, or of `cluster-broad` or `cluster-long` entered it",
+        ),
+    },
+    Candidate {
+        function: "Pool::capture_any_lock",
+        file: "storage/capture.rs",
+        kind: Attempt::TryLock,
+        outcome: "`GateError::Contended`",
+        disposition: Disposition::Declined(
+            "capture-busy fires before this try, in `Pool::capture_membership_lock`; \
+             `Storage::capture_visit`, the other caller, returns `Unavailable` to a walk that \
+             visits again on a later turn",
         ),
     },
     Candidate {

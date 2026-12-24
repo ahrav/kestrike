@@ -137,7 +137,7 @@ fn status() -> ZoneStatus {
         },
         unnamed: None,
         gate: None,
-        owed: 3,
+        owed: 9,
         tick: 5,
         started_us: 10,
     }
@@ -182,11 +182,18 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
             "verdicts": { "live": 1, "lost": 3, "conflict": 0, "unknown": 2 },
             "complete": { "reports": false, "instances": true, "volumes": false, "store": true },
             "unnamed_volumes": null,
-            "owed": 3,
+            "owed": 9,
             "gate": null,
             "shards": [no_candidate, enrolling, replacing, directory, store, succession],
         })
     );
+    let settled = ZoneStatus {
+        owed: 0,
+        ..status.clone()
+    };
+    let mut expected = rendered.clone();
+    expected["owed"] = json!(0);
+    assert_eq!(document(&settled, &context(StoreAlarm::Clear)), expected);
     let withdrawn = document(&status, &context(StoreAlarm::Regression));
     assert_eq!(withdrawn["client"], json!("ClientWithdrawn"));
     assert_eq!(withdrawn["store_alarm"], json!("Regression"));
