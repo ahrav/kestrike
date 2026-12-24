@@ -16,7 +16,8 @@
 //! The header and a phase's opening and closing line hold the client's names, the members of
 //! the one and the counters of the other. The writer holds each of them, the whole line ahead
 //! of its line feed, to [`NAMED_LINE_MAX_BYTES`], the most the reader of a driver's file takes
-//! of such a line, and writes no byte of a longer one.
+//! of such a line, and writes no byte of a longer one: it hands the lines ahead of it to the
+//! file and refuses the line.
 //!
 //! The header's last member, `debug_assertions`, states the driver's build: `true` where the
 //! crate that compiles the driver was built with debug assertions on. The command that starts
@@ -25,9 +26,10 @@
 //! a rehearsal from a run of the kind by it.
 //!
 //! The member ahead of it, `caller`, states how the driver takes the client's decisions: the
-//! word `polling`, since the driver's own thread turns the client's poll in a loop that neither
-//! sleeps nor waits blocked between two turns. The word is [`CALLER`], one constant that no
-//! option and no caller sets.
+//! word `polling`, since the driver takes them in a loop of calls of the client's poll that
+//! neither sleeps nor waits blocked between two calls. The word says nothing of which thread
+//! advances a client's runtime. It is [`CALLER`], one constant that no option and no caller
+//! sets.
 //!
 //! The member ahead of `caller`, `patches`, reaches the header as `debug_assertions` does, a
 //! value of the caller's: `null` where the caller states that its program linked no native
@@ -46,6 +48,7 @@
 //! read-back compares are no part of `compared_bytes`.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io::{self, Write};
 
 use super::client::{Counters, POLL_TURNS, Port};
@@ -59,9 +62,10 @@ pub const FORM: u64 = 2;
 /// line that holds an object to this bound.
 pub const NAMED_LINE_MAX_BYTES: usize = 1 << 16;
 
-/// The header's `caller`, how the driver takes the client's decisions: its own thread turns the
-/// client's poll, in the closed loops and in the steady loop alike, and neither sleeps nor
-/// waits blocked between two turns.
+/// The header's `caller`, how the driver takes the client's decisions: in a loop of calls of
+/// the client's poll, in the closed loops and in the steady loop alike, that neither sleeps
+/// nor waits blocked between two calls. The word says nothing of which thread advances a
+/// client's runtime.
 const CALLER: &str = "polling";
 
 /// The two digests of the patch set that one program states: `install`, the one its native
@@ -277,11 +281,15 @@ impl<W: Write> Samples<W> {
     ///
     /// # Errors
     ///
-    /// A longer line, named as `what` with its length, of which no byte is written, and a
-    /// write that fails.
-    fn named(&mut self, what: &str, line: &str) -> io::Result<()> {
+    /// A longer line, named as `what` with its length, of which no byte is written; the lines
+    /// written ahead of it are flushed first, and where that flush fails its error stands in
+    /// the refusal's place. A write that fails.
+    fn named(&mut self, what: impl fmt::Display, line: &str) -> io::Result<()> {
         let bytes = line.len();
         if bytes > NAMED_LINE_MAX_BYTES {
+            // The output took every line ahead of this one and has not failed, so the run's
+            // stop leaves them in it.
+            self.out.flush()?;
             let long = format!(
                 "{what} holds {bytes} bytes, and a line that holds the client's names holds at \
                  most {NAMED_LINE_MAX_BYTES}"
@@ -336,7 +344,7 @@ impl<W: Write> Samples<W> {
     ) -> io::Result<()> {
         let (phase, counted) = (phase.word(), counted(ahead, poll_turns));
         let line = format!("{{\"phase\":\"{phase}\",\"begin_us\":{begin_us},{counted}}}");
-        self.named(&format!("the opening line of {phase}"), &line)
+        self.named(format_args!("the opening line of {phase}"), &line)
     }
 
     pub(super) fn row(&mut self, row: &Row) -> io::Result<()> {
@@ -386,7 +394,7 @@ impl<W: Write> Samples<W> {
     ) -> io::Result<()> {
         let (phase, counted) = (phase.word(), counted(behind, poll_turns));
         let line = format!("{{\"phase\":\"{phase}\",\"end_us\":{end_us},{counted}}}");
-        self.named(&format!("the closing line of {phase}"), &line)
+        self.named(format_args!("the closing line of {phase}"), &line)
     }
 
     /// Writes the last line of a run that closed and flushes the file.

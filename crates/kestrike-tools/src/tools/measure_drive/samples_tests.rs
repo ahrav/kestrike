@@ -307,14 +307,18 @@ fn a_pair_takes_a_digest_of_64_lowercase_hexadecimal_digits_alone() {
 /// The header and a phase's opening and closing line hold the client's names, and the writer
 /// holds each, the whole line ahead of its line feed, to 65,536 bytes, the most the reader of
 /// a driver's file takes of such a line. One name fills each line to its length, a member's
-/// in the header and a counter's in a phase line: at 65,536 bytes the line is written whole
-/// with its line feed, and at 65,537 the writer refuses it by its name and its length and
-/// writes no byte of it.
+/// in the header and a counter's in a phase line, and opens with a quote, which the line
+/// states as two bytes, and a letter of two bytes, so the line's encoded bytes are counted
+/// and neither its characters nor the name's own bytes: at 65,536 bytes the line is written
+/// whole with its line feed, and at 65,537 the writer refuses it by its name and its length
+/// and writes no byte of it. The writer flushes the lines ahead of a line it refuses, and a
+/// flush that fails is the output's failure: its error stands in the refusal's place.
 ///
 /// The case rejects a writer that bounds a phase's lines and not the header, or one of a
 /// phase's two lines alone, one that bounds the client's names and not the whole line, one
-/// whose bound stands a byte off or counts the line feed, and one that writes part of a line
-/// it refuses.
+/// whose bound stands a byte off, counts the line feed, counts characters or counts a name
+/// ahead of its escapes, one that writes part of a line it refuses, and one that drops the
+/// error of the flush ahead of its refusal.
 #[test]
 fn a_line_of_the_client_s_names_is_written_whole_at_65_536_bytes_and_not_at_all_past_them() {
     let digest = "0".repeat(64);
@@ -332,14 +336,21 @@ fn a_line_of_the_client_s_names_is_written_whole_at_65_536_bytes_and_not_at_all_
     for (frame, what) in frames {
         assert_eq!(frame.matches("\"\":7").count(), 1, "{frame}");
         for bytes in [65_536, 65_537] {
-            let name = "n".repeat(bytes - frame.len());
-            let line = frame.replace("\"\":7", &format!("\"{name}\":7"));
+            // The name's text in the line: `\"`, the letter's two bytes and the filler.
+            let filler = "n".repeat(bytes - frame.len() - 4);
+            let name = format!("\"\u{e9}{filler}");
+            let line = frame.replace("\"\":7", &format!("\"\\\"\u{e9}{filler}\":7"));
             assert_eq!(line.len(), bytes);
             let named = BTreeMap::from([(name, 7)]);
+            // The opening line's count of 3 is a runtime's, and the closing line states none.
+            let poll = match what {
+                "the opening line of steady" => Poll::Runtime(Some(3)),
+                _ => Poll::Unstated,
+            };
             let counters = Counters {
                 port: Port::default(),
                 handle: named.clone(),
-                poll: Poll::Unstated,
+                poll,
             };
             let mut out = Vec::new();
             let mut samples = Samples::new(&mut out, false, None);
@@ -365,4 +376,22 @@ fn a_line_of_the_client_s_names_is_written_whole_at_65_536_bytes_and_not_at_all_
             assert!(out.is_empty(), "{what}: {} bytes are written", out.len());
         }
     }
+
+    /// An output that takes every byte and fails each flush.
+    struct Unflushed;
+    impl io::Write for Unflushed {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("the output does not flush"))
+        }
+    }
+    let long = BTreeMap::from([("n".repeat(65_536), 7)]);
+    let mut samples = Samples::new(Unflushed, false, None);
+    let failed = samples.header("io2-served", 1, &digest, "fixture", &long, 0);
+    let failed = failed.expect_err("the flush ahead of the refusal fails");
+    assert_eq!(failed.kind(), io::ErrorKind::Other);
+    assert_eq!(failed.to_string(), "the output does not flush");
 }

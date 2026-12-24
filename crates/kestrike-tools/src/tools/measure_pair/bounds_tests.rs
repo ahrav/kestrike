@@ -339,7 +339,8 @@ fn each_throughput_line_prints_the_lesser_of_its_figure_and_its_cap_with_the_fig
 
 /// A driver's file is read beside the sustained rate alone: without the flag it is refused by
 /// its path at exit 1, with standard output empty and no record created, and the refusal
-/// stands ahead of every refusal of the file's content. Beside the hit gate's file, whose form
+/// stands ahead of every refusal of the lines behind the file's header. Beside the hit gate's
+/// file, whose form
 /// holds no throughput row, the flag is taken and changes no line, no note and no byte of the
 /// record. A value of the flag that is no whole number above 0 is a usage fault at exit 2, and
 /// so is the flag given twice; the least whole number above 0, a rate of 1, is taken.
@@ -417,11 +418,18 @@ fn a_driver_s_file_without_the_sustained_rate_is_refused_and_the_gate_s_file_tak
 /// [`WORKLOAD`] with `objects` and `metadata` as the two lists of its classes' sizes and
 /// `weights` as their weights, and the third class's body as its large object's size.
 fn sized(objects: [u64; 4], metadata: [u64; 4], weights: [u64; 4]) -> String {
-    let listed = |sizes: [u64; 4]| format!("{sizes:?}");
+    // Each list is named by its member, so a list that reads as another's replaces its own.
+    let listed = |name: &str, sizes: [u64; 4]| format!("\"{name}\": {sizes:?}");
     let changes = [
-        ("[8192, 15743, 241011, 8076]", listed(objects)),
-        ("[48, 48, 48, 0]", listed(metadata)),
-        ("[1, 1, 1, 1]", listed(weights)),
+        (
+            "\"object_bytes\": [8192, 15743, 241011, 8076]",
+            listed("object_bytes", objects),
+        ),
+        (
+            "\"metadata_bytes\": [48, 48, 48, 0]",
+            listed("metadata_bytes", metadata),
+        ),
+        ("\"weights\": [1, 1, 1, 1]", listed("weights", weights)),
         (
             "\"large_object_bytes\": 241011",
             format!("\"large_object_bytes\": {}", objects[2]),
@@ -441,11 +449,13 @@ fn sized(objects: [u64; 4], metadata: [u64; 4], weights: [u64; 4]) -> String {
 /// holds that much metadata; with `--plan` each is taken the same way, its plan held. One
 /// byte more in either field is refused by the samples file's path at exit 1, with the field
 /// named, standard output empty and no record created, and the refusal is the same beside a
-/// plan file, which is not read for it.
+/// plan file, which is not read for it, beside a plan's path that holds no file, and where
+/// the file's second line is no line of its form.
 ///
 /// The case rejects a bound that is held only where `--plan` is given, which takes both files
-/// past the bound without the flag; a bound of one field alone; and a bound that stands a
-/// byte off.
+/// past the bound without the flag; a bound of one field alone; a bound that stands a
+/// byte off; and a bound held behind the plan file's read or behind the reader of the
+/// file's lines.
 #[test]
 fn a_driven_workload_s_sizes_are_held_to_the_plan_s_bound_with_a_plan_and_without_one() {
     const BOUND: u64 = 4_294_967_296;
@@ -489,6 +499,12 @@ fn a_driven_workload_s_sizes_are_held_to_the_plan_s_bound_with_a_plan_and_withou
         assert_eq!((bare.code, bare.out.as_str()), (1, ""), "{:?}", bare.err);
         assert_eq!(bare.err, std::slice::from_ref(&refusal));
         assert_eq!(beside, bare, "{field}: beside a plan");
+        let absent = desk.path("absent.txt");
+        let absent = ["--plan", absent.to_str().expect("UTF-8")];
+        assert_eq!(desk.lines(&lines, &absent), bare, "{field}: no plan file");
+        let mut unformed = lines.clone();
+        unformed[1] = "{}".to_owned();
+        assert_eq!(desk.lines(&unformed, &[]), bare, "{field}: line 2");
         desk.unrecorded(&text(&lines), &bare);
     }
 }
@@ -502,11 +518,14 @@ fn a_driven_workload_s_sizes_are_held_to_the_plan_s_bound_with_a_plan_and_withou
 /// bytes toward the client and 234 more from it. The caps are (2^64 - 1) * 2^64 over 8 * 2^32
 /// times each of those: 1,120,903,508,870,079,566 bytes a second for hits and
 /// 1,120,903,479,183,326,057 for fills, each rounded down. The command takes the file at exit
-/// 0 and its record states both.
+/// 0 and its record states both. With one byte more a body at the same weights and rate the
+/// mix holds 2^64 + 2^32 body bytes and the product leaves 128 bits, so the rule gives no cap:
+/// the command refuses that workload by its size, ahead of the rule, at exit 1 with standard
+/// output empty and no record.
 ///
-/// The case rejects a bound above the plan's, under which a mix of the same weights and one
-/// byte more a body leaves 128 bits at that rate, and a rule that takes its product in
-/// another order and leaves them for this mix.
+/// The case rejects a rule that takes its product in another order and leaves 128 bits for
+/// the greatest mix, and a command that asks the rule for a cap ahead of the size bound, or
+/// under a bound above the plan's, which meets a mix with no cap.
 #[test]
 fn the_greatest_mix_of_a_driver_s_plan_has_a_cap_at_the_greatest_rate() {
     const BOUND: u64 = 4_294_967_296;
@@ -533,6 +552,28 @@ fn the_greatest_mix_of_a_driver_s_plan_has_a_cap_at_the_greatest_rate() {
     assert_eq!(held(&record, &["throughput", "load", "cap"]), fills);
     assert_eq!(held(&record, &["throughput", "steady", "cap"]), hits);
     assert_eq!(held(&record, &["throughput", "saturation", "cap"]), hits);
+
+    let file = sized([BOUND + 1; 4], [BOUND; 4], [1_073_741_824; 4]);
+    desk.put("workload.json", &file);
+    let workload = Workload::read(file.as_bytes()).expect("the workload file reads");
+    let lines = driver_for(&workload, SEED);
+    let past = desk.path("past.json");
+    let words = [
+        SUSTAINED,
+        rate.as_str(),
+        "--record",
+        past.to_str().expect("UTF-8"),
+    ];
+    let ended = desk.lines(&lines, &words);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = format!(
+        "measure-pair: {:?}: the workload file holds a class that no plan of a driver holds: \
+         object_bytes holds a value outside 1 to 4294967296",
+        desk.path("samples.jsonl")
+    );
+    assert_eq!(ended.err, [refusal]);
+    let entry = fs::symlink_metadata(&past).expect_err("a refused input creates no record");
+    assert_eq!(entry.kind(), std::io::ErrorKind::NotFound, "{entry}");
 }
 
 /// The command takes the rule's answer for a driven workload as a cap that stands, on two

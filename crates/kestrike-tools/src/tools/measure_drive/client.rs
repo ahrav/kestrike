@@ -65,14 +65,14 @@ pub enum Bound {
 /// fell due and were queued to be sent again, whether or not a transport then took the frame,
 /// names that counter `fetch.get_retries`: the reader of a driver's
 /// file states its rise over the steady phase beside each latency line, and reads no other
-/// name. A phase line holds at most
+/// name. A phase line, whole and ahead of its line feed, holds at most
 /// [`NAMED_LINE_MAX_BYTES`](super::samples::NAMED_LINE_MAX_BYTES) bytes, the most the reader
-/// of a driver's file takes, so a client whose names and counts together pass that bound
+/// of a driver's file takes, so a client whose names and counts carry a line past that bound
 /// stops the run at that line, of which the driver writes no byte.
 ///
 /// `poll` names the thread that turns the client's poll, which decides whose count of the
-/// poll's turns the phase line states as [`POLL_TURNS`], or states neither thread, so that
-/// the line holds no such member.
+/// poll's turns the phase line states as [`POLL_TURNS`], or states neither thread. The line
+/// holds no such member where `poll` states neither thread or a runtime that gives no count.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Counters {
     pub port: Port,
@@ -177,7 +177,8 @@ pub trait Client {
     /// phase's span, and it offers no request between the call and that reading. The call is no
     /// turn: the client decides no request in it. The driver asks the end's bound of a phase
     /// that stopped as well: the client may still hold admitted requests then, and the answer
-    /// reaches no line, since a phase that stopped writes no closing line.
+    /// reaches no line, since a phase that stopped writes no closing line. An answer that
+    /// reaches a line stands in it under the bound of a phase line that [`Counters`] states.
     ///
     /// The provided body answers each of the six counts of the port as missing, no counter of
     /// the client's own, and neither thread as the one that turns the poll, so the phase lines

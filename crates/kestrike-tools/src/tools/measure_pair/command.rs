@@ -125,8 +125,9 @@ for each object; the cap is the mix's body bytes over those wire bytes, times th
 rounded down. The cap is the raw wire's limit, one figure for the raw path and for a candidate
 alike. The START and the COMPLETE of a served GET, and the BEGIN and the PREPARE of a served
 fill where they are more than the one request the rule counts for a fill, are the cache's own
-framing and are left out of the cap on purpose; the rule file of the measurement kind states
-that framing as a ratio, which is no cap. The rows hit-throughput and fill-throughput, under
+framing and are left out of the cap on purpose: that framing costs bytes on the wire that the
+rule does not count; the cost belongs to the served path and is no cap. The rows
+hit-throughput and fill-throughput, under
 the workload file's kind, print the lesser of the phase's figure
 and the row's cap for value, low and high. At 3,750,000,000 bits a second and the kind's four
 classes the caps are 454,865,233 bytes a second for hits and 453,357,029 for fills.
@@ -582,7 +583,9 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
         })?;
         // The plan's bound holds each body size to 2^32 bytes and the workload reader holds
         // the weights' sum to 2^32, so the mix holds at most 2^64 body bytes, and its product
-        // with a rate under 2^64 stands in 128 bits: the rule gives a cap.
+        // with a rate under 2^64 stands in 128 bits. The reader also holds each body to 1 byte
+        // or more and the weights' sum to 1 or more, so the wire bytes the rule divides by are
+        // above 0: the rule gives a cap.
         let caps = cap::caps(&workload, bits).expect("a mix inside the plan's sizes has a cap");
         let driven = driven::read(&bytes).map_err(refused)?;
         drop(bytes);

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use super::support_tests::{Case, Change, File, POPULATION, Rig, listed};
-use super::{Admission, Bound, Client, Decided, Decision, StandIn, TURN_US, drive};
+use super::{Admission, Bound, Client, Decided, Decision, Phase, Poll, StandIn, TURN_US, drive};
 
 /// Each of the eight opening and closing lines of a run states what the client answered when
 /// the driver asked it at that bound, in the file's order: the load's two lines, the steady
@@ -168,7 +168,9 @@ impl Client for Provided {
 ///
 /// The case rejects a provided body that answers the driver's thread, under which the
 /// driver's count of its calls stands under the member's name for a client that stated no
-/// thread.
+/// thread. By the two answers themselves it also rejects a provided body that names a
+/// runtime with no count and a stand-in that names a runtime with its own count of turns,
+/// under which both files read as they do here.
 #[test]
 fn a_client_that_keeps_the_provided_body_writes_no_count_of_the_poll_s_turns() {
     let case = Case::new();
@@ -200,4 +202,8 @@ fn a_client_that_keeps_the_provided_body_writes_no_count_of_the_poll_s_turns() {
     };
     let stripped: Vec<String> = stated.lines.iter().map(bare).collect();
     assert_eq!(stripped, unstated.lines);
+
+    let (phase, bound) = (Phase::Load, Bound::Begin);
+    assert_eq!(Provided::default().bound(phase, bound).poll, Poll::Unstated);
+    assert_eq!(StandIn::default().bound(phase, bound).poll, Poll::Driver);
 }

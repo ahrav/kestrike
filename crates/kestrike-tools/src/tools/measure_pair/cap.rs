@@ -25,10 +25,10 @@
 //! line prints the lesser of its figure and the cap. The rule counts an object's DATA
 //! datagrams and, for a fill, one request more. The START and the COMPLETE of a served GET,
 //! and the BEGIN and the PREPARE of a served fill where they are more than that one request,
-//! are the cache's own framing and are left out of the cap on purpose: the rule file of the
-//! measurement kind states that framing as a ratio, which is no cap. A figure above the cap
-//! names no regime of the wire; the record's readings of the client's port at the phase's two
-//! bounds state what the port counted.
+//! are the cache's own framing and are left out of the cap on purpose: that framing costs
+//! bytes on the wire that the rule does not count; the cost belongs to the served path and is
+//! no cap. A figure above the cap names no regime of the wire; the record's readings of the
+//! client's port at the phase's two bounds state what the port counted.
 //!
 //! The rule multiplies the rate by the mix's body bytes ahead of its division, so [`caps`]
 //! gives none where that product leaves 128 bits though the cap itself would stand in them;
