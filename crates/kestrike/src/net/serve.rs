@@ -358,8 +358,8 @@ impl<C: Chunk> Serve<C> {
     fn reap(&mut self) -> bool {
         let horizon = self.horizon();
         let (mut kept, mut holding) = (0, false);
-        // A kept chunk swaps down past the dropped ones before it, which keeps payload order; with none dropped, every chunk stays in place.
-        for at in 0..HELD_CHUNKS {
+        // All chunks occupy the first `held` slots in payload order. Each kept chunk moves only to fill an earlier gap, preserving that order.
+        for at in 0..usize::from(self.held).min(HELD_CHUNKS) {
             let retain = Self::retain(&self.chunks[at], horizon);
             holding |= retain.holding;
             if retain.keep {
