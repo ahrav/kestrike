@@ -24,17 +24,18 @@ modifies the committed specification.
 ## Running and retaining evidence
 
 Install a JDK and `tla2tools.jar`, the asset of `v1.8.0` among the
-[TLA+ releases](https://github.com/tlaplus/tlaplus/releases). Each case
-declares its outcome as the line the lane's pinned build of `v1.8.0` prints
-for it. The `v1.7.4` jar prints a violated temporal property without the
-property's name, so under it the four temporal-property controls fail with
-`unexpected TLC outcome or exit 13`, `stalled-supplier` first, and the runner
-stops at the first case that fails. The runner checks neither the jar's build
-nor the JDK's version and records both in `results.json`;
-[Profiles](#profiles) states the build and the JDK that the lane pins.
-`scripts/tool.sh` needs `rustup` and the stable toolchain that
-`.github/workflows/agent-checks.yml` pins. Its first call builds the tools
-binary and prints nothing while it builds. From the repository root:
+[TLA+ releases](https://github.com/tlaplus/tlaplus/releases). The TLC lane
+checks each case's declared outcome under one build of `v1.8.0`.
+[Profiles](#profiles) names that build and says why a downloaded jar is a
+later one. The `v1.7.4` jar prints a violated temporal property without the
+property's name. Under it the four cases whose outcome is a
+temporal-property violation fail with `unexpected TLC outcome or exit 13`.
+The runner stops at the first case that fails, `stalled-supplier` in the
+default suite. The runner checks neither the jar's build nor the JDK's
+version; `verification/tlc/expected.json` holds the lane's JDK and the digest
+of its jar. `scripts/tool.sh` builds the tools binary ahead of the runner and
+prints nothing while it builds, so a first call is silent for the length of a
+whole build. From the repository root:
 
 ```sh
 bash scripts/tool.sh tla-check --jar /absolute/path/to/tla2tools.jar
@@ -44,18 +45,20 @@ bash scripts/tool.sh tla-check --jar /absolute/path/to/tla2tools.jar
 `--case put` selects a case and can be repeated, and
 `bash scripts/tool.sh tla-check cases` prints each case's name with the
 outcome it declares, in the order a run takes them. `--output` selects a
-new evidence directory. Without it the runner makes one under a temporary
-directory, `TMPDIR` first and `/tmp` where no variable names one, as
-[the tools guide](../docs/agents/tools.md#the-tlc-runner) states, and prints
-its path first. Larger cases take minutes and use substantial disk
-space; the default suite, a run without `--case`, includes them. A case
-prints no line between its `RUN` and its `PASS`: TLC's progress lines stand
-in the case's `tlc.log` under the evidence directory. A run that a signal
-ends keeps there what TLC wrote of the case's `states` directory.
+new evidence directory. Without it the runner makes one under `TMPDIR`, or
+under `/tmp` where `TMPDIR`, `TEMP` and `TMP` are unset;
+[the tools guide](../docs/agents/tools.md#the-tlc-runner) states the whole
+search. Either way it prints the directory's path first. Larger cases take
+minutes and use substantial disk space; the default suite, a run without
+`--case`, includes them. A case prints no line between its `RUN` and its
+`PASS`: TLC's progress lines stand in the case's `tlc.log` under the
+evidence directory. A case that completes leaves its `states` directory
+empty. A case that ends in a violation, and a case that a SIGHUP, SIGINT or
+SIGTERM of the runner stops, keeps the files TLC had written there.
 
 The runner retains exact module and configuration copies, SANY and TLC logs,
 coverage, input hashes, jar hash and manifest, runtime version, date, commands,
-exit statuses, and state counts in that directory. Only the expected named
+exit statuses, and state counts in the evidence directory. Only the expected named
 outcome, with the exit status TLC reports for it, counts as success; a parser
 failure, an unrelated invariant violation or a failure after the named
 outcome fails the suite. Every case that completes requires coverage of each
