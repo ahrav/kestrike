@@ -1195,6 +1195,16 @@ impl DeviceClaim {
             lock,
         })
     }
+
+    /// `share` returns another claim on the same device lock.
+    pub fn share(&self) -> Result<Self, SpdkAttachError> {
+        let lock = self.lock.share().map_err(SpdkAttachError::of_device_lock)?;
+        Ok(Self {
+            dir: self.dir.clone(),
+            bdf: self.bdf.clone(),
+            lock,
+        })
+    }
 }
 
 /// The claim of an attach that stands ahead of its tenure's admission: a [`DeviceClaim`] under whose lock the
