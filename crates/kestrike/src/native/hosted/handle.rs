@@ -3,9 +3,9 @@
 //! Invariants owned by this module:
 //!
 //! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and so does each [`Lent`] and each [`Completion`]: the whole table, with every entry's buffer, lives until the last of them all is gone, whatever the stop released. Completions, the clock and the counters stay readable through a handle behind a stop.
-//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the polling thread's last report, which is held for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
+//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the polling thread's last report, which the polling thread holds while it writes a report's words and a call of the counters while it builds its record; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
 //! - A NOTE WAKES NO THREAD: [`Handle::counters`] leaves a note for the polling thread and returns its snapshot without waiting for a read of the client's port. Where the runtime's transport has a port, the next turn of the polling thread to reach its pickup takes the note: a note left behind a turn's pickup waits for the next turn's. A close of admission that a turn sees at its drain prevents that turn's pickup, and a close behind the drain does not; a stop begins with that close, and behind a stop that has ended no turn takes a note. A service that never calls the counters causes no read of the port, and neither does the C boundary's call of the counters, which copies the snapshot and leaves no note.
-//! - ONE WRITE HOLDS ONE READ: the snapshot's seven members of the client's port, six counts and the instant of their read, change together, in one write under the lock of the turn's report, so no snapshot holds counts of two reads.
+//! - ONE WRITE HOLDS ONE READ: the snapshot's seven members of the client's port, six counts and the instant of their read, change together, in one write under the lock of the turn's report, so no snapshot holds counts of two reads. That write carries the port's two counts of its recoveries as the same look found them, so the snapshot of the look that ends the seven counts the recovery that ended them.
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
 //! - THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths, summed by a checked addition, differ from that count, above it or below it, is refused ahead of its queueing. So a put publishes exactly the bytes written on its loan: no byte an earlier loan left in the buffer leaves with a later put, and no object leaves cut short of what its caller wrote, as two numbers passed in each other's place would cut it.
 //! - A REFUSAL CHANGES NOTHING but the count of `Busy` refusals: it starts no request and issues no ticket, and a refused put returns its entry. Its cause is numbered as the contract numbers it: 1 `Busy`, 2 `Invalid`, 3 `Stopped`.
@@ -26,7 +26,7 @@ pub use super::lock::{Refused, Submitted};
 pub use crate::net::driver::table::Ticket;
 pub use crate::net::driver::{Outcome, Refusal};
 
-/// What a runtime and its handles share: the completion table under its lock, and what the polling thread's finished turns left, under a lock of their own that no section of the table's takes: the engine's counters as the last turn left them, the client port's counts as its last read gave them, and the count of the reports the table refused. Beside the two locks stands the note a call of the counters leaves for the polling thread, which no lock guards.
+/// What a runtime and its handles share: the completion table under its lock, and what the polling thread's finished turns left, under a lock of their own that no section of the table's takes: the engine's counters as the last turn left them, the client port's counts as its last read gave them, the port's recoveries as the last look counted them, and the count of the reports the table refused. Beside the two locks stands the note a call of the counters leaves for the polling thread, which no lock guards.
 pub(crate) struct Shell {
     pub(crate) lock: Shared<Monotonic>,
     turns: Mutex<Turns>,
@@ -42,6 +42,15 @@ pub(crate) struct PortRead {
     pub(crate) read_us: Option<u64>,
 }
 
+/// The recoveries of the client's port as one copy of the native transport's report counts them, over the runtime's life: what the snapshot's `port_resets` and `port_recoveries` hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Recoveries {
+    /// The recoveries begun.
+    pub(crate) begun: u64,
+    /// The recoveries that left the link up.
+    pub(crate) left_up: u64,
+}
+
 /// What the polling thread's finished turns left.
 #[derive(Clone, Copy, Default)]
 struct Turns {
@@ -49,6 +58,8 @@ struct Turns {
     engine: Option<driver::Counters>,
     /// The client port's counts and their instant, as the last look that wrote them left them.
     port: PortRead,
+    /// The client port's recoveries as the last look that wrote them counted them; absent until a look has written them, and for the runtime's life over a transport with no port.
+    recoveries: Option<Recoveries>,
     /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key.
     refused_reports: u64,
     /// The starts the polling side's driver did not take and the table took back.
@@ -57,6 +68,9 @@ struct Turns {
     /// The records the polling side read over every finished turn: the listed ones its pass reads, and every record where a turn listed its requests anew.
     #[cfg(test)]
     visited_records: u64,
+    /// The writes the polling side's looks at the port made: one for each look that read the port, ended its counts or found its recoveries changed.
+    #[cfg(test)]
+    port_writes: u64,
     /// The data leases of the receive view as the last finished turn left them: the received fragments the engine still held.
     #[cfg(test)]
     leases_held: u32,
@@ -104,10 +118,24 @@ impl Shell {
         turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
     }
 
-    /// Writes `read`, the client port's seven members: the six counts of one read with that read's instant, or all seven absent. ONE WRITE HOLDS ONE READ: the seven change together, in this one assignment under the lock of the turn's report and nowhere else, so no snapshot holds counts of two reads. The polling side calls it behind a turn's publication, for a look that read the port or ended its counts, behind the port's read and with no lock held across that read.
-    pub(crate) fn port(&self, read: PortRead) {
+    /// Writes what a look at the client's port found: `recoveries`, the port's recoveries as the look's one copy of the transport's report counts them, and `read`, the port's seven members where the look read the port or ended its counts: the six counts of one read with that read's instant, or all seven absent. ONE WRITE HOLDS ONE READ: the seven change together, and with them the recoveries of the look that changes them, under one hold of the lock of the turn's report and nowhere else, so no snapshot holds counts of two reads and none holds the seven ended beside the recoveries of an earlier look. The polling side calls it behind a turn's publication, for a look that read the port, ended its counts or found its recoveries changed, behind the port's read and with no lock held across that read.
+    pub(crate) fn port(&self, read: Option<PortRead>, recoveries: Recoveries) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-        turns.port = read;
+        if let Some(read) = read {
+            turns.port = read;
+        }
+        turns.recoveries = Some(recoveries);
+        #[cfg(test)]
+        {
+            turns.port_writes += 1;
+        }
+    }
+
+    /// The writes the polling side's looks at the port made.
+    #[cfg(test)]
+    pub(crate) fn port_writes(&self) -> u64 {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.port_writes
     }
 
     /// The reports the table refused over every finished turn.
@@ -234,6 +262,14 @@ pub struct Counters {
     pub rx_missed: Option<u64>,
     /// The instant of the port read the six counts above are of: the runtime's clock, in microseconds, as the polling thread read it where its turn took the note that asked the read, ahead of the read's first device call. It dates the read even where a count is absent. A call of the counters waits for no read: it leaves a note, and the next turn to reach its pickup takes the note and reads the port where no read was made yet or [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US) lie between the last read's instant and that turn's reading of the clock. A caller that needs counts read at or past an instant of its own takes that instant from [`Handle::now_us`] and calls again until this member is present and at or past it, bounding its wait by its own clock: behind a recovery of the port, and on a transport with no port, the member stays absent.
     pub port_read_us: Option<u64>,
+    /// The client's polls in which the transport failed a receive or a send, or a frame failed to encode or tag, at least once, as the last finished turn left the count; absent until a turn has finished. It counts polls and not failures: a poll that fails twice counts once. A send the transport took short, or took none of with no error, is no failure, and neither is an invalidate the transport fails at its offer, which the engine reads as no room and the request driver offers again while it is pending. This member and the three behind it count over the runtime's life: no recovery, session, lost link or stop sets one back. Under an owner that stays silent on a serving port the count stays flat, so a rise of it tells a receive or a send that the transport failed from such an owner.
+    pub failed_polls: Option<u64>,
+    /// What the last failed poll recorded, its last failure where it failed more than once: absent while no poll has failed; `Some(None)` for a closed transport, a failure with no error number and a frame that failed to encode or tag alike; else the transport's error number. A send whose every packet the device refused to prepare carries the number the device's driver left, which is 0 where the driver set none: `Some(Some(0))` is a failure all the same. The value stays behind later polls that the transport served, so a rise of [`failed_polls`](Self::failed_polls) between two snapshots is what shows a new failure.
+    pub last_failure: Option<Option<i32>>,
+    /// The recoveries of the client's port begun. A recovery begins where the device announces a reset, where a checked reset-cause counter rises or cannot be read, and where a post may have left a frame with the device; one whose watchdog could not arm counts, though it touched no device. This member and the one behind it are the native transport's own counts, as the last look at the port counted them. Until the first look's write they read absent, also over a port: that look stands behind the first turn's publication and the port's service. A transport that has no port reads them absent for the runtime's life. The polling thread's look at the port writes them, behind the port's service, where a recovery runs behind its turn's publication: a recovery shows only once it has returned, and the write that ends the seven members of the port carries them, so the snapshot of the look that ends the seven counts the recovery that ended them. The seven read absent ahead of a first read as well: where they are absent and this member reads `Some(0)`, no recovery had begun at the last look and no read of the port was made yet. A snapshot taken between the write of a turn's report and the look behind that turn holds [`failed_polls`](Self::failed_polls) and [`last_failure`](Self::last_failure) of that turn beside these two and the seven as the look before left them, for the whole of a recovery that runs between the two: behind the first turn's report these two and the seven are absent still, on a port as on a transport with none.
+    pub port_resets: Option<u64>,
+    /// The recoveries of the client's port that left its link up: every stage succeeded and the watchdog was disarmed before it expired. It equals [`port_resets`](Self::port_resets) or is one less. One less means that the last recovery left the link down or lost, and the counters do not tell which; each poll then fails at its receive, so from the next finished turn on [`failed_polls`](Self::failed_polls) rises at every finished turn and [`last_failure`](Self::last_failure) reads `Some(None)`.
+    pub port_recoveries: Option<u64>,
 }
 
 /// A handle to one runtime's requests, for any thread: `Send`, `Sync` and `Clone`.
@@ -258,6 +294,12 @@ impl Handle {
     #[cfg(test)]
     pub(crate) fn refused_reports(&self) -> u64 {
         self.shell.refused_reports()
+    }
+
+    /// The writes the polling thread's looks at the port made, which a case reads between two turns.
+    #[cfg(test)]
+    pub(crate) fn port_writes(&self) -> u64 {
+        self.shell.port_writes()
     }
 
     /// The data leases of the receive view at the end of the polling thread's last finished turn, which stays readable behind the runtime's stop.
@@ -347,7 +389,7 @@ impl Handle {
         self.shell.lock.cancel(ticket)
     }
 
-    /// An owned snapshot of the counters: the table's at this call, the engine's as the last finished turn left them, and the client port's as its last read gave them.
+    /// An owned snapshot of the counters: the table's at this call, the engine's as the last finished turn left them, the client port's as its last read gave them, and the port's recoveries as the last look at the port counted them.
     ///
     /// A NOTE WAKES NO THREAD: the call leaves a note for the polling thread and returns without waiting for a read of the port. Where the runtime's transport has a port, the next turn to reach its pickup takes the note and, at most once in [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US), reads the port, which can cost that turn the port's admin-queue command; a service that never calls this causes no such read. A note left behind a turn's pickup waits for the next turn's, which a stop can forestall. The read can overlap the call that left its note: the polling thread can take the note and write the read while this call still copies, so the call can return that read's numbers.
     pub fn counters(&self) -> Counters {
@@ -358,10 +400,9 @@ impl Handle {
     /// The snapshot [`counters`](Self::counters) returns, with no note left and none taken: a copy that asks the polling thread nothing. The C boundary's call of the counters reads through it, since its record maps none of the port's seven members and a note of its own would ask a port read whose numbers no C caller reads.
     pub(crate) fn counters_unnoted(&self) -> Counters {
         let table = self.shell.lock.counters();
-        let (engine, port) = {
-            let turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
-            (turns.engine, turns.port)
-        };
+        // The record is built under the report's lock, from a borrow of the engine's counters: copying them out of the lock first costs the call one more copy of the fetch report. With the lock held, the build takes no other lock and waits for nothing.
+        let turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
+        let (engine, port, recoveries) = (turns.engine.as_ref(), turns.port, turns.recoveries);
         let late = engine.map_or(0, |engine| engine.late_results);
         let [bw_in, bw_out, pps, conntrack, linklocal] = port.counts.allowances;
         Counters {
@@ -377,6 +418,10 @@ impl Handle {
             linklocal_allowance_exceeded: linklocal,
             rx_missed: port.counts.rx_missed,
             port_read_us: port.read_us,
+            failed_polls: engine.map(|engine| engine.failed_polls),
+            last_failure: engine.and_then(|engine| engine.last_failure),
+            port_resets: recoveries.map(|counted| counted.begun),
+            port_recoveries: recoveries.map(|counted| counted.left_up),
         }
     }
 

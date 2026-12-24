@@ -97,6 +97,12 @@ mod exact_child;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod exact_child_tests;
 
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
+mod own_peak;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
+mod own_peak_tests;
+
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 #[warn(clippy::disallowed_methods)]
 mod oracle;
@@ -121,6 +127,12 @@ pub mod soak;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod soak_tests;
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod version;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod version_tests;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod host;
