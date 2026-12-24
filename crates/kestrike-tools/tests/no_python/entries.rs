@@ -1397,6 +1397,31 @@ fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
     assert_eq!(read(step(&repo, &moved)), passed(&kept));
 }
 
+/// The line of a shell file that a commit adds shows the file's path within the bound, as a
+/// fault of the tree shows its path: the path here is 4,997 letters and `.sh`, 5,000 bytes,
+/// of which the line holds the first 4,096 and counts 904. The line is written by hand. A
+/// range that writes the path whole holds all 5,000 bytes and no count.
+#[test]
+fn a_shell_file_that_a_commit_adds_shows_its_path_within_the_bound() {
+    let repo = passing("no-python-range-long-shell");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let note = repo.git(&["rev-parse", "HEAD:notes.txt"]);
+    repo.stage(
+        "100644",
+        &note,
+        format!("{}.sh", "s".repeat(4_997)).as_bytes(),
+    );
+    let tip = repo.commit(NOTHING);
+    let fault = format!(
+        "{} [904 more bytes]: the commit adds a shell file",
+        "s".repeat(4_096)
+    );
+    assert_eq!(
+        read(step(&repo, &base)),
+        (Some(1), String::new(), lines(&tip, &[&fault]))
+    );
+}
+
 /// The range check reads a commit's first parent for the comparison alone, its port list and
 /// its shell files. The parent here holds a Rust source of 4,000,014 pieces, more than the
 /// limit on one source holds, so the tool has no verdict on it; the commit of the range deletes

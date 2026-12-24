@@ -1738,17 +1738,19 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
 }
 
 /// A path to a constant may open with `::` or with a type in angle brackets, and a generic list
-/// of it may hold an arrow, parentheses or braces: the last word of the whole qualified path
-/// names the constant. The first six sources start the interpreter, and each line is written
-/// by hand. A reader that asks a word for the argument's first piece passes the first four and
-/// the sixth, and one that takes the `>` of an arrow for the end of a list passes the fifth.
+/// of it may hold an arrow, parentheses, braces or square brackets: the last word of the whole
+/// qualified path names the constant. The first seven sources start the interpreter, and each
+/// line is written by hand. A reader that asks a word for the argument's first piece passes
+/// the first four and the sixth, one that takes the `>` of an arrow for the end of a list
+/// passes the fifth, and one that reads no square bracket passes the seventh, whose `>>`
+/// inside the brackets closes no list.
 /// The last two are controls: the path's last word is another constant's, whatever word its
 /// angle brackets hold, and a reader that takes any word of the path refuses them.
 #[test]
 fn the_last_word_of_a_whole_qualified_path_names_the_constant() {
     let held = "impl Tool for Runner {\n    const PROGRAM: &'static str = \"python3\";\n}\n";
     let default = "trait Tool {\n    const NAME: &'static str = \"python3\";\n}\n";
-    let cases: [(&str, &str, &[&str]); 8] = [
+    let cases: [(&str, &str, &[&str]); 9] = [
         (
             held,
             "    Command::new(<Runner as Tool>::PROGRAM);",
@@ -1778,6 +1780,11 @@ fn the_last_word_of_a_whole_qualified_path_names_the_constant() {
             held,
             "    Command::new(<Runner<{ N > 1 }> as Tool<(u8, fn(u8) -> u8)>>::PROGRAM);",
             &["    Command::new(<Runner<{ N > 1 }> as Tool<(u8, fn(u8) -> u8)>>::PROGRAM);"],
+        ),
+        (
+            held,
+            "    Command::new(<Runner<[u8; N >> 1]> as Tool>::PROGRAM);",
+            &["    Command::new(<Runner<[u8; N >> 1]> as Tool>::PROGRAM);"],
         ),
         (held, "    Command::new(<Runner as Tool>::GIT);", &[]),
         (held, "    Command::new(<PROGRAM as Tool>::GIT);", &[]),

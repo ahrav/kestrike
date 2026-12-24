@@ -987,6 +987,33 @@ fn the_fault_lines_of_a_range_are_charged_to_one_room_across_its_commits() {
     assert_eq!(since(2 * charge - 1).0, Err(full.to_owned()));
 }
 
+/// One room holds the fault lines of every tree that a run reads, each with the words that
+/// name its tree. Each of the two commits here holds a file of 500,000 starting lines. On a
+/// 64-bit host one such fault takes 44 bytes of text, 56 for its `String` and 14 for its
+/// path, 114 in all, so the tip alone has its 500,000 lines at exit 1, and the 1,000,000
+/// lines of the range take 114,000,000 of the room's 134,217,728 bytes. The tool writes each
+/// line behind its own name and the commit's id, 54 bytes more, which the room holds for
+/// 374,402 lines: the run has no verdict, in the one line that names the bound. A run that
+/// charges the words that name a tree to nothing writes the million lines at exit 1.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn the_fault_lines_of_a_run_are_charged_with_the_words_that_name_their_trees() {
+    let repo = passing("no-python-run-room");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit(&[("scripts/many", "python\n".repeat(500_000))]);
+    repo.commit(&[("notes.txt", "m\n")]);
+    let alone = tool(&repo, &["--commit", "HEAD"], "");
+    assert_eq!(
+        (alone.code, alone.stderr.lines().count()),
+        (Some(1), 500_000)
+    );
+    let sentence = format!(
+        "no-python: the faults of the trees read take more than the {FOUND} bytes the rule holds\n"
+    );
+    let run = tool(&repo, &["--commit", "HEAD", "--since", &base], "");
+    assert_eq!(read(run), (Some(2), String::new(), sentence));
+}
+
 /// The tool ends on the dense source of the rule's cases with no verdict in one line that
 /// names the source: its pieces fit the limit on one Rust source and its renamed names pass
 /// what the pieces leave. The line is written by hand. A reader that charges its lists to
