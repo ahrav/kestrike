@@ -1307,6 +1307,161 @@ fn a_module_file_its_inner_cfg_leaves_out_is_counted_by_the_build_that_compiles_
 }
 
 #[test]
+fn a_module_file_below_a_scope_the_build_leaves_out_is_not_read() {
+    let scratch = Scratch::new("lane-below-left-out");
+    for directory in ["wide", "narrow"] {
+        std::fs::create_dir(scratch.0.join(directory)).unwrap();
+    }
+    let returned: &[u8] = b"// note\r#[test]\nfn held() {}\n";
+    written(
+        &scratch,
+        &[("wide/below.rs", returned), ("narrow/below.rs", returned)],
+    );
+    let source = scratch.0.join("lib.rs");
+    let text = "mod wide {\n    #![cfg(target_arch = \"x86_64\")]\n    mod below;\n}\nmod narrow {\n    #![cfg(target_arch = \"aarch64\")]\n    mod below;\n}\n";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    for (arch, built, left_out) in [
+        (Arch::X86_64, "wide", "narrow"),
+        (Arch::Aarch64, "narrow", "wide"),
+    ] {
+        let held = format!("{left_out}::below::held");
+        assert_eq!(root.lane_compiles(&held, arch, false), Ok(false), "{held}");
+        let below = format!("{left_out}::below");
+        assert_eq!(root.lane_compiles(&below, arch, true), Ok(false), "{below}");
+        assert_eq!(root.lane_witness(left_out, arch), Ok(None), "{left_out}");
+        assert_eq!(root.lane_witness(&below, arch), Ok(None), "{below}");
+        let held = format!("{built}::below::held");
+        let fault = root.lane_compiles(&held, arch, false).unwrap_err();
+        let reason = fault.reason().to_str().unwrap();
+        let words = "line 1: a carriage return with no line feed behind it";
+        assert!(reason.starts_with(words), "{reason}");
+        assert!(reason.ends_with(&format!("/{built}/below.rs'")), "{reason}");
+    }
+}
+
+#[test]
+fn a_root_its_own_inner_cfg_leaves_out_compiles_nothing_and_one_outside_the_tables_is_a_fault() {
+    let scratch = Scratch::new("lane-root-gate");
+    let source = scratch.0.join("lib.rs");
+    let below = "mod m {\n    #[test]\n    fn t() {}\n}\n#[test]\nfn top() {}\n";
+    for arch in Arch::LANE {
+        let text = format!("#![cfg(target_arch = \"{}\")]\n{below}", arch.name());
+        let root = LaneRoot::new(&text, &scratch.0, &source);
+        for (test, module) in [("m", true), ("m::t", false), ("top", false)] {
+            let answers = (
+                root.lane_compiles(test, arch, module),
+                root.lane_compiles(test, other(arch), module),
+            );
+            assert_eq!(answers, (Ok(true), Ok(false)), "{test}");
+        }
+        let found = (
+            root.lane_witness("m", arch),
+            root.lane_witness("m", other(arch)),
+        );
+        assert_eq!(found, (Ok(Some("m::t".to_owned())), Ok(None)));
+        let left_out = root
+            .scope_views(&[], other(arch))
+            .map(|scope| scope.is_none());
+        assert_eq!(left_out, Ok(true));
+    }
+    let text = format!("#![cfg(feature = \"wide\")]\n{below}");
+    let root = LaneRoot::new(&text, &scratch.0, &source);
+    let named = "/lib.rs: cfg(feature = \"wide\") names feature, which the workspace lane's build declares no value for";
+    for arch in Arch::LANE {
+        for (test, module) in [("m", true), ("m::t", false), ("top", false)] {
+            let fault = root.lane_compiles(test, arch, module).unwrap_err();
+            assert!(unweighed(&fault) && !no_scope(&fault), "{test}: {fault}");
+            assert!(told(&fault).1.ends_with(named), "{test}: {fault}");
+        }
+        assert_eq!(root.lane_witness("m", arch), Ok(None));
+    }
+}
+
+#[test]
+fn a_last_scope_whose_block_comment_closes_is_weighed_as_any_other() {
+    let scratch = Scratch::new("lane-closed-comment");
+    let source = scratch.0.join("lib.rs");
+    let text = "mod wide {\n    #![cfg(target_arch = \"x86_64\")]\n    /* a note /* nested */ */\n    #[test]\n    fn t() {}\n}\nmod narrow {\n    /* a note */\n    #![cfg(target_arch = \"aarch64\")]\n    #[test]\n    fn t() {}\n}\n";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    let compiles = |test: &str, module| both(|arch| root.lane_compiles(test, arch, module));
+    assert_eq!(compiles("wide", true), (true, false));
+    assert_eq!(compiles("wide::t", false), (true, false));
+    assert_eq!(compiles("narrow", true), (false, true));
+    assert_eq!(compiles("narrow::t", false), (false, true));
+    let witness = |module: &str| both(|arch| root.lane_witness(module, arch));
+    assert_eq!(witness("wide"), (Some("wide::t".to_owned()), None));
+    assert_eq!(witness("narrow"), (None, Some("narrow::t".to_owned())));
+}
+
+#[test]
+fn a_declaration_the_build_leaves_out_is_not_read_for_its_path_or_its_file() {
+    let scratch = Scratch::new("lane-rejected-unread");
+    let source = scratch.0.join("lib.rs");
+    let held = " {\n    #[test]\n    fn t() {}\n}\n";
+    let text = format!(
+        "#[cfg(windows)]\n#[path = \"off\\x2ers\"]\nmod cooked;\nmod cooked{held}#[cfg(windows)]\nmod gone;\nmod gone{held}"
+    );
+    let root = LaneRoot::new(&text, &scratch.0, &source);
+    for module in ["cooked", "gone"] {
+        let test = format!("{module}::t");
+        let compiled = both(|arch| root.lane_compiles(&test, arch, false));
+        assert_eq!(compiled, (true, true), "{module}");
+        let witness = Some(test.clone());
+        let found = both(|arch| root.lane_witness(module, arch));
+        assert_eq!(found, (witness.clone(), witness), "{module}");
+    }
+}
+
+#[test]
+fn an_unread_declaration_in_a_module_file_is_a_fault_that_names_that_file() {
+    let scratch = Scratch::new("lane-unread-in-file");
+    let parent: &[u8] =
+        b"#[path = \"off\\x2ers\"]\nmod cooked;\n#[allow(a[b[c]])]\nmod ahead;\nmod gone;\n";
+    written(&scratch, &[("parent.rs", parent)]);
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new("mod parent;\n", &scratch.0, &source);
+    for arch in Arch::LANE {
+        for (module, words) in [
+            (
+                "cooked",
+                "the module cooked on the way to the test is declared with a path attribute",
+            ),
+            (
+                "ahead",
+                "the module ahead on the way to the test is declared behind an attribute",
+            ),
+            (
+                "gone",
+                "a module on the way to the test is declared with no file at ",
+            ),
+        ] {
+            let below = format!("parent::{module}");
+            let fault = root.lane_compiles(&below, arch, true).unwrap_err();
+            assert!(!unweighed(&fault) && !no_scope(&fault), "{module}: {fault}");
+            let reason = fault.reason().to_str().unwrap();
+            assert!(reason.starts_with(words), "{module}: {reason}");
+            assert!(reason.ends_with("/parent.rs'"), "{module}: {reason}");
+        }
+    }
+}
+
+#[test]
+fn the_witness_search_charges_a_module_that_a_function_s_body_declares() {
+    let scratch = Scratch::new("lane-charged-local");
+    let source = scratch.0.join("lib.rs");
+    let text =
+        "mod a {\n    fn helper() {\n        mod local {}\n    }\n    #[test]\n    fn t() {}\n}\n";
+    let root = LaneRoot::new(text, &scratch.0, &source);
+    for arch in Arch::LANE {
+        let fault = root.witness_within("a", arch, 1).unwrap_err();
+        let over = "the module a holds more than 1 module scopes";
+        assert_eq!(told(&fault), ("Crash", over));
+        let found = root.witness_within("a", arch, 2);
+        assert_eq!(found, Ok(Some("a::t".to_owned())));
+    }
+}
+
+#[test]
 fn a_module_tree_that_includes_itself_ends_at_a_bound() {
     let scratch = Scratch::new("lane-bounds");
     written(
