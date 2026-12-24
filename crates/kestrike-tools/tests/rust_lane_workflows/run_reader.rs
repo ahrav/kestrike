@@ -849,6 +849,12 @@ fn a_value_that_leaves_a_quote_or_a_flow_collection_open_is_refused() {
         ("        with: [a,\n", "with: [a,"),
         ("        if: \"always()\n", "if: \"always()"),
         ("        with:\n          - \"x\\\"\n", "- \"x\\\""),
+        ("        env: {A: 1, # }\n", "env: {A: 1, # }"),
+        ("        with: [a,# ]\n", "with: [a,# ]"),
+        ("        with: {a: b', c: '}\n", "with: {a: b', c: '}"),
+        ("        env:\n          A.B: \"x\n", "A.B: \"x"),
+        ("        env:\n          \"a b\": [x\n", "\"a b\": [x"),
+        ("        env:\n          ? a\n          : 'x\n", ": 'x"),
     ] {
         assert_eq!(
             command(&step(planted)),
@@ -863,6 +869,9 @@ fn a_value_that_leaves_a_quote_or_a_flow_collection_open_is_refused() {
         "        env: {A: \"x\", B: 'y''s', C: [1, {d: 2}]} # closed\n",
         "        with:\n          script: |\n            echo \"open\n            [also open\n",
         "        env:\n          A: it's\n          B: a[0\n",
+        "        env: {A: it's, B: a#b}\n",
+        "        with:\n          - \"a: [b\"\n          - x # : \"\n",
+        "        env:\n          A.B: |\n            \"open\n",
     ] {
         assert_eq!(command(&step(planted)), fis, "{planted:?}");
     }

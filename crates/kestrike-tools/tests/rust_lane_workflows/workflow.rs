@@ -357,6 +357,7 @@ fn closed(node: &str) -> bool {
         return true;
     }
     let (mut depth, mut quote) = (0_usize, None);
+    let (mut plain, mut before) = (false, ' ');
     let mut rest = node.chars().peekable();
     while let Some(c) = rest.next() {
         match (quote, c) {
@@ -364,16 +365,43 @@ fn closed(node: &str) -> bool {
             (Some('\''), '\'') if rest.peek() == Some(&'\'') => drop(rest.next()),
             (Some(open), _) if c == open => quote = None,
             (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '{' | '[') => depth += 1,
-            (None, '}' | ']') => depth = depth.saturating_sub(1),
-            (None, _) => {}
+            (None, '#') if !plain || matches!(before, ' ' | '\t') => return false,
+            (None, '"' | '\'') if !plain => quote = Some(c),
+            (None, '!' | '&') if !plain => {
+                while rest.next_if(|&c| !" \t,[]{}".contains(c)).is_some() {}
+            }
+            (None, '{' | '[') => (depth, plain) = (depth + 1, false),
+            (None, '}' | ']') => (depth, plain) = (depth.saturating_sub(1), false),
+            (None, ',') => plain = false,
+            (None, ':') if !plain || rest.peek().is_none_or(|&c| " \t,[]{}".contains(c)) => {
+                plain = false;
+            }
+            (None, ' ' | '\t') => {}
+            (None, _) => plain = true,
         }
+        before = c;
         if quote.is_none() && depth == 0 {
             return true;
         }
     }
     false
+}
+
+fn value(node: &str) -> Option<&str> {
+    let node = unpropertied(node);
+    let from = match node.chars().next()? {
+        '{' | '[' => return None,
+        '"' | '\'' => {
+            (1..=node.len()).find(|&end| node.is_char_boundary(end) && closed(&node[..end]))?
+        }
+        _ => 0,
+    };
+    let rest = &node[from..];
+    let blank = |tail: &str| tail.is_empty() || tail.starts_with([' ', '\t']);
+    let (at, _) = rest
+        .match_indices(':')
+        .find(|(at, _)| blank(&rest[at + 1..]))?;
+    (uncommented(&rest[..at]).len() == at).then(|| rest[at + 1..].trim_start_matches([' ', '\t']))
 }
 
 fn unclosed<'a>(lines: &[&'a str]) -> Option<&'a str> {
@@ -389,11 +417,15 @@ fn unclosed<'a>(lines: &[&'a str]) -> Option<&'a str> {
         }
         let mut node = rest;
         let mut parent = indent;
-        while let Some(behind) = item(node) {
+        let marked = |node: &'a str| {
+            let behind = node.strip_prefix(['-', '?', ':'])?;
+            (behind.is_empty() || behind.starts_with(' ')).then(|| behind.trim_start_matches(' '))
+        };
+        while let Some(behind) = marked(node) {
             parent = indent + rest.len() - node.len();
             node = behind;
         }
-        if let Some((_, tail)) = key(node) {
+        if let Some(tail) = value(node) {
             parent = indent + rest.len() - node.len();
             node = tail;
         }
