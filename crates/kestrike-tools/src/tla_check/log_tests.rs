@@ -394,3 +394,35 @@ fn a_coverage_entry_is_one_whole_line_and_a_cut_one_ends_its_action_s_earlier_co
     let returned = whole.replace('\n', "\r\n");
     assert_eq!(missing(&returned), named(&[]));
 }
+
+#[test]
+fn a_whole_header_without_a_generated_count_keeps_and_grants_no_count() {
+    let case = super::Case::new("stray", "Stray", "Stray", "Stray", &["Init", "Next"]);
+    let missing = |log: &str| uncovered(&case, log).ok();
+    let named = |names: &[&str]| Some(names.iter().map(|&name| name.to_owned()).collect());
+    let at = "line 3, col 1 to line 3, col 9 of module M";
+    let next = format!("<Next {at}>: 4:7\n");
+    let counted = format!("<Init {at}>: 1:1\n{next}");
+    let zero = format!("<Init {at}>: 1:0\n{next}");
+    for header in [
+        format!("<Init {at}>"),
+        format!("<Init {at}>: 5"),
+        format!("<Init {at}>\r"),
+    ] {
+        let below = format!("{counted}{header}\n");
+        assert_eq!(missing(&below), named(&[]), "{below:?}");
+        let unreached = format!("{zero}{header}\n");
+        assert_eq!(missing(&unreached), named(&["Init"]), "{unreached:?}");
+        let alone = format!("{header}\n{next}");
+        assert_eq!(missing(&alone), named(&["Init"]), "{alone:?}");
+    }
+    for damaged in [
+        format!("<Init {at}>: 1:"),
+        format!("<Init {at}>: 1:1 and more"),
+        format!("<Init {at}>\r\r"),
+        "<Init line 3>".to_owned(),
+    ] {
+        let below = format!("{counted}{damaged}\n");
+        assert_eq!(missing(&below), named(&["Init"]), "{below:?}");
+    }
+}

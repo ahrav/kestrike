@@ -73,7 +73,7 @@ fn count(digits: &str) -> Result<Integer, Error> {
 }
 
 /// `uncovered` returns the actions of `case.coverage`, in its order, with an effective generated count of zero.
-/// The last line matching `OPENED` for an action determines its count; a malformed entry and a missing one give zero.
+/// A malformed or missing entry gives zero.
 ///
 /// # Errors
 ///
@@ -92,7 +92,7 @@ pub fn uncovered(case: &Case, log: &str) -> Result<Vec<String>, Error> {
     Ok(missing)
 }
 
-/// `generated` retains an action's generated count only when its last `OPENED` line matches `ENTRY`.
+/// A line that matches `HEADER` without a generated count leaves the action's count unchanged.
 fn generated(log: &str) -> HashMap<&str, &str> {
     let mut generated = HashMap::new();
     for line in log.split('\n') {
@@ -100,9 +100,14 @@ fn generated(log: &str) -> HashMap<&str, &str> {
             continue;
         };
         match ENTRY.captures(line).and_then(|entry| entry.get(1)) {
-            Some(states) => generated.insert(action.as_str(), states.as_str()),
-            None => generated.remove(action.as_str()),
-        };
+            Some(states) => {
+                generated.insert(action.as_str(), states.as_str());
+            }
+            None if HEADER.is_match(line.strip_suffix('\r').unwrap_or(line)) => {}
+            None => {
+                generated.remove(action.as_str());
+            }
+        }
     }
     generated
 }
