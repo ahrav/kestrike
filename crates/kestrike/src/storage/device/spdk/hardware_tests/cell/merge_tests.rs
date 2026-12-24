@@ -97,6 +97,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         written: Vec::new(),
         restart_wait_us: None,
         busy: Vec::new(),
+        composition: None,
         cut: None,
     };
     let judged = || Ok(Vec::new());
@@ -1473,6 +1474,183 @@ fn a_get_that_ended_mismatched_is_a_row_of_a_unit_s_samples_and_a_fill_that_did_
     let filled = SAMPLES.replacen(fill, &fill.replace("\"acked\"", "\"mismatched\""), 1);
     let unread = "the samples file holds no whole steady in its place".to_owned();
     assert_eq!(parts(&filled, &header()).map(drop), Err(unread));
+}
+
+#[test]
+fn an_invalidate_and_a_replace_are_rows_of_a_unit_s_samples_with_a_fill_s_three_outcomes() {
+    let golden = parts(SAMPLES, &header()).unwrap();
+    let hit = "[7000000,7000004,7000284,\"get\",0,1048576,\"hit\"]\n";
+    assert_eq!(SAMPLES.matches(hit).count(), 1);
+    let written = |op: &str, outcome: &str| {
+        let row = hit.replace("\"get\"", op).replace("\"hit\"", outcome);
+        SAMPLES.replacen(hit, &row, 1)
+    };
+    let rows = |parts: &[Part]| -> Vec<u64> { parts.iter().map(|part| part.rows).collect() };
+    let hit_bytes = |parts: &[Part]| -> u64 { parts.iter().map(|part| part.hit_bytes).sum() };
+    for op in ["\"invalidate\"", "\"replace\""] {
+        for outcome in ["\"acked\"", "\"refused\"", "\"error\""] {
+            let read = super::merge::parts_of(&written(op, outcome), &header(), true).unwrap();
+            assert_eq!(rows(&read), rows(&golden), "{op} {outcome}");
+            assert_eq!(
+                hit_bytes(&read),
+                hit_bytes(&golden) - 1_048_576,
+                "{op} {outcome}"
+            );
+        }
+        let unread = "the samples file holds no whole steady in its place".to_owned();
+        for outcome in ["\"hit\"", "\"miss\"", "\"mismatched\""] {
+            let read = parts(&written(op, outcome), &header()).map(drop);
+            assert_eq!(read, Err(unread.clone()), "{op} {outcome}");
+        }
+        let word = op.trim_matches('"');
+        let plain = format!("the samples file holds {word}, and its record states no composition");
+        let read = parts(&written(op, "\"acked\""), &header()).map(drop);
+        assert_eq!(
+            read,
+            Err(plain),
+            "a unit whose record states no composition"
+        );
+    }
+}
+
+#[test]
+fn a_merge_takes_units_that_state_one_composition_or_none_and_names_the_two_that_differ() {
+    let differs = |pair: &Pair| unit_named(pair, 1, "differs from unit 1 in composition");
+    let mut pair = Pair::golden();
+    set(&mut pair, 1, "composition", composition());
+    assert_eq!(
+        refused(&pair, None),
+        differs(&pair),
+        "one of two states one"
+    );
+    let mut other = composition();
+    other["retired_units"] = 532.into();
+    set(&mut pair, 0, "composition", other);
+    assert_eq!(
+        refused(&pair, None),
+        differs(&pair),
+        "two that differ in a member"
+    );
+    let under_load = SAMPLES.replacen("\"fill\"", "\"replace\"", 1);
+    let (dir, record) = pair.unit(1);
+    resampled(dir, record, &under_load);
+    assert_eq!(
+        refused(&pair, None),
+        differs(&pair),
+        "ahead of the unit's rows"
+    );
+    let (dir, record) = pair.unit(1);
+    resampled(dir, record, SAMPLES);
+    let mut counted = composition();
+    counted["phases"]["load"]["evicted"] = 4.into();
+    set(&mut pair, 0, "composition", counted);
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+
+    let form = "cell-record is not of the form the measure command writes";
+    for (member, value) in [
+        ("retired_units", 0u64),
+        ("retired_units", 1 << 32),
+        ("attach_budget_bytes", 1 << 27),
+        ("attach_budget_bytes", 3 << 28),
+        ("attach_budget_bytes", 1 << 33),
+    ] {
+        let mut invalid = composition();
+        invalid[member] = value.into();
+        for unit in [0, 1] {
+            set(&mut pair, unit, "composition", invalid.clone());
+        }
+        let refusal = refused(&pair, None);
+        assert!(refusal.ends_with(form), "{member} {value}: {refusal}");
+    }
+}
+
+#[test]
+fn a_composed_load_s_refused_fill_is_held_to_a_later_acknowledged_fill_of_its_key() {
+    let header = header();
+    let acked = (SAMPLES.lines())
+        .find(|line| line.contains("\"fill\"") && line.ends_with("\"acked\"]"))
+        .expect("a fill of the golden load");
+    let key: u64 = acked.split(',').nth(4).unwrap().parse().unwrap();
+    let refused = acked.replacen("\"acked\"]", "\"refused\"]", 1);
+    let unanswered = Err(format!(
+        "the samples file's load holds a refused fill of key {key} and no acknowledged fill of it behind"
+    ));
+    let read = |text: &str| super::merge::parts_of(text, &header, true).map(drop);
+    let ahead = SAMPLES.replacen(acked, &format!("{refused}\n{refused}\n{acked}"), 1);
+    assert_eq!(
+        read(&ahead),
+        Ok(()),
+        "two refusals ahead of the acknowledgment"
+    );
+    let alone = SAMPLES.replacen(acked, &refused, 1);
+    assert_eq!(read(&alone), unanswered, "no acknowledgment of the key");
+    let behind = SAMPLES.replacen(acked, &format!("{acked}\n{refused}"), 1);
+    assert_eq!(
+        read(&behind),
+        unanswered,
+        "a refusal behind the acknowledgment"
+    );
+}
+
+fn composition() -> Value {
+    let phase = json!({
+        "open": 0,
+        "issued": {"fill": 2, "replace": 1},
+        "outcomes": {"fill": {"acked": 1, "refused": 1}, "replace": {"acked": 1}},
+        "refused": {"reserve CleanReserve": 1},
+        "history": 0,
+        "absent": 0,
+        "evicted": 3,
+        "maintained": {"open": 9},
+        "maintain_us": 40,
+        "elapsed_us": Value::Null,
+    });
+    json!({
+        "retired_units": 531,
+        "reserve_units": 1,
+        "low_units": 1004,
+        "attach_budget_bytes": 536_870_912,
+        "phases": {"load": phase},
+    })
+}
+
+#[test]
+fn a_record_that_states_a_composition_merges_and_one_of_another_form_is_refused() {
+    let mut pair = Pair::golden();
+    for unit in [0, 1] {
+        set(&mut pair, unit, "composition", composition());
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let other = "cell-record is not of the form the measure command writes";
+    let load = |change: &dyn Fn(&mut Value)| {
+        let mut stated = composition();
+        change(&mut stated["phases"]["load"]);
+        stated
+    };
+    let whole = |change: &dyn Fn(&mut Value)| {
+        let mut stated = composition();
+        change(&mut stated);
+        stated
+    };
+    let cases = [
+        Value::Null,
+        json!([531, 1, 1004, 536_870_912, {}]),
+        whole(&|stated| stated["high_units"] = 1.into()),
+        whole(&|stated| drop(stated.as_object_mut().unwrap().remove("low_units"))),
+        whole(&|stated| stated["retired_units"] = "531".into()),
+        load(&|phase| phase["polls"] = 9.into()),
+        load(&|phase| drop(phase.as_object_mut().unwrap().remove("elapsed_us"))),
+        load(&|phase| phase["refused"] = json!({"reserve CleanReserve": "1"})),
+        load(&|phase| phase["outcomes"] = json!({"fill": 2})),
+        load(&|phase| phase["open"] = Value::Null),
+    ];
+    for stated in cases {
+        set(&mut pair, 1, "composition", stated.clone());
+        let refusal = refused(&pair, None);
+        assert!(refusal.ends_with(other), "{stated}: {refusal}");
+    }
 }
 
 #[test]
@@ -3511,8 +3689,9 @@ fn a_shape_whose_read_arrays_alone_pass_the_attach_budget_is_refused_and_one_rea
     reshaped(&mut pair, &sized(under));
     shape_admitted(&pair, &sized(under));
     let usage = super::merge::USAGE.replace('\n', " ");
-    let stated = "a read_ops whose read records, ready set and waiting set take more than the 268435456 \
-                  bytes of an attach's budget";
+    let stated = "a read_ops whose read records, ready set and waiting set take more than 268435456 \
+                  bytes, the merge's own bound, which is an attach's budget where the workload holds \
+                  no composition";
     assert!(usage.contains(stated));
     assert_eq!(budget, 268_435_456);
 }
@@ -6725,5 +6904,75 @@ fn a_unit_whose_root_names_another_directory_takes_its_rewritten_record_in_the_d
     });
     for name in [RECORD, CELL_SAMPLES] {
         assert!(held.contains(&name.into()), "{name}: {held:?}");
+    }
+}
+
+#[test]
+fn a_composed_unit_whose_load_started_a_refused_fill_again_merges_by_its_acknowledged_fills() {
+    let acked = (SAMPLES.lines())
+        .find(|line| line.contains("\"fill\"") && line.ends_with("\"acked\"]"))
+        .expect("a fill of the golden load");
+    let refused = acked.replacen("\"acked\"]", "\"refused\"]", 1);
+    let again = SAMPLES.replacen(acked, &format!("{refused}\n{acked}"), 1);
+    assert_eq!(again.lines().count(), SAMPLES.lines().count() + 1);
+
+    let mut pair = Pair::golden();
+    for unit in [0, 1] {
+        set(&mut pair, unit, "composition", composition());
+    }
+    let (dir, record) = pair.unit(1);
+    resampled(dir, record, &again);
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let load = &record["phases"][0]["units"];
+    let figure =
+        |unit: usize, key: &str| load[unit][key].as_u64().unwrap_or_else(|| panic!("{key}"));
+    assert_eq!(figure(1, "rows"), figure(0, "rows") + 1);
+    assert_eq!(figure(1, "acked"), figure(0, "acked"));
+    assert_eq!(figure(0, "acked"), figure(0, "rows"));
+    assert_eq!(figure(1, "fill_bytes"), figure(0, "fill_bytes"));
+    assert!(record["phases"][1]["units"][0].get("acked").is_none());
+    let merged = read(pair.run.path(), CELL_SAMPLES).expect("the merged samples");
+    assert_eq!(merged.matches(&refused).count(), 1, "the refused row stays");
+    let (exit, second) = pair.merged(None);
+    assert_eq!((exit, &second["refusal"]), (0, &Value::Null), "{second}");
+
+    let unacknowledged = "the samples file holds a fill under load that is not acknowledged";
+    let erred = SAMPLES.replacen(acked, &acked.replacen("\"acked\"]", "\"error\"]", 1), 1);
+    let (dir, record) = pair.unit(1);
+    resampled(dir, record, &erred);
+    assert!(refused_of(&pair).ends_with(unacknowledged));
+
+    drop(pair);
+    let mut plain = Pair::golden();
+    let (dir, record) = plain.unit(1);
+    resampled(dir, record, &again);
+    assert!(refused_of(&plain).ends_with(unacknowledged));
+}
+
+fn refused_of(pair: &Pair) -> String {
+    refused(pair, None)
+}
+
+#[test]
+fn an_invalidate_or_a_replace_outside_steady_and_restart_is_refused_by_its_phase() {
+    let header = header();
+    let closes = |phase: &str| format!("{{\"phase\":\"{phase}\",\"end_us\"");
+    for word in ["invalidate", "replace"] {
+        for phase in ["load", "saturation", "refill"] {
+            let at = SAMPLES
+                .find(&closes(phase))
+                .expect("the phase's closing line");
+            let row = format!("[7,7,7,\"{word}\",7,7,\"acked\"]\n");
+            let text = format!("{}{row}{}", &SAMPLES[..at], &SAMPLES[at..]);
+            assert_eq!(
+                parts(&text, &header).map(drop),
+                Err(format!("the samples file holds {word} under {phase}")),
+            );
+            assert_eq!(
+                super::merge::parts_of(&text, &header, true).map(drop),
+                Err(format!("the samples file holds {word} under {phase}")),
+            );
+        }
     }
 }

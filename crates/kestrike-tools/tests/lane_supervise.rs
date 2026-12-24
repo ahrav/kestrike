@@ -692,8 +692,7 @@ const MEMBER: &str = "#!/bin/bash\ntrap ': > \"$SCRATCH/termed\"' TERM\necho $$ 
 fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped() {
     let case = Case::new();
     let member = case.path("member.sh");
-    fs::write(&member, MEMBER).expect("the member's script is written");
-    fs::set_permissions(&member, fs::Permissions::from_mode(0o700)).expect("the mode is set");
+    crate::stand_in::executable_private(&member, MEMBER);
     let leaving = "\"$SCRATCH/member.sh\" > /dev/null 2>&1 &\n\
                    until [ -s \"$SCRATCH/member\" ]; do sleep 0.01; done\n\
                    echo $$ > \"$SCRATCH/leader\"\nexit 6\n";
