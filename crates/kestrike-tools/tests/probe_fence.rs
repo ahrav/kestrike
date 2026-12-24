@@ -718,7 +718,8 @@ fn a_command_that_stops_under_the_tool_s_trace_ends_the_tool_with_no_receipt() {
 /// of the run. The command the tool started no longer runs. The stand-in probe writes its own
 /// `/proc` record to a marker and waits for a line of the case's gate, which the case never
 /// writes; a case that fails ahead of the stand-in's guard drops the gate, which ends the
-/// stand-in's read, so no stand-in outlasts its case. The case opens a
+/// read of a stand-in that waits on it: the sleeper of ten minutes that such a case left is
+/// gone. The case opens a
 /// process descriptor on the id of that record while the stand-in waits, and holds the descriptor
 /// to a process that carries the case's marker in its environment and whose record names the
 /// tool as its parent. A process descriptor names one process for good, so the answer the case
@@ -1198,7 +1199,7 @@ fn ahead(ran: &Output, top: &Path, row: &str) {
     assert_eq!(made(top), NONE, "{row}");
 }
 
-/// A string of the row that can never start ends the tool ahead of its removal and of both
+/// Strings of five kinds that can never start end the tool ahead of its removal and of both
 /// commands. A string that ends inside a quotation, one with a word that holds a lone
 /// surrogate, which no byte encodes, one with a word that holds a NUL, one whose first word is
 /// empty and one whose first word is a bare name of one byte more than the system's limit of a

@@ -163,11 +163,11 @@ a signal, or that the identity command failed, and exit 128 plus a signal's numb
 the tool itself took SIGINT, SIGTERM or SIGHUP and ended the command it had started,
 where one ran; a command that had stopped under the tool's trace is left as it is, at a
 signal as at 120 seconds. Each writes one line of cause on standard error; the line of
-exit 1
-holds what the probe printed, and the line of a failed identity what the identity
-printed. A signal that the tool takes while its line waits for a stream that takes
-nothing, such as a full pipe that nobody reads, drops the line and leaves the exit as it
-was. Exit 1 leaves the fence with no receipt, and so does an exit 2, or an exit at
+exit 1 holds what the probe printed, and the line of a failed identity what the identity
+printed. Where the stream of that line has no room, such as a full pipe that nobody reads,
+a signal that the tool has taken by then, or takes while the line waits, drops the line
+or what is left of it and leaves the exit as it was. Exit 1 leaves the fence with no
+receipt, and so does an exit 2, or an exit at
 a signal, behind the tool's removal of the earlier receipt. Two exits 2 behind the
 removal differ from the others: a write that failed behind its rename leaves the new
 receipt, and a removal that could not be synced started no command. An exit at a signal whose
@@ -175,8 +175,10 @@ line reads `ahead of its removal` leaves an earlier receipt as it stands, and so
 an exit 2 ahead of the removal, which starts no command: the tool could not read its
 words, the ledger or the row, the ledger is
 not that checkout's own `chaos/ledger.json` or its place cannot be resolved, the ledger
-holds no such fence or holds its id more than once, a string of the row does not split
-into words that can start, the tool could not install its
+holds no such fence or holds its id more than once, a string of the row ends inside a
+quotation or behind a backslash, holds a word that no byte encodes or one with a NUL, or
+has a first word that is empty or a bare name above the system's limit of a name, the
+tool could not install its
 signal handlers or was started with SIGCHLD
 ignored, the directory
 `chaos/receipts/fences/` is absent or is reached through a link, or the receipt could

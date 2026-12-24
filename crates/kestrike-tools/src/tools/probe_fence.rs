@@ -56,7 +56,7 @@
 //! the tool started them and a refusal. An ending ahead of the removal starts no command and
 //! leaves an earlier receipt as it stands: words, an id, a ledger or a row the tool cannot read,
 //! a ledger that is not the checkout's own or whose place cannot be resolved, a fence the ledger
-//! does not hold or holds more than once, a string of the row that can never start, signal
+//! does not hold or holds more than once, a string of the row of a kind named above, signal
 //! handlers the tool cannot install, a start with SIGCHLD ignored, a receipts' directory that is
 //! absent or that stands outside its place or behind a link, a signal recorded by then, and a
 //! receipt the tool cannot remove. The judgment of the receipts' directory comes a second time,
@@ -100,7 +100,7 @@
 //! probe that was not refused, and 2 for a run on another system than Linux, a start where
 //! SIGXFSZ cannot be caught, words it cannot read, an id of another form than the ledger's ids, a
 //! ledger that is not the checkout's own, a ledger or a row it cannot read, a fence the ledger
-//! does not hold or holds more than once, a string of the row that can never start, signal
+//! does not hold or holds more than once, a string of the row of a kind named above, signal
 //! handlers it cannot install, a start with SIGCHLD ignored, a receipts' directory out of its
 //! place or replaced while the commands ran, a receipt it cannot remove or write, a removal it
 //! cannot sync, a command that does not start, that it does not see end within 120 seconds or
@@ -192,8 +192,8 @@ mod recorder {
 
     /// `prepared` is the command that starts `line`, a string of the row, in `top`. It splits
     /// the string by `split` of the module `shell`, encodes each word as a start takes it, the
-    /// program first, and prepares the start's own search for that program. It refuses what can
-    /// never start: a string that ends inside a quotation or behind a backslash, a word that
+    /// program first, and prepares the start's own search for that program. Of what can never
+    /// start it refuses: a string that ends inside a quotation or behind a backslash, a word that
     /// holds a surrogate no byte encodes or a NUL, a string of no word, a first word that is
     /// empty, and what the search refuses ahead of a start, a bare first word of more bytes
     /// than the system's limit of a name among it.
@@ -346,7 +346,7 @@ mod recorder {
         let (identity, command, expect) =
             (stated("identity")?, stated("command")?, stated("expect")?);
         // Both strings are split and encoded, and the search of each start prepared, ahead of
-        // the removal, so a string that can never start leaves an earlier receipt as it stands.
+        // the removal, so a string that one of them refuses leaves an earlier receipt as it stands.
         let (mut asks, mut probes) = (prepared(identity, top)?, prepared(command, top)?);
         let receipt = top
             .join("chaos/receipts/fences")
