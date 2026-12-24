@@ -33,8 +33,8 @@ const LANDED: &[Row] = &[
     ("Frame", (3, 3), (3, 3)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (3, 3), (3, 3)),
-    ("Report", (4, 4), (4, 4)),
+    ("Link", (4, 4), (4, 4)),
+    ("Report", (5, 5), (5, 5)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -88,7 +88,7 @@ keeps the earlier reader until no reconciler executable that a zone's deployment
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 8] = [
+const BREAKS: [Break; 11] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -119,6 +119,14 @@ const BREAKS: [Break; 8] = [
         change: "status-fence-alarms",
         migration: Migration::Telemetry {
             step: (3, 4),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-standby-silent-count",
+        migration: Migration::Telemetry {
+            step: (4, 5),
             reader: STATUS_ROAD,
         },
     },
@@ -155,6 +163,24 @@ const BREAKS: [Break; 8] = [
         migration: Migration::Owed {
             before: Versions::one(4),
             after: Versions::one(5),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "clock-class-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(4),
+            after: Versions::one(5),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "clock-class-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(5),
+            after: Versions::one(6),
             work: "format-step-migrations",
         },
     },
@@ -394,8 +420,8 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
         ["Status left the table at 3 with no telemetry break that ends there"]
     );
     assert_eq!(
-        unrecorded(&with_row("Status", 5), &BREAKS),
-        ["Status left the table at 5 with no telemetry break that ends there"]
+        unrecorded(&with_row("Status", 6), &BREAKS),
+        ["Status left the table at 6 with no telemetry break that ends there"]
     );
     let mut listed = BREAKS.to_vec();
     listed[1].family = "Report";

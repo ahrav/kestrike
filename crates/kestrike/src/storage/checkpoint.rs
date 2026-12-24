@@ -1121,7 +1121,7 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
             let tenure = possible.tenure;
             let opened = storage.with_suffix(|log| {
                 // A log opened under a different tenure pair retains its inheritance flag.
-                if log.tenure().is_some_and(|pair| pair != tenure) {
+                if log.of_another(tenure) {
                     return Ok(false);
                 }
                 // A log that never opened is placed at its suffix's start, and a replay reads from the floor, so a
@@ -1205,8 +1205,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
         // step returns `read` with `None` for the signals and leaves the log as it found it.
         let (write, attached) = attachment?;
-        let logged = log.tenure().is_none_or(|pair| pair == tenure);
-        if !logged || attached != Some(tenure) {
+        if log.of_another(tenure) || attached != Some(tenure) {
             return None;
         }
         // Behind the pair test and ahead of every change of the log, the step refuses a set whose layout the
@@ -1402,6 +1401,7 @@ thread_local! {
     pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
     /// The reads [`SlotReader::completed_copy`] copied on this thread, for the tests that a late terminal copies none.
     pub(crate) static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FAILED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1743,6 +1743,8 @@ impl SlotReader {
     /// unread, and the return and the reservation follow `completed`.
     #[must_use]
     pub fn failed(&mut self, range: DeviceRange) -> Option<Work> {
+        #[cfg(test)]
+        FAILED_READS.with(|failed| failed.set(failed.get() + 1));
         self.completed(range, Vec::new())
     }
 
