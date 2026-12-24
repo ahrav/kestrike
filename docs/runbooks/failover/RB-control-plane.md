@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -16,7 +16,7 @@
 | Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. After step 3's stop of the unit: the unit reads stopped, also where step 3 found it restarting after an exit 1, another exit outside 2 to 4 or a signal (the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4`); `status.json` is the document step 1 read or a later one, and the record states which: a run this procedure started or waited for replaces the document only by the rename at the end of its publish, so a run that ended before that rename, whatever its status, leaves the document step 1 read, and a run that reached it leaves a later one, whether or not the journal holds the run's status line for the tick (the run prints that line only behind a publish that returned, and a failed write of the line stops nothing); and the escalation to `{escalation_owner}` is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. `status.json` prints those two fields as `part.hosts.silent` and `part.events.refused.tag` ([reading the reconciler status](README.md#reading-the-reconciler-status)); or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
 | Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 3, exit 1); `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule and for a `{state_dir}` that step 3's repair refuses. |
 | Entry points | `enumeration-unlisted`, `status-absent`, `status-late` (ticket, this slug); the control-plane guide's rows `sources-unread`, `instances-unread` and `volumes-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`). |
-| Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
+| Evidence | The journal, with the line of a refused `{config}` held to its opening words as step 3's Evidence has it, the unit's exit status, `status.json` before and after, in `{evidence_store}`. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
 
 ## What the code does
 
@@ -209,7 +209,12 @@
   what `pages` of `{config}` covers for each action (the loop asks for 100 volumes a page of `DescribeVolumes`,
   1000 statuses a page of `DescribeVolumeStatus` and 1000 instances a page of `DescribeInstanceStatus`). That
   comparison reads `pages` of `{config}` as the file
-  stands at the read; the unit lists with the `pages` it loaded at its start. A first-item probe shows less: it
+  stands at the read; the unit lists with the `pages` it loaded at its start. So the value read is the unit's
+  only where `{config}` is shown unchanged since that start: take the readings of the Deviation's comparison
+  with the start, the two change times, the resolution of the path and the start, behind the read of `pages`,
+  and take no earlier reading of them for it. Where they do not show `{config}` unchanged since the start, or
+  a run of `verdict` refused `{config}`, hold `pages` as not read: compare no count with it, name no page
+  bound as a cause and record that `pages` was not read. A first-item probe shows less: it
   can pass while a later page fails. The
   instance listing needs `--include-all-instances`: the loop lists stopped instances too
   (`crates/kestrike-aws/src/ec2/instances.rs`), and the CLI leaves them out by default.
@@ -242,7 +247,21 @@
   `{escalation_security}` by a protected channel or withhold it if none is available. The capture is the
   operator's own shell's and changes no `sudo` rule: make the file first (`mktemp` gives its owner alone
   access) and name it behind `2>` at the end of the command line, so that no run's standard error reaches the
-  terminal. Ahead of every run, the one permitted retry included, read `date -u +%s` on `{reconciler_host}`
+  terminal. Read the capture of a run that exits 2 or 1 by its label, with commands that show no part of a
+  line behind a label of `{config}`; in them `<capture>` stands for that file. The first,
+  `head -n 1 <capture> | grep -o -E '^kestrike-reconciler: [^:]+: (configuration file:|configuration field|zone configuration refused:|directory file:|status key file:)'`,
+  prints the opening words of the capture's first line where it opens so, the program's name, the path it was
+  given and one of the five labels, and no other part of the file. One of the first three labels is a
+  refused `{config}`: read the file with no further command. `directory file:` or `status key file:` is a
+  line this step reads whole. Where that command prints nothing, three reads that print nothing tell the
+  other lines this step reads whole, each by its exit 0:
+  `head -n 1 <capture> | grep -q '^kestrike-reconciler: the boot clock: '`, a failed clock;
+  `grep -q -x -F 'usage: kestrike-reconciler init --config <file>' <capture>`, a refused command line, by the
+  first line of the usage under it; and `head -n 1 <capture> | grep -q -v '^kestrike-reconciler: '`, a first
+  line that is not the program's, which behind an exit 1 is `sudo`'s own. Show the file (`cat <capture>`)
+  only where one of these reads names a line this step reads whole; a capture that none of them names is an
+  unclassified diagnostic and stays unread. Ahead of every run, the one permitted retry included, read
+  `date -u +%s` on `{reconciler_host}`
   and record the count it prints: the Deviation's test of whether `{config}` changed after a run holds the
   change times of `{config}` to that reading. The command builds the volume listing with the service's
   constructor, from
@@ -434,7 +453,8 @@
   `crates/kestrike-reconciler/src/cli.rs`), so an exit 2 or 1 whose standard error is empty, cut short or
   none of the lines this step names shows no file, no clock and no `sudo`: it is an unclassified diagnostic,
   and the rule ahead of every run holds its standard error, for an exit 1 as for an exit 2, which may be a
-  refused `{config}`. Read no more of it than its classification takes, keep the status and standard output,
+  refused `{config}`. Read no more of it than its classification takes, by the Action's reads of the
+  capture, keep the status and standard output,
   and run the command once more, captured as every run is and never on the terminal, since the command only
   reads. Classify the further run by its own status and by the file and the failed check its line names,
   where the label stands as the program prints it, directly behind `kestrike-reconciler:` and the path of
@@ -514,18 +534,30 @@
   reading was taken, and where a step of the
   wall clock between that reading and the `stat` cannot be ruled out. The second of room covers the kernel,
   which stamps a file's change from a coarser clock than `date` reads: a change just behind the reading can
-  print the second before it. A file that its group
+  print the second before it. The two change times show nothing of the path above the name, as in the
+  comparison with the start: a parent directory that was replaced behind the run, or a link put into a
+  component, leads the same path to another file whose two changes read old. So read the resolution of the
+  path with them, by that comparison's two commands, `sudo namei -l -- {config}` and
+  `sudo stat -c '%Z' --` on each parent directory of the path, and hold `{config}` to have changed after the
+  run as well where a component is a symbolic link, the name included, where a parent directory's change
+  reads at or above that reading less 1, where one of these readings fails, and where the host's records do
+  not rule out a mount made over a component since that reading. A file that its group
   or others could read was open to them: the report that step 3's case of a readable key file owes goes to
   `{escalation_security}` and `{key_custodian}`, with the owner and mode as found. The `stat` shows the file
   as it stands at that read, and the run's line keeps no mode. Where the line reads
-  `a key file must belong to this process's user and grant no group or other permission`, the run opened
-  the file as `{reconciler_user}` ahead of every check on it and printed the line behind that open
+  `a key file must belong to this process's user and grant no group or other permission`, the run read the
+  file's owner and mode at its open, ahead of any read of its content, and printed the line on them
   (`file::read` of the reconciler crate): the file granted its group or others a permission at the run, or
-  another user owned it and the run still opened it. The report to `{escalation_security}` and
-  `{key_custodian}` is owed for every such line, on the directory file and on the status key file, as a file
+  root owned it. Where the line reads `it belongs to a user other than root and this process's user` or
+  `its group or others may write it`, the run ended at that check, ahead of the one that reads the other
+  permissions: an account that is neither root nor `{reconciler_user}` owned the key file at the run, or its
+  group or others could write it, and the line shows nothing of who could read it. The report to
+  `{escalation_security}` and `{key_custodian}` is owed for every such line, each of the three, on the
+  directory file and on the status key file, as a file
   that may have been readable, whatever owner and mode the reading shows now; it goes beside the routing of
-  the failed check, with the reading as evidence. Every other line of those
-  two files goes to the parties step 3 names for it, or to `{escalation_owner}` where step 3 names a repair
+  the failed check, with the reading as evidence. By that routing, every line of those two files other than
+  the line on a key file's owner and permissions goes to the parties step 3 names for it, or to
+  `{escalation_owner}` where step 3 names a repair
   and no party, with the line and that reading. Where step 3 names the party by the list that holds an entry
   or a line, which neither the run's line nor this step's reading shows, as for a `host 0` or a missing or
   repeated `host`, or by its rule on the components of the file's path, which the `stat` of the last file
@@ -548,7 +580,7 @@
   with no line of it read as a first line or a verdict, and for standard error only its fixed label, or
   "diagnostic withheld", and its disposition, a further run that classifies itself being recorded as its own
   branch records it; with these, the reading of `date -u +%s` ahead of each run, or that none was taken, the
-  readings of the change times of `{config}` and the reply of
+  readings of the change times of `{config}` and of the resolution of its path, and the reply of
   `systemctl show` at each boundary (`ActiveState`, `InvocationID` and `ExecMainStartTimestamp`),
   each as read; for a
   `sudo` that started no run, its line; for a run that exits 2 over `{config}`, the directory file or the
@@ -557,8 +589,10 @@
   and, where the directory file's differs from `{directory_file}`, that it does; the file's owner, group,
   mode, type and size as found, or that the line named a path that is not absolute
   and no file was read, or that the metadata was not read and why; and for a key file found readable by its
-  group or others, or refused by the line
-  `a key file must belong to this process's user and grant no group or other permission`, whatever owner and
+  group or others, or refused by one of the three lines
+  `a key file must belong to this process's user and grant no group or other permission`,
+  `it belongs to a user other than root and this process's user` and `its group or others may write it`,
+  whatever owner and
   mode the reading shows, the report to `{escalation_security}` and `{key_custodian}` with that reading. No
   part of a key file's content reaches
   `{evidence_store}`.
@@ -654,7 +688,12 @@
     Each repair below needs `{approver}`, who checks the change against the journal's error and the file as
     found.
     - `configuration file: ...`, `configuration field ...` or `zone configuration refused: ...`, a refused
-      `{config}`: keep a copy of the file as found, change only the field, owner or mode the error names, and
+      `{config}`: the journal's line comes from the loader that prints a run's line in step 2, and the rest of
+      it, behind those opening words, can quote the file. Route and record it by the unit's exit status and
+      the line's opening words alone, as step 2 does for a run: copy no other part of it into the ticket, an
+      escalation, a journal excerpt or `{evidence_store}`. `{oncall}` and `{approver}` read the line where the
+      journal holds it, on `{reconciler_host}`, for the repair. Keep a copy of the file as found, change only
+      the field, owner or mode the error names, and
       start; the copy put back undoes the repair, and the service reads the file only at a start. A refused
       field takes its value from the last configuration the service admitted, as the deployment's record or
       the copy kept at an earlier repair holds it; with no such record the change has no target proof: keep
@@ -664,8 +703,8 @@
       service reads (`larger than 65536 bytes`), and a parse error that names a line and column and no field.
       A file of another format has none either: `format N, expected 1`, or a parse error that names a missing
       `format`. Such a file was written for another build, and a changed `format` leads to errors that each
-      name one more field to add or take out. Keep the unit stopped and escalate to `{escalation_owner}` with
-      the line. A
+      name one more field to add or take out. Keep the unit stopped and escalate to `{escalation_owner}` by
+      the exit status and the line's opening words. A
       `zone configuration refused: ...` line carries the name of the first check of the zone's values that
       failed (`ConfigRefusal`), which is not always a field of `{config}`. `Zero(<field>)`, `FreshPeriods`,
       `LossTicks`, `TickFloor`, `DetachSettle`, `CreateAttempts`, `HostHold`, `PopulationCap` and `PairCap` each name one
@@ -680,7 +719,8 @@
       `Overflow`, `Bounds(...)` and `Layout(...)`, and neither the line nor this host says which
       of the values is the wrong one. A line of that kind, and a `Zero(PopulationCap)` beside a `{config}` with
       no `population_cap`, have no repair in this step: keep the unit stopped and escalate to
-      `{escalation_owner}` with the line. A change of the file's owner or mode follows the path rule of the
+      `{escalation_owner}` by the exit status and the line's opening words. A change of the file's owner or
+      mode follows the path rule of the
       status key file's case below; a path that fails the rule, a command that fails or a second reading that
       shows another file has no repair: keep the unit stopped and escalate to `{escalation_owner}` and
       `{escalation_security}` with the path's reading. A repair that
@@ -694,7 +734,8 @@
       `"status_key"`, or `configuration file: it stands in the state directory ...` comes from `init` or `run`
       behind the state directory's lock and carries no path of `{config}` ahead of it: an input file stands in
       `{state_dir}`, no change of `directory`, `status_key` or `state` is a repair of this step, and no file of
-      `{state_dir}` is moved here. Keep the unit stopped and escalate to `{escalation_owner}` with the line. A `{config}` that another user owns
+      `{state_dir}` is moved here. Keep the unit stopped and escalate to `{escalation_owner}` by the exit
+      status and the line's opening words. A `{config}` that another user owns
       (`it belongs to a user other than root and this process's user`) or that its group or others may write
       (`its group or others may write it`) has no repair in this step either: another writer can have set any
       of those fields, and a change of the file's owner or mode would start the service on them. Read its owner,
@@ -758,13 +799,15 @@
         write it again with `version` raised by one and no other change, owned by `{reconciler_user}` at mode
         0600; then start. A path that fails the rule, a command that fails or a second reading that shows
         another file has no repair: keep the unit stopped and escalate to `{escalation_security}` and
-        `{key_custodian}` with the path's reading. A file that its group or others could read was open to them:
-        the case of a readable key file, the last under exit 2, applies.
+        `{key_custodian}` with the path's reading. A file that its group or others could read was open to them,
+        and a file that the unit refused by the first of these two lines may have been, whatever the reading
+        shows now: the case of a readable key file, the last under exit 2, applies to both.
       - A file that another user owns (`it belongs to a user other than root and this process's user`) or that
         its group or others may write (`its group or others may write it`) has no repair in this step. Its keys
         can be another writer's, a rewrite at mode 0600 would carry them to the service, and the approver's
         check of the change reads no key. Keep the unit stopped and escalate to `{escalation_security}` and
-        `{key_custodian}` with the owner, group and mode as found.
+        `{key_custodian}` with the owner, group and mode as found. The case of a readable key file, the last
+        under exit 2, applies to a file that the unit refused by either line, whatever the reading shows now.
       - `zone N, the configuration's zone is M` has no repair in this step. The file is another zone's, or
         `{config}` names another zone's file. A `zone` changed in the file would run this zone's service over
         the other zone's shards and keys with every check passed, and a change of `{config}`'s `zone` or
@@ -805,8 +848,10 @@
       `{reconciler_user}` at mode 600. Then start. The owner as found undoes the repair; a mode that granted
       the group or others a permission is never put back. A path that fails the rule, a command that fails and
       a second reading that shows another file have no repair: keep the unit stopped and escalate to
-      `{escalation_security}`. A file that its group or others could read was open to them: the case of a
-      readable key file, the last under exit 2, applies. Every other reading has no repair in this step. A file
+      `{escalation_security}`. A file that its group or others could read was open to them, and a file that
+      the unit refused by one of the three lines on a key file's owner and permissions may have been, whatever
+      the reading shows now: the case of a
+      readable key file, the last under exit 2, applies to both. Every other reading has no repair in this step. A file
       that another user owns
       (`it belongs to a user other than root and this process's user`), or that its group or others may write
       (`its group or others may write it`), can hold another key than the reconciler's, and a change of its
@@ -817,8 +862,16 @@
       escalate to `{escalation_security}` and `{key_custodian}`. `the path is not absolute` names the value of
       `status_key` itself: it is the `{config}` case above.
     - A readable key file: a directory file or a status key file that its group or others could read was open
-      to them, on a stopped unit and on a running one. The repair above closes the file and not the exposure:
-      a copy taken before stays good until the keys are replaced where they are checked. Report the file to `{escalation_security}` and `{key_custodian}` with the owner
+      to them, on a stopped unit and on a running one. A key file that the unit refused by one of the three
+      lines on its owner and permissions,
+      `a key file must belong to this process's user and grant no group or other permission`,
+      `it belongs to a user other than root and this process's user` or `its group or others may write it`,
+      may have been open to them as well, whatever owner and mode the reading shows now: the unit read the
+      owner and mode at the read its line reports, the line keeps neither, and a mode narrowed since shows
+      nothing of who could read the file then. This case's report is owed for such a file as for one found
+      readable, as step 2 owes it for a run's line. The repair above closes the file and not the exposure:
+      a copy taken before stays good until the keys are replaced where they are checked. Report the file to
+      `{escalation_security}` and `{key_custodian}` with the owner
       and mode as found, whether or not the start succeeds, and ask `{key_custodian}` to replace the keys: the
       report key and the planned-request key of every listed host for the directory file, the reconciler key
       for the status key file. That replacement is `TBD - BLOCKS EXECUTION`: no step of these runbooks replaces
@@ -1008,6 +1061,8 @@
   back. A removed name of the watermark file is taken again as a copy
   (`sudo cp -p {state_dir}/watermark <name>`), never as a link.
 - **Evidence:** the start time, the start's `status_schema=` line and the first status line; for a repair, both persons and the error. For
+  a refused `{config}` the error is the unit's exit status and the line's opening words alone, and a journal
+  excerpt that this step stores holds that line so. For
   `{config}`, both files. For the directory file, the change with every key left out, and for each key that
   changed its host and a SHA-256 of the key ([evidence](README.md#evidence)); a key changes in this step only
   where the running-unit branch restores the last admitted content. The full copies stay in the file's own
@@ -1019,7 +1074,8 @@
   For a `{config}` or a directory file that this step refuses for its owner or its write permission, the error
   and the file's owner, group, mode, type and size as found, and for a directory file or a `{config}` repaired
   in its owner or mode the reading of its path and the same reading of the file before and after. For a key
-  file found readable by its group or others, the report to
+  file found readable by its group or others, or refused by the unit by one of the three lines on a key
+  file's owner and permissions, whatever the reading shows, the report to
   `{escalation_security}` and `{key_custodian}` with its request to replace the keys. For a removed name of the
   watermark file, the link count and the listing of the names before, each removed name, both persons, and the
   count after. For each intended repair and each intended start, the time of the Action's read of step R1's
