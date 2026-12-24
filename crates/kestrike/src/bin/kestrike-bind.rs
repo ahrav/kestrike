@@ -2124,17 +2124,23 @@ mod tests {
         let (directory, fifo, socket) =
             (dir.join("directory"), dir.join("fifo"), dir.join("socket"));
         std::fs::create_dir(&directory).unwrap();
-        let named = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: `named` is a NUL-terminated path that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let named =
+            |path: &Path| std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        let (fifo_name, socket_name) = (named(&fifo), named(&socket));
+        // SAFETY: each name is a NUL-terminated path that outlives its call.
+        let made = unsafe {
+            (
+                libc::mkfifo(fifo_name.as_ptr(), 0o600),
+                libc::mknod(socket_name.as_ptr(), libc::S_IFSOCK | 0o600, 0),
+            )
+        };
+        assert_eq!(made, (0, 0), "premise: a FIFO and a socket of this case");
         let mut seen = Vec::new();
         for path in [&directory, &fifo, &socket, Path::new("/dev/null")] {
             let error = WcManifest::read(path).expect_err("premise: no manifest is read");
             let first = format!("write-combining manifest {}: {error}", path.display());
             seen.push((path.to_owned(), first, manifest_slip(path, &error)));
         }
-        drop(listener);
         std::fs::remove_dir_all(&dir).unwrap();
         for (path, first, slip) in seen {
             let file = path.display();

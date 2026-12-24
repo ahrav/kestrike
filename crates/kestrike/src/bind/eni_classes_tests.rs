@@ -942,7 +942,8 @@ fn the_capture_keeps_its_listings_only_while_the_name_carries_the_mac_it_was_fou
     let found = super::eni::parse_mac(ENI_MAC).unwrap();
     let other = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x99];
     let rule = listed(&["32765: from 10.0.1.5 lookup 10001"]);
-    let rows: [(&str, Option<[u8; 6]>, Option<&str>, bool); 5] = [
+    type Row<'a> = (&'a str, Option<[u8; 6]>, Option<&'a str>, bool);
+    let rows: [Row<'_>; 5] = [
         (
             "a capture given no MAC",
             None,
