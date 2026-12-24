@@ -129,6 +129,17 @@ fn authority_record(name: &[u8]) -> bool {
         })
 }
 
+/// `swept_name` is true for a staging name of [`OWNER_RECORDS`]: a record name that one of those families
+/// recognizes as it stands, followed by the staging suffix byte for byte. The owner-directory sweep unlinks an
+/// eligible file at such a name alone and keeps an entry of every other spelling, so a caller that must not lose
+/// a file to an acquisition of the owner lock holds the file's name against this rule. The predicate reads the
+/// name and no file: it is also true for an entry the sweep would keep, such as a link or a file of two names.
+#[cfg(test)]
+pub(crate) fn swept_name(name: &[u8]) -> bool {
+    let record = name.strip_suffix(super::mappings::STAGING_SUFFIX.as_bytes());
+    record.is_some_and(|record| OWNER_RECORDS.iter().any(|family| (family.names)(record)))
+}
+
 /// For a digest-named stage, removal requires the stage's record name to match `refusal_name` or
 /// `unconfirmed_name` computed from the decoded record's binding and incarnation.
 fn whole_authority(stem: &[u8], file: &File) -> io::Result<bool> {

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::cell::binding::{self, OwnerLock};
+use super::super::cell::commands::own_euid;
 use super::super::cell::measure::clock_us;
 use super::super::cell::measure_tests::{filter_premise, unread_affinity};
 use super::super::cell::ops::Class;
@@ -250,6 +251,75 @@ fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
             let refused = given(&inputs.var(), pair()).map(drop);
             assert_eq!(refused.err(), named(short), "{name}: a kept name, no text");
         }
+    }
+}
+
+/// The three families of staging names beside `mappings.tmp` at which the acquisition of the owner lock sweeps a file: the authority record's, and a refused and an unconfirmed record's with a digest of 64 lowercase hexadecimal digits.
+fn swept_names() -> [String; 3] {
+    let digest = "0123456789abcdef".repeat(4);
+    [
+        "authority.tmp".to_owned(),
+        format!("authority-refused-{digest}.tmp"),
+        format!("authority-unconfirmed-{digest}.tmp"),
+    ]
+}
+
+/// A state directory of `inputs` with a file at `name` that the owner lock's sweep removes: of the case's own user, with one link, mode 0600 and no byte. The directory has the mode the lock asks, and no lock of it is taken here. Returns the file's path.
+fn swept_file(inputs: &Inputs, name: &str) -> PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    let state = inputs.state();
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
+    let file = state.join(name);
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+    let meta = std::fs::symlink_metadata(&file).unwrap();
+    let eligible = meta.is_file() && meta.uid() == own_euid() && meta.nlink() == 1;
+    assert!(
+        eligible && meta.len() == 0,
+        "premise: a file the sweep takes"
+    );
+    file
+}
+
+/// A manifest at a staging name that the acquisition of the owner lock sweeps is refused by the first gate, ahead of the lock, and keeps its entry. The file stands in the state directory ahead of the gate, as one the sweep removes: of the case's own user, with one link and no byte, at `authority.tmp` and at a refused and an unconfirmed record's staging name. The first gate names the manifest's variable, and the entry stands with its inode and its bytes. The listing reserves the entry's device and inode as it does for the other kept names: a second name of the file outside the state directory is refused as well. A gate that knew the cell's names alone would take the manifest, and the admission's lock would unlink it. The other side: a file of the same making at a name the binder's rule does not hold, the staging name of no owner record, a digest of 63 digits and the suffix in another case, which the sweep keeps, stands at a free name and passes.
+#[test]
+fn a_manifest_at_a_staging_name_that_the_owner_lock_sweeps_is_refused_at_the_first_gate() {
+    use std::os::unix::fs::MetadataExt;
+    for name in swept_names() {
+        let inputs = Inputs::new("ebs");
+        let file = swept_file(&inputs, &name);
+        let stood = (inode(&file), std::fs::read(&file).unwrap());
+        let inputs = inputs.with("WC_MANIFEST", &file);
+        assert_eq!(first(&inputs), refusal("WC_MANIFEST"), "{name}");
+        let stands = (inode(&file), std::fs::read(&file).unwrap());
+        assert_eq!(stands, stood, "{name}: the entry stays");
+        let links = std::fs::symlink_metadata(&file).unwrap().nlink();
+        assert_eq!(links, 1, "{name}: the entry's one name");
+        let second = inputs.dir().join("second-name");
+        std::fs::hard_link(&file, &second).unwrap();
+        let inputs = inputs.with("WC_MANIFEST", &second);
+        assert_eq!(first(&inputs), refusal("WC_MANIFEST"), "{name}: reserved");
+    }
+    let short = format!("authority-refused-{}.tmp", "0".repeat(63));
+    for name in ["notes.tmp", short.as_str(), "authority.TMP"] {
+        let inputs = Inputs::new("ebs");
+        let file = swept_file(&inputs, name);
+        let inputs = inputs.with("WC_MANIFEST", &file);
+        assert_eq!(first(&inputs), Ok(()), "{name}: a free name");
+    }
+}
+
+/// The control of the case above, in a fixture of its own in which no gate runs: the acquisition of the owner lock removes a file of the same making at each of the three staging names.
+#[test]
+fn the_owner_lock_s_acquisition_removes_a_file_at_a_staging_name_where_no_gate_ran() {
+    for name in swept_names() {
+        let inputs = Inputs::new("ebs");
+        let file = swept_file(&inputs, &name);
+        let (_lock, _) = locked(&inputs);
+        let gone = std::fs::symlink_metadata(&file).map(drop);
+        let gone = gone.map_err(|error| error.kind());
+        assert_eq!(gone, Err(std::io::ErrorKind::NotFound), "{name}");
     }
 }
 

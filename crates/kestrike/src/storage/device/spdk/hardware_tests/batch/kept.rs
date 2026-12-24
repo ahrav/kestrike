@@ -1,6 +1,6 @@
 //! The entries of the state directory that a run removes or replaces, and the walk that keeps an input apart from them.
 //!
-//! An admitted run unlinks entries of the state directory: the record that an earlier run of its run and cycle left, the cell's record and samples, and the soak store's files, which the zeroing's store removal reaches by the store's names. [`Kept`] is what one gate of the command reads of that directory through one descriptor: the directory's own device and inode, and those of each entry the directory keeps, with the entries below a directory it keeps. [`Kept::opened`] walks an input's path from the root under held descriptors and hands out the file at its last name, opened for reading, only where no level of the route is such an entry or takes a kept name in the state directory.
+//! An admitted run unlinks entries of the state directory: the record that an earlier run of its run and cycle left, the cell's record and samples, and the soak store's files, which the zeroing's store removal reaches by the store's names. Each acquisition of the owner lock, the admission's first, also sweeps an empty or a whole file of its own user at a staging name of the binder's owner records. [`Kept`] is what one gate of the command reads of that directory through one descriptor: the directory's own device and inode, and those of each entry the directory keeps, with the entries below a directory it keeps. [`Kept::opened`] walks an input's path from the root under held descriptors and hands out the file at its last name, opened for reading, only where no level of the route is such an entry or takes a kept name in the state directory.
 //!
 //! The module owns two rules. A listed entry is judged by its name alone, through [`kept_name`], and its device and inode are taken with no link followed: no entry of the state directory is resolved, whatever it links to, but the names at which the command or a step of the cell removes or replaces an entry, which [`Kept::read`] looks up: the file such a name resolves to is reserved, and below a directory that one of the soak store's names resolves to, every entry. And both gates read an input through [`Kept::opened`], so the second gate refuses every route that the first refuses, and an input is known at both by the device and inode of the descriptor it was opened by.
 //!
@@ -51,12 +51,12 @@ fn stepped(hook: &'static std::thread::LocalKey<RefCell<Option<Step>>>, name: &O
     });
 }
 
-/// Whether the state directory keeps an entry of the name `name`: a name that starts as this module's records do, compared byte for byte, or a name that the cell's `owned` rule reserves with the tree below it. The predicate reads the name and no file.
+/// Whether the state directory keeps an entry of the name `name`: a name that starts as this module's records do, compared byte for byte, a name that the cell's `owned` rule reserves with the tree below it, or a staging name at which the acquisition of the owner lock sweeps a file, by the binder's own rule, `swept_name`: `authority.tmp`, and `authority-refused-` or `authority-unconfirmed-` with 64 lowercase hexadecimal digits and `.tmp`, beside `mappings.tmp`, which `owned` reserves as well. The predicate reads the name and no file.
 fn kept_name(name: &OsStr) -> bool {
-    let starts = name
-        .as_encoded_bytes()
-        .starts_with(record::PREFIX.as_bytes());
-    starts || owned(Path::new(""), Path::new(name))
+    let bytes = name.as_encoded_bytes();
+    bytes.starts_with(record::PREFIX.as_bytes())
+        || owned(Path::new(""), Path::new(name))
+        || crate::bind::swept_name(bytes)
 }
 
 /// A path descriptor of the directory at `path`. A symbolic link at the last name is followed.

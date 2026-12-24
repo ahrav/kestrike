@@ -62,6 +62,9 @@ follows at most 40 links: each must stand as a regular file whose last name is n
 is absent is refused with exit 2 under its variable. A file whose last name starts with cell-batch. is refused
 in any directory. The walk refuses a route that takes, in the state directory, a name the cell keeps there or
 a name that starts with cell-batch., by whatever path, link or second mount it reaches that directory. It
+refuses there as well a staging name at which the owner lock's acquisition sweeps an empty or a whole record
+of its own user: authority.tmp, and authority-refused- or authority-unconfirmed- with 64 lowercase hexadecimal
+digits and .tmp. A file that moves to such a name behind the first walk can still be swept. The walk
 refuses a route any level of which is, by device and inode, an entry the state directory keeps or an entry
 below a directory it keeps: a hard link of such a file or of such a link, and a second mount of such a
 directory. Those entries are listed with no link followed, to 4 levels of directories below the state
@@ -133,7 +136,7 @@ pub(super) struct Given {
     pub(super) workload_file: Identity,
 }
 
-/// The fixed names of the state directory at which a step of the run removes or replaces an entry by name, each by the cell's own constant: the cell's record and samples, which the cell's `begun` removes; the identity record of the admission; the stop mark, which a tenure's custody unlinks and installs; the owner file and its scope, which the zeroing, the opens and the clean stop remove and publish; the mappings record of the bind; and the handoff directory. The lock file is none of them: the run opens it and removes or replaces no entry there. The soak store's names stand apart, in [`stores`].
+/// The fixed names of the state directory at which a step of the run removes or replaces an entry by name, each by the cell's own constant: the cell's record and samples, which the cell's `begun` removes; the identity record of the admission; the stop mark, which a tenure's custody unlinks and installs; the owner file and its scope, which the zeroing, the opens and the clean stop remove and publish; the mappings record of the bind; and the handoff directory. The lock file is none of them: the run opens it and removes or replaces no entry there. Nor are the staging names at which the acquisition of the owner lock sweeps a file, `authority.tmp` and `authority-refused-` or `authority-unconfirmed-` with 64 lowercase hexadecimal digits and `.tmp`: the state directory keeps an entry at one of them by its name, through the binder's own rule in `kept_name`, and none is looked up through a link, since the sweep removes no link. The soak store's names stand apart, in [`stores`].
 const ACTED: [&str; 8] = [
     super::super::cell::record::RECORD,
     super::super::cell::record::SAMPLES,
