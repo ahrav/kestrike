@@ -7,7 +7,7 @@ use super::binder::Trusted;
 use super::eni::is_eni_id;
 use super::held_directory::HeldDirectory;
 use super::host::{Host, Kernel, volume_id_of};
-use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf};
+use super::mappings::{FORMAT_VERSION, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
@@ -151,6 +151,16 @@ pub fn record_reads(
             return said(
                 out,
                 &format!("record: none: {dir:?} holds no mappings record"),
+            );
+        }
+        // The reader's code alone would give one word to a record of another build's format and to an empty one,
+        // and no word of the format: the line states the format this build reads, which the record lacks.
+        Err(MappingsError::Version) => {
+            return said(
+                out,
+                &format!(
+                    "record: unread: Version: the record holds no line format={FORMAT_VERSION}, the format this build reads"
+                ),
             );
         }
         Err(error) => return said(out, &format!("record: unread: {error:?}")),

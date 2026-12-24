@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 46 |
+| Revision | 47 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -538,10 +538,14 @@ statements, and what does not:
   `names no entry` for three absent directories, `/run/kestrike` among them; with `its mode reads 0770` for a
   directory its group can write; with user 65534 and the words of the overflow user ID, at `/home`, for a directory
   below it; with the type it read for a directory of sysfs; with `is to stand:` for a path below a regular file;
-  and its line for a relative directory. It ran 0 times as root, 0 times beside a
-  running bind, 0 times behind a bind, 0 times under a mount over a device's entry and 0 times for a device whose
-  lock a driver write held, so no run shows a `driver:` line that ends in `/vfio-pci`, a cover's `unread:` line or a
-  read that passed its bound on a host.
+  and its line for a relative directory. With the format stated behind `record: unread: Version`, it ran 6 times
+  there: for an empty record, a record of format 3, one of format 5 and one with no `format` line it printed
+  `record: unread: Version: the record holds no line format=4, the format this build reads`; for a record with a
+  second address line, `record: unread: Format("nvme.bdf")`; and the four lines of the scratch record. Before
+  that form each of those four records printed `record: unread: Version` alone. It ran 0 times as root, 0 times
+  beside a running bind, 0 times behind a bind, 0 times under a mount over a device's entry and 0 times for a
+  device whose lock a driver write held, so no run shows a `driver:` line that ends in `/vfio-pci`, a cover's
+  `unread:` line or a read that passed its bound on a host.
 - The series of starts and its rule (step 3's Deviation): the rule's rows are the crate's two readings,
   `Host::registered_through` and `Host::opened_through`, in a test build, called in the order of
   `Host::check_unused`, on one aarch64 host (Graviton4 with 32 vCPUs, Amazon Linux 2023, Linux 6.12), over a planted
@@ -1556,9 +1560,12 @@ What the read does not see:
     reader refused it, as it refuses an entry that is no regular file, one above the tool's bound for a record
     (`MAPPINGS_BYTES`, 3276766), one that another user than root or the caller owns or that its group or others can
     write, and a text the tool's parser refuses, a key on two lines among them; `record: unread: opening` with the
-    directory names the open of the state directory, which failed behind the check of its path. The word then makes
-    no further read. `record:` with `instance=`, `boot=`, `nvme.volume=`, `nvme.bdf=`, `eni.id=` and `eni.bdf=`: the
-    reader took the record, and the line holds what it names, with `none` for a device it does not record.
+    directory names the open of the state directory, which failed behind the check of its path.
+    `record: unread: Version` names a record with no line of the format this inspector reads, and the line states
+    that format: a record of another build's format reads so, as under an inspector of another build than the
+    bind's, and so does an empty record. The word then makes no further read. `record:` with `instance=`, `boot=`,
+    `nvme.volume=`, `nvme.bdf=`, `eni.id=` and `eni.bdf=`: the reader took the record, and the line holds what it
+    names, with `none` for a device it does not record.
     `boot now:` holds the running boot's ID; a `host:` line in its place says that the instance ID or the boot ID
     could not be read as the kernel's own, and the word reads no device behind it. The word then reads the
     controller's `driver` link and its `driver_override`, one line each, only where the record is of the running

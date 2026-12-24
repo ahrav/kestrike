@@ -195,6 +195,19 @@ fn a_record_the_reader_refuses_is_one_line_and_no_further_read() {
         lines(&fixture, &whole, unread),
         ["record: unread: Format(\"nvme.bdf\")"]
     );
+    // A record of another format and an empty record read the format this build reads, as the writer's own
+    // record states it in its `format` line: the reader's code alone names no format for either.
+    let format = text
+        .lines()
+        .find(|line| line.starts_with("format="))
+        .expect("the writer states its format");
+    let version = format!(
+        "record: unread: Version: the record holds no line {format}, the format this build reads"
+    );
+    for other in [text.replace(format, "format=3"), String::new()] {
+        fs::write(&record, other).expect("the record is replaced");
+        assert_eq!(lines(&fixture, &whole, unread), [version.as_str()]);
+    }
     fs::write(&record, &text).expect("the record is restored");
     fs::set_permissions(&record, Permissions::from_mode(0o664)).expect("the mode is widened");
     let widened = lines(&fixture, &whole, unread);
