@@ -2373,6 +2373,7 @@
     "owner-attach-ended",
     "publication-stuck",
     "replacement-exhausted",
+    "replacement-issued",
     "retention-damage",
     "suffix-backlog-full"
    ],

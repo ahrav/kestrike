@@ -1626,6 +1626,56 @@ fn a_loop_rebuilt_after_each_empty_read_keeps_the_receipt_issued_and_counts_it_i
     assert_eq!((calls(&cell), settling_reads(&cell)), (0, 5));
 }
 
+#[test]
+fn a_loop_rebuilt_inside_each_settle_time_fires_replacement_issued_and_one_run_keeps_it_silent() {
+    use crate::failover::report::alarm_tests::controls::{self, Twin};
+    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    let window = window_of("replacement-issued");
+    let history = |rebuilt: bool| {
+        let (mut cell, lost) = lost_zone();
+        let held = cell.bounds.config().replacement;
+        let issued = issued_with(&mut cell, &lost, held);
+        cell.fixture.world.provider.volume_units = Some(held.units + 1);
+        let config = cell.bounds.config();
+        let settle_ticks = usize::try_from(config.create_settle_us / config.tick_us).unwrap();
+        let mut parts = Vec::new();
+        for tick in 0..window + 2 * settle_ticks {
+            if rebuilt && tick > 0 && tick % (settle_ticks / 2) == 0 {
+                cell.restart();
+            }
+            cell.tick();
+            parts.push(part_of(&mut cell));
+        }
+        (parts, receipt(&cell, 1), issued, settling_reads(&cell))
+    };
+    let (rebuilt, kept, issued, reads) = history(true);
+    assert_eq!(kept, Some(issued));
+    assert!(reads >= 4, "{reads}");
+    let (once, kept, issued, reads) = history(false);
+    let reopened = Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        ..issued
+    };
+    assert_eq!((kept, reads), (Some(reopened), 2));
+    for (at, (fault, clean)) in rebuilt.iter().zip(&once).enumerate() {
+        assert_eq!(fault.receipts, [0, 1, 0, 0], "status {at}");
+        assert!(fault.flags.store && clean.flags.store, "status {at}");
+    }
+    let twin = Twin {
+        fault: rebuilt[window - 1].receipts[1],
+        clean: once[window - 1].receipts[1],
+    };
+    assert_eq!(twin, controls::replacement_issued());
+    assert_eq!(
+        fired_on_parts("replacement-issued", &rebuilt[..window - 1]),
+        0
+    );
+    assert_eq!(fired_on_parts("replacement-issued", &rebuilt[..window]), 1);
+    assert_eq!(fired_on_parts("replacement-issued", &rebuilt), 1);
+    assert_eq!(fired_on_parts("replacement-issued", &once), 0);
+}
+
 /// The confirming read's raise write leaves the receipt unchanged. The next settling read commits the raise. The
 /// provider then admits the layout, and attempt 2's create follows that read by `create_backoff_us`, the wait
 /// after one failure.
