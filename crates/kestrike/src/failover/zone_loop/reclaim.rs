@@ -1372,8 +1372,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .get(&shard)
             .filter(|fencing| fencing.stands(held))
         {
-            Some(fencing) => !fencing.sent.is_empty() || fencing.inherited,
-            None => marked(held).is_some(),
+            Some(fencing) if !fencing.sent.is_empty() || fencing.inherited => true,
+            _ => marked(held).is_some(),
         }
     }
 

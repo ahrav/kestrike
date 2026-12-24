@@ -238,8 +238,8 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Step, attacher, closed_by_takeover, complete_loss, created, listed_layout, names_other_spare,
-    next_generation, pending, retired, unissuable,
+    Step, closed_by_takeover, complete_loss, created, listed_layout, names_other_spare,
+    next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fenced, sighted, sights};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, LoopClock, Witness};
@@ -1792,6 +1792,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(judged) => judged,
             Err(error) => return Err(self.failed(error)),
         };
+        let owed = (self.owed.get(&shard)).is_some_and(|owing| owing.fits(observed));
+        let lost = self.volumes.health(volume, self.ticks) == Some(Health::Lost);
+        if !owed && !lost && judged.volume().state >= VolumeState::Retired {
+            return Err(Verdict::Wait(Reason::Moved));
+        }
         if self.owed.len() >= OWED_MAX && !self.owed.contains_key(&shard) {
             return Err(Verdict::Alarm(Reason::Owed));
         }
@@ -1821,7 +1826,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 }
 
 fn spare_host_lost(view: &ZoneView, held: &ShardRecords) -> bool {
-    !retired(held) && attacher(held).is_some_and(|host| lost(view, host))
+    let made = pending(held).and_then(|receipt| created(held, receipt.phase.volume()?));
+    made.and_then(debtor).is_some_and(|host| lost(view, host))
 }
 
 /// The verdict that stops a replacement attached by `host`, or `None` when `view` reads `host` live and the directory
