@@ -374,7 +374,16 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let volume = current.versions(Family::VolumeRecord);
     assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
     let shard = current.versions(Family::ShardRecord);
-    assert_eq!((shard.reads, shard.writes), ((2, 4), (2, 4)));
+    assert_eq!((shard.reads, shard.writes), ((2, 7), (2, 4)));
+    assert_eq!(
+        (
+            records::WIDE_SHARD_VERSION,
+            records::WIDE_STANDBY_VERSION,
+            records::WIDE_SINGLE_REACH_VERSION,
+        ),
+        (5, 6, 7),
+        "one wide version for each record length, each inside the declared reads and above the declared writes"
+    );
     assert_eq!(
         (
             records::SHARD_VERSION,
@@ -506,6 +515,116 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
         ),
     ] {
         assert_eq!(compatible(&present, &target), expected, "{what}");
+    }
+}
+
+#[test]
+fn this_build_reads_shard_formats_2_to_7_and_stands_beside_their_writer_and_beside_the_landed_build()
+ {
+    let current = FormatSet::current();
+    let with_shard = |reads, writes| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::ShardRecord.position()] = Versions { reads, writes };
+        FormatSet::new(rows).unwrap()
+    };
+    let landed = with_shard((2, 4), (2, 4));
+    let short = with_shard((2, 5), (2, 4));
+    let writer = with_shard((2, 7), (2, 7));
+    assert_eq!(
+        current.versions(Family::ShardRecord),
+        Versions {
+            reads: (2, 7),
+            writes: (2, 4)
+        },
+        "this build declares reads of 2 to 7 over writes of 2 to 4"
+    );
+    let unread = Family::ShardRecord;
+    for top in [5, 6, 7] {
+        let writes = with_shard((2, top), (2, top));
+        assert_eq!(
+            (compatible(&current, &writes), compatible(&writes, &current)),
+            (Ok(()), Ok(())),
+            "a writer of versions up to {top} beside this build, in both orders"
+        );
+        assert_eq!(
+            (compatible(&landed, &writes), compatible(&writes, &landed)),
+            (
+                Err(FormatRefusal::PresentReads(unread)),
+                Err(FormatRefusal::TargetReads(unread))
+            ),
+            "a writer of versions up to {top} beside the landed build, in both orders"
+        );
+    }
+    let cases = [
+        ("this build over the landed build", landed, current, Ok(())),
+        (
+            "this build rolled back to the landed build",
+            current,
+            landed,
+            Ok(()),
+        ),
+        (
+            "a writer of the wide versions over this build",
+            current,
+            writer,
+            Ok(()),
+        ),
+        (
+            "the writer rolled back to this build",
+            writer,
+            current,
+            Ok(()),
+        ),
+        (
+            "the writer over a build that reads 2 to 4",
+            landed,
+            writer,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the writer rolled back to a build that reads 2 to 4",
+            writer,
+            landed,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+        (
+            "the writer over a build that reads 2 to 5",
+            short,
+            writer,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the writer rolled back to a build that reads 2 to 5",
+            writer,
+            short,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+        ("the writer beside itself", writer, writer, Ok(())),
+    ];
+    for (id, (what, present, target, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(id as u64 + 2, NEW);
+        release.formats = vec![(OLD, present), (NEW, target)];
+        let command = Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        };
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        let decision = match expected {
+            Ok(()) => Decision::Accepted,
+            Err(_) => Decision::Refused(Reason::Incompatible),
+        };
+        assert_eq!(outcome.decisions, [decision], "{what}");
+        assert_eq!(outcome.admitted.is_empty(), expected.is_err(), "{what}");
     }
 }
 
@@ -917,6 +1036,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         assert_eq!(Family::ALL[at], family);
         let versions = current.versions(family);
         let reads = match family {
+            Family::ShardRecord => (range.0, records::WIDE_SINGLE_REACH_VERSION.into()),
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_READ_FORM),
             Family::Watermark => {

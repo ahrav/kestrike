@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -1203,7 +1204,8 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
             local.case(),
             super::super::super::subcommands::Started::Case,
         ),
-    );
+    )
+    .unwrap();
     let exact = words.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(words[exact + 1], OWNER_CASE);
     assert!(words.contains(&format!("--setenv=KESTRIKE_CELL_SERIAL={LOCAL_SERIAL}")));
@@ -5472,8 +5474,8 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
             let row = format!("{kind} {arm}");
             let scratch = Scratch::checked();
             let env = [
-                (UNRECORDED, scratch.path().to_str().unwrap()),
-                (UNRECORDED_ROW, row.as_str()),
+                (UNRECORDED, scratch.path().as_os_str()),
+                (UNRECORDED_ROW, OsStr::new(&row)),
             ];
             let child = crate::exact_child::ExactChild::spawn(case, &env).unwrap();
             let limit = Instant::now() + Duration::from_secs(CHILD_LIMIT_S);
@@ -7045,6 +7047,6 @@ fn the_kinds_owner_subcommand_names_the_case_the_owner_unit_runs() {
     assert_eq!(Subcommand::KindsOwner.case_name(), super::OWNER_CASE);
     assert_eq!(
         lane(super::OWNER_CASE, Started::Binary),
-        ["kinds-owner".to_owned()]
+        Ok(vec!["kinds-owner".to_owned()])
     );
 }

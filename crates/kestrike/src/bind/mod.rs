@@ -32,8 +32,8 @@
 //!   shared IOMMU group refuses. A failed step restores the recorded driver
 //!   and override where it can and reports the device's actual state.
 //! - A failed bind restores only the devices it moved. Release runs only
-//!   while no process holds the owner lock, and only on the running kernel
-//!   and VFIO modules the record approves. It opens a guard on the VFIO
+//!   while no process holds the owner lock, and restores only on the running
+//!   kernel and VFIO modules the record approves. It opens a guard on the VFIO
 //!   group file of each recorded device on `vfio-pci`, which the kernel
 //!   grants while no process holds the group or one of its devices, checks
 //!   the opened file against the group device sysfs names and the group's
@@ -41,6 +41,11 @@
 //!   restores. It restores exactly the recorded driver and override,
 //!   verifies them, and reports each device's actual state when a step
 //!   fails.
+//! - For an earlier-boot record from the same instance, release removes the
+//!   record when each recorded device has its kind's kernel driver and a PCI
+//!   pair the record admits at its recorded address. Release keeps the
+//!   record otherwise. Every device keeps its driver, override and network
+//!   state.
 //! - The [`Mappings`] file is written atomically and records the instance,
 //!   the boot, and each bound device's identity, geometry and original
 //!   driver and override, and names its one format; the binder and the
@@ -51,7 +56,10 @@
 //!   stamps them (`Host::shown_instance_and_boot`).
 //! - The dataplane ENI is the one secondary interface the configured ENI ID
 //!   names in the instance metadata, which lists exactly one IPv4 address
-//!   for it, inside its subnet and on its device. Its permanent MAC names
+//!   for it, inside its subnet, the address of one station (not the
+//!   unspecified address, a loopback or a multicast address, or the limited
+//!   broadcast address), and on
+//!   its device. Its permanent MAC names
 //!   one network device on `ena` with a PCI ID the pinned driver supports,
 //!   alone in its IOMMU group, carrying neither the main IPv4 table's
 //!   default route, an IPv6 default route, nor a global IPv6 address. Bind
@@ -249,6 +257,8 @@ mod cut_tests;
 mod derived_flags_tests;
 mod eni;
 #[cfg(test)]
+mod eni_classes_tests;
+#[cfg(test)]
 mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
@@ -331,6 +341,9 @@ mod reading_order_tests;
 // The record writer's create-only form has its callers in tests and in the lab build's provision.
 #[cfg(any(test, kestrike_lab))]
 mod record_create;
+mod record_reads;
+#[cfg(test)]
+mod record_reads_tests;
 #[cfg(test)]
 mod record_removal_tests;
 pub(crate) mod record_step;
@@ -363,6 +376,9 @@ mod rings_tests;
 mod round_trip_tests;
 #[cfg(test)]
 mod staging_sweep_tests;
+mod starts;
+#[cfg(test)]
+mod starts_tests;
 mod tool;
 #[cfg(test)]
 pub(crate) mod tool_tests;
@@ -400,15 +416,18 @@ pub use authority::FreshRecords;
 pub(crate) use authority::private_read;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
-    UNCONFIRMED_PREFIX, authority_directory, named_volatile,
+    STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, authority_directory, named_volatile,
+    state_file_cause,
 };
+#[cfg(test)]
+pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EniRequest, PathFault, RELEASE_SCOPE,
-    StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
-    private_state_dir,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
+    Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
+    private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
-pub use eni::{Eni, EniError, NetState, is_eni_id};
+pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 pub use held_directory::reaches_held;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use held_directory::reopened_regular;
@@ -429,9 +448,7 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-#[cfg(any(test, kestrike_lab))]
-pub(crate) use lock::LOCK_NAME;
-pub(crate) use lock::{DEVICE_LOCKS, OwnerLockShare, open_directory, overflow_uid};
+pub(crate) use lock::{DEVICE_LOCKS, LOCK_NAME, OwnerLockShare, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
@@ -444,8 +461,10 @@ pub(crate) use mappings::{
     sweep, sweep_at,
 };
 pub(crate) use mappings::{Unconfirmed, Unsynced};
-pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use record_create::Taken;
+pub use record_reads::{Asked, Sysfs, bounded, record_reads};
+pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
 pub(crate) use tool::{Word, raw};
 pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};
