@@ -31,15 +31,16 @@ use std::process::Stdio;
 
 pub use left::LEFT;
 pub use range::{chain, gained, ranged};
+use rule::taken;
 pub use rule::{
-    ENDINGS, Finding, bounded, faults, faults_within, findings, launches, listed, scanned, source,
-    starts,
+    ENDINGS, Finding, Spent, bounded, faults, faults_within, findings, launches, listed, scanned,
+    source, starts,
 };
-use tree::STALL;
 pub use tree::{
     Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,
     output, output_of, output_within, read, read_within, rows, verdict,
 };
+use tree::{STALL, full};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::git::{caller_environ, git_spawned};
@@ -197,14 +198,22 @@ fn commit(start: Start<'_>, option: &str, rev: &OsStr) -> Result<String, String>
 }
 
 /// `verdicts` judges each tree of `mode` and returns its label, `the index` or the commit's
-/// full object ID, alongside that tree's faults.
-fn verdicts(start: Start<'_>, mode: &Mode) -> Result<Vec<(String, Vec<String>)>, String> {
-    let tree = |id: String| -> Result<(String, Vec<String>), String> {
-        let faults = judged(start, Tree::Commit(&id))?;
+/// full object ID, alongside that tree's faults. The fault lines of every tree are charged to
+/// `room`.
+fn verdicts(
+    start: Start<'_>,
+    mode: &Mode,
+    room: &mut u64,
+) -> Result<Vec<(String, Vec<String>)>, String> {
+    let mut tree = |id: String| -> Result<(String, Vec<String>), String> {
+        let faults = judged(start, Tree::Commit(&id), room)?;
         Ok((id, faults))
     };
     match mode {
-        Mode::Staged => Ok(vec![("the index".to_owned(), judged(start, Tree::Staged)?)]),
+        Mode::Staged => {
+            let faults = judged(start, Tree::Staged, room)?;
+            Ok(vec![("the index".to_owned(), faults)])
+        }
         Mode::Pushed => {
             let mut input = Vec::new();
             io::stdin()
@@ -217,7 +226,7 @@ fn verdicts(start: Start<'_>, mode: &Mode) -> Result<Vec<(String, Vec<String>)>,
         Mode::Commit(rev, Some(base)) => {
             let head = commit(start, "--commit", rev)?;
             let base = commit(start, "--since", base)?;
-            ranged(start, &head, &base)
+            ranged(start, &head, &base, room)
         }
     }
 }
@@ -288,16 +297,22 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             Ok(())
         })
     };
-    let judged = match verdicts(&start, &mode) {
+    // One room holds the fault lines of every tree of the run, each with the words that name
+    // its tree in the text below.
+    let mut room = FOUND;
+    let judged = match verdicts(&start, &mode, &mut room) {
         Ok(judged) => judged,
         Err(sentence) => return refused(&sentence),
     };
     let (mut passed, mut failed) = (String::new(), String::new());
-    for (words, faults) in &judged {
+    for (words, faults) in judged {
         if faults.is_empty() {
             passed.push_str(&format!("{NAME}: {words}: the tree holds no Python\n"));
         }
         for fault in faults {
+            if let Err(spent) = taken(NAME.len() + words.len() + 5, &mut room) {
+                return refused(&full(spent));
+            }
             failed.push_str(&format!("{NAME}: {words}: {fault}\n"));
         }
     }

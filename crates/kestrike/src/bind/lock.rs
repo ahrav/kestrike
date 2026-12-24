@@ -106,6 +106,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use super::behind_open::Opened;
 use super::held_directory::{HeldDirectory, reopened_write_only};
 use super::mappings::{
     Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
@@ -169,14 +170,14 @@ const LOCK_PIN: libc::c_int = libc::O_PATH | libc::O_NOFOLLOW;
 
 /// Opens for writing alone the lock entry `pinned` pins, where the pin reads a regular file. The type is read
 /// on the pin: an open for data shows a FIFO's reader a writer and can act on a device, and the refusal behind
-/// such an open takes neither back.
+/// such an open takes neither back. `name` names the entry in the error of [`reopened_write_only`].
 ///
 /// # Errors
 ///
 /// The error of the pin's metadata read; `ELOOP` for a symbolic link, as an open that follows no final link
 /// returns; `PermissionDenied` for every other entry that is no regular file; and the error of
 /// [`reopened_write_only`] for a regular file.
-fn standing(pinned: &File) -> io::Result<File> {
+fn standing(name: &OsStr, pinned: &File) -> io::Result<File> {
     let kind = pinned.metadata()?.file_type();
     if kind.is_symlink() {
         return Err(io::Error::from_raw_os_error(libc::ELOOP));
@@ -184,13 +185,14 @@ fn standing(pinned: &File) -> io::Result<File> {
     if !kind.is_file() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    reopened_write_only(pinned)
+    reopened_write_only(name, pinned)
 }
 
 /// Takes the lock of the device lock entry at `path`. An entry that stands is pinned and opened as [`standing`]
 /// opens it. An absent entry is made with `mode` by an exclusive create, and an entry that stands by then is
 /// pinned in its turn.
 fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
+    let name = path.file_name().unwrap_or(path.as_os_str());
     let pinned = || {
         OpenOptions::new()
             .read(true)
@@ -209,12 +211,12 @@ fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
                 .open(path);
             match made {
                 Err(stands) if stands.kind() == io::ErrorKind::AlreadyExists => {
-                    standing(&pinned()?)?
+                    standing(name, &pinned()?)?
                 }
                 made => made?,
             }
         }
-        pinned => standing(&pinned?)?,
+        pinned => standing(name, &pinned?)?,
     };
     locked(file)
 }
@@ -277,15 +279,6 @@ impl OwnerLock {
     ///   link on a `nosymfollow` mount.
     /// - `PermissionDenied` where the held directory's own descriptor reads a file system type that
     ///   `local_fs::local` refuses, or where that read fails, ahead of any `bind.lock` entry.
-    /// - The error of the opened directory's metadata read. Then the error of the read of
-    ///   `/proc/sys/kernel/overflowuid`, which keeps the read's kind and names the path, `InvalidData` for
-    ///   text there other than decimal digits and one line feed, and `PermissionDenied` that carries
-    ///   [`OverflowUserRefusal`] for a directory whose owner reads as that ID; each stands ahead of the lock
-    ///   entry's open. Then, where the directory holds no `bind.lock`
-    ///   entry: the error of the read of `/proc/thread-self`, whose owner is the calling thread's effective
-    ///   user; `PermissionDenied`, with no file made, for a caller that is another user than the directory's
-    ///   owner; and the create's error. A create that finds an entry another acquisition made meanwhile
-    ///   pins that entry, with the errors of an entry that stands below.
     /// - `WouldBlock` while another holder has the lock. For an entry that stands, the error of its pin,
     ///   which follows no final link, then the error of the pin's metadata read; then, read on the pin
     ///   with no open for data, `ELOOP` for a symbolic link and `PermissionDenied` for every other entry
@@ -364,11 +357,12 @@ impl OwnerLock {
             ));
         }
         // LOCK-FILE: the pin makes no file. A file is made only where none stands, by a caller that is the directory's owner.
-        let file = match directory.entry(OsStr::new(LOCK_NAME), LOCK_PIN, 0) {
+        let name = OsStr::new(LOCK_NAME);
+        let file = match directory.entry(name, LOCK_PIN, 0) {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
                 Self::made(&directory, owner)?
             }
-            pinned => standing(&pinned?)?,
+            pinned => standing(name, &pinned?)?,
         };
         // LOCK-FILE: the owner is read from the descriptor the lock is taken on, ahead of the lock.
         let found = file.metadata()?;
@@ -431,7 +425,7 @@ impl OwnerLock {
         super::replay_control::act_ahead_of("ownerLockMade");
         match directory.entry(name, create, LOCK_MODE) {
             Err(stands) if stands.kind() == io::ErrorKind::AlreadyExists => {
-                standing(&directory.entry(name, LOCK_PIN, 0)?)
+                standing(name, &directory.entry(name, LOCK_PIN, 0)?)
             }
             made => made,
         }
@@ -538,6 +532,13 @@ impl OwnerLock {
         &self.directory
     }
 
+    /// The kernel releases the file lock when the last descriptor held by the `OwnerLock` or its shares closes.
+    pub(crate) fn share(&self) -> io::Result<OwnerLockShare> {
+        self._file
+            .try_clone()
+            .map(|file| OwnerLockShare { _file: file })
+    }
+
     /// `take_kept` returns the staging entries the acquisition sweep retained, and leaves the lock holding none.
     pub(crate) fn take_kept(&mut self) -> Vec<KeptStaging> {
         std::mem::take(&mut self.kept)
@@ -567,6 +568,11 @@ impl OwnerLock {
     ) -> Result<Mappings, MappingsError> {
         Mappings::read_in_where(&self.directory, OsStr::new(MAPPINGS_NAME), accept)
     }
+}
+
+#[derive(Debug)]
+pub(crate) struct OwnerLockShare {
+    _file: File,
 }
 
 /// The refusal of an owner lock whose file another user owns than the directory it stands in, which
@@ -631,8 +637,6 @@ impl DeviceLock {
     ///   `/proc` or the kernel predates Linux 3.17.
     /// - `InvalidInput` when `bdf` is not a canonical PCI address: `dddd:bb:dd.f` in lowercase hexadecimal with the
     ///   device below 32 and the function below 8.
-    /// - If reading `/proc/sys/kernel/overflowuid` fails, `acquire` returns an error that preserves the read error's
-    ///   kind and names the path.
     /// - `InvalidData` when `/proc/sys/kernel/overflowuid` holds text other than decimal digits and one line feed.
     /// - `PermissionDenied` when the expected owner is the kernel's overflow user ID. Every check above runs before
     ///   `dir` is touched.
@@ -738,9 +742,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// A regular file at `path` must contain ASCII decimal digits representing a `u32`, followed by one line feed. The
-/// function reports `InvalidData` for input longer than [`OVERFLOW_BYTES`] bytes. A failed open or read keeps its
-/// kind, and every error's message names `path`.
 pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
     let unread = |error: io::Error| {
         OverflowUserRefusal::error(
@@ -756,8 +757,11 @@ pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
             format!("{} reads {shown}", path.display()),
         )
     };
-    let bytes = super::host::Host::regular(path)
-        .and_then(|file| super::host::Host::bytes_within(file, OVERFLOW_BYTES))
+    let bytes = HeldDirectory::regular_at(path, false)
+        .and_then(|file| {
+            let read = || super::host::Host::bytes_within(file, OVERFLOW_BYTES);
+            Opened::Named(path.as_os_str()).read("read", read)
+        })
         .map_err(unread)?
         .ok_or_else(|| malformed(format!("more than {OVERFLOW_BYTES} bytes")))?;
     let text = String::from_utf8(bytes).map_err(|error| malformed(format!("{error}")))?;

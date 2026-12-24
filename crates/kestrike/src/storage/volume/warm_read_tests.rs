@@ -634,6 +634,7 @@ fn held<'s, D: super::super::super::device::Disk>(
         );
         let claimed = volume.metadata.commands.iter().flatten().count() as u32;
         if claimed > 0 {
+            // While the volume initializes, a claimed metadata cell holds a bootstrap probe or a warm `Target::Slot` read. Under `ReadShare::Lent`, `write_room` lends read slots only when every metadata cell is free.
             let unclaimed = volume.storage.metadata_commands.saturating_sub(claimed);
             assert_eq!(
                 volume.write_room(),
@@ -1384,17 +1385,19 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                 maintenance,
                 source,
                 |storage, volume, control| {
-                    for _ in 0..staged {
-                        control.refuse_next(full);
-                    }
                     let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    if staged > 0 {
+                        control.tick(staged as u32);
+                        control.refuse_next(full);
+                        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    }
                     assert_eq!(
                         (
                             prefix_reads(control).len(),
                             control.outstanding(),
                             volume.metadata.staged as usize
                         ),
-                        (flight, flight, staged),
+                        (flight + staged, flight, staged),
                         "{cut:?}: {flight} slot reads at the device and {staged} staged over {maintenance} buffers"
                     );
                     match cut {
@@ -1428,7 +1431,7 @@ fn a_close_a_device_loss_or_a_withdrawal_with_several_slot_reads_in_flight_insta
                     assert_eq!(volume.recovery_report().warm.installed, 0, "{cut:?}");
                     assert_eq!(writes(control), 0, "{cut:?}");
                     let peak = volume.recovery_report().warm_reads_peak as usize;
-                    assert_eq!(peak, flight, "{cut:?}");
+                    assert_eq!(peak, flight + staged, "{cut:?}");
                 },
             );
             assert!(*store.borrow() == before, "{cut:?}: the media is unchanged");
@@ -1542,7 +1545,20 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
                 reads[..3].iter().all(|(start, _)| *start >= region_start),
                 "the suffix blocks are read first: {reads:?}"
             );
-            assert_eq!(reads.len(), 3 + named.units as usize);
+            assert_eq!(
+                reads.len(),
+                5 + named.units as usize,
+                "three suffix blocks, each slot unit, and the tail's block and the block behind it once more: {reads:?}"
+            );
+            let issues = |lsn: u64| {
+                let at = region_start + lsn * IO_UNIT as u64;
+                reads.iter().filter(|read| read.0 == at).count()
+            };
+            assert_eq!(
+                [0, 1, 2].map(issues),
+                [1, 2, 2],
+                "block 1 holds the suffix's first hole: {reads:?}"
+            );
             assert_eq!(resident(storage), 2);
             assert_eq!(
                 units(storage).0,
@@ -1650,7 +1666,7 @@ fn aliased_open(
         )
     };
     relaunch_sourced(store, maintenance, source, |storage, volume, control| {
-        let (mut first, mut most) = (None, 0);
+        let (mut first, mut confirmed, mut most) = (None, false, 0);
         for at in 0..128u32 {
             if !volume.readiness().initializing() {
                 break;
@@ -1668,6 +1684,10 @@ fn aliased_open(
                 control.fault(token, Fault::CorruptSuccess);
                 first = Some((token, at + 4));
             }
+            if let (false, Some(&(token, _))) = (confirmed, reads.get(2)) {
+                control.fault(token, Fault::CorruptSuccess);
+                confirmed = true;
+            }
             let events = control.capture().events;
             let ended = |token| {
                 events.iter().any(|event| {
@@ -1677,7 +1697,10 @@ fn aliased_open(
             let held = reads.iter().filter(|&&(token, _)| !ended(token)).count();
             most = most.max(held);
         }
-        assert!(first.is_some(), "the open reads the shared range");
+        assert!(
+            first.is_some() && confirmed,
+            "the open reads the shared range for each suffix and the first hole once more"
+        );
         let report = volume.recovery_report().warm;
         let outcome = volume.metadata_outcome();
         let served = if outcome == MetadataOutcome::Open {
@@ -2954,7 +2977,7 @@ fn a_warm_load_above_the_recovery_io_share_defers_its_slot_reads_and_installs_ev
 
 /// Slot reads take the recovery I/O share as they reach the device: while the device turns every submit away as full
 /// for five intervals from the attach's first tick, both slot reads wait staged in the two metadata cells and each
-/// refusal returns its charge, so both cells' submits reach the device at every tick of the span. The tick after the
+/// refusal returns its charge. A tick ends its submits at the first one the device queue refuses as full, so the first cell's submit reaches the device at every tick of the span and the second waits behind it. The tick after the
 /// last scripted refusal is consumed, the first read reaches the device, and the second waits until the first read's
 /// bytes drain from the share's bucket, which holds one slot read beside the suffix reserve, so the two staged reads
 /// never land together. The load installs every captured entry with the writer's units.
@@ -2995,8 +3018,8 @@ fn slot_reads_staged_behind_a_full_device_queue_keep_the_share_s_spacing() {
             }
             let consumed = control.refused(Origin::Script);
             if now < 1 + 5 * INTERVAL {
-                // Two refusals queued at each tick's start refuse both staged cells' submits of that tick.
-                while queued < consumed + 2 {
+                // One refusal queued at each tick's start refuses the first staged cell's submit, which ends that tick's submits.
+                while queued < consumed + 1 {
                     control.refuse_next(full);
                     queued += 1;
                 }
@@ -3026,8 +3049,8 @@ fn slot_reads_staged_behind_a_full_device_queue_keep_the_share_s_spacing() {
             }
         }
         assert!(
-            control.refused(Origin::Script) >= 10 * INTERVAL as usize - 2,
-            "the device refused both staged reads at every tick of the full span"
+            control.refused(Origin::Script) >= 5 * INTERVAL as usize - 1,
+            "the device refused the first staged read at every tick of the full span"
         );
         let reopened = reopened.expect("the scripted refusals were consumed");
         assert_eq!(
@@ -6768,8 +6791,11 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
             let starts = slot_starts(control);
             let read = |lsn: u64| starts.iter().filter(|&&start| start == at(lsn)).count();
             assert!(
-                (0..blocks).all(|lsn| read(lsn) == 1),
-                "case {case}: each block of the region is read once, alone: {starts:?}"
+                (0..blocks).all(|lsn| {
+                    let hole = lsn == 0 && faults.iter().all(|(start, _)| *start != at(0));
+                    read(lsn) == 1 + usize::from(hole)
+                }),
+                "case {case}: each block is read alone, the block of a first hole that its read returned twice: {starts:?}"
             );
             let refusal = LoadRefusal::Unreadable;
             assert_eq!(
