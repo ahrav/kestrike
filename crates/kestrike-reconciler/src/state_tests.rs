@@ -34,7 +34,9 @@ impl Drop for Counted {
 }
 
 /// A spawn copies the descriptor table, and the copy holds each open state directory's `flock` until the child's exec.
-fn spawned(command: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+pub(crate) fn spawned(
+    command: &mut std::process::Command,
+) -> std::io::Result<std::process::Output> {
     use std::time::{Duration, Instant};
     let spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
     let until = Instant::now() + Duration::from_secs(60);

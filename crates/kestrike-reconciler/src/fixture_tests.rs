@@ -8,11 +8,12 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::panic::{UnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use crate::fixture::{Scratch, held};
+use crate::state::tests::spawned;
 
 /// The file each case writes into a directory the fixture must leave.
 const MARKER: &str = "marker";
@@ -326,12 +327,16 @@ fn the_open_refuses_a_link_and_a_directory_that_holds_an_entry() {
 }
 
 /// Runs the case `case` of this test binary alone in the process that `command` starts, and fails the calling
-/// case with the child's output unless that one case passes there. `command` ends in the binary's path.
+/// case with the child's output unless that one case passes there. `command` ends in the binary's path. The
+/// process starts through [`spawned`], so it is forked while no state case holds a scratch directory, and it
+/// gets no standard input.
 fn run_alone(command: &mut Command, case: &str) {
-    let output = command
-        .args([case, "--exact", "--nocapture", "--test-threads", "1"])
-        .output()
-        .unwrap();
+    let output = spawned(
+        command
+            .args([case, "--exact", "--nocapture", "--test-threads", "1"])
+            .stdin(Stdio::null()),
+    )
+    .unwrap();
     let printed = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && printed.contains("test result: ok. 1 passed"),
