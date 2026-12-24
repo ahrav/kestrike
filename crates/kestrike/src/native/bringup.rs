@@ -56,19 +56,18 @@
 //!   as its drop stops it, with its lease kept. A proof of the port's own
 //!   device that the caller's stage returns retires the port's lease and
 //!   none of the caller's. A lease that a caller's failed attach kept holds
-//!   the release at [`ReleaseStage::Undo`], ahead of the teardown watchdog.
+//!   the release at [`ReleaseStage::Undo`], behind the proven stop of the
+//!   functions and ahead of the teardown watchdog.
 //! - A start that its registration, its caller's attach or its port's
-//!   attach refuses holds no port, and the environment's probe has enabled
-//!   each function it was allowed that stands on `vfio-pci`. Its release
-//!   stops those functions
-//!   itself, at [`ReleaseStage::PortStop`], under every DMA policy: it
-//!   clears the bus mastering of each, and each clear's read-back is the
-//!   proof, behind the caller's stop and ahead of the undo, the
-//!   environment's finish and the arena's release. A recorded function on
-//!   another driver takes no write: the probe enabled no such function. A
-//!   clear that gives no
-//!   proof, and a recorded function whose driver cannot be read, hold the
-//!   release there as unproven, so nothing is undone,
+//!   attach refuses holds no port, and the environment's probe can have
+//!   enabled each function it was allowed. Its release stops those
+//!   functions itself, at [`ReleaseStage::PortStop`], under every DMA
+//!   policy: it clears the bus mastering of each, and each clear's
+//!   read-back is the proof, behind the caller's stop and ahead of the
+//!   undo, the environment's finish and the arena's release. The
+//!   dataplane's stop ([`stop_allowed`]) says which recorded function
+//!   takes the write. A stop that gives no proof holds the release there
+//!   as unproven, so nothing is undone,
 //!   finished or unmapped behind a function that may still reach memory,
 //!   and asks nothing of the supervisor: the caller reads the hold. An
 //!   exit is no such proof, so a refused start does not leave the stop to
@@ -116,6 +115,7 @@ use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
+use super::pci::Function;
 use super::recovery::RecoveryWatch;
 use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, Retained,
@@ -206,8 +206,9 @@ pub enum ReleaseStage {
     CallerStop,
     /// The port stops with its proof. A port that arrives stopped, by its
     /// body or by the burst's settle, gives the proof it holds and is not
-    /// stopped again. A start that attached no port stops here every
-    /// function the environment was allowed that stands on `vfio-pci`: it
+    /// stopped again. A start refused behind its environment's stage that
+    /// attached no port stops here each function the environment was
+    /// allowed that stands on `vfio-pci` or on no driver: it
     /// clears the bus mastering of each, and each clear's read-back is that
     /// function's proof.
     PortStop,
@@ -215,7 +216,7 @@ pub enum ReleaseStage {
     HeaderPool,
     PayloadPool,
     /// The registration takes the port's proof and is undone under the teardown watchdog.
-    /// A lease that a caller's failed attach kept ends the release here, ahead of the watchdog.
+    /// A lease that a caller's failed attach kept ends the release here, behind the functions' stop and ahead of the watchdog.
     Undo,
     PortClose,
     CallerDetach,
@@ -310,16 +311,18 @@ pub enum Cause<E> {
     /// release and the undo do not run, and a started port stops as its
     /// drop stops it, with its lease kept. Behind a caller's attach that
     /// failed with its lease kept, the release ends at
-    /// [`ReleaseStage::Undo`], ahead of the teardown watchdog.
+    /// [`ReleaseStage::Undo`], behind the proven stop of the functions and
+    /// ahead of the teardown watchdog.
     CallerUnstopped(u32),
     /// The port's stop gave no proof. Where the stop stayed unproven, the
     /// port keeps its lease and asked its supervisor to contain. Where the
     /// body took the proof of the port it handed back, the port holds no
     /// lease, the release called no stop of it and nothing was asked. Where
-    /// the start attached no port, the clear of a function the environment
-    /// was allowed failed or did not read back, or that function's driver
-    /// could not be read, so it may still reach memory, and nothing was
-    /// asked.
+    /// the start attached no port, the stop of a function the environment
+    /// was allowed gave no proof: its clear failed or did not read back, it
+    /// did not open, its driver could not be read, or the bind module
+    /// refused its recorded address or its `config` or `reset` path. It may
+    /// still reach memory, and nothing was asked.
     Unproven,
     /// A pool came back from its release with this report. `outstanding` is
     /// the count its release gate read when it came back: payload
@@ -426,8 +429,8 @@ pub trait CallerStage<P: Platform> {
     /// `registration`, and the release asks it for neither a stop proof nor
     /// a detach. A refused attach whose own rollback detach was refused
     /// leaves its lease counted on the registration, and the release then
-    /// holds at the undo with [`Cause::CallerUnstopped`], ahead of the
-    /// teardown watchdog.
+    /// holds at the undo with [`Cause::CallerUnstopped`], behind the proven
+    /// stop of the functions and ahead of the teardown watchdog.
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Self::Error>;
 
     /// Up, behind verify: checks the device over the verified registration.
@@ -628,8 +631,8 @@ pub(crate) trait Stages<P: Platform> {
     fn port_back<'e>(&mut self, burst: Burst<'_, EnaPort<'e>>) -> EnaPort<'e>;
     fn stop_port(&mut self, port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven>;
     /// The stop of a start that attached no port: clears the bus mastering
-    /// of every function the environment was allowed from `mappings` that
-    /// stands on `vfio-pci`, each clear with its read-back.
+    /// of each function the environment was allowed from `mappings` that
+    /// stands on `vfio-pci` or on no driver, each clear with its read-back.
     fn stop_allowed(&mut self, mappings: &Mappings) -> Result<(), Unproven>;
     fn release_pool<'a>(
         &mut self,
@@ -847,7 +850,7 @@ impl<P: Platform> Stages<P> for Native {
     }
 
     fn stop_allowed(&mut self, mappings: &Mappings) -> Result<(), Unproven> {
-        stop_allowed(&Host::system(), mappings)
+        stop_allowed(&Host::system(), mappings, Function::open)
     }
 
     fn release_pool<'a>(
@@ -1465,13 +1468,12 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
     }
 
     /// The port's stop stage of a start that attached no port: the
-    /// environment's probe enabled every function it was allowed that
-    /// stands on `vfio-pci`, and no
-    /// port's stop clears one. A clear that gives no proof holds the release
-    /// here as unproven, with nothing asked of the supervisor. The stage
-    /// stands ahead of the teardown watchdog's arming, as a port's stop
-    /// does: each clear is one write of a command register and its
-    /// read-back.
+    /// environment's probe can have enabled each function it was allowed,
+    /// and no port's stop clears one. A stop that gives no proof holds the
+    /// release here as unproven, with nothing asked of the supervisor. The
+    /// stage stands ahead of the teardown watchdog's arming, as a port's
+    /// stop does: each clear is one write of a command register between two
+    /// reads of it, and waits on no thread.
     fn stop_allowed<E>(&mut self) -> Result<(), Refused<E>> {
         let stage = ReleaseStage::PortStop;
         self.stages

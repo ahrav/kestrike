@@ -11,7 +11,7 @@ use crate::bind::Host;
 pub(super) struct Dir(pub(super) PathBuf);
 
 /// Writes into `dir` the `config` and the write-only `reset` of a scripted function, as [`Dir::new`] describes them.
-fn function_files(dir: &Path, command: u16, capabilities: Option<bool>) {
+pub(super) fn function_files(dir: &Path, command: u16, capabilities: Option<bool>) {
     let mut config = [0u8; 256];
     config[4..6].copy_from_slice(&command.to_le_bytes());
     if let Some(flr) = capabilities {
@@ -202,8 +202,8 @@ fn refusal(refused: io::Error) -> (io::ErrorKind, String) {
     (refused.kind(), refused.to_string())
 }
 
-/// What opens the function at an address of a host for a case: the port's opener, or the planted opener of a control.
-type Opener = fn(&Host, &str) -> io::Result<Function>;
+/// What opens the function at an address of a host for a case: the port's opener, the planted opener of a control, or a case's opener over a scratch host's ordinary files.
+pub(super) type Opener = fn(&Host, &str) -> io::Result<Function>;
 
 /// The planted opener of the controls over a covered attribute: the port's opener with its call of [`Host::function_attributes`] removed. It opens `config` and `reset` by their unjudged paths through the opener's own [`attribute`], drops the two descriptors that would give, and builds the function through [`Function::file_backed`]. On a scratch host it ends at its first call, which refuses the ordinary `config`.
 fn open_with_no_door(host: &Host, bdf: &str) -> io::Result<Function> {

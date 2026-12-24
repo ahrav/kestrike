@@ -79,7 +79,7 @@ pub(super) const UP: [Stage; 16] = [
 /// The release order, each stage beside the acquisition it ends: a release
 /// runs, in this order, the stages whose acquisition completed. The port's
 /// stop stands beside the environment's stage: where no port attached, it
-/// stops the functions that stage's probe enabled.
+/// stops the functions that stand on `vfio-pci` or on no driver.
 const DOWN: [(ReleaseStage, Stage); 12] = [
     (ReleaseStage::PortBack, Stage::Burst),
     (ReleaseStage::CallerStop, Stage::CallerAttach),
@@ -1486,7 +1486,7 @@ fn stops_the_function_it_leaves_probed(
 }
 
 /// A registration refused behind the environment's start, as one refused at
-/// its mode check on a host with no IOMMU: the start stops the function the
+/// its mode check: the start stops the function the
 /// probe enabled ahead of the environment's finish and the arena's release.
 #[cfg_attr(
     miri,
@@ -2236,8 +2236,8 @@ fn a_watched_release_stage_that_refuses_behind_its_deadline_is_contained_with_it
 /// the caller's stage and of the port each hold where a later stage of
 /// their release refuses; a port that holds no lease fails the start at the
 /// first pool and has no stop proof to give. Each start that attached no
-/// port ran the port's stop stage ahead of its hold, which stops the
-/// functions the environment's probe enabled and waits on no watchdog. None
+/// port ran the port's stop stage ahead of its hold, in a port's stop's
+/// place, and that stage waits on no watchdog. None
 /// unmaps the arena or asks for containment.
 #[cfg_attr(
     miri,
@@ -2678,7 +2678,7 @@ fn a_caller_s_stop_that_returns_the_port_s_proof_holds_the_release_for_its_own_l
 /// the undo: the cause counts the one lease, no stage behind the port's
 /// stop is called, the teardown watchdog stays unarmed and the arena stays
 /// mapped. The port's stop stage ran ahead of the hold: no port attached,
-/// so it stopped the functions the environment's probe enabled.
+/// so it ran in a port's stop's place.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

@@ -47,9 +47,12 @@
 //!   which a stop and a failed start both run and which ends with the arena
 //!   unmapped. A release stage that refuses ends that path as [`Held`]:
 //!   behind an unproven stop no pool releases, no undo is attempted and the
-//!   arena stays mapped. A release held behind an unproven stop or an
+//!   arena stays mapped. A release held behind a port's stop that stayed
+//!   unproven or an
 //!   expired teardown watchdog returns once the supervisor's `contain`
-//!   returns, so under a supervisor that parks it does not return. A
+//!   returns, so under a supervisor that parks it does not return. One held
+//!   where a start that attached no port could not prove the stop of a
+//!   function its environment was allowed asks nothing and returns. A
 //!   process starts once.
 //! - [`run_client`] is the program `kestrike-client`: a start of a hosted
 //!   client through [`hosted::start`]'s own path over that composition,

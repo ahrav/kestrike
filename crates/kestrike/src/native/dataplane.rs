@@ -17,9 +17,9 @@
 //!   mempools and then retires the port's lease, so the registration may
 //!   undo.
 //! - [`stop_allowed`] is the stop of a start that attached no port: it
-//!   clears the bus mastering of every function the environment was
-//!   allowed that stands on `vfio-pci`, and each clear's read-back is that
-//!   function's proof.
+//!   clears the bus mastering of each function the environment was
+//!   allowed that stands on `vfio-pci` or on no driver, and each clear's
+//!   read-back is that function's proof.
 //! - [`PATCHES`] states two digests of the native patch set, as the binding
 //!   crate's library holds them: the one the linked install's build record
 //!   states and the one of the checkout the build read.
@@ -31,6 +31,7 @@
 use std::fmt;
 use std::io;
 use std::net::Ipv4Addr;
+use std::path::Path;
 use std::sync::Arc;
 
 use super::burst::{Port, Unproven};
@@ -318,34 +319,68 @@ pub fn stop_port(port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
     port.stop_proof().ok_or(Unproven)
 }
 
-/// The stop of a start that attached no port: clears the bus mastering of every function
-/// [`allowed_devices`] gave the environment that stands on `vfio-pci` on `host`, the functions the
-/// environment's probe enabled. It needs no port and no lease, so it stops a function behind a refused
-/// registration or a refused attach.
+/// The stop of a start that attached no port, on `host`: clears the bus mastering of each function
+/// [`allowed_devices`] gave the environment that stands on `vfio-pci` or on no driver, with `open` as
+/// the opener of a function, [`Function::open`] for the process's own stages. It needs no port and no
+/// lease, so it stops a function behind a refused registration or a refused attach.
 ///
-/// A recorded function on another driver, or on none, takes no write and counts as stopped: the probe
-/// enabled no such function, and a clear would stop the writes of a device under its own live driver. A
-/// function whose driver link cannot be read takes no write either, and the stop is then unproven. The
-/// link is read here, at the stop; this asks no port and no holder of the function.
+/// Which recorded function takes the write turns on the bind module's judgment of its address and of
+/// its `config` and `reset` paths, and then on its driver link, each read here, at the stop:
+///
+/// - With an address or a path that judgment refuses, or a link that cannot be read: no write, and the
+///   stop is unproven. The judgment comes first: an address that is not canonical can name another
+///   function's directory, whose link would be read as this one's.
+/// - On `vfio-pci`, the driver a bind leaves it on and the probe opens it through: opened and cleared.
+/// - On no driver, with its `config` standing: opened and cleared. No live driver stands behind the
+///   write. A function that is unbound while a process still holds it open can read so, with its bus
+///   mastering as the probe left it; that order is the kernel's, and no file of this tree shows it.
+/// - On no driver, with no `config`: no write, and it counts as stopped. It has left the bus, and the
+///   probe opened no such function.
+/// - On another driver: no write, and it counts as stopped. A clear would stop the writes of a device
+///   under its own live driver. A UIO driver reads so as well, though the probe can enable a function
+///   on one: no bind leaves a function there.
+///
+/// The stop asks no port and no holder of the function.
 ///
 /// # Errors
 ///
-/// [`Unproven`] where a recorded function's driver link cannot be read, and as [`stop_functions`] over
-/// the judged open ([`Function::open`]) of each function on `vfio-pci`.
-pub(crate) fn stop_allowed(host: &Host, mappings: &Mappings) -> Result<(), Unproven> {
-    let probed = allowed(mappings).filter_map(|(bdf, _)| match host.driver_link(bdf) {
-        None => Some(Err(io::ErrorKind::Other.into())),
-        Some(driver) if driver.as_deref() == Some(VFIO) => Some(Function::open(host, bdf)),
-        Some(_) => None,
+/// [`Unproven`] where a recorded function's address or paths are refused or its driver link cannot be
+/// read, and as [`stop_functions`] over `open` of each function it clears.
+pub(crate) fn stop_allowed(
+    host: &Host,
+    mappings: &Mappings,
+    open: impl Fn(&Host, &str) -> io::Result<Function>,
+) -> Result<(), Unproven> {
+    let probed = allowed(mappings).filter_map(|(bdf, _)| {
+        let unjudged = || Some(Err(io::Error::from(io::ErrorKind::Other)));
+        let Ok((config, _)) = host.function_attributes(bdf) else {
+            return unjudged();
+        };
+        match host.driver_link(bdf) {
+            None => unjudged(),
+            Some(Some(driver)) if driver != VFIO => None,
+            Some(None) if absent(&config) => None,
+            Some(_) => Some(open(host, bdf)),
+        }
     });
     stop_functions(probed)
 }
 
+/// Whether `config`, a function's attribute at a path the bind module judged, is absent by the
+/// kernel's own answer, so that the function has left the bus. Another failure to read it is no
+/// absence.
+fn absent(config: &Path) -> bool {
+    matches!(config.symlink_metadata(), Err(gone) if gone.kind() == io::ErrorKind::NotFound)
+}
+
 /// Clears the bus mastering of each function of `functions` through [`Function::set_bus_master`], which
 /// refuses unless the clear reads back: the read-back is the proof that the function issues no further
-/// memory request. Each clear is one write of the function's command register and one read of it, and
-/// waits on no device and no thread. Every function is tried, also behind one that gave no proof, so
-/// one function's refusal leaves no other function enabled.
+/// memory request. That rests on the premise of [`pci`](super::pci), that a cleared enable stops a
+/// function's memory requests: that module asks host evidence for it on receive buffers, and nothing
+/// here shows it for what a function with no port can still write. Each clear is one write of the
+/// function's command register between two reads of it, each a configuration access, and waits on no
+/// thread. Every function is tried, also behind one that gave no proof, so one function's refusal
+/// leaves no other function enabled.
 ///
 /// # Errors
 ///
