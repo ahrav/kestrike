@@ -1558,9 +1558,6 @@ fn a_wave_that_waits_on_its_canary_holds_store_beside_a_delivery_a_standing_move
     assert_eq!(withheld, Err(Reason::Store));
 }
 
-/// Shard 2, the wave's one member, leaves the zone, and the tick that accepts its removal records the color done.
-/// That tick and each tick on the settled wave read `Held` with `Store` while the gate withholds the transfer's
-/// delivery beside host 4's move, and the wave reads `Done` on the tick of the `HostMoved`.
 #[test]
 fn a_delivery_withheld_beside_a_standing_move_holds_a_settled_wave_store_until_the_move_ends() {
     const C: Color = Color(3);
@@ -1594,7 +1591,7 @@ fn a_delivery_withheld_beside_a_standing_move_holds_a_settled_wave_store_until_t
     assert_eq!(
         (recorded.state, recorded.reason, recorded.hold_alarm),
         (store.0, store.1, false),
-        "the tick that records the color done"
+        "the tick that accepts the removal"
     );
     assert_eq!(recorded.admitted, []);
     world.later(1);
@@ -1621,6 +1618,138 @@ fn a_delivery_withheld_beside_a_standing_move_holds_a_settled_wave_store_until_t
     );
     assert_eq!(gate.deliverable(transfer.id, &world.observation()), Ok(()));
     assert_eq!(gate.unreleased().count(), 1);
+}
+
+#[test]
+fn a_shard_that_returns_inside_a_store_hold_is_restarted_before_its_color_reads_done() {
+    const C: Color = Color(3);
+    let mut world = ownerless();
+    world.records.remove(&shard(5));
+    world.hosts.get_mut(&host(2)).unwrap().placement = placed(2, C);
+    world.unenrolled.push(shard(2));
+    let mut gate = gate_with(2, 2);
+    let mut release = release(1, NEW);
+    release.colors = vec![C];
+    let installed = tick(&mut gate, &mut world, vec![start(C, release)]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    assert_eq!(installed.admitted, []);
+    world.later(1);
+    let transfer = Action {
+        kind: ActionKind::Transfer { target: host(3) },
+        ..logged(&world, 8, 1)
+    };
+    let listed = [(host(4), first(4))];
+    let rebuilt = gate.rebuild([transfer], listed, [], None, world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    let returning = world.records.remove(&shard(2)).unwrap();
+    world.inputs.inventory = false;
+    let store = (State::Held, Some(Reason::Store));
+    let command = removal(&world, 2);
+    let left = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(left.decisions, [Decision::Accepted]);
+    assert_eq!((left.state, left.reason), store, "shard 2 left the zone");
+    world.put(returning);
+    world.unenrolled.clear();
+    world.later(1);
+    let back = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((back.state, back.reason), store, "shard 2 is back");
+    assert_eq!(back.admitted, []);
+    world.later(1);
+    let ended = tick(&mut gate, &mut world, vec![host_moved(4)]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (ended.state, admitted_pairs(&ended)),
+        (State::Admitting, vec![(2, 2)]),
+        "the tick of the HostMoved reads the returned shard"
+    );
+    world.later(20);
+    world.complete(&ended.admitted[0]);
+    let done = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((done.state, done.reason), (State::Done, None));
+}
+
+#[test]
+fn a_later_color_sent_inside_a_hold_leaves_the_installed_color_to_the_tick_that_publishes_done() {
+    const C: Color = Color(3);
+    let held = (State::Held, Some(Reason::Hosts));
+    for rollback in [false, true] {
+        let mut world = ownerless();
+        world.records.remove(&shard(5));
+        world.hosts.get_mut(&host(2)).unwrap().placement = placed(2, C);
+        world.unenrolled.push(shard(2));
+        let mut gate = gate_with(2, 2);
+        let wave = Release {
+            colors: vec![C, A],
+            ..release(1, NEW)
+        };
+        let command = |color: Color| {
+            let authorization = Authorization {
+                wave: Wave { zone: ZONE, color },
+                target: NEW,
+                until_us: u64::MAX,
+            };
+            let release = wave.clone();
+            match rollback {
+                true => Command::Rollback {
+                    release,
+                    authorization,
+                },
+                false => Command::Start {
+                    release,
+                    authorization,
+                },
+            }
+        };
+        let installed = tick(&mut gate, &mut world, vec![command(C)]);
+        assert_eq!(installed.decisions, [Decision::Accepted], "{rollback}");
+        assert_eq!(installed.admitted, [], "{rollback}");
+        world.later(1);
+        let returning = world.records.remove(&shard(2)).unwrap();
+        world.inputs.hosts = true;
+        let removed = removal(&world, 2);
+        let left = tick(&mut gate, &mut world, vec![removed]);
+        assert_eq!(left.decisions, [Decision::Accepted], "{rollback}");
+        assert_eq!(
+            (left.state, left.reason),
+            held,
+            "{rollback}: shard 2, the one member of color C, left the zone inside a hold"
+        );
+        world.later(1);
+        let later = tick(&mut gate, &mut world, vec![command(A)]);
+        assert_eq!(
+            ((later.state, later.reason), later.decisions),
+            (held, vec![Decision::Refused(Reason::Order)]),
+            "{rollback}: no tick has published Done for color C, so the later color installs nothing"
+        );
+        world.put(returning);
+        world.unenrolled.clear();
+        world.later(1);
+        let back = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (back.state, back.reason),
+            held,
+            "{rollback}: shard 2 is back"
+        );
+        world.inputs.hosts = false;
+        world.later(1);
+        let freed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (freed.state, admitted_pairs(&freed)),
+            (State::Admitting, vec![(2, 2)]),
+            "{rollback}: the tick behind the hold reads the returned shard"
+        );
+        world.later(20);
+        world.complete(&freed.admitted[0]);
+        let done = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((done.state, done.reason), (State::Done, None), "{rollback}");
+        world.later(1);
+        let next = tick(&mut gate, &mut world, vec![command(A)]);
+        assert_eq!(
+            next.decisions,
+            [Decision::Accepted],
+            "{rollback}: behind the Done of color C the later color installs"
+        );
+    }
 }
 
 #[test]

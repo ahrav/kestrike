@@ -406,7 +406,7 @@ fn a_heartbeat_carries_one_entry_per_tenure_with_summed_counters_to_each_tracked
 
 #[test]
 fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
-    let records = [record(1, OWN, Some(11))];
+    let records = [record(1, OWN, Some(11)), record(2, 11, None)];
     let serving = status(1, Phase::Serving);
     let reported = |state| Status {
         entry: Some(VolumeEntry {
@@ -418,6 +418,14 @@ fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
         }),
         ..serving
     };
+    let elsewhere = |state| Status {
+        entry: reported(state).entry.map(|entry| VolumeEntry {
+            volume: records[1].active,
+            shard: records[1].shard,
+            ..entry
+        }),
+        ..serving
+    };
     for (sent, wire) in [
         (serving, VolumeState::Active),
         (reported(None), VolumeState::Active),
@@ -426,12 +434,16 @@ fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
         (reported(Some(Recorded::Active)), VolumeState::Active),
         (reported(Some(Recorded::Retired)), VolumeState::Retired),
         (reported(Some(Recorded::Deleted)), VolumeState::Retired),
+        (elsewhere(Some(Recorded::Retired)), VolumeState::Active),
+        (elsewhere(Some(Recorded::Deleted)), VolumeState::Active),
     ] {
         let mut agent = synced(&records, &[sent]);
         let (_, entries) = beat_to(&at(&mut agent, H, &[]), 11);
         let volumes: Vec<_> = entries.iter().map(|e| e.volume).collect();
-        let state = sent.entry.map(|entry| entry.volume_state);
-        assert_eq!(volumes, [wire], "volume record state {state:?}");
+        let state = sent
+            .entry
+            .map(|entry| (entry.shard.get(), entry.volume_state));
+        assert_eq!(volumes, [wire], "shard and volume record state {state:?}");
     }
 }
 
@@ -5399,14 +5411,22 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
             unpaired(serving, None, Some(ClockClass::Other)),
         ),
     ];
+    let placement = placement();
+    let missing = Members::Known { used: 1, limit: 2 };
     for (name, status) in cases {
-        let mut agent = synced(&records, &[status, other]);
-        for (now, fresh) in [
-            (REPORT_US, &[][..]),
-            (STALE_US + 2 * REPORT_US, &[other][..]),
-        ] {
+        let mut agent = agent();
+        let turns = [
+            (0, &[status, other][..], true),
+            (REPORT_US, &[][..], false),
+            (STALE_US + 2 * REPORT_US, &[other][..], false),
+        ];
+        for (sequence, (now, statuses, first)) in (1..).zip(turns) {
             let inputs = Inputs {
-                statuses: fresh,
+                statuses,
+                sync: first.then_some(Synced {
+                    records: &records,
+                    placement: &placement,
+                }),
                 clock: clock(now),
                 ..Inputs::NONE
             };
@@ -5414,24 +5434,36 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
             assert_eq!(out.seal_refused, None, "{name} at {now}");
             let report = out.report.expect("a report is due");
             let sealed = Reader::default().accept(&report, reader_key).unwrap();
+            assert_eq!(sealed.sequence, sequence, "{name} at {now}");
             let shards: Vec<u32> = (sealed.entries.iter())
                 .map(|entry| entry.shard.get())
                 .collect();
             assert_eq!(shards, [2], "{name} at {now}");
+            assert_eq!(sealed.host.producer_missing, missing, "{name} at {now}");
         }
     }
 }
 
 fn beside_a_sound_volume(status: Status) -> Outputs {
     let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
-    let mut agent = synced(&records, &[status, reporting_status(2)]);
-    at(&mut agent, REPORT_US, &[])
+    let placement = placement();
+    let inputs = Inputs {
+        statuses: &[status, reporting_status(2)],
+        sync: Some(Synced {
+            records: &records,
+            placement: &placement,
+        }),
+        clock: clock(0),
+        ..Inputs::NONE
+    };
+    agent().turn(0, inputs)
 }
 
 fn sealed_shards(out: &Outputs) -> (Vec<u32>, Members) {
     assert_eq!(out.seal_refused, None);
     let report = out.report.as_ref().expect("a report is due");
     let report = Reader::default().accept(report, reader_key).unwrap();
+    assert_eq!(report.sequence, 1, "the writer's first report");
     let shards = (report.entries.iter())
         .map(|entry| entry.shard.get())
         .collect();
@@ -5823,4 +5855,124 @@ fn a_waiting_standby_s_takeover_age_grows_by_the_time_since_its_status_was_publi
         .map(|entry| entry.recovery.age_us)
         .collect();
     assert_eq!(ages, [Some(1_000 + REPORT_US)]);
+}
+
+#[test]
+fn a_sealed_account_keeps_its_counts_and_grades_its_omitted_entry_as_load_damage() {
+    use crate::failover::report::Retention;
+    use crate::failover::rollout::tests as rollout;
+    use crate::failover::rollout::{Reason, State};
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let account = Retention {
+        first_damage: None,
+        installed: Some(5),
+        omitted: Some(1),
+        expired: Some(0),
+        held_units: 0,
+        failed_units: 0,
+        unread_units: 0,
+        suffix_damage: 0,
+        suffix_tails: 0,
+        suffix_dropped: 0,
+        suffix_unread: 0,
+        slot_superseded: 0,
+        slot_withheld: 0,
+    };
+    for witness in [None, Some(true)] {
+        let entry = VolumeEntry {
+            retention: Some(account),
+            witness,
+            ..reporting_status(2).entry.unwrap()
+        };
+        let later = Status {
+            entry: Some(entry),
+            ..reporting_status(2)
+        };
+        let mut agent = synced(&records, &[reporting_status(1), later]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        let sealed = report.entries[1];
+        let mut world = rollout::solo();
+        let mut gate = rollout::gate();
+        let start = rollout::start(rollout::A, rollout::release(1, rollout::NEW));
+        let first = rollout::tick(&mut gate, &mut world, vec![start]);
+        world.later(20);
+        world.complete(&first.admitted[0]);
+        world.entry(1).retention = sealed.retention;
+        let read = rollout::tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), Some(Reason::LoadDamage), "{witness:?}");
+        assert_eq!(read.state, State::Halted, "{witness:?}");
+        assert_eq!((sealed.retention, sealed.witness), (Some(account), witness));
+    }
+}
+
+#[test]
+fn a_status_whose_account_holds_an_unknown_count_seals_the_count_as_unknown() {
+    use crate::failover::report::Retention;
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let account = |installed, omitted| Retention {
+        first_damage: None,
+        installed,
+        omitted,
+        expired: Some(3),
+        held_units: 0,
+        failed_units: 0,
+        unread_units: 0,
+        suffix_damage: 0,
+        suffix_tails: 0,
+        suffix_dropped: 0,
+        suffix_unread: 0,
+        slot_superseded: 0,
+        slot_withheld: 0,
+    };
+    let past = u64::from(u32::MAX);
+    let rows = [
+        (Some(5), None, (Some(5), None)),
+        (None, Some(0), (None, Some(0))),
+        (Some(past), Some(past + 7), (None, None)),
+        (Some(5), Some(0), (Some(5), Some(0))),
+    ];
+    for (installed, omitted, sealed) in rows {
+        let entry = VolumeEntry {
+            retention: Some(account(installed, omitted)),
+            ..reporting_status(2).entry.unwrap()
+        };
+        let later = Status {
+            entry: Some(entry),
+            ..reporting_status(2)
+        };
+        let mut agent = synced(&records, &[reporting_status(1), later]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        assert_eq!(out.seal_refused, None);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
+        assert_eq!(shards, [1, 2], "{installed:?} {omitted:?}");
+        let kept = report.entries[1].retention.unwrap();
+        assert_eq!((kept.installed, kept.omitted), sealed);
+        assert_eq!(kept.expired, Some(3));
+    }
+}
+
+pub(crate) fn sealed_of(
+    change: impl FnOnce(&mut VolumeEntry),
+    ended: Option<Ended>,
+) -> Option<VolumeEntry> {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let mut entry = reporting_status(2).entry.unwrap();
+    change(&mut entry);
+    let later = Status {
+        entry: Some(entry),
+        ended,
+        ..reporting_status(2)
+    };
+    let mut agent = synced(&records, &[reporting_status(1), later]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    let report = Reader::default()
+        .accept(out.report.as_ref()?, reader_key)
+        .ok()?;
+    (report.entries.into_iter()).find(|entry| entry.shard.get() == 2)
 }

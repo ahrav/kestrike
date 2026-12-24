@@ -168,14 +168,14 @@
   this `(g, E)`. The gate looks the id up before any other check and keeps each handoff's row as its receipt for
   its whole life, a released or abandoned one included (`Gate::command` in `failover/rollout/gate.rs`), so a
   resend under that id refuses `unknown` again: send under a new id. A gate in a new process, and the gate of a reopen over a gate with no halt, rebuilt from the controller's
-  log of the actions in flight, holds no row of a handoff that an earlier gate completed or abandoned, so no
-  such id is sent to it. The gate of a reopen over a latched halt holds each receipt of the gate it replaces and answers a copy from it, the receipt of an unreleased handoff that the log of its first successful rebuild leaves out included: that rebuild ends the handoff as an `Abandon` ends it and keeps its row. A copy of this handoff under an id the gate holds for it reads `Admitted` with the held
+  log of the actions in flight, holds no row of a handoff that an earlier gate completed, so no
+  such id is sent to it. It holds the row of each abandoned handoff that its predecessor's handover names (`Gate::handover`): a copy under that id reads `Admitted` with a receipt's detail and admits nothing, so send no copy under it. The gate of a reopen over a latched halt holds each receipt of the gate it replaces and answers a copy from it, the receipt of an unreleased handoff that the log of its first successful rebuild leaves out included: that rebuild ends the handoff as an `Abandon` ends it and keeps its row. A copy of this handoff under an id the gate holds for it reads `Admitted` with the held
   action and a detail that marks a receipt (`Detail::Receipt` in the same file): that copy admitted nothing, and
   the action carries its stored admission time and target;
   an `Admitted` handoff with no such mark is an admission of the deciding tick. The lookup runs
   ahead of the receipts' bound, so at `MAX_HOSTS` rows a copy under a held id still answers so. On a rebuilt gate
-  a copy under the id of a row the rebuild restored answers from that row, whose time is the one the
-  controller's log holds for the admission, or the rebuild's clock where the clock reads earlier. A copy under
+  a copy under the id of a row the rebuild restored answers from that row, whose time is the rebuild's
+  reading of its own clock. A copy under
   the id of a handoff whose retry the gate holds with no row of the handoff itself answers from the retry's row
   (`Gate::row`). No refusal shows that the record still stands
   at step 1's `(g, E)`: `receipts`, `rebuilding`, `halted` and a zone hold return before the gate reads the shard
@@ -651,8 +651,10 @@
   that restarted after its takeover and reports `restart` or `lineage`, halts nothing on that reading alone. In a
   report of schema 7 the gate also halts `takeover` once for the action, and keeps its slot, where the target's
   `lineage` entry reads `entries.ended` `takeover` or the outgoing owner's exit for the operation reads
-  `overtaken`. A further change under a standing `takeover` halt gives no second halt and stays silent, and one
-  `Resume` clears the halt however many shards changed. That restart reads `lineage` if it completed by
+  `overtaken`. A further change read under a standing `takeover` halt gives no second halt and stays silent for a
+  shard with no kept baseline, and one `Resume` clears the halt however many such shards changed. The tick that
+  reads the owner change a displaced handoff covers takes the owner it reads as that shard's baseline, so a later
+  owner there, a third host, halts `takeover` again unless a tick under the standing halt read it. That restart reads `lineage` if it completed by
   preempting the former owner's recorded holder, or `restart` if it completed with the target's own pair holding
   at Report #1. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
   `E + 3` is too late for condition 6. A takeover from the admitted tenure writes `E + 1`; the next restart bump

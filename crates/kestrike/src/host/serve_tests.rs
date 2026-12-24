@@ -1823,7 +1823,7 @@ fn a_cold_restart_after_an_unconfirmed_fresh_tenure_formats_and_reaches_live() {
         assert_eq!(exit, Exit::Rerun(Rerun::Unactivated), "commit {commit}");
         assert!(matches!(device, Release::Driver(_)), "commit {commit}");
         drop(device);
-        assert!(!local.refused, "commit {commit}: the retention released");
+        assert!(!local.refused, "commit {commit}: nothing is retained");
         assert_eq!(fresh_tests::shard_now(&store).attempts, 1);
         assert!(
             control.accepted(Operation::Write) > 0,

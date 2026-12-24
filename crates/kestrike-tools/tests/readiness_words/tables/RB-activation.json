@@ -1583,7 +1583,7 @@
   {"case": "a_committed_activation_gives_a_reconciler_only_start_an_entry_to_the_reader_check",
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"step": "3", "field": "Deviation"}],
-   "in": ["restore the previous file, and start it behind the Action's read of step R1's evidence alone. After the raise"],
+   "in": ["restore the previous `{config}`, and start it behind the Action's read of step R1's evidence alone, only where the line names a check that this edit failed"],
    "out": ["behind the read of the status reader entry"]},
   {"case": "a_committed_activation_gives_a_reconciler_only_start_an_entry_to_the_reader_check",
    "document": "docs/runbooks/failover/RB-census.md",

@@ -3,6 +3,7 @@ use super::handover::successor;
 use super::rules::handoff;
 use super::*;
 use crate::failover::report::{Ended, EndedExit, Phase, Restart};
+use crate::failover::rollout::Against;
 
 fn admitted() -> (World, Gate, Action) {
     let mut world = World::new();
@@ -562,5 +563,278 @@ fn a_displacement_read_under_another_halt_latches_takeover_once_behind_that_halt
         let behind = (gate.halt(), gate.unreleased().count());
         assert_eq!(behind, (Some(Reason::Takeover), 1), "{name}");
         resumed_reads_none(&mut gate, &mut world, &name);
+    }
+}
+
+fn successor_without_the_displacement(earlier: &Gate, world: &World) -> Gate {
+    let mut record = earlier.handover();
+    for reading in &mut record.readings {
+        if matches!(reading.against, Some(Against::Displaced { .. })) {
+            reading.against = None;
+        }
+    }
+    let mut gate = Gate::new(bounds());
+    let log = earlier.unreleased().copied();
+    gate.rebuild(log, [], earlier.kept(), record, world.now_us)
+        .unwrap();
+    gate
+}
+
+#[test]
+fn a_successor_of_a_gate_whose_displacement_halted_and_was_resumed_raises_no_second_halt() {
+    for by_owner in [true, false] {
+        let (mut world, mut gate, _) = displaced(by_owner, false);
+        assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(resumed.decisions, [Decision::Accepted]);
+        world.later(1);
+        assert_eq!(read(&mut gate, &mut world), (None, 1));
+        let handed = gate.handover().readings;
+        let paid = Some(Against::Displaced { halted: true });
+        assert_eq!(handed.iter().map(|r| r.against).collect::<Vec<_>>(), [paid]);
+        let mut next = successor(&gate, &world);
+        let (mut unread, mut apart) = (
+            successor_without_the_displacement(&gate, &world),
+            world.clone(),
+        );
+        for _ in 0..3 {
+            world.later(1);
+            assert_eq!(
+                read(&mut next, &mut world),
+                (None, 1),
+                "a new gate, by the owner's label {by_owner}"
+            );
+        }
+        apart.later(1);
+        assert_eq!(
+            read(&mut unread, &mut apart),
+            (Some(Reason::Takeover), 1),
+            "a record that leaves the displacement out, by the owner's label {by_owner}"
+        );
+    }
+}
+
+#[test]
+fn a_successor_of_a_gate_whose_displacement_owes_its_halt_raises_it_once() {
+    let (mut world, mut gate, action) = displaced(true, false);
+    assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+    let handed = gate.handover().readings;
+    let owed = Some(Against::Displaced { halted: false });
+    assert_eq!(handed.iter().map(|r| r.against).collect::<Vec<_>>(), [owed]);
+    let withdrawn = waiting(&world, Some(kept(&action, ExitStatus::Withdrawn, 0)));
+    leave(&mut world, withdrawn);
+    world.later(1);
+    let mut next = successor(&gate, &world);
+    let mut unread = successor_without_the_displacement(&gate, &world);
+    world.later(20);
+    world.renew(host(3));
+    let mut apart = world.clone();
+    assert_eq!(read(&mut next, &mut world), (Some(Reason::Takeover), 1));
+    resumed_reads_none(&mut next, &mut world, "the successor's one halt");
+    assert_eq!(
+        read(&mut unread, &mut apart),
+        (None, 0),
+        "a record that leaves the displacement out releases the displaced transfer"
+    );
+}
+
+#[test]
+fn a_paid_displacement_covers_the_owner_change_read_at_its_halt_and_a_third_host_halts_takeover() {
+    for third in [false, true] {
+        let (mut world, mut gate, action) = admitted();
+        world.omitted.push(shard(1));
+        assert_eq!(read(&mut gate, &mut world), (None, 1));
+        world.omitted.clear();
+        let withdrawn = waiting(&world, Some(kept(&action, ExitStatus::Withdrawn, 0)));
+        leave(&mut world, withdrawn);
+        world.later(20);
+        serve(&mut world, action.shard.2, Some(Ended::Takeover));
+        assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+        world.later(1);
+        assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+        if third {
+            let record = world.records.get_mut(&shard(1)).unwrap();
+            record.owner = host(4);
+            record.attempts += 1;
+            record.standby = None;
+            let record = *record;
+            world.entries.insert(shard(1), serving_entry(&record));
+            world.renew(host(4));
+        }
+        world.later(1);
+        tick(&mut gate, &mut world, vec![Command::Resume]);
+        let expected = match third {
+            true => (Some(Reason::Takeover), 1),
+            false => (None, 1),
+        };
+        for _ in 0..3 {
+            assert_eq!(
+                (gate.halt(), gate.unreleased().count()),
+                expected,
+                "a third host {third}"
+            );
+            world.later(1);
+            tick(&mut gate, &mut world, Vec::new());
+        }
+    }
+}
+
+#[test]
+fn a_sealed_exit_that_lost_to_a_takeover_is_read_against_its_transfer() {
+    use crate::host::agent::tests::sealed_of;
+    let (mut world, mut gate, action) = admitted();
+    let overtaken = exit(action.id, ExitStatus::Overtaken);
+    let sealed = sealed_of(|entry| entry.exit = overtaken, None).unwrap();
+    assert_eq!(sealed.exit, overtaken);
+    let mut left = world.entries[&shard(1)];
+    left.role = None;
+    left.serving = Some(Serving::Withdrawn);
+    left.withdrawal = Some(Withdrawal::Planned);
+    left.exit = sealed.exit;
+    left.recovery = Recovery::UNAVAILABLE;
+    leave(&mut world, left);
+    world.later(20);
+    serve(&mut world, action.shard.2, Some(Ended::RoleChanged));
+    assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+
+    let (mut world, mut gate, action) = admitted();
+    let mut left = world.entries[&shard(1)];
+    left.role = None;
+    left.serving = Some(Serving::Withdrawn);
+    left.withdrawal = Some(Withdrawal::Planned);
+    left.exit = exit(action.id, ExitStatus::Exited);
+    left.recovery = Recovery::UNAVAILABLE;
+    leave(&mut world, left);
+    world.later(20);
+    serve(&mut world, action.shard.2, Some(Ended::Takeover));
+    let served = world.entries[&shard(1)];
+    let sealed = sealed_of(|entry| entry.recovery = served.recovery, served.ended).unwrap();
+    assert_eq!(
+        (sealed.ended, sealed.recovery),
+        (served.ended, served.recovery)
+    );
+    let entry = world.entry(1);
+    (entry.ended, entry.recovery) = (sealed.ended, sealed.recovery);
+    assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+}
+
+#[test]
+fn a_covered_owner_change_read_under_a_standing_halt_moves_the_baseline_to_the_record_read() {
+    for third in [false, true] {
+        let (mut world, mut gate, action) = admitted();
+        world.omitted.push(shard(1));
+        assert_eq!(read(&mut gate, &mut world), (None, 1));
+        world.omitted.clear();
+        let overtaken = waiting(&world, Some(kept(&action, ExitStatus::Overtaken, 0)));
+        leave(&mut world, overtaken);
+        world.unread.push(shard(1));
+        for _ in 0..2 {
+            world.later(1);
+            assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+        }
+        world.unread.clear();
+        world.later(20);
+        serve(&mut world, action.shard.2, Some(Ended::RoleChanged));
+        assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 1));
+        if third {
+            let record = world.records.get_mut(&shard(1)).unwrap();
+            record.owner = host(4);
+            record.attempts += 1;
+            record.standby = None;
+            let record = *record;
+            world.entries.insert(shard(1), serving_entry(&record));
+            world.renew(host(4));
+        }
+        world.later(1);
+        tick(&mut gate, &mut world, vec![Command::Resume]);
+        let expected = match third {
+            true => (Some(Reason::Takeover), 1),
+            false => (None, 1),
+        };
+        assert_eq!(
+            (gate.halt(), gate.unreleased().count()),
+            expected,
+            "a third host {third}"
+        );
+    }
+}
+
+fn owed_under_the_store_s_halt() -> (World, Gate, Action) {
+    let (mut world, mut gate, action) = admitted();
+    world.inputs.store_alarm = true;
+    let halted = (Some(Reason::StoreRegression), 1);
+    assert_eq!(read(&mut gate, &mut world), halted);
+    let overtaken = waiting(&world, Some(kept(&action, ExitStatus::Overtaken, 0)));
+    leave(&mut world, overtaken);
+    world.unread.push(shard(1));
+    world.later(1);
+    assert_eq!(read(&mut gate, &mut world), halted);
+    world.inputs.store_alarm = false;
+    world.later(1);
+    (world, gate, action)
+}
+
+#[test]
+fn an_abandon_frees_the_slot_of_a_displaced_transfer_and_keeps_the_halt_it_owes() {
+    let (mut world, mut gate, action) = owed_under_the_store_s_halt();
+    let commands = vec![Command::Abandon { id: action.id }, Command::Resume];
+    let decided = tick(&mut gate, &mut world, commands);
+    assert_eq!(decided.decisions, [Decision::Accepted; 2]);
+    assert_eq!(
+        (gate.halt(), gate.unreleased().count()),
+        (Some(Reason::Takeover), 0)
+    );
+    world.later(1);
+    assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 0));
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    for _ in 0..3 {
+        world.later(1);
+        assert_eq!(read(&mut gate, &mut world), (None, 0));
+    }
+}
+
+#[test]
+fn a_reopen_whose_log_leaves_a_displaced_transfer_out_keeps_the_halt_it_owes() {
+    let (mut world, gate, _) = owed_under_the_store_s_halt();
+    let mut reopened = Gate::succeeding(bounds(), &gate);
+    reopened
+        .rebuild([], [], gate.kept(), gate.members(), world.now_us)
+        .unwrap();
+    world.later(1);
+    let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (reopened.halt(), reopened.unreleased().count()),
+        (Some(Reason::Takeover), 0)
+    );
+    world.later(1);
+    assert_eq!(read(&mut reopened, &mut world), (Some(Reason::Takeover), 0));
+    world.later(1);
+    let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    for _ in 0..3 {
+        world.later(1);
+        assert_eq!(read(&mut reopened, &mut world), (None, 0));
+    }
+}
+
+#[test]
+fn a_role_changed_lineage_read_ahead_of_the_ended_exit_counts_once_the_exit_is_read() {
+    for status in [ExitStatus::Exited, ExitStatus::Overtaken] {
+        let (mut world, mut gate, action) = admitted();
+        world.later(20);
+        serve(&mut world, action.shard.2, Some(Ended::RoleChanged));
+        assert_eq!(read(&mut gate, &mut world), (None, 1), "{status:?}");
+        world.later(1);
+        let entry = waiting(&world, Some(kept(&action, status, 0)));
+        leave(&mut world, entry);
+        let expected = match status {
+            ExitStatus::Exited => (None, 0),
+            _ => (Some(Reason::Takeover), 1),
+        };
+        assert_eq!(read(&mut gate, &mut world), expected, "{status:?}");
     }
 }

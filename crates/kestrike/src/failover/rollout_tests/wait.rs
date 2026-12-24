@@ -1,7 +1,7 @@
 //! During the rebuild wait, a seeded gate latches a fault of a watched row, and each tick of the wait that fits
 //! compares each recorded owner with its view and records the listed one, as a tick of a rebuilt gate does.
 
-use super::complete::{TAKEOVER, crowd, read, run, take_over};
+use super::complete::{TAKEOVER, crowd, gone, read, removal, run, take_over};
 use super::handed::{canary_alone, checkpoint_shard_1};
 use super::handover::{canary_on_basic, canary_on_basic_in, successor};
 use super::*;
@@ -76,8 +76,7 @@ fn a_seeded_gate_in_its_rebuild_wait_compares_each_recorded_owner_and_records_th
 /// The successor takes the canary alone, on basic evidence, so the canary is its one engagement. Host 4 takes
 /// shard 2 over inside the rebuild wait, and the canary's checkpoint is written inside the wait behind it. A tick
 /// of the wait that fits compares shard 2's recorded owner and latches the takeover. A tick refused at the bound
-/// compares no owner (KEPT), so the takeover it reads is latched by the next tick that fits, the one whose
-/// grading gives the canary full evidence. The halt stands behind the rebuild that succeeds.
+/// compares shard 2's recorded owner and latches the takeover. The gate reads halted after the rebuild succeeds.
 #[test]
 fn a_seeded_gate_in_its_rebuild_wait_latches_a_takeover_ahead_of_its_canary_s_full_evidence() {
     for refused in [false, true] {
@@ -96,9 +95,9 @@ fn a_seeded_gate_in_its_rebuild_wait_latches_a_takeover_ahead_of_its_canary_s_fu
         }
         world.later(20);
         let taken = tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(read(&taken), WAITING, "refused {refused}");
-        let compared = (!refused).then_some(Reason::Takeover);
-        assert_eq!(gate.halt(), compared, "refused {refused}");
+        let shown = if refused { TAKEOVER } else { WAITING };
+        assert_eq!(read(&taken), shown, "refused {refused}");
+        assert_eq!(gate.halt(), Some(Reason::Takeover), "refused {refused}");
         world.omitted.clear();
         checkpoint_shard_1(&mut world);
         world.later(20);
@@ -172,4 +171,57 @@ fn a_seeded_gate_reads_the_progress_bound_behind_its_rebuild_wait() {
     let behind = tick(&mut gate, &mut world, Vec::new());
     let unverified = (State::Halted, Some(Reason::ProgressUnverified));
     assert_eq!(read(&behind), unverified);
+}
+
+#[test]
+fn a_gate_that_has_not_rebuilt_answers_an_abandon_of_an_action_it_does_not_hold_rebuilding() {
+    let mut world = solo();
+    let mut earlier = gate();
+    let first = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]);
+    let canary = first.admitted[0];
+    let abandon = Command::Abandon { id: canary.id };
+    let rebuilding = [Decision::Refused(Reason::Rebuilding)];
+    let mut gate = Gate::succeeding(bounds(), &earlier);
+    world.later(1);
+    let queued = tick(&mut gate, &mut world, vec![abandon.clone()]);
+    assert_eq!(queued.decisions, rebuilding, "ahead of the first rebuild");
+    let log = earlier.unreleased().copied();
+    let rebuilt = gate.rebuild(log, [], earlier.kept(), earlier.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    assert_eq!(
+        gate.unreleased().count(),
+        1,
+        "the rebuild restores the action"
+    );
+    let unheld = Command::Abandon { id: operation(9) };
+    world.later(1);
+    let known = tick(&mut gate, &mut world, vec![unheld.clone()]);
+    assert_eq!(known.decisions, [Decision::Refused(Reason::Unknown)]);
+    refuse_a_rebuild(&mut gate, &world);
+    world.later(1);
+    let waiting = tick(&mut gate, &mut world, vec![unheld, abandon]);
+    let ended = [Decision::Refused(Reason::Rebuilding), Decision::Accepted];
+    assert_eq!(
+        waiting.decisions, ended,
+        "in the wait behind a refused rebuild"
+    );
+    assert_eq!(gate.unreleased().count(), 0);
+}
+
+#[test]
+fn a_gate_that_ticked_before_a_rebuild_wait_decides_a_removal_on_the_tick_behind_the_wait() {
+    let mut world = solo();
+    world.omitted.push(shard(5));
+    gone(&mut world, 5);
+    let mut gate = gate();
+    tick(&mut gate, &mut world, Vec::new());
+    refuse_a_rebuild(&mut gate, &world);
+    world.later(20);
+    let command = removal(&world, 5);
+    let waiting = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(waiting.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    gate.rebuild([], [], [], None, world.now_us).unwrap();
+    world.later(20);
+    let decided = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(decided.decisions, [Decision::Accepted]);
 }

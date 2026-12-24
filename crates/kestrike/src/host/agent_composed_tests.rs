@@ -424,9 +424,20 @@ fn a_lost_owners_standby_takes_over_and_serves_the_retained_set() {
     assert_eq!(exit, Exit::Stopped);
     assert_eq!(standby.nominations.get(), 0, "A's heartbeats kept it alive");
     fence_owner(&store);
+    let census = super::first_end_tests::counting(super::first_end_tests::Faulting::Nothing);
     let succeeded = succeed(&store, &media, &registry, &mut standby);
+    super::first_end_tests::counted();
     assert_eq!(succeeded.exit, Exit::Stopped);
     assert!(succeeded.nominations >= 1);
+    let census = census.borrow();
+    assert!(
+        census.commands > 0,
+        "{census:?}: C's tenure read the medium"
+    );
+    assert_eq!(
+        census.at_activation_unit, 0,
+        "{census:?}: no command of C's takeover and tenure covers the activation unit"
+    );
     let record = shard_now(&store);
     assert_eq!((record.owner, record.standby), (c_host(), None));
     let expected: Vec<_> = (1..=4).map(|n| (n, Some(retained(n)))).collect();
