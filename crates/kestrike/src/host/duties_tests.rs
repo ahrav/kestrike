@@ -824,26 +824,63 @@ fn a_view_that_contradicts_the_tenure_stops_the_open_with_no_write() {
 #[test]
 fn suffix_bounds_that_admit_no_log_stop_the_open_before_any_write() {
     let region = crate::storage::warm_sim::region();
-    let cases = [
-        "no queue",
-        "no step",
-        "a margin below the widest span",
-        "a margin at the delta region",
+    type Case = (&'static str, fn(&mut SuffixBounds, u64), bool);
+    let cases: [Case; 9] = [
+        (
+            "no queue",
+            |bounds, _| bounds.limits.queue_blocks = 0,
+            false,
+        ),
+        ("a step of 0", |bounds, _| bounds.step = 0, false),
+        ("a step of 2", |bounds, _| bounds.step = 2, false),
+        ("a step of 4", |bounds, _| bounds.step = 4, false),
+        ("a step of 5", |bounds, _| bounds.step = 5, false),
+        ("a step of 6", |bounds, _| bounds.step = 6, true),
+        ("a margin of 4", |bounds, _| bounds.margin = 4, false),
+        (
+            "a margin at the delta region",
+            |bounds, region| bounds.margin = region,
+            false,
+        ),
+        (
+            "a step past the delta region",
+            |bounds, region| bounds.step = region + 1,
+            false,
+        ),
     ];
-    for case in cases {
+    for (case, change, opens) in cases {
         staged(|mut stage| {
-            let mut refused = bounds();
-            match case {
-                "no queue" => refused.limits.queue_blocks = 0,
-                "no step" => refused.step = 0,
-                "a margin below the widest span" => refused.margin = 4,
-                _ => refused.margin = region,
+            let mut under = SuffixBounds {
+                step: 8,
+                margin: 5,
+                ..bounds()
+            };
+            change(&mut under, region);
+            let before = shard_now(&stage.store);
+            let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), under);
+            let settings = under.admitted().is_err();
+            if settings {
+                duties.lane.inline_mut().hold();
             }
-            let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), refused);
-            let exit = serve_turns(&mut stage, 100, |owner, now| duties.turn(owner, now));
+            let mut session = 0;
+            let exit = serve_turns(&mut stage, 100, |owner, now| {
+                session = owner.tenure().get();
+                duties.turn(owner, now)
+            });
             assert_eq!(exit, Exit::Stopped);
+            let after = shard_now(&stage.store);
+            let own = after.ancestry.as_slice().last().copied();
+            let own = own.filter(|last| last.session == session);
+            if opens {
+                assert_eq!(duties.open, Open::Opened, "{case}");
+                let reserved = own.map(|own| own.end - own.start);
+                assert_eq!(reserved, Some(under.step), "{case}: {after:?}");
+                return;
+            }
             assert_eq!(duties.open, Open::Stopped, "{case}");
+            assert_eq!(settings, !case.ends_with("the delta region"), "{case}");
             assert!(writes(&calls).is_empty(), "{case}: {:?}", calls.borrow());
+            assert_eq!((after, own), (before, None), "{case}");
         });
     }
 }

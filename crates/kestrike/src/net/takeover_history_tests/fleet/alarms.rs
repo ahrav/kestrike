@@ -620,7 +620,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
 /// gate halts on the takeovers of the outgoing host's shards: its two other shards', which no transfer explains,
 /// and the handed shard's by the transfer's target, which the target's reported recovery kind names.
 fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&'static str] {
-    use super::handoff_faults::HandoffFault;
+    use super::handoff_faults::{Boundary, HandoffFault};
     match fault {
         HandoffFault::Refused => &["wave-halted"],
         fault if fault.before() => &[],
@@ -631,7 +631,7 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
             "wave-halted",
         ],
         HandoffFault::TransferUnknown => &["shard-silent"],
-        HandoffFault::Crash(super::handoff_faults::Boundary::TransferSent) => {
+        HandoffFault::Crash(Boundary::Withdrawn | Boundary::TransferSent) => {
             &["producer-missing", "shard-silent", "wave-halted"]
         }
         HandoffFault::UnreadTakeover => &[

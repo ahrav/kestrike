@@ -1019,16 +1019,46 @@ pub struct SuffixBounds {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoundsRefusal {
+    Limits,
     Margin { margin: u64, span: u64 },
+    Step { step: u64, span: u64 },
+    Region { step: u64, margin: u64, region: u64 },
 }
 
 impl SuffixBounds {
+    /// # Errors
+    ///
+    /// If several checks fail, `admitted` returns the first error in this order: [`BoundsRefusal::Limits`],
+    /// [`BoundsRefusal::Margin`], [`BoundsRefusal::Step`].
     pub fn admitted(&self) -> Result<(), BoundsRefusal> {
-        let (margin, span) = (self.margin, widest_span());
-        match margin < span {
-            true => Err(BoundsRefusal::Margin { margin, span }),
-            false => Ok(()),
+        let (margin, step, span) = (self.margin, self.step, widest_span());
+        if !self.limits.bounded() {
+            return Err(BoundsRefusal::Limits);
         }
+        if margin < span {
+            return Err(BoundsRefusal::Margin { margin, span });
+        }
+        if step <= span {
+            return Err(BoundsRefusal::Step { step, span });
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// `admitted_over` propagates errors from [`SuffixBounds::admitted`]. If that check succeeds, `admitted_over`
+    /// returns [`BoundsRefusal::Region`] when `step > region` or `margin >= region`.
+    pub fn admitted_over(&self, region: u64) -> Result<(), BoundsRefusal> {
+        self.admitted()?;
+        let (step, margin) = (self.step, self.margin);
+        if step > region || margin >= region {
+            return Err(BoundsRefusal::Region {
+                step,
+                margin,
+                region,
+            });
+        }
+        Ok(())
     }
 }
 
