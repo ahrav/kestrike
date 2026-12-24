@@ -107,14 +107,11 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use super::{Corpus, index, modules};
+use crate::oracle::guard_tests::SOURCE_MAX;
 
 #[cfg(test)]
 #[path = "sources_tests.rs"]
 mod tests;
-
-/// The bound of one source's length, as the shared walk of
-/// `crate::oracle::guard_tests` holds it.
-const SOURCE_MAX: u64 = 4 << 20;
 
 pub(in super::super) fn read() -> Vec<(String, String)> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
