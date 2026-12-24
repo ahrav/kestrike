@@ -1341,7 +1341,7 @@ pub const UNREAD: [(&str, &str, &str); 5] = [
 /// [`SPAWNER_PLANTS`] uses this source as its baseline.
 pub const SPAWNER: &str = concat!(
     "use kept_threads::child;\n",
-    "pub(crate) use kept_threads::child::{\n    DRAINS, Outcome, credited, entered, is_child, report, signals_sent,\n};\n",
+    "pub(crate) use kept_threads::child::{\n    DRAINS, GRACE, Outcome, SETUP, credited, entered, is_child, report, signals_sent,\n};\n",
     "use kept_threads::child::{Launch, Launched};\n",
     "use crate::bind::fixture::spawn_quiet;\n",
     "fn quiet(launch: &mut Launch) -> io::Result<Launched> {\n    let quiet = spawn_quiet();\n    let child = launch.spawn();\n    drop(quiet);\n    child\n}\n",
@@ -1357,9 +1357,9 @@ pub const SPAWNER_PLANTS: [(&str, &str, &str, &[&str]); 27] = [
     (
         "entered, is_child, report, signals_sent,\n};\n",
         "entered, enters, is_child, report, signals_sent,\n};\nfn entered() {\n    enters(quiet);\n}\n",
-        "pub use kept_threads::child::{DRAINS, Outcome, credited, entered, enters, is_child, report, signals_sent}",
+        "pub use kept_threads::child::{DRAINS, GRACE, Outcome, SETUP, credited, entered, enters, is_child, report, signals_sent}",
         &[
-            "pub use kept_threads::child::{DRAINS, Outcome, credited, entered, is_child, report, signals_sent}",
+            "pub use kept_threads::child::{DRAINS, GRACE, Outcome, SETUP, credited, entered, is_child, report, signals_sent}",
         ],
     ),
     (

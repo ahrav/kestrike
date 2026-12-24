@@ -841,12 +841,13 @@ fn an_owner_s_end_bounds_each_wait_and_waits_once_more_behind_a_refused_kill_or_
     use std::os::unix::process::ExitStatusExt;
     use std::process::ExitStatus;
     type Reading = std::io::Result<Option<ExitStatus>>;
+    type Row = (Option<i32>, Vec<Reading>, &'static [&'static str], String);
     let running = || -> Reading { Ok(None) };
     let exited = || -> Reading { Ok(Some(ExitStatus::from_raw(0))) };
     let unreached = "the owner's end; no kill reached it (PermissionDenied): it still runs";
     let unwaited = "the owner's end; its wait behind the kill: TimedOut";
     let twice: &[&str] = &["kill", "try_wait", "close", "try_wait"];
-    let rows: [(Option<i32>, Vec<Reading>, &[&str], String); 5] = [
+    let rows: [Row; 5] = [
         (
             None,
             vec![exited()],

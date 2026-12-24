@@ -71,7 +71,7 @@ compile_error!(
 /// Bounds the wait of [`Launch::spawn`] for its child to execute the
 /// program or report its setup's error.
 /// The bound runs from the launch's entry and also bounds its wait for
-/// [`CREATING`].
+/// `CREATING`.
 pub const SETUP: Duration = Duration::from_secs(60);
 
 /// [`Launched::ended_by`] caps its sleep between two waits at `PACE`

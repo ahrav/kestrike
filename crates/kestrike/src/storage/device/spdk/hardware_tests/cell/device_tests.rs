@@ -213,7 +213,7 @@ impl BuildScratch {
             Some(Err(error)) => return Err(failed(error)),
         }
         let (device, inode) = (meta.dev(), meta.ino());
-        let mount = Self::root_mount(&root).map_err(&refused)?;
+        let mount = Self::root_mount(&root).map_err(refused)?;
         let canonical = std::fs::canonicalize(within(&root)).map_err(failed)?;
         let scratch = Self {
             path,
