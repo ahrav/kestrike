@@ -803,8 +803,11 @@ these codes:
   device's `addr_assign_type`, `device` or `driver_override`, is missing
   or malformed. `local-ipv4s` also stands for a metadata address that is
   not the interface's one address inside its subnet or that the device
-  does not carry, and `addr_assign_type` for a MAC that is not the
-  device's permanent one.
+  does not carry, and for one inside its subnet that names no single
+  station: the unspecified address `0.0.0.0`, a loopback address
+  (127.0.0.0/8), a multicast address (224.0.0.0/4) or the limited
+  broadcast address `255.255.255.255`. `addr_assign_type` also stands for
+  a MAC that is not the device's permanent one.
   `NotEna`: the device is off the `ena` driver, or its PCI ID is none the
   driver supports. `Unverifiable("<what>")`: the ENI's network state
   could not be read or lies outside what a release restores; `<what>`
@@ -821,7 +824,18 @@ these codes:
 - `Mappings(<code>)`. `Io(<error>)`: the record, or another owner's state
   directory or record, could not be read. `Format("<field>")`: a field of
   a record is missing, repeated, unknown or malformed, or a record names
-  no device. `Version` and `Instance`: a record of another format or
+  no device. `Format` also stands for a well-formed value that the read
+  refuses, and names its field: `eni.ipv4` for an ENI address outside
+  the subnet that `eni.cidr` records, for one that names no single
+  station, as `local-ipv4s` states above, and for one that the saved
+  addresses of `eni.addresses` lack; `eni.mac` for a MAC that is all
+  zeros or a group address, the broadcast address among them; and
+  `eni.next_hops` for a next hop under such a MAC and for a second MAC
+  under one hop address, which is a peer's own address inside the ENI's
+  subnet and the subnet's router for every peer outside it. So the tool
+  can refuse a record of its own `format` that an earlier build
+  admitted, as the paragraph on installing another build states below.
+  `Version` and `Instance`: a record of another format or
   instance. `Boot`, at a release: a record of an earlier boot of this
   instance that the release kept, as stated below.
 - `NotRecorded(<device>)`: at a release, the device at a recorded address
