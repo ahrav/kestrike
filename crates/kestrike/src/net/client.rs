@@ -997,9 +997,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         // Only the active session's frames pass `of_session` and reach `next_sequence`, so a refusal there is that session's spent sequence.
         let mut spent = None;
         asked.clear();
+        // The upload core hands out a frame only from a slot that one of its two mark sets holds, and nothing between this reading and its stages below changes those sets, so the reading decides the reserve and whether those stages run.
+        let uploading = upload.may_send();
         // One send stays with the upload core while it may have a control frame or a fragment due, so GET frames due every poll leave PUT control and DATA frames their turn; a lone send both cores may claim goes to each in turn.
-        let reserve = upload.may_send() && (remaining > 1 || *lone_send_to_upload);
-        if remaining == 1 && upload.may_send() && fetch.marked() {
+        let reserve = uploading && (remaining > 1 || *lone_send_to_upload);
+        if remaining == 1 && uploading && fetch.marked() {
             *lone_send_to_upload = !*lone_send_to_upload;
         }
         let fetch_budget = remaining.saturating_sub(usize::from(reserve));
@@ -1058,36 +1060,43 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         // the ACK and CANCEL frames handed out behind it up to `fetched`, then the PUT control frames up to `data`
         // and the PUT DATA frames up to `total`.
         let fetched = asked.len();
-        upload.poll(requests, now_us, remaining - fetched, |epoch, ask| {
-            let live = of_session(sessions, *session_wires, epoch, ask.request);
-            // A frame whose session ended, or whose send sequence ran out, goes unsent; its upload ends with it.
-            let (Some((owner_nonce, client_nonce)), Some(encoded)) =
-                (live, frames.get_mut(fetched + staged.len()))
-            else {
-                report.dropped += 1;
-                return false;
-            };
-            let Ok(sequence) = sessions.next_sequence(OWNER) else {
-                report.dropped += 1;
-                spent = Some(epoch);
-                return false;
-            };
-            let header = Header {
-                principal: config.principal,
-                key_epoch: ring.epoch(),
-                owner_nonce,
-                client_nonce,
-                sequence,
-                epoch,
-                ..ask
-            };
-            if encode(*crc, &header, [&[], &[]], encoded).is_ok() {
-                staged.push((OWNER, ask.request, None));
-            } else {
-                Sent::Failed(None).record(report);
-            }
-            true
-        });
+        if uploading {
+            upload.poll(requests, now_us, remaining - fetched, |epoch, ask| {
+                let live = of_session(sessions, *session_wires, epoch, ask.request);
+                // A frame whose session ended, or whose send sequence ran out, goes unsent; its upload ends with it.
+                let (Some((owner_nonce, client_nonce)), Some(encoded)) =
+                    (live, frames.get_mut(fetched + staged.len()))
+                else {
+                    report.dropped += 1;
+                    return false;
+                };
+                let Ok(sequence) = sessions.next_sequence(OWNER) else {
+                    report.dropped += 1;
+                    spent = Some(epoch);
+                    return false;
+                };
+                let header = Header {
+                    principal: config.principal,
+                    key_epoch: ring.epoch(),
+                    owner_nonce,
+                    client_nonce,
+                    sequence,
+                    epoch,
+                    ..ask
+                };
+                if encode(*crc, &header, [&[], &[]], encoded).is_ok() {
+                    staged.push((OWNER, ask.request, None));
+                } else {
+                    Sent::Failed(None).record(report);
+                }
+                true
+            });
+        } else if cfg!(debug_assertions) {
+            // `UploadCore::poll` checks in a debug build that every upload with a frame due is marked. Only a marked slot reaches the callback, and both mark sets are empty here.
+            upload.poll(requests, now_us, 0, |_, _| {
+                unreachable!("an upload core with no slot marked hands out no frame")
+            });
+        }
         let headers = fetched + staged.len();
         let tagged = seal_headers(ring, config.endpoint, &mut frames[..headers]);
         if tagged < headers {
@@ -1099,46 +1108,50 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         let fetched = asked.len();
         let room = remaining - fetched - staged.len();
         let polled = staged.len();
-        upload.data(requests, room, |epoch, ask, slot, source| {
-            let live = of_session(sessions, *session_wires, epoch, ask.request);
-            // A DATA frame whose session ended, or whose send sequence ran out, goes unsent; its upload ends with it.
-            let (Some((owner_nonce, client_nonce)), Some(encoded)) =
-                (live, frames.get_mut(fetched + staged.len()))
-            else {
-                report.dropped += 1;
-                return false;
-            };
-            let Ok(sequence) = sessions.next_sequence(OWNER) else {
-                report.dropped += 1;
-                spent = Some(epoch);
-                return false;
-            };
-            let header = Header {
-                principal: config.principal,
-                key_epoch: ring.epoch(),
-                owner_nonce,
-                client_nonce,
-                sequence,
-                epoch,
-                ..ask
-            };
-            // The tag comes once the turn's DATA frames are encoded, so their hash chains run together.
-            if encode_with_body_crc(*crc, &header, [source.bytes(), &[]], source.crc(), encoded)
-                .is_ok()
-            {
-                staged.push((OWNER, ask.request, Some(slot)));
-            } else {
-                Sent::Failed(None).record(report);
-            }
-            true
-        });
         let data = fetched + polled;
-        let sealed = seal_data(
-            ring,
-            config.endpoint,
-            &mut frames[data..fetched + staged.len()],
-            (&staged[polled..], upload.slots()),
-        );
+        let sealed = if uploading {
+            upload.data(requests, room, |epoch, ask, slot, source| {
+                let live = of_session(sessions, *session_wires, epoch, ask.request);
+                // A DATA frame whose session ended, or whose send sequence ran out, goes unsent; its upload ends with it.
+                let (Some((owner_nonce, client_nonce)), Some(encoded)) =
+                    (live, frames.get_mut(fetched + staged.len()))
+                else {
+                    report.dropped += 1;
+                    return false;
+                };
+                let Ok(sequence) = sessions.next_sequence(OWNER) else {
+                    report.dropped += 1;
+                    spent = Some(epoch);
+                    return false;
+                };
+                let header = Header {
+                    principal: config.principal,
+                    key_epoch: ring.epoch(),
+                    owner_nonce,
+                    client_nonce,
+                    sequence,
+                    epoch,
+                    ..ask
+                };
+                // The tag comes once the turn's DATA frames are encoded, so their hash chains run together.
+                if encode_with_body_crc(*crc, &header, [source.bytes(), &[]], source.crc(), encoded)
+                    .is_ok()
+                {
+                    staged.push((OWNER, ask.request, Some(slot)));
+                } else {
+                    Sent::Failed(None).record(report);
+                }
+                true
+            });
+            seal_data(
+                ring,
+                config.endpoint,
+                &mut frames[data..fetched + staged.len()],
+                (&staged[polled..], upload.slots()),
+            )
+        } else {
+            0
+        };
         // Unsealed frames are PUT DATA, so their upload's retry sets the wake.
         if polled + sealed < staged.len() {
             Sent::Failed(None).record(report);
