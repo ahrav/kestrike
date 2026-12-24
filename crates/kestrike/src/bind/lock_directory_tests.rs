@@ -745,7 +745,9 @@ fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_direc
     let seen = [&file, &fifo, &directory].map(|path| {
         let watch = Rc::new(OpenWatch::on(path));
         let at_pin = Rc::clone(&watch);
-        PINNED.set(Some(Box::new(move || drop(at_pin.opened()))));
+        PINNED.set(Some(Box::new(move || {
+            at_pin.opened();
+        })));
         let read = overflow_uid_at(path).map_err(|error| error.kind());
         let emptied = PINNED.take().is_none();
         (read, emptied, watch.opened())
