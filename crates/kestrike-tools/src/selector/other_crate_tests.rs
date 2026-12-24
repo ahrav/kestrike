@@ -488,7 +488,7 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
-const LISTED_BY_ANOTHER_CRATE: [&str; 11] = [
+const LISTED_BY_ANOTHER_CRATE: [&str; 19] = [
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
     "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
@@ -500,6 +500,14 @@ const LISTED_BY_ANOTHER_CRATE: [&str; 11] = [
     "probe_fence::a_ledger_of_another_checkout_ends_the_tool_ahead_of_both_commands",
     "probe_fence::a_fence_id_that_stands_twice_ends_the_tool_ahead_of_both_commands",
     "probe_fence::a_receipt_for_another_command_than_its_row_s_reads_stale",
+    "ec2::volumes::tests::another_zone_s_rows_without_a_recorded_volume_are_no_listing",
+    "ec2::volumes::tests::a_reply_whose_rows_name_another_zone_is_unlisted",
+    "ec2::volumes::tests::a_row_of_another_zone_among_the_zone_s_own_leaves_the_zone_unlisted",
+    "ec2::volumes::tests::a_status_row_of_another_zone_leaves_the_zone_unlisted",
+    "ec2::volumes::tests::a_zone_field_that_reads_other_than_the_listing_s_name_leaves_the_zone_unlisted",
+    "ec2::volumes::tests::a_listing_refused_for_a_row_of_another_zone_keeps_the_sightings_it_read",
+    "ec2::volumes::tests::a_row_with_no_zone_field_lists",
+    "ec2::volumes::tests::a_zone_listing_joins_every_volume_page_with_its_status_as_reported",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`
