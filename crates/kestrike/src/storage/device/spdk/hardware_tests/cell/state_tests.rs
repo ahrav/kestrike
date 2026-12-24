@@ -487,6 +487,75 @@ fn a_publish_refuses_an_entry_at_its_name_that_is_not_the_file_it_wrote() {
     assert!(!super::state::replaced(&other), "{other}");
 }
 
+/// A publication that fails removes the staging file it created and no other. Behind a failed file sync,
+/// ahead of its rename, nothing of the call stands at the staging name, and a regular file that another writer
+/// put in the staging file's place at that sync keeps its inode and its bytes: the writer's cleanup unlinks
+/// the staging name only while that name links the file this call created. Behind a failed directory sync,
+/// which follows the rename, the publication hands its file back and unlinks nothing at the staging name, so
+/// a regular file that another writer put there at that sync keeps its inode and its bytes. Both forms of the
+/// binding file hold each row.
+#[test]
+fn a_failed_publish_removes_the_staging_file_it_created_and_no_other() {
+    use super::binding::{RecordStep, Scripted};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    for (at, foreign) in [
+        (RecordStep::FileSync, false),
+        (RecordStep::FileSync, true),
+        (RecordStep::DirectorySync, true),
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().to_owned();
+        publish(&dir, "record", b"one\n").unwrap();
+        let staged = dir.join("record.tmp");
+        let (planted, name) = (Rc::new(Cell::new(None)), staged.clone());
+        let seen = Rc::clone(&planted);
+        // At the failing step another writer puts its file at the staging name, in the place of the staging
+        // file that the start form's writer holds there ahead of its rename.
+        let observe = Box::new(move |step| {
+            if foreign && step == at && seen.get().is_none() {
+                let _ = std::fs::remove_file(&name);
+                std::fs::write(&name, b"another writer's file").unwrap();
+                seen.set(Some(inode(&name)));
+            }
+        });
+        let failed = (at, Scripted::Errno(libc::EIO));
+        let publication = || super::state::published(&dir, "record", b"two\n");
+        let ((written, published), reached) =
+            super::owner_tests::scripted(vec![failed], observe, publication);
+        let refused = published.expect_err("the scripted step fails");
+        let row = format!("{at:?}, another writer's file: {foreign}");
+        assert_eq!(
+            (
+                refused.kind(),
+                super::state::foreign_staging(&refused),
+                super::state::replaced(&refused)
+            ),
+            (eio, false, false),
+            "{row}"
+        );
+        assert_eq!(reached.last(), Some(&(failed.0, Some(failed.1))), "{row}");
+        assert_eq!(planted.get().is_some(), foreign, "{row}: premise");
+        let renamed = at == RecordStep::DirectorySync;
+        assert_eq!(
+            written.is_some(),
+            renamed,
+            "{row}: the written file is handed back behind the rename alone"
+        );
+        let stands = std::fs::symlink_metadata(&staged)
+            .is_ok()
+            .then(|| (inode(&staged), std::fs::read(&staged).unwrap()));
+        let kept = planted
+            .get()
+            .map(|planted| (planted, b"another writer's file".to_vec()));
+        assert_eq!(stands, kept, "{row}: the entry at the staging name");
+        let record = read(&dir, "record").unwrap();
+        let holds = if renamed { "two\n" } else { "one\n" };
+        assert_eq!(record.as_deref(), Some(holds), "{row}");
+    }
+}
+
 /// A removal by the bytes read unlinks the name only where the predicate accepts the bytes of the file it opened and that file still stands at the name. A file of other bytes, a file longer than the limit, a link and a directory stay, and an absent name reads as nothing removed.
 #[test]
 fn a_removal_by_the_bytes_read_unlinks_only_the_file_whose_bytes_it_read() {
@@ -952,14 +1021,14 @@ fn names_a_record_writer(text: &str) -> bool {
     (tokens.iter()).any(|token| WRITERS.contains(token))
 }
 
-/// The cell calls the record writer by one of the names of `WRITERS` in one place, the binding file's item
+/// The cell calls the record writer by one of the names of `WRITERS` in one place, the head form's item
 /// `written`, which `state::published` calls, so the one reader of the writer's refusals reads every write that
 /// a source of the cell makes by one of those names. The handoff's typed write of the mappings record, in
 /// `handed` of both binding files, stands outside them and reads its own error. Among the cell's sources
-/// that hold no cases, the two binding files alone name a writer, each once and in that item: the start form's
-/// file names `write_kept`, and the head form's file names the entry point that returns the written file. A
-/// second source that called the entry point itself would pass a reading of `write_kept` and `write_bytes`
-/// alone.
+/// that hold no cases, the head form's binding file alone names a writer, once and in that item: the entry
+/// point that returns the written file. The start form's file names none: its item `written` is the
+/// harness's own writer, which hands its file back behind its rename as that entry point does. A second source
+/// that called the entry point itself would pass a reading of `write_kept` and `write_bytes` alone.
 #[test]
 fn only_the_binding_file_s_item_written_names_a_record_writer_of_the_cell() {
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -994,15 +1063,16 @@ fn only_the_binding_file_s_item_written_names_a_record_writer_of_the_cell() {
         let body = &text[from.unwrap_or_else(|| panic!("{file} holds the item written"))..];
         &body[..body.find("\n}\n").expect("the item's closing brace")]
     };
-    // Laid over the start commit, `binding.rs` holds the bytes of `binding_start.rs`, so there both files name
-    // `write_kept`.
+    // Laid over the start commit, `binding.rs` holds the bytes of `binding_start.rs`, so there neither file
+    // names a writer.
     let built = match include_str!("binding.rs") == include_str!("binding_start.rs") {
-        true => [1, 0, 0],
+        true => [0, 0, 0],
         false => [0, 0, 1],
     };
-    for (file, writers) in [("binding_start.rs", [1, 0, 0]), ("binding.rs", built)] {
+    for (file, writers) in [("binding_start.rs", [0, 0, 0]), ("binding.rs", built)] {
         assert_eq!(named(file), writers, "{file}: {WRITERS:?}");
-        assert!(names_a_record_writer(item(file)), "{file}: in its item");
+        let in_its_item = names_a_record_writer(item(file));
+        assert_eq!(in_its_item, writers != [0, 0, 0], "{file}: in its item");
     }
     for (text, names) in [
         ("let write = Files::write_kept;\n", true),
