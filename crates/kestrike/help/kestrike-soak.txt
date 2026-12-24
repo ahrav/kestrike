@@ -181,7 +181,11 @@ Exit status, each with what stands behind it:
      the record stands on standard output. For build, the executable could
      not be read, and the print states build=unread ahead of the declared
      rows, or the print could not be prepared or written, with no line on
-     standard error; what standard output holds then binds no digest.
+     standard error; what standard output holds then binds no digest. The
+     disposition of `SIGXFSZ`, which the program sets ahead of its command
+     line, is no part of that preparation: where it cannot be set, the
+     program ends as it does for --help, with status 2 and a line on
+     standard error.
   2  The program ended on an error: a word of the command line it does not
      take, a usage error, a receipt the run cannot open or create, a
      composition error, a stop, unregistration or detach error, or a

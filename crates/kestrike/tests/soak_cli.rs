@@ -1466,6 +1466,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
             stated: &[
                 "For build, the executable could not be read",
                 "or the print could not be prepared or written, with no line on standard error",
+                "where it cannot be set, the program ends as it does for --help, with status 2",
             ],
         },
     ];
