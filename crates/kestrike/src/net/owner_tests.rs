@@ -86,7 +86,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
 };
 
 /// [`OWNER`] under a reply ring of one entry, which drops a peer's reply while it holds another. One peer may park one GET, the widest peer cap a start admits beside that ring.
-pub(crate) const ONE_REPLY_RING: OwnerConfig = OwnerConfig {
+pub(super) const ONE_REPLY_RING: OwnerConfig = OwnerConfig {
     serve: ServeConfig {
         replies: 1,
         ..OWNER.serve
@@ -3983,7 +3983,7 @@ fn a_hello_flood_delays_no_other_peer() {
     assert!(verdict.satisfies(&[Isolation, Bytes]), "{verdict:?}");
 }
 
-/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the GETs one peer may park is refused under a line that names both values, at a ring of one entry against a peer cap of two and at one entry below a peer cap of nine; a ring equal to the peer cap starts, and so does the ring of one with joins off.
+/// Every startup refusal returns the whole bundle with the budget unchanged: caps outside the bootstrap range, peer shares above the request slots, a borrowed response buffer, maintenance work below the storage's minimum, a batch of one, a PUT grant naming an unknown principal, and a budget one byte short of the owner's charge. A started owner grants PUT to exactly the configured principal. With joins on, a reply ring below the GETs one peer may park is refused under a line that names both values, at a ring of one entry against a peer cap of two and at one entry below a peer cap of nine; a ring equal to the peer cap starts, and so does the ring of one with joins off. That refusal stands behind the follower caps' and ahead of the borrowed buffer's.
 #[test]
 fn every_startup_refusal_leaves_the_budget_unchanged() {
     let receive = pool();
@@ -4087,6 +4087,37 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             &receive,
             OwnerError::Requests,
         ),
+        // A ring of one entry against the base's peer cap of two, with joins on, stands in the next two rows. Without a wake allowance the follower caps' refusal comes first.
+        (
+            OwnerConfig {
+                serve: ServeConfig {
+                    replies: 1,
+                    ..OWNER.serve
+                },
+                follow: FollowConfig {
+                    wake: 0,
+                    ..OWNER.follow
+                },
+                ..OWNER
+            },
+            &receive,
+            OwnerError::Followers,
+        ),
+        // Under the base's caps the ring's refusal comes ahead of the borrowed buffer's, and the rows behind it start from the bundle it returns.
+        (
+            OwnerConfig {
+                serve: ServeConfig {
+                    replies: 1,
+                    ..OWNER.serve
+                },
+                ..OWNER
+            },
+            &receive,
+            OwnerError::ParkedAnswers {
+                replies: 1,
+                peer_followers: 2,
+            },
+        ),
         (OWNER, &receive, OwnerError::Borrowed),
         (
             OwnerConfig {
@@ -4149,7 +4180,7 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
     let other = storage_and_bundle_charge(charge);
     assert!(matches!(other, OwnerError::Budget(_)), "{other:?}");
     // The reply ring against the GETs one peer may park, each row a start over a stack of its own: the ring's width, the follower caps, and the refusal in the debug form the host's start prints, or none where the owner starts.
-    let caps = |followers: u32, peer_followers: u32| FollowConfig {
+    let joins = |followers: u32, peer_followers: u32| FollowConfig {
         followers,
         peer_followers,
         ..OWNER.follow
@@ -4163,12 +4194,12 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
         // The widest refused pair and the narrowest admitted one, at the base ring's width.
         (
             8,
-            caps(4, 9),
+            joins(4, 9),
             Some("ParkedAnswers { replies: 8, peer_followers: 9 }"),
         ),
-        (8, caps(4, 8), None),
+        (8, joins(4, 8), None),
         // Joins off under the first row's ring and peer cap: the start compares neither.
-        (1, caps(0, 2), None),
+        (1, joins(0, 2), None),
     ];
     for (replies, follow, refusal) in rows {
         let config = OwnerConfig {

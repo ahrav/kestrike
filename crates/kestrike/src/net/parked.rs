@@ -204,9 +204,10 @@ pub struct FollowConfig {
     /// answers of the GETs one peer may park, one PARKED answer each in a
     /// receive step, beside the refusals, replays and PUT replies that
     /// peer's frames in the step can draw. With joins on, start refuses a
-    /// ring below this cap (`OwnerError::ParkedAnswers`), which the parked
-    /// GETs' answers alone overfill; it checks neither the room for those
-    /// other replies nor the ring's drain.
+    /// ring below this cap (`OwnerError::ParkedAnswers`), which the answers
+    /// of that many parked GETs alone overfill. It reads the cap as
+    /// configured, and it checks neither the room for those other replies
+    /// nor the ring's drain.
     pub peer_followers: u32,
     /// Visits to parked entries and observations of checked fills one
     /// turn's wake and detach pass makes.

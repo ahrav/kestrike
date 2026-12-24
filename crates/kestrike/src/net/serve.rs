@@ -74,8 +74,8 @@ pub struct ServeConfig {
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
     /// frames in the step can draw: refusals, replays, PUT replies and one queued PARKED answer for each parked
     /// request, of which one peer may hold `FollowConfig::peer_followers`. Of that relation start checks one part: with
-    /// joins on it refuses `replies` below `FollowConfig::peer_followers`, a ring that the parked requests' answers
-    /// alone overfill. It checks neither the room for the refusals, replays and PUT replies beside them nor the ring's drain.
+    /// joins on it refuses `replies` below `FollowConfig::peer_followers`, a ring that the answers of that many parked
+    /// requests alone overfill. It checks neither the room for the refusals, replays and PUT replies beside them nor the ring's drain.
     pub replies: u32,
     /// The longest a request may run, in microseconds, whatever duration its GET names.
     pub max_wait_us: u64,
