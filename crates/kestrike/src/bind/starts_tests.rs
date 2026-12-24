@@ -312,7 +312,7 @@ fn the_longest_span_is_held_against_one_window_and_two() {
 
 /// A report's `span:` line is the one its two printed figures give by the rule a reader applies to them, and each
 /// figure bounds what it stands for on its own side: the span is cut down to a whole millisecond and the window
-/// raised to one. The times are ones whose window is no whole millisecond, 42.897 s among them, whose window is
+/// raised to one. Four of the six times have a window that is no whole millisecond: that of 42.897 s is
 /// 142.99 ms. A report that printed that window cut down, as 142 ms, beside a line judged on the finer value
 /// would print `below the window` over a span of 142 ms and a window of 142 ms, and `between` over 285 ms and
 /// 142 ms.
