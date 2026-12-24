@@ -258,9 +258,14 @@
   than the listing's deadline (10 s) did not end there only where the host's clock did not step inside the run:
   `time` reads the wall clock, and the deadline runs on the monotonic one. A longer run rules nothing out. The
   command writes
-  nothing: it opens neither `{state_dir}` nor the store table and takes no lock, so it runs beside the running
+  nothing: it opens `{state_dir}` once, for that directory's device and inode numbers, opens no store table
+  and takes no lock, so it runs beside the running
   unit, and it sends `DescribeVolumes` and `DescribeVolumeStatus` alone (the reconciler guide's
-  [commands](../../agents/reconciler.md#commands) and [deployment](../../agents/reconciler.md#deployment)). Its
+  [commands](../../agents/reconciler.md#commands) and [deployment](../../agents/reconciler.md#deployment)). An
+  input that stands in `{state_dir}` ends the run at exit 2 with the line that step 3 reads for `init` and
+  `run`, which carries no path of `{config}` ahead of it and goes to `{escalation_owner}` with the line; a
+  line `state directory <path>: <error>; no input's place was compared with it` stands beside the run's
+  other lines and changes no exit status. Its
   first line reads `volumes=complete` with `listed=<n>`, and the command exits 0, where both actions answered
   whole and the merged listing named each volume in one form, which is the loop's own test of a volume read: each
   row the listing holds for one volume states the same state, status, attachment entries in any order, capacity
@@ -618,12 +623,13 @@
   `activating`, `reloading` or `deactivating` then. A start that lands between the record and that later read
   and leaves the unit in none of those states at the read, and a start that lands behind the read, are caught
   by no read of this step ahead of that start and by no read of that run's Action. Ahead of the branches
-  by exit status, read whether the ended run was the first on another file: hold the SHA-256 of the file at
+  by exit status, read which file the next start runs: hold the SHA-256 of the file at
   the path that `systemctl show -p ExecStart kestrike-reconciler` prints as `path=`, which `sha256sum` prints
   for it, against the zone's running-file record
   ([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)).
-  Where the two differ, record both digests with the run's line: a line that no run of the recorded file
-  printed can be the new file's own refusal, as of an input that stands in the state directory. For every
+  Where the two differ, record both digests with the run's line: the reading names the file of the next
+  start, the ended run's file stays unread, and a line that no run of the recorded file
+  printed can be another file's own refusal, as of an input that stands in the state directory. For every
   unit not under the hold, by exit status:
   - The exit status is read by the unit's state (`systemctl status kestrike-reconciler`):
     - `Unit kestrike-reconciler.service could not be found`: no unit is installed on this host, and this step
@@ -703,7 +709,7 @@
       states it. Keep the unit stopped and escalate to `{escalation_owner}`. A line
       `configuration field "directory": its file stands in the state directory ...`, the same line for
       `"status_key"`, or `configuration file: it stands in the state directory ...` comes from `init` or `run`
-      behind the state directory's lock and carries no path of `{config}` ahead of it: an input file stands in
+      behind the state directory's lock, or from `verdict`, which takes no lock, and carries no path of `{config}` ahead of it: an input file stands in
       `{state_dir}`, no change of `directory`, `status_key` or `state` is a repair of this step, and no file of
       `{state_dir}` is moved here. Keep the unit stopped and escalate to `{escalation_owner}` with the line. A `{config}` that another user owns
       (`it belongs to a user other than root and this process's user`) or that its group or others may write

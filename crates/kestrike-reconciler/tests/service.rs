@@ -106,6 +106,30 @@ fn file_size_limit(bytes: Option<u64>) {
     }
 }
 
+fn limit_child(limited: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: between `fork` and `exec` the closure calls `signal`, `getrlimit` and `setrlimit`, which change
+    // the child's SIGXFSZ disposition and soft file size limit.
+    unsafe {
+        limited.pre_exec(|| {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
+                || libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            limit.rlim_cur = LIMIT.min(limit.rlim_max);
+            match libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        })
+    };
+}
+
 fn binary(args: &[&std::ffi::OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"))
         .args(args)
@@ -496,8 +520,6 @@ mod init {
 
     #[test]
     fn an_init_whose_write_back_passes_the_file_size_limit_exits_4_naming_the_kept_stage() {
-        use std::os::unix::process::CommandExt;
-
         let scratch = Scratch::new("init-limited");
         let config = scratch.config(|_| {});
         let first = command("init", &config);
@@ -507,26 +529,7 @@ mod init {
         stage_marked(&state);
         let mut limited = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
         limited.args(["init".as_ref(), "--config".as_ref(), config.as_os_str()]);
-        // SAFETY: between `fork` and `exec` the closure calls `signal`, `getrlimit` and `setrlimit`, which change
-        // the child's SIGXFSZ disposition and soft file size limit.
-        unsafe {
-            limited.pre_exec(|| {
-                let mut limit = libc::rlimit {
-                    rlim_cur: 0,
-                    rlim_max: 0,
-                };
-                if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
-                    || libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) != 0
-                {
-                    return Err(std::io::Error::last_os_error());
-                }
-                limit.rlim_cur = LIMIT.min(limit.rlim_max);
-                match libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) {
-                    0 => Ok(()),
-                    _ => Err(std::io::Error::last_os_error()),
-                }
-            })
-        };
+        limit_child(&mut limited);
         let second = limited.output().unwrap();
         let said = stderr(&second);
         assert_eq!(second.status.code(), Some(4), "{:?}: {said}", second.status);
@@ -613,10 +616,10 @@ mod init {
              usage: kestrike-reconciler init --config <file>\n       \
              kestrike-reconciler run --config <file>\n       \
              kestrike-reconciler verdict --config <file>\n       \
-             kestrike-reconciler check --config <file> --candidate <file> [--prior <file>] [--retire <host>]... \
-             [--uncompared]\n       \
+             kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 \
+             <digest>] [--retire <host>]... [--uncompared]\n       \
              kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
-             [--prior <file>] [--retire <host>]... [--uncompared]\n"
+             --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n"
         );
     }
 
@@ -676,11 +679,15 @@ mod check {
     use super::*;
 
     fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> Output {
-        let prior = prior.map(|prior| ["--prior".as_ref(), prior.as_os_str()]);
+        let digest = prior.map(sha256sum).unwrap_or_default();
         let mut args: Vec<&std::ffi::OsStr> = vec!["check".as_ref(), "--config".as_ref()];
         args.extend([config.as_os_str(), "--candidate".as_ref()]);
         args.push(candidate.as_os_str());
-        args.extend(prior.into_iter().flatten());
+        if let Some(prior) = prior {
+            args.extend(["--prior".as_ref(), prior.as_os_str()]);
+            args.push("--prior-sha256".as_ref());
+            args.push(digest.as_ref());
+        }
         binary(&args)
     }
 
@@ -761,15 +768,16 @@ mod check {
         let scratch = Scratch::new("check-usage");
         let config = scratch.config(|_| {});
         let usage = "kestrike-reconciler: expected `--config <file> --candidate <file>` and then optional \
-                     `--prior <file>`, `--retire <host>` for each host the edit retires, and `--uncompared` \
-                     after check\n\
+                     `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
+                     retires, and `--uncompared`, which excludes `--prior` after check\n\
                      usage: kestrike-reconciler init --config <file>\n       \
                      kestrike-reconciler run --config <file>\n       \
                      kestrike-reconciler verdict --config <file>\n       \
-                     kestrike-reconciler check --config <file> --candidate <file> [--prior <file>] [--retire \
-                     <host>]... [--uncompared]\n       \
+                     kestrike-reconciler check --config <file> --candidate <file> [--prior <file> \
+                     --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
                      kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
-                     <file> [--prior <file>] [--retire <host>]... [--uncompared]\n";
+                     <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
+                     [--uncompared]\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -791,7 +799,7 @@ mod install {
     use std::os::unix::process::ExitStatusExt;
 
     use kestrike_reconciler::check::Words;
-    use kestrike_reconciler::install::{Disk, Order, Real, Step, install};
+    use kestrike_reconciler::install::{Disk, Name, Order, Real, Step, install};
 
     use super::*;
 
@@ -808,32 +816,51 @@ mod install {
         unreachable!("SIGKILL ends the process");
     }
 
-    impl Disk for Staged {
-        fn sync(&mut self, file: &fs::File, step: Step) -> std::io::Result<()> {
-            match (self.scenario.as_str(), step) {
-                ("pause", Step::Candidate) => {
-                    fs::write(self.scratch.join("paused"), "").unwrap();
-                    let until = Instant::now() + Duration::from_secs(60);
-                    while !self.scratch.join("go").exists() {
-                        assert!(Instant::now() < until, "no go within 60 s");
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                }
-                ("kill-sync", Step::Renamed) => end(),
-                _ => {}
-            }
-            Real.sync(file, step)?;
-            match (self.scenario.as_str(), step) {
-                ("kill-synced", Step::Renamed) => end(),
-                _ => Ok(()),
-            }
-        }
-
-        fn rename(&mut self, from: &Path, to: &Path, replace: bool) -> std::io::Result<()> {
-            if self.scenario == "kill-rename" {
+    impl Staged {
+        fn at(&self, point: &str) {
+            if self.scenario == format!("kill {point}") {
                 end();
             }
-            Real.rename(from, to, replace)
+        }
+    }
+
+    impl Disk for Staged {
+        fn sync(&mut self, file: &fs::File, step: Step) -> std::io::Result<()> {
+            if (self.scenario.as_str(), step) == ("pause", Step::New) {
+                fs::write(self.scratch.join("paused"), "").unwrap();
+                let until = Instant::now() + Duration::from_secs(60);
+                while !self.scratch.join("go").exists() {
+                    assert!(Instant::now() < until, "no go within 60 s");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            self.at(&format!("ahead of sync {step:?}"));
+            Real.sync(file, step)?;
+            self.at(&format!("behind sync {step:?}"));
+            Ok(())
+        }
+
+        fn link(
+            &mut self,
+            file: &fs::File,
+            directory: &fs::File,
+            name: &std::ffi::OsStr,
+            kind: Name,
+        ) -> std::io::Result<()> {
+            self.at(&format!("ahead of link {kind:?}"));
+            Real.link(file, directory, name, kind)?;
+            self.at(&format!("behind link {kind:?}"));
+            Ok(())
+        }
+
+        fn rename(
+            &mut self,
+            directory: &fs::File,
+            from: &std::ffi::OsStr,
+            to: &std::ffi::OsStr,
+        ) -> std::io::Result<()> {
+            self.at("ahead of rename");
+            Real.rename(directory, from, to)
         }
     }
 
@@ -854,6 +881,7 @@ mod install {
             candidate: &scratch.join(NEW),
             sha256: &digest,
             lock: &scratch.join("lock"),
+            directory: &scratch.join("directory.json"),
             words: &Words::default(),
         };
         let mut disk = Staged { scenario, scratch };
@@ -864,18 +892,19 @@ mod install {
         std::process::exit(code);
     }
 
-    fn start(scratch: &Scratch, scenario: &str) -> ServiceChild {
+    fn start(scratch: &Scratch, scenario: &str, stdin: Stdio) -> ServiceChild {
+        let exact = [
+            "install::child",
+            "--exact",
+            "--nocapture",
+            "--test-threads",
+            "1",
+        ];
         let child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "install::child",
-                "--exact",
-                "--nocapture",
-                "--test-threads",
-                "1",
-            ])
+            .args(exact)
             .env(CHILD, scratch.path())
             .env(SCENARIO, scenario)
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -894,10 +923,10 @@ mod install {
         }
     }
 
-    fn written(scratch: &Scratch, name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
+    fn text(edit: &dyn Fn(&mut Value)) -> String {
         let mut directory: Value = serde_json::from_str(fixture::DIRECTORY).unwrap();
         edit(&mut directory);
-        scratch.write(name, &directory.to_string())
+        directory.to_string()
     }
 
     fn raised(directory: &mut Value) {
@@ -943,6 +972,7 @@ mod install {
             let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
             command.args(self.words("install", candidate));
             command.args(["--sha256", digest, "--lock"]).arg(&self.lock);
+            command.arg("--directory").arg(&self.configured);
             command.stdin(Stdio::null());
             command
         }
@@ -953,17 +983,32 @@ mod install {
 
         fn stood(&self) -> String {
             format!(
-                "nothing was renamed, so {} holds what it held\n",
+                "nothing was put in place, so {} holds what it held\n",
                 self.configured.display()
             )
         }
-    }
 
-    fn file_digest(bytes: &[u8]) -> String {
-        let scratch = Scratch::new("digest");
-        let path = scratch.path().join("bytes");
-        fs::write(&path, bytes).unwrap();
-        sha256sum(&path)
+        fn kept(&self, attempt: u32) -> String {
+            let digest = sha256sum(&self.configured);
+            let numbered = match attempt {
+                0 => String::new(),
+                _ => format!(".{attempt}"),
+            };
+            format!(
+                "{}.kept.{}{numbered}",
+                self.configured.display(),
+                &digest[..8]
+            )
+        }
+
+        fn names(&self) -> Vec<String> {
+            let listed = fs::read_dir(self.scratch.path()).unwrap();
+            let mut names: Vec<String> = listed
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        }
     }
 
     fn out(output: &Output) -> String {
@@ -973,13 +1018,9 @@ mod install {
     #[test]
     fn install_prints_check_s_line_and_what_it_did_and_the_candidate_s_digest_is_check_s() {
         let site = site("install");
-        let next = written(&site.scratch, NEW, raised);
+        let next = site.scratch.write(NEW, &text(&raised));
         let former = fs::read(&site.configured).unwrap();
-        let kept = format!(
-            "{}.kept.{}",
-            site.configured.display(),
-            &sha256sum(&site.configured)[..8]
-        );
+        let (kept, was) = (site.kept(0), sha256sum(&site.configured));
         let digest = sha256sum(&next);
         let checked = site.check(&next, &[]);
         assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
@@ -987,129 +1028,201 @@ mod install {
         let (line, digest_line) = lines.trim_end().split_once('\n').unwrap();
         let named = format!("kestrike-reconciler: candidate {}: ", next.display());
         assert_eq!(digest_line, format!("{named}SHA-256 of its bytes {digest}"));
-        let installed = site.install(&next, &digest);
+        let mut umasked = Command::new("sh");
+        let masked = "umask 277 && exec \"$@\"";
+        umasked
+            .args(["-c", masked, "sh"])
+            .arg(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+        umasked.args(site.command(&next, &digest).get_args());
+        let installed = umasked.stdin(Stdio::null()).output().unwrap();
         assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
         assert!(installed.stderr.is_empty(), "{}", stderr(&installed));
         assert_eq!(
             out(&installed),
             format!(
                 "{line}\n{named}installed as directory file {}, SHA-256 of its bytes {digest}; the former file \
-                 stands as {kept}\n",
+                 stands as {kept}, SHA-256 of its bytes {was}\n",
                 site.configured.display()
             )
         );
         assert_eq!(sha256sum(&site.configured), digest);
         assert_eq!(fs::read(&kept).unwrap(), former);
-        assert!(!next.exists());
-        assert!(!site.scratch.path().join("state").exists());
-    }
-
-    #[test]
-    fn of_two_installs_at_once_one_goes_through_and_the_other_ends_at_the_lock() {
-        let site = site("install-pair");
-        let first = written(&site.scratch, NEW, raised);
-        site.scratch.write("digest", &sha256sum(&first));
-        let former = fs::read(&site.configured).unwrap();
-        let mut child = start(&site.scratch, "pause");
-        let paused = site.scratch.path().join("paused");
-        let until = Instant::now() + Duration::from_secs(60);
-        while !paused.exists() {
-            assert!(
-                Instant::now() < until && child.running(),
-                "the child never paused"
-            );
-            std::thread::sleep(Duration::from_millis(5));
+        for path in [Path::new(&kept), site.configured.as_path()] {
+            let mode = fs::metadata(path).unwrap().mode() & 0o7777;
+            assert_eq!(mode, 0o600, "{} under a umask of 277", path.display());
         }
-        let second = written(&site.scratch, "directory.json.new.second", |directory| {
-            directory["version"] = json!(2);
-            directory["host_roles_max"] = json!(11);
-        });
-        let digest = sha256sum(&second);
-        let locked = site.install(&second, &digest);
-        assert_eq!(locked.status.code(), Some(6), "{}", stderr(&locked));
-        assert!(locked.stdout.is_empty());
         assert_eq!(
-            stderr(&locked),
-            format!(
-                "kestrike-reconciler: candidate {}: another process holds the lock on {}; {}",
-                second.display(),
-                site.lock.display(),
-                site.stood()
-            )
+            sha256sum(&next),
+            digest,
+            "the candidate stays for the caller to remove"
         );
-        assert_eq!(fs::read(&site.configured).unwrap(), former);
-        site.scratch.write("go", "");
-        assert_eq!(ended(&mut child).code(), Some(0));
-        assert_eq!(
-            sha256sum(&site.configured),
-            fs::read_to_string(site.scratch.path().join("digest")).unwrap()
-        );
-        let late = site.install(&second, &digest);
-        assert_eq!(late.status.code(), Some(2), "{}", stderr(&late));
-        let text = stderr(&late);
+        assert!(!site.scratch.path().join("state").exists());
+        let again = site.install(&next, &digest);
+        assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
         assert!(
-            text.contains(": refused by succession (Version) over directory file "),
-            "{text}"
+            out(&again).contains(" admits it: it repeats version 2, "),
+            "{}",
+            out(&again)
         );
-        assert!(text.ends_with(&site.stood()), "{text}");
-        assert_eq!(sha256sum(&second), digest);
     }
 
     #[test]
-    fn a_kill_ahead_of_the_rename_leaves_the_former_file_and_one_behind_it_the_new_file_each_whole()
-    {
-        for scenario in ["kill-rename", "kill-sync", "kill-synced"] {
-            let site = site(scenario);
-            let next = written(&site.scratch, NEW, raised);
+    fn of_two_installs_at_once_one_goes_through_and_the_other_ends_at_a_lock() {
+        for handed in [false, true] {
+            let site = site("install-pair");
+            let first = site.scratch.write(NEW, &text(&raised));
+            site.scratch.write("digest", &sha256sum(&first));
+            let former = fs::read(&site.configured).unwrap();
+            let held = fs::OpenOptions::new()
+                .append(true)
+                .open(&site.lock)
+                .unwrap();
+            let stdin = || match handed {
+                true => Stdio::from(held.try_clone().unwrap()),
+                false => Stdio::null(),
+            };
+            if handed {
+                held.try_lock().unwrap();
+            }
+            let mut child = start(&site.scratch, "pause", stdin());
+            let paused = site.scratch.path().join("paused");
+            let until = Instant::now() + Duration::from_secs(60);
+            while !paused.exists() {
+                assert!(
+                    Instant::now() < until && child.running(),
+                    "the child never paused"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let other = text(&|directory| {
+                directory["version"] = json!(2);
+                directory["host_roles_max"] = json!(11);
+            });
+            let second = site.scratch.write("directory.json.new.second", &other);
+            let digest = sha256sum(&second);
+            let locked = site
+                .command(&second, &digest)
+                .stdin(stdin())
+                .output()
+                .unwrap();
+            assert_eq!(
+                locked.status.code(),
+                Some(6),
+                "{handed}: {}",
+                stderr(&locked)
+            );
+            assert!(locked.stdout.is_empty());
+            let lock = match handed {
+                true => site.scratch.path(),
+                false => site.lock.as_path(),
+            };
+            assert_eq!(
+                stderr(&locked),
+                format!(
+                    "kestrike-reconciler: candidate {}: another process holds the lock on {}; {}",
+                    second.display(),
+                    lock.display(),
+                    site.stood()
+                ),
+                "{handed}"
+            );
+            assert_eq!(fs::read(&site.configured).unwrap(), former);
+            site.scratch.write("go", "");
+            assert_eq!(ended(&mut child).code(), Some(0));
+            let installed = fs::read_to_string(site.scratch.path().join("digest")).unwrap();
+            assert_eq!(sha256sum(&site.configured), installed);
+            let late = site
+                .command(&second, &digest)
+                .stdin(stdin())
+                .output()
+                .unwrap();
+            assert_eq!(late.status.code(), Some(2), "{}", stderr(&late));
+            let refusal = ": refused by succession (Version) over directory file ";
+            assert!(stderr(&late).contains(refusal), "{}", stderr(&late));
+            assert!(stderr(&late).ends_with(&site.stood()), "{}", stderr(&late));
+        }
+    }
+
+    #[test]
+    fn a_kill_up_to_the_rename_leaves_the_former_file_and_one_behind_it_the_new_file_each_whole() {
+        let cuts = [
+            ("kill behind link Kept", false),
+            ("kill ahead of link Stage", false),
+            ("kill ahead of rename", false),
+            ("kill ahead of sync Placed", true),
+            ("kill behind sync Placed", true),
+        ];
+        for (scenario, placed) in cuts {
+            let site = site("install-kill");
+            let next = site.scratch.write(NEW, &text(&raised));
             let digest = sha256sum(&next);
             site.scratch.write("digest", &digest);
             let former = fs::read(&site.configured).unwrap();
-            let kept = format!(
-                "{}.kept.{}",
-                site.configured.display(),
-                &sha256sum(&site.configured)[..8]
-            );
-            let mut child = start(&site.scratch, scenario);
+            let kept = site.kept(0);
+            let mut expected = site.names();
+            let mut child = start(&site.scratch, scenario, Stdio::null());
+            let pid = child.0.id();
             assert_eq!(
                 ended(&mut child).signal(),
                 Some(libc::SIGKILL),
                 "{scenario}"
             );
-            assert_eq!(fs::read(&kept).unwrap(), former, "{scenario}");
             let standing = fs::read(&site.configured).unwrap();
-            let again = site.install(&next, &digest);
-            if scenario == "kill-rename" {
-                assert!(
-                    standing == former,
-                    "the former file stands whole behind the kill"
+            let whole = match placed {
+                true => fs::read(&next).unwrap(),
+                false => former.clone(),
+            };
+            assert!(
+                standing == whole,
+                "{scenario}: the file at the configured name"
+            );
+            assert_eq!(fs::read(&kept).unwrap(), former, "{scenario}");
+            expected.push(
+                Path::new(&kept)
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+            let stage = format!("directory.json.install.{pid}");
+            if scenario == "kill ahead of rename" {
+                let left = site.scratch.path().join(&stage);
+                assert_eq!(
+                    sha256sum(&left),
+                    digest,
+                    "{scenario}: the stage holds the new file whole"
                 );
-                assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
-                assert!(out(&again).ends_with(&format!("the former file stands as {kept}\n")));
-            } else {
-                assert!(
-                    file_digest(&standing) == digest,
-                    "{scenario}: the new file stands whole behind the kill"
-                );
-                assert!(!next.exists(), "{scenario}");
-                assert_eq!(again.status.code(), Some(2), "{scenario}");
-                let text = stderr(&again);
-                let cause = "failed a check of the directory file: No such file or directory (os error 2); ";
-                assert!(
-                    text.ends_with(&format!("{cause}{}", site.stood())),
-                    "{text}"
-                );
+                assert_eq!(fs::metadata(&left).unwrap().mode() & 0o7777, 0o600);
+                expected.push(stage);
             }
+            expected.sort();
+            assert_eq!(
+                site.names(),
+                expected,
+                "{scenario}: the entries behind the kill"
+            );
+            let again = site.install(&next, &digest);
+            assert_eq!(
+                again.status.code(),
+                Some(0),
+                "{scenario}: {}",
+                stderr(&again)
+            );
+            let line = match placed {
+                true => " admits it: it repeats version 2, ",
+                false => " admits it: version 1 -> 2; zone_hold false -> true\n",
+            };
+            assert!(out(&again).contains(line), "{scenario}: {}", out(&again));
             assert_eq!(sha256sum(&site.configured), digest, "{scenario}");
             assert_eq!(fs::read(&kept).unwrap(), former, "{scenario}");
-            let repeats = site.check(&site.configured, &[]);
-            assert!(out(&repeats).contains("it repeats version 2"), "{scenario}");
         }
     }
 
     #[test]
     fn a_caller_that_holds_the_lock_hands_it_to_install_as_standard_input_and_keeps_it() {
         let site = site("install-handed");
-        let next = written(&site.scratch, NEW, raised);
+        let next = site.scratch.write(NEW, &text(&raised));
         let digest = sha256sum(&next);
         let held = fs::OpenOptions::new()
             .append(true)
@@ -1118,26 +1231,55 @@ mod install {
         held.try_lock().unwrap();
         let apart = site.install(&next, &digest);
         assert_eq!(apart.status.code(), Some(6), "{}", stderr(&apart));
+        let other = site.scratch.write("other", "");
+        let mut stray = site.command(&next, &digest);
+        stray.stdin(Stdio::from(fs::File::open(&other).unwrap()));
+        let stray = stray.output().unwrap();
+        assert_eq!(
+            stray.status.code(),
+            Some(6),
+            "another regular file on standard input"
+        );
         let mut handed = site.command(&next, &digest);
         handed.stdin(Stdio::from(held.try_clone().unwrap()));
         let installed = handed.output().unwrap();
         assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
         assert_eq!(sha256sum(&site.configured), digest);
-        let other = fs::File::open(&site.lock).unwrap();
+        let probe = fs::File::open(&site.lock).unwrap();
         assert!(
-            matches!(other.try_lock(), Err(fs::TryLockError::WouldBlock)),
+            matches!(probe.try_lock(), Err(fs::TryLockError::WouldBlock)),
             "the caller's lock outlasts the install"
         );
     }
 
     #[test]
+    fn a_file_size_limit_below_the_former_file_ends_install_at_9_and_by_no_signal() {
+        let site = site("install-limit");
+        let next = site.scratch.write(NEW, &text(&raised));
+        let digest = sha256sum(&next);
+        let former = fs::read(&site.configured).unwrap();
+        let mut limited = site.command(&next, &digest);
+        limit_child(&mut limited);
+        let stopped = limited.output().unwrap();
+        assert_eq!(stopped.status.signal(), None, "{stopped:?}");
+        assert_eq!(stopped.status.code(), Some(9), "{}", stderr(&stopped));
+        let line = format!(
+            "kestrike-reconciler: candidate {}: the copy of the former file failed: File too large (os error \
+             27); {}",
+            next.display(),
+            site.stood()
+        );
+        assert_eq!(stderr(&stopped), line);
+        assert_eq!(fs::read(&site.configured).unwrap(), former);
+        assert_eq!(sha256sum(&next), digest);
+        let again = site.install(&next, &digest);
+        assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
+        assert_eq!(sha256sum(&site.configured), digest);
+    }
+
+    #[test]
     fn each_of_the_twelve_slips_of_an_edit_ends_with_a_sign_of_its_own() {
         let site = site("install-slips");
-        let text = |edit: &dyn Fn(&mut Value)| {
-            let mut directory: Value = serde_json::from_str(fixture::DIRECTORY).unwrap();
-            edit(&mut directory);
-            directory.to_string()
-        };
         let good = text(&raised);
         let refused = |name: &str, candidate: &str, tail: &[&str], sign: &str| {
             let path = site.scratch.write(NEW, candidate);
@@ -1166,10 +1308,12 @@ mod install {
             &[],
             ": refused by succession (Version) over directory file ",
         );
-        let empty =
-            ": failed a check of the directory file: EOF while parsing a value at line 1 column 0";
-        refused("a syntax error in the program", "", &[], empty);
-        refused("a program that prints nothing", "", &[], empty);
+        refused(
+            "a syntax error in the program, or a program that prints nothing",
+            "",
+            &[],
+            ": failed a check of the directory file: EOF while parsing a value at line 1 column 0",
+        );
         refused(
             "a comma where the pipe stands",
             &format!("{good}\n{good}"),
@@ -1210,26 +1354,30 @@ mod install {
             &retiring,
             &["--retire", "11"],
             ": refused by the retirement rule: it sets host 12 to `retired` and no `--retire 12` names that host; \
-             `--retire 11` names a host that it leaves in another state; ",
+             `--retire 11` names a host that it does not set to `retired`; ",
         );
 
         let shared = site.scratch.write(NEW, &good);
         fs::set_permissions(&shared, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
-        let output = site.check(&shared, &[]);
-        assert_eq!(output.status.code(), Some(2));
         let private =
             "a key file must belong to this process's user and grant no group or other permission";
-        assert!(stderr(&output).contains(private), "{}", stderr(&output));
-        let output = site.install(&shared, &sha256sum(&shared));
-        assert_eq!(output.status.code(), Some(2));
-        assert!(stderr(&output).contains(private), "{}", stderr(&output));
+        for output in [
+            site.check(&shared, &[]),
+            site.install(&shared, &sha256sum(&shared)),
+        ] {
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "the candidate made by a redirect"
+            );
+            assert!(stderr(&output).contains(private), "{}", stderr(&output));
+        }
 
         let alone = |candidate: &str, line: &str| {
             let path = site.scratch.write(NEW, candidate);
             let output = site.check(&path, &[]);
             assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
             assert!(out(&output).contains(line), "{}", out(&output));
-            path
         };
         let unlisted = text(&|directory| directory["version"] = json!(2));
         alone(
@@ -1237,12 +1385,21 @@ mod install {
             " admits it: version 1 -> 2; the version alone changed\n",
         );
 
-        let holder = fs::File::open(&site.lock).unwrap();
-        holder.try_lock().unwrap();
+        let shell = "exec 9>>\"$1\" && flock --nonblock 9 && echo locked && exec sleep 60";
+        let mut holder = Command::new("sh");
+        holder.args(["-c", shell, "sh"]).arg(&site.lock);
+        let mut holder = ServiceChild(holder.stdout(Stdio::piped()).spawn().unwrap());
+        let mut said = [0; 7];
+        std::io::Read::read_exact(holder.0.stdout.as_mut().unwrap(), &mut said).unwrap();
+        assert_eq!(&said, b"locked\n");
         let path = site.scratch.write(NEW, &good);
         let digest = sha256sum(&path);
         let output = site.install(&path, &digest);
-        assert_eq!(output.status.code(), Some(6));
+        assert_eq!(
+            output.status.code(),
+            Some(6),
+            "the lock held by another shell"
+        );
         assert!(stderr(&output).contains(": another process holds the lock on "));
         drop(holder);
 
@@ -1261,12 +1418,19 @@ mod install {
         );
         assert!(stderr(&output).contains(": refused by succession (Version) over directory file "));
 
-        let twice = text(&|directory| {
+        let twice = site.install(&path, &digest);
+        assert_eq!(twice.status.code(), Some(0), "{}", stderr(&twice));
+        assert!(
+            out(&twice).contains(" admits it: it repeats version 2, "),
+            "{}",
+            out(&twice)
+        );
+        let rerun = text(&|directory| {
             raised(directory);
             directory["version"] = json!(3);
         });
         alone(
-            &twice,
+            &rerun,
             " admits it: version 2 -> 3; the version alone changed\n",
         );
     }
@@ -1282,11 +1446,12 @@ mod install {
             lock: scratch.write("lock", ""),
             scratch,
         };
-        let next = written(&site.scratch, NEW, |directory| {
+        let edited = text(&|directory| {
             raised(directory);
             directory["report_keys"][0]["key"] = json!("7e".repeat(32));
             directory["shards"][1]["layout"]["units"] = json!(128);
         });
+        let next = site.scratch.write(NEW, &edited);
         let digest = sha256sum(&next);
         let phrases = "version 1 -> 2; zone_hold false -> true; host 11 report key replaced, SHA-256 of its 32 \
                        bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout \
@@ -2633,7 +2798,8 @@ mod verdicts {
     }
 
     /// A complete read through the command's composition: the first line and one line for each listed volume, in
-    /// the order of the volume IDs, reach standard output and nothing reaches standard error; the process exits
+    /// the order of the volume IDs, reach standard output; `verdict` writes only [`uncompared`] to standard error;
+    /// the process exits
     /// 0; and the scratch directory holds the three fixture files and no `state` entry behind the run, as before
     /// it. The process reads its own boot clock, so the run also shows that clock read.
     #[test]
@@ -2658,7 +2824,7 @@ mod verdicts {
 
     /// An incomplete read prints the configured zone and loss run as a complete one does: in zone 7 with
     /// `loss_ticks` 3, a failed listing prints `zone=7`, `volumes=incomplete` and `loss_run=3` and no volume line,
-    /// the process exits 5, and standard error holds one line, the first failure the listing names.
+    /// the process exits 5, and standard error holds [`uncompared`] and then the first failure the listing names.
     #[test]
     fn an_incomplete_read_in_another_zone_with_another_loss_run_names_both_and_exits_5() {
         let scratch = Scratch::new("verdict-child-failed");
@@ -2690,8 +2856,8 @@ mod verdicts {
     /// Two rows that name one volume in two forms leave the read incomplete where a third volume's row stands
     /// between them. The loop's own volume read refuses the listing the command takes and takes the same listing
     /// with the pair in one form, and the command prints the first incomplete with exit 5 and the second complete
-    /// with its two volumes and exit 0. The listing returned its rows and names no failure, so the incomplete run
-    /// prints nothing on standard error.
+    /// with its two volumes and exit 0. Both listings return their rows, so `verdict` writes only [`uncompared`]
+    /// to standard error in both runs.
     #[test]
     fn a_volume_between_two_rows_that_name_one_volume_in_two_forms_leaves_the_read_incomplete() {
         let scratch = Scratch::new("verdict-child-between");
@@ -2804,6 +2970,8 @@ mod verdicts {
                 assert_eq!(ran.status.code(), Some(2), "{name}: {}", stderr(&ran));
                 assert_eq!(&stderr(&ran), line, "{name}");
             }
+            let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+            fs::File::open(&state).unwrap().set_modified(past).unwrap();
             let listed = || {
                 let mut names: Vec<_> = fs::read_dir(&state)
                     .unwrap()
@@ -2815,10 +2983,10 @@ mod verdicts {
             let before = listed();
             let holder = LockedState::open(&state).unwrap();
             let (written, errors, code) = placed(&scratch, &config);
-            match line {
+            match &line {
                 Some(line) => {
                     assert_eq!((written.as_str(), code), ("", Some(2)), "{name}: {errors}");
-                    assert_eq!(errors, line, "{name}");
+                    assert_eq!(&errors, line, "{name}");
                 }
                 None => {
                     assert_eq!(code, Some(0), "{name}: {errors}");
@@ -2827,8 +2995,32 @@ mod verdicts {
                     assert_eq!(errors, "", "{name}");
                 }
             }
+            if let Some(line) = &line {
+                let mut shipped = Command::new("timeout");
+                shipped.args(["--kill-after=5s", "30s"]);
+                shipped.arg(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+                shipped.args(["verdict".as_ref(), "--config".as_ref(), config.as_os_str()]);
+                let shipped = shipped.stdin(Stdio::null()).output().unwrap();
+                assert_eq!(shipped.status.code(), Some(2), "{name}: {shipped:?}");
+                assert!(shipped.stdout.is_empty(), "{name}");
+                assert_eq!(&stderr(&shipped), line, "{name}: the binary's own verdict");
+            }
             assert!(listed() == before, "{name}: the state directory changed");
+            assert_eq!(before.1, past, "{name}: the directory's time was pinned");
             drop(holder);
+            fs::write(state.join("watermark.tmp"), "").unwrap();
+            fs::File::open(&state).unwrap().set_modified(past).unwrap();
+            let free = listed();
+            let unlocked = placed(&scratch, &config);
+            assert_eq!(
+                unlocked,
+                (written, errors, code),
+                "{name}: with the lock free"
+            );
+            assert!(
+                listed() == free,
+                "{name}: the state directory changed with the lock free"
+            );
         }
     }
 }

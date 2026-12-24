@@ -46,6 +46,22 @@ pub(crate) fn spawned(command: &mut Command) -> io::Result<Output> {
     spawned_noting(command, || ())
 }
 
+pub(crate) struct Unforked;
+
+impl Unforked {
+    pub(crate) fn new() -> Self {
+        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+        HELD.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Unforked {
+    fn drop(&mut self) {
+        HELD.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// [`spawned`], calling `waiting` once ahead of its first wait: for `SPAWNING`, which another spawn or a
 /// `Counted::new` in progress holds, or for a held scratch directory. `waiting` runs with `SPAWNING` not held by
 /// this call ahead of the first and held by it ahead of the second, so it returns at once: it takes no
@@ -594,7 +610,7 @@ fn the_unit_leaves_the_state_directory_owner_and_mode_to_the_open_check() {
     );
 }
 
-fn not_run(reason: &str) {
+pub(crate) fn not_run(reason: &str) {
     assert!(
         std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
         "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
@@ -630,12 +646,16 @@ fn in_a_mount_namespace(id: &str) -> bool {
         _ => panic!("the namespace probe broke: {probe:?}"),
     }
     let exe = std::env::current_exe().expect("the test executable has a path");
-    let temporary = Fixture::new("mount-case");
+    let temporary = crate::scratch::own_dir(
+        &std::env::temp_dir(),
+        "kestrike-reconciler-mount-case",
+        0o700,
+    );
     let mut child = bounded("60s");
     child
         .arg(exe)
         .args(["--exact", id, "--nocapture", "--test-threads=1"])
-        .env("TMPDIR", temporary.path())
+        .env("TMPDIR", &temporary)
         .env(MARK, id);
     let output = spawned(&mut child).expect("premise: the test executable starts in the namespace");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -643,11 +663,12 @@ fn in_a_mount_namespace(id: &str) -> bool {
         output.status.success() && stdout.contains("test result: ok. 1 passed;"),
         "{output:?}"
     );
-    let left: Vec<_> = fs::read_dir(temporary.path()).unwrap().collect();
+    let left: Vec<_> = fs::read_dir(&temporary).unwrap().collect();
     assert!(
         left.is_empty(),
         "the case's child left entries in its temporary directory: {left:?}"
     );
+    fs::remove_dir(&temporary).unwrap();
     let ran = format!("body ran {id}");
     match stdout.contains(&ran) {
         true => println!("{ran}"),

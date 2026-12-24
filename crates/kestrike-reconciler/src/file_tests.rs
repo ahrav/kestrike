@@ -164,3 +164,21 @@ fn a_key_decodes_each_digit_pair_to_the_byte_at_its_position() {
     let expected: [u8; 32] = std::array::from_fn(|at| at as u8 * 7 + 3);
     assert_eq!(key(&digits), Some(expected));
 }
+
+#[test]
+fn a_walk_through_a_parent_step_refuses_a_place_that_is_no_directory() {
+    let scratch = Scratch::new("parent-step");
+    let input = scratch.write("input", "abcd");
+    let through = scratch.path().join("sub").join("..").join("input");
+    fs::create_dir(scratch.path().join("sub")).unwrap();
+    assert_eq!(read(&through, 4, Access::Readable).unwrap(), b"abcd");
+    let walked = super::walked(&through).unwrap();
+    assert_eq!(walked.last(), super::walked(&input).unwrap().last());
+    fs::remove_dir(scratch.path().join("sub")).unwrap();
+    scratch.write("sub", "a file");
+    let refused = super::passed(&through).unwrap_err();
+    assert!(
+        matches!(&refused, FileError::Io(error) if error.raw_os_error() == Some(libc::ENOTDIR)),
+        "{refused}"
+    );
+}

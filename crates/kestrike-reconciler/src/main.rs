@@ -72,6 +72,7 @@ fn main() -> ExitCode {
             candidate,
             sha256,
             lock,
+            directory,
             words,
         } => {
             let order = Order {
@@ -79,6 +80,7 @@ fn main() -> ExitCode {
                 candidate: &candidate,
                 sha256: &sha256,
                 lock: &lock,
+                directory: &directory,
                 words: &words,
             };
             return ExitCode::from(install(&order));
@@ -121,6 +123,10 @@ fn check(config: &Path, candidate: &Path, words: &Words) -> u8 {
 }
 
 fn install(order: &Order<'_>) -> u8 {
+    if let Err(error) = kestrike::soak::limits_as_errors() {
+        cli::report(format_args!("signal handlers: {error}"));
+        return cli::EXIT_OPEN;
+    }
     let shown = order.candidate.display();
     match install::install(order, &mut Real) {
         Ok(installed) => {

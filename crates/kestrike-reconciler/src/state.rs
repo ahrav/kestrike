@@ -128,6 +128,8 @@ pub(crate) fn within(handle: &File, name: &str) -> PathBuf {
 }
 
 fn opened(path: &Path) -> io::Result<File> {
+    // `O_NOFOLLOW` covers the final component only, and Linux follows a symlink named with a trailing `/` or
+    // `/.`. The path's components drop both endings, so the flag applies to the directory's own name.
     let named: PathBuf = path.components().collect();
     OpenOptions::new()
         .read(true)
@@ -156,8 +158,6 @@ impl LockedState {
     /// [`StateError::Io`] for a failed open or metadata read, a symlink or a non-directory at `path` included, then
     /// [`StateError::Shared`], then [`StateError::Busy`] or the lock call's [`StateError::Io`].
     pub fn open(path: &Path) -> Result<Self, StateError> {
-        // `O_NOFOLLOW` covers the final component only, and Linux follows a symlink named with a trailing `/` or
-        // `/.`. The path's components drop both endings, so the flag applies to the directory's own name.
         let handle = opened(path).map_err(StateError::Io)?;
         let meta = handle.metadata().map_err(StateError::Io)?;
         if !crate::file::private(&meta).map_err(StateError::Io)? {

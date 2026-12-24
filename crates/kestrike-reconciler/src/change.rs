@@ -21,11 +21,17 @@ fn state(state: DirectoryState) -> &'static str {
 }
 
 fn fields(layout: Layout) -> [(&'static str, u64); 4] {
+    let Layout {
+        units,
+        slots,
+        slot_units,
+        entries,
+    } = layout;
     [
-        ("units", layout.units),
-        ("slots", u64::from(layout.slots)),
-        ("slot_units", u64::from(layout.slot_units)),
-        ("entries", u64::from(layout.entries)),
+        ("units", units),
+        ("slots", u64::from(slots)),
+        ("slot_units", u64::from(slot_units)),
+        ("entries", u64::from(entries)),
     ]
 }
 

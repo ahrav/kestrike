@@ -7,12 +7,21 @@ use kestrike::failover::records::Host;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use serde_json::{Value, json};
 
-use super::{Change, Checked, Refused, Words};
+use super::{Change, Checked, Prior, Refused, Words};
 use crate::file::FileError;
 use crate::fixture::{DIRECTORY, Scratch};
 
+fn recorded(path: &Path) -> Prior {
+    let sha256 =
+        fs::read(path).map_or_else(|_| "0".repeat(64), |bytes| crate::file::sha256(&bytes));
+    Prior {
+        path: path.to_owned(),
+        sha256,
+    }
+}
+
 fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> Result<Checked, Refused> {
-    let prior = prior.map(Path::to_owned);
+    let prior = prior.map(recorded);
     super::check(
         config,
         candidate,
@@ -316,8 +325,8 @@ fn a_first_file_ends_at_0_with_its_whole_listing_and_each_planted_value_reads_ap
     assert_eq!(
         approved,
         format!(
-            "no directory file stands at {}, so a run that starts on it admits it as its first directory, \
-             compared with no earlier directory: version 1; zone_hold false; host_roles_max 10; host 11 listed, \
+            "no directory file stands at {}, so the candidate is compared with no earlier directory and passes \
+             the directory file's checks: version 1; zone_hold false; host_roles_max 10; host 11 listed, \
              active, instance i-0000000000000000b, zone 1, partition 1, color 0, report key {key} \
              02d449a31fbb267c8f352e9968a79e3e5fc95c1bbeaa502fd6454ebde5a4bedc, request key {key} \
              52fe6094743bfd4f9be4321d98adc7e23c1ab622b0ba830e271d1ee1cbfd7850; host 12 listed, active, instance \
@@ -403,7 +412,7 @@ fn a_change_that_retires_a_host_is_refused_until_a_word_names_exactly_that_host(
         );
     };
     let unnamed = "it sets host 12 to `retired` and no `--retire 12` names that host";
-    let other = "`--retire 11` names a host that it leaves in another state";
+    let other = "`--retire 11` names a host that it does not set to `retired`";
     refused(&[], unnamed);
     refused(&[11], &format!("{unnamed}; {other}"));
     refused(&[12, 11], other);
@@ -480,8 +489,8 @@ fn the_word_uncompared_admits_a_candidate_over_a_compared_file_that_fails_a_chec
     let line = checked.to_string();
     let opens = format!(
         "uncompared: it passes the directory file's checks, and directory file {} fails one: missing field \
-         `format` at line 1 column 2; under `--uncompared` a run that starts on it admits it as its first \
-         directory, compared with no earlier directory: version 2; zone_hold false; host_roles_max 10; host 11 \
+         `format` at line 1 column 2; under `--uncompared` the candidate is compared with no earlier directory \
+         and passes the directory file's checks: version 2; zone_hold false; host_roles_max 10; host 11 \
          listed, active, ",
         configured.display()
     );
@@ -490,4 +499,191 @@ fn the_word_uncompared_admits_a_candidate_over_a_compared_file_that_fails_a_chec
         line.ends_with("shard 2 listed, units 64, slots 3, slot_units 3, entries 64"),
         "{line}"
     );
+}
+
+#[test]
+fn the_words_prior_and_uncompared_exclude_each_other_whatever_the_prior_holds() {
+    let scratch = Scratch::new("check-pair");
+    let config = scratch.config(|_| {});
+    let refused_by_succession = candidate(&scratch, |directory| {
+        directory["zone_hold"] = json!(true);
+    });
+    let malformed = scratch.write("kept.json", "{}");
+    let absent = scratch.path().join("absent.json");
+    for prior in [&malformed, &absent] {
+        let words = Words {
+            prior: Some(recorded(prior)),
+            uncompared: true,
+            ..Words::default()
+        };
+        let refused = super::check(&config, &refused_by_succession, &words).unwrap_err();
+        assert!(matches!(refused, Refused::Pair), "{refused}");
+    }
+}
+
+#[test]
+fn a_prior_is_refused_over_a_configured_file_that_passes_its_checks_and_follows_it() {
+    let scratch = Scratch::new("check-stale-prior");
+    let config = scratch.config(|_| {});
+    let kept = written(&scratch, "kept.json", |d| d["version"] = json!(4));
+    let configured = scratch.directory(|d| {
+        d["version"] = json!(5);
+        d["hosts"][1]["state"] = json!("retired");
+    });
+    let unretiring = candidate(&scratch, |d| d["version"] = json!(6));
+    let refused = check(&config, &unretiring, Some(&kept)).unwrap_err();
+    assert!(
+        matches!(&refused, Refused::Prior { configured: named, prior } if *named == configured && *prior == kept),
+        "{refused}"
+    );
+    let plain = check(&config, &unretiring, None).unwrap_err();
+    let host = Host::new(12).unwrap();
+    assert!(
+        matches!(plain, Refused::Succession(_, SuccessionRefusal::Unretired(unretired)) if unretired == host),
+        "the configured file refuses what the kept copy would admit"
+    );
+}
+
+#[test]
+fn a_prior_whose_bytes_have_another_digest_than_the_recorded_one_is_refused() {
+    let scratch = Scratch::new("check-prior-digest");
+    let config = scratch.config(|_| {});
+    let kept = written(&scratch, "kept.json", |d| d["version"] = json!(4));
+    let record = recorded(&kept);
+    scratch.directory(|d| {
+        d["version"] = json!(5);
+        d["hosts"][0]["instance"] = json!("i-0000000000000000f");
+    });
+    let repair = candidate(&scratch, |d| d["version"] = json!(6));
+    let words = Words {
+        prior: Some(record.clone()),
+        ..Words::default()
+    };
+    assert!(super::check(&config, &repair, &words).is_ok());
+    written(&scratch, "kept.json", |d| {
+        d["version"] = json!(4);
+        d["hosts"][1]["state"] = json!("retired");
+    });
+    let refused = super::check(&config, &repair, &words).unwrap_err();
+    assert!(
+        matches!(&refused, Refused::PriorDigest { asked, read, .. } if *asked == record.sha256 && read != asked),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_first_or_uncompared_candidate_that_lists_no_shard_is_refused_where_a_start_refuses_it() {
+    let scratch = Scratch::new("check-start");
+    let empty = |directory: &mut Value| directory["shards"] = json!([]);
+    for capped in [false, true] {
+        let config = scratch.config(|config| {
+            if capped {
+                config["population_cap"] = json!(1);
+            }
+        });
+        let next = candidate(&scratch, empty);
+        let configured = scratch.path().join("directory.json");
+        let uncompared = Words {
+            uncompared: true,
+            ..Words::default()
+        };
+        fs::remove_file(&configured).unwrap();
+        let first = super::check(&config, &next, &Words::default());
+        scratch.write("directory.json", "{}");
+        let over_failed = super::check(&config, &next, &uncompared);
+        for (name, checked) in [("first", first), ("uncompared", over_failed)] {
+            match capped {
+                true => assert!(checked.is_ok(), "{name}: {:?}", checked.err()),
+                false => assert!(matches!(checked, Err(Refused::Start)), "{name}"),
+            }
+        }
+        scratch.directory(|_| {});
+        let loaded = crate::config::load(&config).map(drop);
+        let edited = scratch.directory(empty);
+        assert!(edited.exists());
+        let started = crate::config::load(&config)
+            .map(drop)
+            .map_err(|error| error.to_string());
+        assert!(loaded.is_ok());
+        match capped {
+            true => assert_eq!(started, Ok(())),
+            false => assert_eq!(
+                started,
+                Err("zone configuration refused: Zero(PopulationCap)".to_owned())
+            ),
+        }
+        let succeeds = candidate(&scratch, |directory| {
+            empty(directory);
+            directory["version"] = json!(2);
+        });
+        scratch.directory(|_| {});
+        assert!(
+            check(&config, &succeeds, None).is_ok(),
+            "a tick admits a listing with no shard"
+        );
+    }
+}
+
+#[test]
+fn a_configured_path_with_no_parent_or_no_file_name_is_no_first_file() {
+    let scratch = Scratch::new("check-parent");
+    let first = candidate(&scratch, |_| {});
+    let uncompared = |directory: PathBuf| {
+        let config = scratch.config(|config| config["directory"] = json!(directory));
+        let refused = check(&config, &first, None).unwrap_err();
+        assert!(
+            matches!(refused, Refused::Uncompared(..)),
+            "{}: {refused}",
+            directory.display()
+        );
+    };
+    uncompared(scratch.path().join("absent").join("directory.json"));
+    std::os::unix::fs::symlink(scratch.path().join("gone"), scratch.path().join("link")).unwrap();
+    uncompared(scratch.path().join("link").join("directory.json"));
+    uncompared(PathBuf::from(format!(
+        "{}/first.json/",
+        scratch.path().display()
+    )));
+    uncompared(scratch.path().join("first.json").join("."));
+    let config = scratch.config(|config| {
+        config["directory"] = json!(scratch.path().join("first.json"));
+    });
+    assert!(matches!(
+        check(&config, &first, None).unwrap().change,
+        Change::First(_)
+    ));
+}
+
+#[test]
+fn a_configured_file_placed_in_the_state_directory_is_refused_by_the_start_s_own_line() {
+    let scratch = Scratch::new("check-in-state");
+    let state = scratch.path().join("state");
+    let first = candidate(&scratch, |_| {});
+    let config = scratch.config(|config| {
+        config["directory"] = json!(state.join("directory.json"));
+    });
+    assert!(matches!(
+        check(&config, &first, None),
+        Err(Refused::Uncompared(..))
+    ));
+    fs::create_dir(&state).unwrap();
+    let refused = check(&config, &first, None).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "configuration field \"directory\": its file stands in the state directory {}, which the service writes",
+            state.display()
+        )
+    );
+    std::os::unix::fs::symlink(&state, scratch.path().join("alias")).unwrap();
+    let config = scratch.config(|config| {
+        config["directory"] = json!(scratch.path().join("alias").join("directory.json"));
+    });
+    assert!(matches!(
+        check(&config, &first, None),
+        Err(Refused::Config(crate::config::ConfigError::InState(..)))
+    ));
+    let config = scratch.config(|_| {});
+    fs::remove_file(scratch.path().join("directory.json")).unwrap();
+    assert!(check(&config, &first, None).is_ok());
 }

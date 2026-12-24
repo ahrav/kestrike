@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use kestrike::failover::records::Host;
 
-use crate::check::Words;
+use crate::check::{Prior, Words};
 
 /// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, or `verdict` read
 /// the zone's volumes complete, whatever the verdicts it printed.
@@ -31,11 +31,10 @@ pub const EXIT_INCOMPLETE: u8 = 5;
 
 pub const EXIT_LOCKED: u8 = 6;
 pub const EXIT_DIGEST: u8 = 7;
-pub const EXIT_DEVICE: u8 = 8;
 pub const EXIT_UNPLACED: u8 = 9;
-pub const EXIT_UNSYNCED: u8 = 10;
+pub const EXIT_UNCONFIRMED: u8 = 10;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> [--prior <file>] [--retire <host>]... [--uncompared]\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n";
 
 /// `report` ignores stderr write errors so the caller retains control of the exit code.
 pub fn report(message: fmt::Arguments<'_>) {
@@ -62,17 +61,27 @@ pub enum Command {
         candidate: PathBuf,
         sha256: String,
         lock: PathBuf,
+        directory: PathBuf,
         words: Words,
     },
 }
 
+fn digest(text: &str) -> Option<String> {
+    crate::file::key(text).map(|_| text.to_owned())
+}
+
 fn words(mut args: &[String]) -> Option<Words> {
     let mut words = Words::default();
+    let (mut prior, mut sha256) = (None, None);
     loop {
         args = match args {
-            [] => return Some(words),
-            [flag, prior, rest @ ..] if flag == "--prior" && words.prior.is_none() => {
-                words.prior = Some(PathBuf::from(prior));
+            [] => break,
+            [flag, path, rest @ ..] if flag == "--prior" && prior.is_none() => {
+                prior = Some(PathBuf::from(path));
+                rest
+            }
+            [flag, text, rest @ ..] if flag == "--prior-sha256" && sha256.is_none() => {
+                sha256 = Some(digest(text)?);
                 rest
             }
             [flag, host, rest @ ..] if flag == "--retire" => {
@@ -91,9 +100,16 @@ fn words(mut args: &[String]) -> Option<Words> {
             _ => return None,
         };
     }
+    words.prior = match (prior, sha256) {
+        (Some(path), Some(sha256)) if !words.uncompared => Some(Prior { path, sha256 }),
+        (None, None) => None,
+        _ => return None,
+    };
+    Some(words)
 }
 
-const WORDS: &str = "optional `--prior <file>`, `--retire <host>` for each host the edit retires, and `--uncompared`";
+const WORDS: &str = "optional `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
+                     retires, and `--uncompared`, which excludes `--prior`";
 
 fn check(args: &[String]) -> Result<Command, String> {
     let parsed = match args {
@@ -125,26 +141,30 @@ fn install(args: &[String]) -> Result<Command, String> {
             sha256,
             fourth,
             lock,
+            fifth,
+            directory,
             rest @ ..,
         ] if flag == "--config"
             && second == "--candidate"
             && third == "--sha256"
             && fourth == "--lock"
-            && crate::file::key(sha256).is_some() =>
+            && fifth == "--directory" =>
         {
-            words(rest).map(|words| (config, candidate, sha256, lock, words))
+            let named = digest(sha256).zip(words(rest));
+            named.map(|(sha256, words)| (config, candidate, sha256, lock, directory, words))
         }
         _ => None,
     };
-    let (config, candidate, sha256, lock, words) = parsed.ok_or(format!(
-        "expected `--config <file> --candidate <file> --sha256 <digest> --lock <file>`, the digest as the 64 \
-         lowercase hexadecimal digits `check` printed, and then {WORDS} after install"
+    let (config, candidate, sha256, lock, directory, words) = parsed.ok_or(format!(
+        "expected `--config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file>`, each \
+         digest as 64 lowercase hexadecimal digits, and then {WORDS} after install"
     ))?;
     Ok(Command::Install {
         config: PathBuf::from(config),
         candidate: PathBuf::from(candidate),
-        sha256: sha256.clone(),
+        sha256,
         lock: PathBuf::from(lock),
+        directory: PathBuf::from(directory),
         words,
     })
 }

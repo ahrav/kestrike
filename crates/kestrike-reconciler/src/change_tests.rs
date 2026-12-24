@@ -208,6 +208,23 @@ fn a_shard_s_phrase_tells_one_layout_from_another() {
             "shard 3 added, units 640, slots 5, slot_units 3, entries 64"
         ]
     );
+    let deeper = json!({ "units": 64, "slots": 3, "slot_units": 4, "entries": 100 });
+    let resized = keyed(&scratch, "resized.json", |directory| {
+        directory["version"] = json!(2);
+        directory["shards"][0]["layout"] = deeper.clone();
+    });
+    let joined = keyed(&scratch, "joined.json", |directory| {
+        directory["version"] = json!(2);
+        let shard = json!({ "shard": 3, "layout": deeper });
+        directory["shards"].as_array_mut().unwrap().push(shard);
+    });
+    assert_eq!(
+        [&resized, &joined].map(|next| phrases(next, &prior).swap_remove(1)),
+        [
+            "shard 1 layout changed, slot_units 3 -> 4, entries 64 -> 100",
+            "shard 3 added, units 64, slots 3, slot_units 4, entries 100"
+        ]
+    );
 }
 
 #[test]

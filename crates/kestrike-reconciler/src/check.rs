@@ -1,4 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
 use std::{fmt, io};
 
 use kestrike::failover::records::Host;
@@ -6,13 +11,19 @@ use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::directory::{Follows, SuccessionRefusal};
 
 use crate::change::{self, Keyed};
-use crate::config::{self, ConfigError};
+use crate::config::{self, ConfigError, Target};
 use crate::directory::{self, DirectoryError, SUCCESSION};
 use crate::file::{self, Access, FileError};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prior {
+    pub path: PathBuf,
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Words {
-    pub prior: Option<PathBuf>,
+    pub prior: Option<Prior>,
     pub retire: Vec<Host>,
     pub uncompared: bool,
 }
@@ -32,8 +43,8 @@ pub struct Checked {
     pub digest: String,
 }
 
-const FIRST: &str =
-    "a run that starts on it admits it as its first directory, compared with no earlier directory";
+const ALONE: &str =
+    "the candidate is compared with no earlier directory and passes the directory file's checks: ";
 
 impl fmt::Display for Checked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -53,12 +64,12 @@ impl fmt::Display for Checked {
             }
             Change::First(listing) => write!(
                 f,
-                "no directory file stands at {compared}, so {FIRST}: {}",
+                "no directory file stands at {compared}, so {ALONE}{}",
                 listing.join("; ")
             ),
             Change::Uncompared { fails, listing } => write!(
                 f,
-                "{}; under `--uncompared` {FIRST}: {}",
+                "{}; under `--uncompared` {ALONE}{}",
                 uncompared(&self.compared, fails),
                 listing.join("; ")
             ),
@@ -97,6 +108,7 @@ impl fmt::Display for Unread {
 #[derive(Debug)]
 pub enum Refused {
     Config(ConfigError),
+    State(PathBuf, io::Error),
     Candidate(Unread),
     Uncompared(PathBuf, Unread),
     Succession(PathBuf, SuccessionRefusal),
@@ -105,12 +117,29 @@ pub enum Refused {
         unretired: Vec<Host>,
     },
     Compared(PathBuf),
+    Pair,
+    Prior {
+        configured: PathBuf,
+        prior: PathBuf,
+    },
+    PriorDigest {
+        prior: PathBuf,
+        read: String,
+        asked: String,
+    },
+    Start,
 }
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Config(error) => write!(f, "{error}"),
+            Self::State(state, error) => write!(
+                f,
+                "refused: the state directory {} could not be read: {error}; the directory file's place was not \
+                 compared with it",
+                state.display()
+            ),
             Self::Candidate(error) => {
                 write!(f, "failed a check of the directory file: {error}")
             }
@@ -129,7 +158,7 @@ impl fmt::Display for Refused {
                 });
                 let unretired = unretired.iter().map(|host| {
                     format!(
-                        "`--retire {}` names a host that it leaves in another state",
+                        "`--retire {}` names a host that it does not set to `retired`",
                         host.get()
                     )
                 });
@@ -145,6 +174,26 @@ impl fmt::Display for Refused {
                 "refused: `--uncompared` admits a candidate over a compared file that fails a check, and {} holds \
                  no such file",
                 compared.display()
+            ),
+            Self::Pair => f.write_str(
+                "refused: `--prior` compares the candidate with a kept copy and `--uncompared` with nothing, so \
+                 the two exclude each other",
+            ),
+            Self::Prior { configured, prior } => write!(
+                f,
+                "refused: `--prior` stands for a configured file that the loop refuses, and directory file {} \
+                 passes its checks and follows {}; compare with the configured file and give no `--prior`",
+                configured.display(),
+                prior.display()
+            ),
+            Self::PriorDigest { prior, read, asked } => write!(
+                f,
+                "refused: the bytes of {} have SHA-256 {read}, and `--prior-sha256` names {asked}",
+                prior.display()
+            ),
+            Self::Start => f.write_str(
+                "refused: it lists no shard and the configuration gives no `population_cap`, so a start that \
+                 reads it as its first directory refuses it (`Zero(PopulationCap)`)",
             ),
         }
     }
@@ -168,56 +217,182 @@ pub fn read(path: &Path, zone: Zone) -> Result<Keyed, Unread> {
     keyed(&bytes, zone)
 }
 
-pub enum Held {
+pub(crate) enum Held {
     Absent,
     Bytes(Vec<u8>),
     Failed(FileError),
 }
 
-impl Held {
-    pub fn of(path: &Path, configured: bool, read: Result<Vec<u8>, FileError>) -> Self {
+pub(crate) struct Place {
+    pub(crate) directory: File,
+    pub(crate) parent: PathBuf,
+    pub(crate) name: OsString,
+}
+
+impl Place {
+    pub(crate) fn at(&self, name: &std::ffi::OsStr) -> PathBuf {
+        PathBuf::from(format!(
+            "/proc/thread-self/fd/{}",
+            self.directory.as_raw_fd()
+        ))
+        .join(name)
+    }
+
+    pub(crate) fn identity(&self) -> io::Result<file::Place> {
+        let meta = self.directory.metadata()?;
+        Ok((meta.dev(), meta.ino()))
+    }
+
+    pub(crate) fn standing(&self) -> Held {
+        let path = self.at(&self.name);
         let missing = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
-        match read {
-            Ok(bytes) => Self::Bytes(bytes),
+        match file::read(&path, directory::LIMIT, Access::Private) {
+            Ok(bytes) => Held::Bytes(bytes),
             Err(FileError::Io(error))
-                if configured
-                    && missing(&error)
+                if missing(&error)
                     && path.symlink_metadata().is_err_and(|error| missing(&error)) =>
             {
-                Self::Absent
+                Held::Absent
             }
-            Err(error) => Self::Failed(error),
+            Err(error) => Held::Failed(error),
         }
     }
 }
 
-pub fn judge(
-    zone: Zone,
+pub(crate) fn place(target: &Target) -> Result<Place, Refused> {
+    let configured = &target.directory;
+    let failed =
+        |error: io::Error| Refused::Uncompared(configured.clone(), unread(FileError::Io(error)));
+    let raw = configured.as_os_str().as_bytes();
+    let last = raw.rsplit(|byte| *byte == b'/').next();
+    let named = match configured.components().next_back() {
+        Some(Component::Normal(name)) if last == Some(name.as_bytes()) => Some(name.to_owned()),
+        _ => None,
+    };
+    let (Some(name), Some(parent)) = (named, configured.parent()) else {
+        let cause = "the configured path does not end in a file's name";
+        return Err(failed(io::Error::new(io::ErrorKind::InvalidInput, cause)));
+    };
+    if !configured.is_absolute() {
+        return Err(Refused::Uncompared(
+            configured.clone(),
+            unread(FileError::Relative),
+        ));
+    }
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(parent)
+        .map_err(failed)?;
+    let place = Place {
+        directory,
+        parent: parent.to_owned(),
+        name,
+    };
+    let state = match crate::state::place(&target.state) {
+        Ok(state) => state,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(place),
+        Err(error) => return Err(Refused::State(target.state.clone(), error)),
+    };
+    let walked = file::walked(parent).map_err(|error| match error {
+        FileError::Io(error) => failed(error),
+        other => Refused::Uncompared(configured.clone(), unread(other)),
+    })?;
+    let held = place.identity().map_err(failed)?;
+    if walked.iter().chain([&held]).any(|passed| *passed == state) {
+        let inside = ConfigError::InState(Some("directory"), target.state.clone());
+        return Err(Refused::Config(inside));
+    }
+    Ok(place)
+}
+
+pub(crate) fn prior(words: &Words) -> Result<Option<(PathBuf, Held)>, Refused> {
+    let Some(Prior { path, sha256 }) = &words.prior else {
+        return Ok(None);
+    };
+    let held = match file::read(path, directory::LIMIT, Access::Private) {
+        Ok(bytes) => {
+            let read = file::sha256(&bytes);
+            if read != *sha256 {
+                return Err(Refused::PriorDigest {
+                    prior: path.clone(),
+                    read,
+                    asked: sha256.clone(),
+                });
+            }
+            Held::Bytes(bytes)
+        }
+        Err(error) => Held::Failed(error),
+    };
+    Ok(Some((path.clone(), held)))
+}
+
+fn followed(next: &Keyed, held: &Keyed, compared: &Path) -> Result<Change, Refused> {
+    match next.0.follows(&held.0) {
+        Ok(Follows::Repeats) => Ok(Change::Repeats(next.0.version())),
+        Ok(Follows::Succeeds) => Ok(Change::Succeeds(change::phrases(next, held))),
+        Err(refusal) => Err(Refused::Succession(compared.to_owned(), refusal)),
+    }
+}
+
+pub(crate) fn judge(
+    target: &Target,
     candidate: &[u8],
-    compared: PathBuf,
-    held: Held,
+    standing: Held,
+    prior: Option<(PathBuf, Held)>,
     words: &Words,
 ) -> Result<Checked, Refused> {
+    if words.uncompared && (prior.is_some() || words.prior.is_some()) {
+        return Err(Refused::Pair);
+    }
+    let zone = target.zone;
     let next = keyed(candidate, zone).map_err(Refused::Candidate)?;
-    let held = match held {
+    let configured = target.directory.clone();
+    let standing = match standing {
         Held::Absent => None,
         Held::Bytes(bytes) => Some(keyed(&bytes, zone)),
         Held::Failed(error) => Some(Err(unread(error))),
     };
-    let (change, held) = match held {
-        Some(Ok(_)) | None if words.uncompared => return Err(Refused::Compared(compared)),
-        None => (Change::First(change::listing(&next)), None),
-        Some(Err(error)) if words.uncompared => {
-            let (fails, listing) = (error.to_string(), change::listing(&next));
-            (Change::Uncompared { fails, listing }, None)
+    let (compared, change, held) = match (prior, standing) {
+        (Some((path, read)), standing) => {
+            let kept = match read {
+                Held::Bytes(bytes) => keyed(&bytes, zone),
+                Held::Failed(error) => Err(unread(error)),
+                Held::Absent => Err(unread(FileError::Io(io::ErrorKind::NotFound.into()))),
+            };
+            let kept = match kept {
+                Ok(kept) => kept,
+                Err(error) => return Err(Refused::Uncompared(path, error)),
+            };
+            if let Some(Ok(current)) = &standing
+                && current.0.follows(&kept.0).is_ok()
+            {
+                return Err(Refused::Prior {
+                    configured,
+                    prior: path,
+                });
+            }
+            let change = followed(&next, &kept, &path)?;
+            (path, change, Some(kept))
         }
-        Some(Err(error)) => return Err(Refused::Uncompared(compared, error)),
-        Some(Ok(held)) => match next.0.follows(&held.0) {
-            Ok(Follows::Repeats) => (Change::Repeats(next.0.version()), Some(held)),
-            Ok(Follows::Succeeds) => (Change::Succeeds(change::phrases(&next, &held)), Some(held)),
-            Err(refusal) => return Err(Refused::Succession(compared, refusal)),
-        },
+        (None, Some(Ok(_)) | None) if words.uncompared => {
+            return Err(Refused::Compared(configured));
+        }
+        (None, None) => (configured, Change::First(change::listing(&next)), None),
+        (None, Some(Err(error))) if words.uncompared => {
+            let (fails, listing) = (error.to_string(), change::listing(&next));
+            (configured, Change::Uncompared { fails, listing }, None)
+        }
+        (None, Some(Err(error))) => return Err(Refused::Uncompared(configured, error)),
+        (None, Some(Ok(held))) => {
+            let change = followed(&next, &held, &configured)?;
+            (configured, change, Some(held))
+        }
     };
+    let started = matches!(change, Change::First(_) | Change::Uncompared { .. });
+    if started && !target.capped && next.0.shards().is_empty() {
+        return Err(Refused::Start);
+    }
     let retired = change::retired(&next, held.as_ref());
     let apart = |from: &[Host], other: &[Host]| -> Vec<Host> {
         let lacking = from.iter().filter(|host| !other.contains(host));
@@ -239,12 +414,11 @@ pub fn judge(
 }
 
 pub fn check(config: &Path, candidate: &Path, words: &Words) -> Result<Checked, Refused> {
-    let (zone, configured) = config::target(config).map_err(Refused::Config)?;
-    let private = |path: &Path| file::read(path, directory::LIMIT, Access::Private);
-    let bytes = private(candidate).map_err(|error| Refused::Candidate(unread(error)))?;
-    let compared = words.prior.clone().unwrap_or(configured);
-    let held = Held::of(&compared, words.prior.is_none(), private(&compared));
-    judge(zone, &bytes, compared, held, words)
+    let target = config::target(config).map_err(Refused::Config)?;
+    let read = file::read(candidate, directory::LIMIT, Access::Private);
+    let bytes = read.map_err(|error| Refused::Candidate(unread(error)))?;
+    let standing = place(&target)?.standing();
+    judge(&target, &bytes, standing, prior(words)?, words)
 }
 
 #[cfg(test)]

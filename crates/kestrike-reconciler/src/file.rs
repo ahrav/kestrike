@@ -104,6 +104,23 @@ pub(crate) fn passed(path: &Path) -> Result<Vec<Place>, FileError> {
     route(path).map(|(passed, _)| passed)
 }
 
+pub(crate) fn walked(path: &Path) -> Result<Vec<Place>, FileError> {
+    let (mut passed, end) = route(path)?;
+    passed.push(end);
+    Ok(passed)
+}
+
+pub(crate) fn regular(path: &Path) -> io::Result<File> {
+    let pin = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(path)?;
+    if !pin.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    reopened(&pin)
+}
+
 /// `route` returns [`passed`]'s directory identities and the resolved entry's `(device, inode)` pair.
 fn route(path: &Path) -> Result<(Vec<Place>, Place), FileError> {
     let mut rest = steps(path);
@@ -117,6 +134,7 @@ fn route(path: &Path) -> Result<(Vec<Place>, Place), FileError> {
                 continue;
             }
             Step::Up => {
+                std::fs::metadata(at.join(".")).map_err(FileError::Io)?;
                 at.pop();
                 continue;
             }

@@ -892,7 +892,10 @@ the requester, `{runbook_owner}`, the `{escalation_*}` contacts), places
 lock file the operator file names for one zone's directory file, which an
 edit takes with `flock --nonblock`, and `{directory_edit}`, a file private to
 `{reconciler_user}` that holds the jq program of a step's one edit of the
-directory file with `.version += 1`, as `.version += 1 | .zone_hold = true`),
+directory file with `.version += 1`, as `.version += 1 | .zone_hold = true`;
+where the edit writes a key, that file is the one place the key stands beside
+the directory file, no argument carries it, and the step removes the file
+behind the install),
 tools (`{report_viewer}`) and
 the waits, wave values and controller commands each runbook names. A read step
 runs under a read-only role. A runbook that needs a value the operator file
@@ -902,7 +905,8 @@ does not hold stops at that step.
 
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the
 names of the persons who acted. Never copy key material: for a key in the
-directory file, record its host and a SHA-256 of the key.
+directory file, record its host and the SHA-256 of the key's 32 bytes, the
+value that `check` prints for it.
 
 ## Editing the directory file
 
@@ -927,25 +931,24 @@ new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
 # 4. The check. Go on only behind exit 0 and a line of this step's edit alone.
 checked=$(sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new") &&
   printf '%s\n' "$checked"
-# 5. The install and the clock. Go on only where this prints "installed" and a count of seconds.
-sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler install --config {config} --candidate "$new" --sha256 "${checked##* }" --lock {directory_lock} <&9 &&
-  date -u +%s
+# 5. The install and the clock. Go on only where this prints "installed" ahead of the count of seconds.
+sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler install --config {config} --candidate "$new" --sha256 "${checked##* }" --lock {directory_lock} --directory {directory_file} <&9
+date -u +%s
 # 6. The release, behind the expected result, its timeout or a stop.
 exec 9>&-
 ```
-
-Where the edit writes a key, `{directory_edit}` is the one place the key
-stands beside the directory file: no argument carries it, and the step
-removes the file behind the install.
 
 - Hold the zone's directory lock `{directory_lock}` for the whole edit, so two
   operators never edit one zone's file at once. A caller that already holds the lock on
   descriptor 9 of this shell starts at part 2. Part 5 hands descriptor 9 to
   `install`, which takes the lock through it: a shell without the descriptor
   does not start the part, and one whose lock another holds ends at exit 6.
+  So does a `sudo` whose policy puts a pipe of its own in the place of
+  standard input: stop there and keep the lock.
   Part 6 releases it, behind the wait for the expected result; a stop ahead
   of the install removes `$new` and then releases it, unless the calling
-  procedure still needs it.
+  procedure still needs it. `{directory_lock}` stands ahead of the edit, in
+  no directory that the path of `{config}` passes.
 - Target proof: the latest `status.json` comes from a tick whose `observed_at_us`
   is later than the file's last modification, its `directory_version` equals the
   file's `version`, `{directory_file}` is the path that the running unit loaded,
@@ -960,11 +963,14 @@ removes the file behind the install.
   take the proof's other parts from it; without one the proof is unmet. This
   proof does not cover a writer that
   ignores `{directory_lock}`, or the first directory a restarted run admits. The
-  path is shown where part 4's line names `{directory_file}`, the `directory`
-  that `{config}` names, and `{config}` has not changed since the unit's
-  start, by the comparison that
+  path is shown where `{directory_file}` is the `directory` that `{config}`
+  names and `{config}` has not changed since the unit's start, by the comparison
+  that
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-  makes, with part 4 as its read of the value. Where `{config}`
+  makes. Take its readings in part 2, in the order that step gives, ahead
+  of part 3, whose candidate moves the change time of the directory that
+  holds it. Part 4's line then names that path, and part 5 refuses another.
+  Where `{config}`
   changed since the start, or the
   change or the resolution of its path cannot be shown as that step asks, stop.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, and let
@@ -974,26 +980,36 @@ removes the file behind the install.
   messages, which can quote a key, go nowhere: where part 3 prints no
   `prepared`, remove `$new` and stop. Go on to part 5 only behind exit 0 and
   a first line whose phrases are the `version` raised by one and this step's
-  edit alone, each value the approved one: a key by the SHA-256 of its 32
-  bytes, which `printf %s <its 64 digits> | xxd -r -p | sha256sum` prints for
-  the approved key, and a layout by its values. A step that retires a host
+  edit alone, each value the approved one: a layout by its values, and a
+  key by the SHA-256 of its 32 bytes, which the holder of the approved key
+  reads with `xxd -r -p -- <a private file of its 64 digits> | sha256sum`
+  and hands over alone, so the key stands in no command. A step that retires a host
   gives parts 4 and 5 `--retire <host>`. With no file at `{directory_file}`
-  the candidate is the zone's first file, and the line lists it whole.
+  the candidate is the zone's first file: part 2 is left out, part 3 writes
+  the approved file whole into `$new`, the line lists it whole, and parts 4
+  and 5 take `--retire <host>` for each host it lists `retired`.
   Part 5's line `installed` names the copy `install` kept of the former
-  file: record that path as `$kept`, keep it until a status document reads
-  the new `directory_version`, and remove it then. On any other exit of part
-  4 or 5 remove `$new` and stop: the line says what `{directory_file}`
-  holds, behind exit 10 the new file, whose expected result is then read,
-  and `unknown command` is the answer of an executable built before that
-  command, which judged and renamed nothing.
-  For a unit stopped over a directory file that fails a check, part 4's exit
-  2 with `uncompared: ...`, naming `{directory_file}` and the error its
-  journal names, stands in place of exit 0 for the repair that
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restore-the-reconciler-service)
-  approves by a comparison of the two files, and parts 4 and 5 then take
-  `--uncompared`.
+  file and its SHA-256: record that path as `$kept` with the digest, keep
+  the copy until a status document reads the new `directory_version`, and
+  remove it and `$new` then. On exit 2, 6, 7 or 9 of part 4 or 5 remove
+  `$new` and stop: the line says that `{directory_file}` holds what it
+  held, behind exit 9 with the copy of it that the line names, which goes
+  with `$new`, and `unknown command` is the answer of an executable built
+  before that command, which judged and placed nothing. On exit 10 the new file
+  stands and its rename is not shown durable: record the line's kept path
+  and digest, keep both files, read the expected result, and escalate the
+  open durability to the contact that the runbook's Escalation row names.
+  Where part 5 ends with no line, as behind a lost session, take the lock
+  again and hold `sha256sum` of `{directory_file}`, read as
+  `{reconciler_user}`, against the digest of part 4, recorded outside the
+  shell, ahead of any removal or second run.
 - Expected result: the next document reads the new `directory_version`, and
-  the journal's `admitted` line of that tick holds part 4's phrases. A file
+  `sha256sum` of `{directory_file}`, read as `{reconciler_user}` under the
+  lock, prints the digest of part 5's line. Where the caller reads the
+  journal and the run that held the former file admits the new one, on the
+  build that part 4 ran, its `admitted` line, behind that tick's status
+  line, holds part 4's phrases; a run's first admission names the version
+  alone. A file
   the loop refuses leaves the shards `Unobserved` with source `Succession` or
   `Directory`, and the journal names the
   check. With `{directory_lock}` held, and behind the rename where this edit
@@ -1015,12 +1031,19 @@ removes the file behind the install.
   of the four is not shown, change nothing and escalate the same way, with
   the line where one was read. Only where a line that meets the four names a
   check that this file failed, restore the previous content at a version
-  above both and stop.
+  above both and stop, as
+  [repairing a refused directory file](#repairing-a-refused-directory-file)
+  states.
+
+## Repairing a refused directory file
+
 - Repair, while the loop refuses this edit's file: leave the unit running,
   since a restart admits the file on disk with no comparison. Under the same
-  lock, run parts 3 to 5 again over the kept copy: `jq` reads `"$kept"`, the
-  `{directory_edit}` sets `.version` above both the kept and the refused
-  version, and parts 4 and 5 take `--prior "$kept"`. Go
+  lock, run parts 3 to 5 of
+  [editing the directory file](#editing-the-directory-file) again over the
+  kept copy: `jq` reads `"$kept"`, the `{directory_edit}` sets `.version`
+  above both the kept and the refused version, and parts 4 and 5 take
+  `--prior "$kept" --prior-sha256 <the digest recorded with it>`. Go
   on to part 5 only behind exit 0 and a line whose
   first phrase reads from the kept version to the new one, as
   `version 4 -> 6`, with no other phrase than the calling step's restore
@@ -1032,7 +1055,18 @@ removes the file behind the install.
   the rules above: at every stop of a repair remove `$new` alone, and keep
   `$kept` until a status document reads the repaired version. While the
   refused file stands at `{directory_file}`, `$kept` is the only file that
-  holds the content the loop last admitted.
+  holds the content the loop last admitted. The repair's own `installed`
+  line names a copy of the refused file: record it apart, and leave `$kept`
+  and its digest as they are.
+- Repair of a stopped unit: for a unit stopped over a directory file that
+  fails a check, part 4's exit
+  2 with `uncompared: ...`, naming `{directory_file}` and the error its
+  journal names, opens the repair that
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
+  approves by a comparison of the two files: run parts 4 and 5 again with
+  `--uncompared`, and with `--retire <host>` for each host the candidate
+  lists `retired`, and hold the whole listing that part 4 then prints to
+  the approved file.
 
 ## Production reach on this tree
 
