@@ -2200,8 +2200,6 @@ fn the_fence_ends_a_paused_owners_attach_at_its_standbys_nomination_before_any_l
     );
 }
 
-/// In the unfenced zone-paused run, the zone loop ends H5's two leftover entries under the zone host hold, and after
-/// the return the duties drop their pairs and the loop detaches H5's instances and marks both entries gone.
 #[test]
 fn the_standby_loss_run_ends_drops_detaches_and_reclaims_the_lost_standbys_leftover_entries() {
     let report = standby_lost_run(None);

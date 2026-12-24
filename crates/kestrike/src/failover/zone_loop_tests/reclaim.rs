@@ -2836,6 +2836,33 @@ fn a_first_record_binds_an_unbound_entry_by_the_row_of_a_host_the_directory_plac
     }
 }
 
+#[test]
+fn a_first_record_that_no_directory_row_can_fill_parks_its_slot_with_no_unit_and_no_record() {
+    let (mut cell, candidate, entry, _) =
+        unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.hosts.retain(|row| row.host != candidate);
+    cell.restart();
+    for _ in 0..3 {
+        cell.tick();
+    }
+    let mut census = reconciler_client(cell.store());
+    let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
+    census.replace(&read, Census::empty(ZONE)).unwrap();
+    cell.tick();
+    let fresh = slot(&cell, 1).unwrap().host;
+    assert_ne!(fresh, candidate);
+    let before = cell.volume(1);
+    let unbound = before.event(entry.1).unwrap();
+    assert_eq!((unbound.kind, unbound.instance), (EventKind::Attach, None));
+    for _ in 0..5 {
+        let (survey, outcomes) = cell.tick();
+        assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
+        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(cell.volume(1), before);
+    }
+}
+
 fn stuck_beside_an_unnamed_shard() -> (Cell, Host, Step) {
     let mut config = config_of(8);
     config.attach_stuck_us = 600 * S;
@@ -5482,10 +5509,7 @@ fn the_stuck_clocks_of_a_shard_that_leaves_the_directory_are_dropped_and_outlast
     assert_eq!(clocks(&cell), (0, 0));
 }
 
-/// Loses every host of a six-host zone after shard 1's standby is designated and a third host's entry is attached,
-/// and ticks until the third host's entry is ended. Returns the cell, the third host and the surveys from the loss
-/// on. `enrolls` says whether the third host enrolls a pair before the loss. No tenure drops a pair after it: every
-/// host that holds one has stopped.
+/// `enrolls` controls whether the third host enrolls a pair before the zone loss.
 fn zone_lost_with_a_third_entry(enrolls: bool) -> (Cell, Host, Vec<(Survey, Vec<Outcome>)>) {
     let mut cell = Cell::new(6, 1);
     cell.drops = false;

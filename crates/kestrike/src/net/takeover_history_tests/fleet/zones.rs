@@ -135,9 +135,6 @@ pub(crate) struct ZoneLog {
     /// The volume-record commits of the outage that end one leftover entry and change nothing else, by shard and
     /// host.
     pub(crate) down_ends: Vec<(u32, u64)>,
-    /// Each end the down zone's loop committed during the outage, by shard and host: an `End` step with a committed
-    /// write of the loop's own incarnation that moved the entry to `Ended`, with the round of its tick and whether
-    /// the zone host hold held on that tick. An entry that another writer ended has no tick here.
     pub(crate) end_ticks: Vec<(u32, u64, u64, bool)>,
     /// The leftover entries counted by both `dropped` and `detached` whose latest entry in the volume record is a
     /// `Gone` event by the run's end ([`Fleet::reclaims`]).
@@ -622,8 +619,6 @@ impl Fleet<'_> {
 }
 
 impl Fleet<'_> {
-    /// Logs each of `ends`, the entries that one actuation of the loop of an outage's down zone ended by a committed
-    /// write of its own, with whether the zone host hold held on the tick that planned them.
     pub(super) fn leftover_ended(&mut self, zone: Zone, (shard, host): (u32, u64)) {
         let open = (self.outage.as_ref()).is_some_and(|outage| outage.zone == zone);
         let returned = self.zone_log.leftover.contains(&(shard, host));

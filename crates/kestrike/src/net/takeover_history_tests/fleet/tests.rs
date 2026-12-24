@@ -5064,6 +5064,9 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         let at_the_bound = fleet.end_due();
         fleet.hosts[member].stopped = crashed - reconcile::LOSS_ROUNDS - 1;
         let past_the_bound = fleet.end_due();
+        fleet.recon.retired = vec![other.get()];
+        let retired = fleet.end_due();
+        fleet.recon.retired.clear();
         fleet.hosts[member].stopped = crashed;
         fleet.hosts[member].up = hosts::Up::Running;
         let running = fleet.end_due();
@@ -5080,12 +5083,12 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         commit_volume(fleet, &holding(EventKind::Ended));
         let ended = (fleet.end_due(), fleet.unwinding());
         fleet.hosts[member].up = hosts::Up::Running;
-        let bound = (at_the_bound, past_the_bound);
+        let bound = (at_the_bound, past_the_bound, retired);
         due = Some((unbumped, down, bound, running, paused, standby, ended));
         Ok(())
     });
     assert!(ran.is_ok(), "{ran:?}");
-    let (down, bound, ended) = ((true, false), (true, false), (false, true));
+    let (down, bound, ended) = ((true, false), (true, false, true), (false, true));
     let expected = (false, down, bound, false, false, false, ended);
     assert_eq!(due, Some(expected));
 }
