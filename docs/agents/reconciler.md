@@ -711,6 +711,25 @@ install -d -o kestrike-reconciler -g kestrike-reconciler -m 0700 /var/lib/kestri
 sudo -u kestrike-reconciler kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 ```
 
+Install the unit file as `/etc/systemd/system/kestrike-reconciler.service`
+and the executable as `/usr/local/bin/kestrike-reconciler`, the path the
+unit's `ExecStart=` names. Behind `init`, make the service manager read the
+unit file and enable the unit, which also starts it:
+
+```sh
+systemctl daemon-reload
+systemctl enable --now kestrike-reconciler
+```
+
+`enable` links the unit under `multi-user.target`, as the `[Install]`
+section of the unit file states, so the service starts at each boot, and
+`--now` starts it at once. A unit that is started and not enabled runs
+until the next boot, and the service manager keeps less of it: behind a
+stop it reads `inactive (dead)` with no exit status, no start time and an
+empty `InvocationID`, where an enabled unit, and a unit that ended
+`failed`, keep all three of their last run. The runbooks read those
+values of a stopped unit, so enable the unit on each host that runs it.
+
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for
 writes with `ReadWritePaths=`, which leaves the directory's owner and mode
@@ -724,6 +743,40 @@ The unit restarts the service after every exit except 2, 3 and 4, which
 need an operator: a configuration or state directory to repair, or a
 withdrawn store client to diagnose. A stop waits for the tick in progress,
 up to `TimeoutStopSec` ([Tick timing](#tick-timing)).
+
+The unit sets no `LimitNOFILE=`, `TasksMax=` or `MemoryMax=`. A site that
+adds one keeps it above what a run takes:
+
+- Descriptors. A run holds nine between ticks: its three standard streams,
+  two on the state directory, `watermark`, and one connection for each of
+  its three clients. A status publish opens a tenth, and each credential
+  refresh in flight one more. Under a limit of 4 to 9 descriptors, and
+  under 10 while a refresh is in flight, the run exits 4 with
+  `Too many open files (os error 24)` on the state directory's line, and
+  the unit leaves exit 4 to an operator.
+- Tasks. A run starts the loop's thread and, for each of its three
+  clients, one credential refresh thread and one name lookup thread: seven
+  threads. A client starts a second refresh thread while its first is
+  inside a refresh and up to four lookup threads while lookups are in
+  flight, so at most nineteen. Under a bound of 1 each start exits 1 with
+  `stage: Credentials, kind: WouldBlock`, and under a bound of 2 with
+  `stage: Connect, kind: WouldBlock`; the unit starts it again each time.
+  Under a bound of 3 to 6 the run goes on, and a listing whose client has
+  no helper thread stays out of `complete=` with no line on standard
+  error.
+- Memory. The resident size grows with the directory's shards and with
+  every volume and instance the zone's listings return, those of other
+  workloads included. A release build on one aarch64 host, run against
+  local stand-ins of the store table and of EC2 for 8 ticks, held 9 MiB at
+  2 shards, 14 MiB at 1,000 shards and 30 MiB at 4,000 shards, and 37 MiB at
+  100 shards in a zone whose listings returned 50,000 other volumes and
+  20,000 other instances: about 9 MiB, 5.3 kB a shard and 0.4 kB a listed
+  volume or instance. A run that the kernel ends at `MemoryMax=`
+  prints no line of its own; the journal names the kill, and the unit
+  starts the run again after `RestartSec`.
+
+Those figures come from one host and from stand-ins: no run against the
+store service or EC2 stands behind them.
 
 The run opens the store table once, by `DescribeTable`, and reads the
 table its name names for the life of the run. Keep the configured `table`
