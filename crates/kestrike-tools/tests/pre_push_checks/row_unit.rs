@@ -669,6 +669,44 @@ fn a_signal_while_the_row_s_cargo_runs_leaves_the_row_s_output_on_standard_outpu
     assert_eq!(entries(&own(&fx)), Vec::<String>::new());
 }
 
+#[test]
+fn a_row_s_bytes_outside_utf_8_stand_on_standard_output_while_its_cargo_runs() {
+    let mut fx = Fixture::new();
+    fx.set("STUB_HOLD", "1");
+    fx.set("STUB_CARGO", "101");
+    let (held, _) = row(&fx);
+    let printed = b"running 1 test\ntest host_stop::held\xff ... FAILED\n";
+    fs::write(fx.repo.join("row-output"), printed).expect("the row's output is written");
+    fx.git(&["add", "--", "row-output"]);
+    fx.git(&["commit", "-q", "-m", "change"]);
+    let head = fx.git(&["rev-parse", "HEAD"]);
+    let (mut reader, writer) = std::io::pipe().expect("the pipe is made");
+    let input = Fixture::input(&[(&head, &held)]);
+    let (tool, errors) = started(&fx, &fx.repo, &fx.top, &input, writer);
+    let leader = process_id(&fx.logged(".leader"));
+    let mut shown = vec![0; printed.len()];
+    reader
+        .read_exact(&mut shown)
+        .expect("the row's output reaches standard output");
+    let held_on = running(leader);
+    fs::write(fx.logged(".hold"), "").expect("the stand-in cargo is released");
+    let run = finished(tool);
+    let mut rest = Vec::new();
+    reader.read_to_end(&mut rest).expect("standard output ends");
+    assert_eq!(shown, printed);
+    assert!(held_on, "the row's cargo runs while its output stands");
+    assert_eq!(rest, b"");
+    let printed = errors.whole();
+    assert_eq!(run.code, Some(1), "{printed}");
+    let failed = format!(
+        "pre-push: failed: {HOST_STOP_RUN}: selected by {INPUT}; its output is no libtest report: "
+    );
+    assert!(printed.contains(&failed), "{printed}");
+    assert_eq!(fx.ran(), [HOST_STOP_RUN]);
+    assert_eq!(fx.worktrees(), 1);
+    assert_eq!(entries(&own(&fx)), Vec::<String>::new());
+}
+
 /// The full pipe blocks the tool from forwarding the row's output, so the tool waits with the row's
 /// `cargo` ended and unreaped while a member of that `cargo`'s group runs on. A SIGTERM in that wait
 /// ends the push with 143, sends the member the group's SIGKILL and frees the lock.
