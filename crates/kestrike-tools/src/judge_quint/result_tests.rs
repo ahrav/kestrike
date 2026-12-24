@@ -1178,3 +1178,28 @@ fn each_control_drawn_from_the_self_test_is_refused_with_its_code_and_sentence()
         ]
     );
 }
+
+fn named_as(found: &[&str], declared: &[&str], limit: usize) -> bool {
+    let found = found.iter().map(|name| Value::String((*name).into()));
+    let witnessed = Value::Array(found.collect());
+    let declared: Vec<String> = declared.iter().map(|name| (*name).to_owned()).collect();
+    let matched = crate::heap::limited(limit, || {
+        super::result::named(&witnessed, move || Ok(declared))
+    });
+    matched.expect("lists of texts compare")
+}
+
+#[test]
+fn the_witness_names_compare_with_no_second_copy_of_the_declared_names() {
+    let long = "w".repeat(1 << 20);
+    let all = usize::MAX;
+    assert!(named_as(&["b", "a", &long], &[&long, "a", "b"], 1 << 16));
+    assert!(named_as(&["b", "a", "b"], &["b", "b", "a"], all));
+    assert!(!named_as(&["a", "a", "b"], &["a", "b", "b"], all));
+    assert!(!named_as(&["a"], &["a", "a"], all));
+    assert!(named_as(
+        &["\u{e9}", "z", "\u{10000}"],
+        &["\u{10000}", "\u{e9}", "z"],
+        all
+    ));
+}

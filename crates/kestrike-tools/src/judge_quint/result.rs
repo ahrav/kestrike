@@ -452,6 +452,36 @@ fn connect_replay(
     Ok(())
 }
 
+pub(super) fn named(
+    witnessed: &Value,
+    declared: impl FnOnce() -> Result<Vec<String>, Error>,
+) -> Result<bool, Error> {
+    let found = listed(witnessed, "witnessed")?;
+    let mut declared = declared()?;
+    declared.sort_unstable();
+    let texts: Option<Vec<&Text>> = found
+        .iter()
+        .map(|item| match item {
+            Value::String(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    if let Some(mut texts) = texts {
+        if texts.len() != declared.len() {
+            return Ok(false);
+        }
+        texts.sort_unstable();
+        let agree = |(text, name): (&Text, &String)| *text == name.as_str();
+        return Ok(texts.into_iter().zip(&declared).all(agree));
+    }
+    let found = sorted(found.iter().collect()).map_err(|pair| unordered("witnessed", &pair))?;
+    Ok(found.len() == declared.len()
+        && found
+            .iter()
+            .zip(&declared)
+            .all(|(found, name)| matches!(found, Value::String(text) if *text == name.as_str())))
+}
+
 fn simulation(
     view: &impl RunnerView,
     name: &str,
@@ -466,35 +496,7 @@ fn simulation(
     let samples = read(&ascii_digits(&counted))
         .or_else(|_| read(&counted))
         .map_err(Error::Value)?;
-    let names = || -> Result<bool, Error> {
-        let found = listed(witnessed, "witnessed")?;
-        let mut declared = view.witnesses()?;
-        declared.sort_unstable();
-        let texts: Option<Vec<&Text>> = found
-            .iter()
-            .map(|item| match item {
-                Value::String(text) => Some(text),
-                _ => None,
-            })
-            .collect();
-        if let Some(mut texts) = texts {
-            if texts.len() != declared.len() {
-                return Ok(false);
-            }
-            texts.sort_unstable();
-            let mut wanted: Vec<Text> = declared
-                .iter()
-                .map(|name| Text::from(name.as_str()))
-                .collect();
-            wanted.sort_unstable();
-            return Ok(texts.into_iter().eq(wanted.iter()));
-        }
-        let found = sorted(found.iter().collect()).map_err(|pair| unordered("witnessed", &pair))?;
-        Ok(found.len() == declared.len()
-            && found.iter().zip(&declared).all(
-                |(found, name)| matches!(found, Value::String(text) if *text == name.as_str()),
-            ))
-    };
+    let names = || named(witnessed, || view.witnesses());
     if !equal(stated("traces"), &Value::Integer(samples)) || !names()? {
         return Err(mismatch(format!(
             "{name} records {} traces or other witnesses",
