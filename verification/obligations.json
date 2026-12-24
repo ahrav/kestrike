@@ -11807,6 +11807,7 @@
         "failover::report::tests::a_reader_of_the_schema_before_the_class_refuses_each_class_s_report_at_the_schema_field",
         "host::serve::clock_line_tests::a_clock_refusal_of_each_class_reads_its_class_in_the_owner_s_entry_and_in_the_sealed_held_entry",
         "host::agent::tests::an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s_entry_seals",
+        "host::agent::tests::held_load_status_builds_only_the_held_load_s_final_status",
         "failover::report::recovery::tests::a_cold_fallback_record_holds_saved_or_limit_and_a_clock_cause_records_none",
         "failover::report::tests::the_spent_flag_reads_bit_5_under_a_serving_state_and_bit_7_refuses",
         "failover::report::tests::the_side_list_flag_reads_bit_6_beside_an_abandoned_count_and_bit_7_refuses",

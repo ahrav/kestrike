@@ -1,5 +1,5 @@
 use kestrike::failover::records::Host;
-use kestrike::failover::zone_loop::directory::DirectoryRefusal;
+use kestrike::failover::zone_loop::directory::{DirectoryRefusal, DirectoryState};
 use kestrike::net::ownership::Shard;
 use serde_json::{Value, json};
 
@@ -141,27 +141,76 @@ fn a_malformed_key_names_its_entry_and_the_digits_a_key_holds() {
     }
 }
 
+/// `host` starts line 3 at column 1, so a reported column is a byte position within `host`.
+fn with_line_3(host: &str) -> String {
+    let opens =
+        r#"{ "format": 2, "version": 1, "zone": 1, "zone_hold": false, "host_roles_max": 10,"#;
+    let key = |digit: &str| format!(r#"[{{ "host": 11, "key": "{}" }}]"#, digit.repeat(64));
+    let (report, request) = (key("1"), key("2"));
+    let closes = format!(r#""shards": [], "report_keys": {report}, "request_keys": {request} }}"#);
+    format!("{opens}\n\"hosts\": [\n{host}\n],\n{closes}\n")
+}
+
 #[test]
 fn a_shape_error_reads_as_its_kind_at_its_line_and_column() {
     let scratch = Scratch::new("shape-kinds");
     let cases = [
-        ("/hosts/0/role", json!("owner"), "an unknown field"),
-        ("/hosts/0/state", json!("idle"), "an unknown variant"),
-        ("/hosts/0/color", json!("red"), "a value of the wrong type"),
         (
-            "/hosts/0/color",
-            json!(70000),
-            "a value its field does not take",
+            r#"{ "role": "owner" }"#,
+            "an unknown field at line 3 column 8",
+        ),
+        (
+            r#"{ "state": "idle" }"#,
+            "an unknown variant at line 3 column 17",
+        ),
+        (
+            r#"{ "color": "red" }"#,
+            "a value of the wrong type at line 3 column 16",
+        ),
+        (
+            r#"{ "color": 70000 }"#,
+            "a value its field does not take at line 3 column 16",
         ),
     ];
-    for (field, value, kind) in cases {
-        let (host, name) = field.rsplit_once('/').unwrap();
-        let text = refused(&scratch, |d| d.pointer_mut(host).unwrap()[name] = value);
-        let column = text
-            .strip_prefix(&format!("{kind} at line 1 column "))
-            .unwrap_or_else(|| panic!("{kind}: {text}"));
-        assert!(column.parse::<usize>().is_ok(), "{kind}: {text}");
+    for (host, expected) in cases {
+        let path = scratch.write("directory.json", &with_line_3(host));
+        let text = read(&path).unwrap_err().to_string();
+        assert_eq!(text, expected);
         let quoted = ["role", "idle", "red", "70000"];
         assert!(!quoted.iter().any(|word| text.contains(word)), "{text}");
+    }
+}
+
+#[test]
+fn a_host_s_state_is_read_from_a_string_alone() {
+    let scratch = Scratch::new("state-string");
+    let loaded = |state: &str| {
+        let rest = r#""host": 11, "instance": "i-0000000000000000b", "zone": 1, "partition": 1, "color": 0"#;
+        let host = format!("{{ \"state\": {state}, {rest} }}");
+        read(&scratch.write("directory.json", &with_line_3(&host)))
+            .map(|directory| {
+                directory
+                    .host(Host::new(11).unwrap())
+                    .map(|entry| entry.state)
+            })
+            .map_err(|error| error.to_string())
+    };
+    let wrong_type = |column: u32| {
+        Err(format!(
+            "a value of the wrong type at line 3 column {column}"
+        ))
+    };
+    let states = [
+        ("active", DirectoryState::Active),
+        ("draining", DirectoryState::Draining),
+        ("retired", DirectoryState::Retired),
+    ];
+    for (name, state) in states {
+        assert_eq!(loaded(&format!("\"{name}\"")), Ok(Some(state)), "{name}");
+        let object = format!("{{\"{name}\": null}}");
+        assert_eq!(loaded(&object), wrong_type(11), "{name}");
+    }
+    for (value, column) in [("5", 12), ("true", 15), ("null", 15)] {
+        assert_eq!(loaded(value), wrong_type(column), "{value}");
     }
 }
