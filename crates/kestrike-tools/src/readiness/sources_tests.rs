@@ -2286,3 +2286,62 @@ fn a_readme_that_forms_sections_only_with_a_span_taken_out_is_held_to_their_exte
         assert_eq!(found, [("other", span.0, span.1)], "{first}");
     }
 }
+
+/// `check_action` and `check_sections` refuse a Rust source whose bytes are no UTF-8, each with its
+/// own owner and kind in the sentence: the runbook's `action` source and the README section's
+/// `source` source. `crates/x/src/bad.rs` declares `pub fn text` and holds the byte 0xFF in a
+/// comment behind it. The same action and section on `crates/x/src/store.rs`, which is UTF-8,
+/// pass. A check that words the refusal as an action's for every owner fails for the section, and
+/// one that takes the bytes as text with the byte replaced fails for both.
+#[test]
+fn an_action_and_a_section_refuse_a_rust_source_that_is_no_utf8_each_as_its_owner() {
+    let planted = base_planted();
+    let (bad, store) = ("crates/x/src/bad.rs", "crates/x/src/store.rs");
+    assert_eq!(
+        fs::read(planted.root.join(bad)).expect("the source reads"),
+        b"pub fn text() {}\n// \xff\n"
+    );
+    let anchor = |path: &str| {
+        [
+            ("path", text_value(path)),
+            ("symbol", text_value("pub fn text")),
+        ]
+    };
+    let name = Text::from("demo");
+    let acted = |path: &str| {
+        let mut action = object_of(&anchor(path));
+        action.insert("sha256", Value::Null);
+        let mut sources = built(&planted.root, &planted.tools);
+        check_action(&name, &action, false, &mut Seen::default(), &mut sources)
+    };
+    let sectioned = |path: &str| {
+        let listed = Value::Array(vec![Value::Object(object_of(&[
+            ("anchor", text_value("")),
+            (
+                "sources",
+                Value::Array(vec![Value::Object(object_of(&anchor(path)))]),
+            ),
+        ]))]);
+        let readme = format!("See `{path}`.\n");
+        let mut sources = built(&planted.root, &planted.tools);
+        check_sections(&listed, Some(&readme), &mut Seen::default(), &mut sources)
+    };
+    assert_eq!(acted(store).expect("the action is checked"), None);
+    let found = sectioned(store).expect("the section is checked");
+    assert_eq!(found.keys().collect::<Vec<_>>(), [&Text::from(store)]);
+    let section = format!("{README} section ''");
+    for (got, owner, kind) in [
+        (acted(bad).map(|_| ()), "runbook demo", "action"),
+        (sectioned(bad).map(|_| ()), section.as_str(), "source"),
+    ] {
+        let refusal = got.expect_err("a source that is no UTF-8 is refused");
+        assert_eq!(refusal.kind(), Kind::Refused, "{owner}");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!(
+                "malformed runbook index: {owner} is STALE: its {kind} source {bad} does not \
+                 decode as its language reads it"
+            )
+        );
+    }
+}
