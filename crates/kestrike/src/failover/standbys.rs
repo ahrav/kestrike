@@ -502,6 +502,18 @@ impl Attach {
             (None, None) => Self::Open,
         }
     }
+
+    /// [`Attach::of`] under [`Closed::reserving`]. `owner` is the host the shard record names owner.
+    pub fn reserving(volume: &VolumeRecord, owner: Host, host: Host, bounds: &Bounds) -> Self {
+        match (
+            volume.live(host),
+            Closed::reserving(volume, owner, host, bounds),
+        ) {
+            (_, Some(_)) => Self::Closed,
+            (Some(_), None) => Self::Live,
+            (None, None) => Self::Open,
+        }
+    }
 }
 
 /// Why a volume record admits no attach of a host ([`Attach::Closed`]), the first check of [`Closed::of`] that fails,
@@ -518,7 +530,12 @@ pub enum Closed {
     PairCap,
     /// The host's own entry blocks a new attach (ATTACH-AFTER-GONE). A retained `Ended` entry blocks it until
     /// reclamation marks the entry gone. A latest format-2 detach or force-detach blocks it while that event stays the
-    /// host's latest, since only an `Ended` entry turns gone.
+    /// host's latest, since only an `Ended` entry turns gone. A takeover fence's mark is read as the entry behind it
+    /// (`VolumeRecord::latest_entry`): it blocks while that entry is ended and admits the attach once it is gone.
+    /// A shed at the event cap removes that gone entry only when every candidate's shed closes a host
+    /// (`VolumeRecord::preferred_shed`).
+    /// The bare mark then stays the host's latest event, reads as a detach and blocks every later attach of the host on
+    /// this volume, because the record's writers remove only `Gone` entries.
     OwnEntry,
     /// A recorded pair holds the key of the entry number the attach takes: the next entry's for a new attach, or the
     /// host's live unenrolled entry's own.
@@ -573,17 +590,40 @@ impl Closed {
             None
         }
     }
+
+    /// `owner` identifies the host named as owner in the shard record.
+    pub fn reserving(
+        volume: &VolumeRecord,
+        owner: Host,
+        host: Host,
+        bounds: &Bounds,
+    ) -> Option<Self> {
+        let closed = Self::of(volume, host, bounds);
+        closed.or_else(|| mark_reserved(volume, owner, host).then_some(Self::EntryCap))
+    }
+}
+
+/// TAKEOVER-FENCE reserves one event row for the pending mark on `owner`'s entry.
+pub(crate) fn mark_reserved(volume: &VolumeRecord, owner: Host, host: Host) -> bool {
+    let pending = volume.latest(owner).is_some_and(|(seq, event)| {
+        event.kind == EventKind::Ended
+            && event.instance.is_some()
+            && volume.pinned(owner, seq).is_some()
+    });
+    let new = host != owner && volume.live(host).is_none();
+    new && pending && volume.events.len() + 1 >= MAX_EVENTS
 }
 
 /// Whether `host`'s own entries of `volume` admit no new attach of it ([`Closed::OwnEntry`]): `host` holds no live
-/// attach, and it holds a retained `Ended` entry or its latest event is a format-2 detach or force-detach.
+/// attach, and it holds a retained `Ended` entry or its latest event, read behind a takeover fence's mark, is a
+/// format-2 detach or force-detach.
 pub(crate) fn own_entry_closed(volume: &VolumeRecord, host: Host) -> bool {
     let ended = volume
         .events
         .iter()
         .any(|event| event.host == host && event.kind == EventKind::Ended);
     let detached = volume
-        .latest(host)
+        .latest_entry(host)
         .is_some_and(|(_, event)| matches!(event.kind, EventKind::Detach | EventKind::Force));
     volume.live(host).is_none() && (ended || detached)
 }
