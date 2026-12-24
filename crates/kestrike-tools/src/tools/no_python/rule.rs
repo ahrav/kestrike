@@ -395,14 +395,17 @@ pub fn matched(
 /// nothing: the search goes on behind that group, finds nothing where the group never
 /// closes, and passes a `]` that closes none. A `{` directly behind a word and a `!` opens
 /// the group of a macro's call and ends no search: it is passed as a `[` is, to the `}`
-/// that brings the count of `{` and `}` behind it to nothing.
+/// that brings the count of `{` and `}` behind it to nothing. A `(` directly behind a word
+/// and a `!` opens such a group as well and is passed to the `)` that brings the count of
+/// `(` and `)` behind it to nothing. Where no `)` closes that group, and behind every other
+/// `(`, the search goes on with the next piece, since a `(` is no mark of the search.
 ///
 /// The pieces are read once, from the last to the first, and a piece that opens a group
 /// takes the entry of the piece behind its group, so no group is walked for a second
-/// constant. `kind` is called once for each piece and, for a `{`, for the two pieces ahead
-/// of it as well: three times the count of the pieces at the most. The list, and the `]`
-/// and `}` marks that wait for the piece that opens their group, are charged to `room`
-/// through [`kept`]: a spent room or a refused reserve gives `None`.
+/// constant. `kind` is called once for each piece and, for a `{` and a `(`, for the two
+/// pieces ahead of it as well: three times the count of the pieces at the most. The list,
+/// and the `]`, `}` and `)` marks that wait for the piece that opens their group, are
+/// charged to `room` through [`kept`]: a spent room or a refused reserve gives `None`.
 pub fn valued(
     count: usize,
     mut kind: impl FnMut(usize) -> u8,
@@ -412,7 +415,7 @@ pub fn valued(
     for _ in 0..count {
         kept(&mut stops, count, room)?;
     }
-    let (mut squares, mut braces) = (Vec::new(), Vec::new());
+    let (mut squares, mut braces, mut rounds) = (Vec::new(), Vec::new(), Vec::new());
     // `next` holds the entry of the piece behind `index`, which every piece but a mark of
     // the search takes. The loop counts down by hand and reads the list only where a group
     // ends: the build script compiles this file with no optimization, and every build runs
@@ -424,7 +427,11 @@ pub fn valued(
             true => stops[close + 1],
             false => count,
         };
-        next = match kind(index) {
+        let piece = kind(index);
+        // Whether the bracket at `index` stands directly behind a word and a `!`, as the one
+        // that opens the group of a macro's call does.
+        let mut called = || index >= 2 && kind(index - 1) == b'!' && kind(index - 2) == b'a';
+        next = match piece {
             b'=' | b';' => index,
             b']' => {
                 kept(&mut squares, index, room)?;
@@ -440,13 +447,20 @@ pub fn valued(
             }
             b'{' => {
                 let close = braces.pop();
-                let called = index >= 2 && kind(index - 1) == b'!' && kind(index - 2) == b'a';
-                match (called, close) {
+                match (called(), close) {
                     (false, _) => index,
                     (true, Some(close)) => behind(&stops, close),
                     (true, None) => count,
                 }
             }
+            b')' => {
+                kept(&mut rounds, index, room)?;
+                next
+            }
+            b'(' => match rounds.pop() {
+                Some(close) if called() => behind(&stops, close),
+                _ => next,
+            },
             _ => next,
         };
         stops[index] = next;
@@ -653,7 +667,8 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   such a literal, named alone or by a path. A start by a constant is refused where any
 ///   constant or static of this source under that name holds the interpreter's name, whatever
 ///   path names it: module paths do not tell two constants apart. A constant's value is read
-///   behind a type that a macro's call in braces spells, a word, `!` and the group; a brace
+///   behind a type that a macro's call spells, a word, `!` and the group, whichever of the
+///   three kinds of bracket opens it; a brace
 ///   of another kind in the type, as that of a const argument in `Name<{ N }>`, ends the
 ///   search for the value, and a start by such a constant passes. A name that a `use` renames
 ///   with `as` counts as the name it was brought from, also where the path of the `use` holds
@@ -724,7 +739,7 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///
 /// The pieces of the source and the lists the reader makes of them, its constants, where the
 /// search for a constant's value ends from each piece, which [`valued`] records for a source
-/// that declares one, with the `]` and `}` marks that wait for the piece that opens their
+/// that declares one, with the `]`, `}` and `)` marks that wait for the piece that opens their
 /// group, its renamed
 /// names, the names that hold the interpreter's, the words that may end the path of a `use`
 /// with a repetition and the stack of its open repetitions, the matching of its brackets,
@@ -1001,10 +1016,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 };
                 // A declaration has a `:` behind its name, which the `const` of a raw pointer's
                 // type has not. The value stands behind the first `=` outside a bracketed type,
-                // where no `;` and no `{` comes first. A `{` directly behind a word and a `!`
-                // opens the group of a macro's call, which spells a type as any other does: the
-                // search goes on behind the `}` that closes the group, and finds no value
-                // where none closes it. `valued` records where the search ends from each
+                // where no `;` and no `{` comes first. A `{` or a `(` directly behind a word
+                // and a `!` opens the group of a macro's call, which spells a type as any other
+                // does: the search goes on behind the bracket that closes the group. It finds
+                // no value where no `}` closes a group in braces, and reads on inside a group
+                // that no `)` closes. `valued` records where the search ends from each
                 // piece, once for every constant of the source.
                 if !mark(name + 1, b':') {
                     continue;

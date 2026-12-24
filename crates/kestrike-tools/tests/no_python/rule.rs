@@ -743,6 +743,36 @@ fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_braces_spells
     }
 }
 
+/// A macro's call may open its group with a round or a square bracket as well, and a
+/// constant's value stands behind the whole group. Each of the three calls here spells the
+/// type of a constant around a `=` and a `;` of its own, the third around a round group
+/// inside its own: a start by the constant draws its line, written by hand, where the value
+/// behind the group names the interpreter, and none where it is `git`. A reader that reads
+/// on inside the round group of a macro's call takes the `git` inside the first for the
+/// constant's value and passes its start, and one that ends that group at the first `)`
+/// passes the third. The search passes every group in square brackets, a macro's call or
+/// not, which the second call pins. The call of the last source never closes: the search
+/// reads on inside it, and the start draws its line, where a reader that finds no value
+/// behind such a call passes it.
+#[test]
+fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_round_or_square_brackets_spells()
+{
+    let start = "    Command::new(P);";
+    let typed = |call: &str, value: &str| {
+        format!("const P: {call} = \"{value}\";\n\nfn run() {{\n{start}\n}}\n")
+    };
+    for call in [
+        "ty!(= \"git\";)",
+        "ty![= \"git\";]",
+        "ty!((= \"git\";) = \"git\";)",
+    ] {
+        assert_eq!(launched(&typed(call, "python3")), [start], "{call}");
+        assert_eq!(launched(&typed(call, "git")), [] as [&str; 0], "{call}");
+    }
+    let open = format!("const P: ty!( = \"python3\";\n\nfn run() {{\n{start}\n}}\n");
+    assert_eq!(launched(&open), [start]);
+}
+
 #[test]
 fn a_script_s_text_names_the_interpreter_behind_an_exec_by_its_absolute_path() {
     for literal in [
@@ -2291,13 +2321,13 @@ fn a_source_whose_pieces_pass_the_limit_has_no_list_of_lines() {
     // `use` that renames it and a start by the new name. Its 30 pieces fit the first request,
     // and beside the offsets and the lines it asks for 32 constants of three words each, 32
     // renamed pairs of four and 32 names of two, and for the search of the constant's value
-    // 32 entries of one word and 32 more for the braces that wait for the one that opens
-    // them. The limit holds the eight requests to the byte:
+    // 32 entries of one word and 32 more each for the braces and for the round brackets that
+    // wait for the one that opens them. The limit holds the nine requests to the byte:
     // a reader that charges one of its lists to nothing gives the line with one byte less.
     let renamed =
         b"const P: &str = \"python3\";\nuse m::P as T;\nfn run() {\n    Command::new(T);\n}\n";
     let start: &[u8] = b"    Command::new(T);";
-    let all = first + lists + 32 * (3 + 4 + 2 + 1 + 1) * size_of::<usize>();
+    let all = first + lists + 32 * (3 + 4 + 2 + 1 + 1 + 1) * size_of::<usize>();
     assert_eq!(launches(renamed, all), Some(vec![start]));
     assert_eq!(launches(renamed, all - 1), None);
 }
@@ -2362,17 +2392,21 @@ fn the_matching_of_brackets_asks_for_each_piece_a_bounded_number_of_times() {
 
 /// The search for a constant's value is recorded for every piece in one reading of the
 /// pieces: the index of the first `=`, `;` or `{` outside square brackets from there, and
-/// the count of the pieces where none follows. The three lists are worked by hand. In the
+/// the count of the pieces where none follows. The five lists are worked by hand. In the
 /// first a `;` inside square brackets ends the search from inside them and none from ahead
 /// of them, and a `]` that closes nothing is passed. In the second a `{` behind a word and a
 /// `!` is passed with its group, and a `{` behind a word alone ends the search. In the third
-/// the outer `[` never closes, so the search from it and from ahead of it meets nothing.
+/// a `(` behind a word and a `!` is passed with its group, and a `(` behind a word alone is
+/// no mark of the search, which ends at the `=` inside it. In the fourth the `(` of a
+/// macro's call never closes, since the inner `(` takes the one `)`, and the search reads on
+/// inside the call. In the fifth the outer `[` never closes, so the search from it and from
+/// ahead of it meets nothing.
 ///
-/// The fourth list is 32 declarations whose square bracket never closes, each two words, a
+/// The last list is 32 declarations whose square bracket never closes, each two words, a
 /// `:` and a `[`: 128 pieces and no end of a search. `valued` asks for a piece once, and for
-/// the two pieces ahead of a `{`: three times the pieces at the most, 384 calls here. A
-/// reader that walks the search anew from each piece asks for the 128 pieces behind the
-/// first, the 127 behind the second and so on, more than 8,000 calls.
+/// the two pieces ahead of a `{` or a `(`: three times the pieces at the most, 384 calls
+/// here. A reader that walks the search anew from each piece asks for the 128 pieces behind
+/// the first, the 127 behind the second and so on, more than 8,000 calls.
 #[test]
 fn the_search_for_a_constant_s_value_asks_for_each_piece_a_bounded_number_of_times() {
     let valuing = |kinds: &[u8]| {
@@ -2388,6 +2422,10 @@ fn the_search_for_a_constant_s_value_asks_for_each_piece_a_bounded_number_of_tim
     assert_eq!(stops, [7, 7, 7, 4, 4, 7, 7, 7, 9, 9]);
     let (stops, _) = valuing(b"a:a!{=}=\0;a{=}");
     assert_eq!(stops, [7, 7, 7, 7, 7, 5, 7, 7, 9, 9, 11, 11, 12, 14]);
+    let (stops, _) = valuing(b"a:a!(=)=\0;a(=)");
+    assert_eq!(stops, [7, 7, 7, 7, 7, 5, 7, 7, 9, 9, 12, 12, 12, 14]);
+    let (stops, _) = valuing(b"a!((=)");
+    assert_eq!(stops, [4, 4, 4, 4, 4, 6]);
     let (stops, _) = valuing(b"[a[=]");
     assert_eq!(stops, [5, 5, 5, 3, 5]);
     let declared = b"aa:[".repeat(32);
@@ -2480,18 +2518,18 @@ fn a_source_whose_matching_passes_the_limit_has_no_list_of_lines() {
 /// renames, and the receiver of its start stands in angle brackets ahead of a list whose
 /// arrow the two readings end apart. Its 47 pieces take the reader's second request for
 /// pieces, 63 slots of four words. The search for the constant's value takes 64 slots of
-/// one word and 32 for the braces, the constant 32 slots of three words, the rename 32 pairs
-/// of four, the words that may end the path 32 slots of two, the restores 32 of five, the
-/// matching 64 slots of two, the names 32 of two, the openers 64 of one, and the finding 32
-/// offsets of one word and 32 lines of two. The limit holds the requests to the byte: a
-/// reader that puts a word, a restore or an opener behind its list with no charge gives the
-/// line with one byte less.
+/// one word and 32 each for the braces and for the round brackets, the constant 32 slots of
+/// three words, the rename 32 pairs of four, the words that may end the path 32 slots of
+/// two, the restores 32 of five, the matching 64 slots of two, the names 32 of two, the
+/// openers 64 of one, and the finding 32 offsets of one word and 32 lines of two. The limit
+/// holds the requests to the byte: a reader that puts a word, a restore or an opener behind
+/// its list with no charge gives the line with one byte less.
 #[test]
 fn the_lists_of_a_use_with_a_repetition_are_charged_to_the_source_s_room() {
     let source = b"const P: &str = \"python3\";\nuse $($m::)*P as T;\nfn run() {\n    \
                    <Command>::new::<fn() -> u8>(T);\n}\n";
     let line: &[u8] = b"    <Command>::new::<fn() -> u8>(T);";
-    let pieces = 63 * 4 + 64 + 32;
+    let pieces = 63 * 4 + 64 + 32 * 2;
     let lists = 32 * (3 + 4 + 2 + 5 + 2) + 64 * 2 + 64 + 32 * (1 + 2);
     let all = (pieces + lists) * size_of::<usize>();
     assert_eq!(launches(source, all), Some(vec![line]));
@@ -2542,16 +2580,16 @@ fn the_names_spread_along_a_chain_of_renames_with_a_bounded_number_of_reads() {
 /// lines of two. The names are the constant's and 32 entries of the new name, 33 in all, which
 /// pass the 32 slots of two words of the first request and take as many again. The search
 /// for the constant's value takes one word for each piece, 256 slots in four requests, and
-/// 32 slots of one word for the braces that wait for the one that opens them. The limit
-/// holds the requests to the byte: a reader that holds each name once gives the line with
-/// the room of the second request less.
+/// 32 slots of one word each for the braces and for the round brackets that wait for the
+/// one that opens them. The limit holds the requests to the byte: a reader that holds each
+/// name once gives the line with the room of the second request less.
 #[test]
 fn a_source_whose_names_pass_the_limit_has_no_list_of_lines() {
     let renames = "use P as T;\n".repeat(32);
     let source =
         format!("const P: &str = \"python3\";\n{renames}fn run() {{\n    Command::new(T);\n}}\n");
     let line: &[u8] = b"    Command::new(T);";
-    let all = (246 * 4 + 32 * (3 + 4 + 1 + 2) + 64 * 2 + 256 + 32) * size_of::<usize>();
+    let all = (246 * 4 + 32 * (3 + 4 + 1 + 2) + 64 * 2 + 256 + 32 * 2) * size_of::<usize>();
     assert_eq!(launches(source.as_bytes(), all), Some(vec![line]));
     assert_eq!(launches(source.as_bytes(), all - 1), None);
 }
