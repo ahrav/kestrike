@@ -54,7 +54,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::Phase;
 use crate::failover::reconcile::{
     Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate, UNREAD,
-    bound as bound_instance, end_binds, mark_sheds, misstated, unrecorded as foreign,
+    bound as bound_instance, end_binds, mark_sheds, unrecorded as foreign,
 };
 use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
@@ -323,11 +323,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (None, Some(row)) if !bound_instance(held, row) => Some(row),
                 (None, _) => return (Verdict::Alarm(Reason::Binding), None),
             };
-            let stated = stated(&tick.view.hosts);
-            if lookup.is_some_and(|row| misstated(&stated, host, row)) {
-                self.telemetry.events.failed(ReconcileError::RowMismatch);
-                return (Verdict::Alarm(Reason::RowMismatch), None);
-            }
             // At actuation, `nominated` adds `elapsed_us` (time since the survey) to the recovery attempt's
             // reported age.
             let elapsed_us = tick.now_us.checked_sub(tick.surveyed_us);
@@ -345,9 +340,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if foreign(held, &peers, sighted.chain(surveyed)) {
                 return (Verdict::Alarm(Reason::Foreign), None);
             }
+            let stated = stated(&tick.view.hosts);
             let ended = (self.deposed(gate, &record, &peers)).and_then(|witness| {
-                let ended = (self.reconciler).end_deposed(gate, &witness, lookup, &peers, surveyed);
-                ended.map_err(|error| self.failed(error))
+                let ended = (self.reconciler)
+                    .end_deposed(gate, &witness, lookup, &peers, surveyed, &stated);
+                ended.map_err(|error| match error {
+                    ReconcileError::RowMismatch => {
+                        self.telemetry.events.failed(error);
+                        Verdict::Alarm(Reason::RowMismatch)
+                    }
+                    error => self.failed(error),
+                })
             });
             return match ended {
                 Ok(()) => (Verdict::Advance, Some(Reclaim::Ended)),

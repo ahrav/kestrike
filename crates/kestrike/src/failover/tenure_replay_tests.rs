@@ -1270,7 +1270,7 @@ impl Replay {
                 instance,
             }];
             let shown = [instance.as_str().to_owned()];
-            reconciler.end_deposed(&gate, &witness, lookup, &peers, &shown)
+            reconciler.end_deposed(&gate, &witness, lookup, &peers, &shown, &[])
         };
         written.map_err(|error| format!("the fence's write: {error:?}"))
     }

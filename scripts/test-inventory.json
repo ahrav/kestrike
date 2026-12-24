@@ -660,6 +660,7 @@
             "failover::reconcile_deposition_tests::an_owner_with_a_later_entry_than_the_witnesses_takes_no_mark",
             "failover::reconcile_deposition_tests::a_deposition_refuses_a_standby_whose_attach_is_ended",
             "failover::reconcile_deposition_tests::an_end_with_no_instance_to_bind_ends_nothing",
+            "failover::reconcile_deposition_tests::a_fenced_end_binds_no_owner_entry_by_a_row_that_a_fresh_report_contradicts",
             "failover::reconcile_deposition_tests::an_end_whose_lookup_another_attach_entry_binds_ends_nothing",
             "failover::reconcile_deposition_tests::an_end_under_a_witness_of_an_earlier_entry_ends_nothing",
             "failover::reconcile_deposition_tests::an_end_under_a_witness_read_behind_the_mark_refuses",

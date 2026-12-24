@@ -1537,6 +1537,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The end of a live attach also requires that record to retain the enrollment of the witness's standby
     /// (`VolumeRecord::enrolled`).
     ///
+    /// BIND-STATED: where the end binds `lookup` to the owner's entry and `stated` contradicts that row
+    /// ([`misstated`]), `end_deposed` returns [`ReconcileError::RowMismatch`] before the end write.
+    ///
     /// If `nameable` rejects the volume record for `witness.shard`, `end_deposed` returns
     /// [`ReconcileError::ForeignVolume`] before any write.
     pub fn end_deposed(
@@ -1546,6 +1549,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         lookup: Option<InstanceId>,
         peers: &[Peer],
         listing: &[String],
+        stated: &[Peer],
     ) -> Result<(), ReconcileError> {
         let seq = witness.latest().ok_or(ReconcileError::Conflict)?.seq;
         let (shard, volume, owner) = (witness.shard, witness.volume, witness.owner());
@@ -1554,6 +1558,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             lookup,
             peers,
             listing,
+            stated,
         };
         let ended = self.end(shard, volume, owner, seq, None, Some(fenced))?;
         match ended.named {
@@ -1622,6 +1627,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         || !mark_room(held, host, own, fenced.peers, fenced.listing)
                     {
                         return Err(ReconcileError::Conflict);
+                    }
+                    let given = lookup.filter(|_| event.instance.is_none());
+                    if given.is_some_and(|row| misstated(fenced.stated, host, row)) {
+                        return Err(ReconcileError::RowMismatch);
                     }
                     let next = deposed_end(held, seq, lookup).ok_or(ReconcileError::Conflict)?;
                     let twice = || lookup.is_some_and(|lookup| bound(held, lookup));
@@ -3938,14 +3947,16 @@ fn deposes(record: &ShardRecord, witness: &Deposition) -> bool {
         && record.reach == Reach::Shared
 }
 
-/// [`Reconciler::end_deposed`] checks both shard reads against `witness`, and [`mark_room`] checks the end's
-/// volume record with `peers` and `listing`.
+/// [`Reconciler::end_deposed`] checks both shard reads against `witness`, [`mark_room`] checks the end's
+/// volume record with `peers` and `listing`, and [`misstated`] detects a contradiction between `stated` and the
+/// owner's row when the end binds `lookup` to that entry.
 #[derive(Debug, Clone, Copy)]
 struct FencedEnd<'a> {
     witness: &'a Deposition,
     lookup: Option<InstanceId>,
     peers: &'a [Peer],
     listing: &'a [String],
+    stated: &'a [Peer],
 }
 
 /// Whether the pair `held` pins to `host`'s entry `seq` carries a key other than [`attachment_key`] of `seq` that

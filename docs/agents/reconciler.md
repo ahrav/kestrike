@@ -820,10 +820,10 @@ start, so a read that fails there leaves its reports with no statement
 until the agent starts again. The takeover
 fence's end of a deposed owner asks the rule of the owner's own row before
 it binds an owner's unbound entry: the plan holds a vetoed end in
-`Plan::mismatched` (`Zone::fences`) and the step alarms `RowMismatch`
-(`ZoneLoop::end`). The loop alone asks it there. `Reconciler::end_deposed`
-takes the instance from its caller and reads no statement, and that end
-asks the listing no second question.
+`Plan::mismatched` (`Zone::fences`), and `Reconciler::end_deposed` takes
+the statements beside the row's instance and refuses `RowMismatch` with no
+write, which the step reads as an alarm (`ZoneLoop::end`). That end asks
+the listing no second question.
 
 Both writers read every row of the directory. An entry's host can be one
 that the directory places in another zone: the end takes that host's
