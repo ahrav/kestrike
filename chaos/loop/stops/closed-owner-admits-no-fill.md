@@ -135,8 +135,9 @@ one", and the fifteen runs are the twelve replacements, the new scenario's two l
 and its one control; the probe's run was never among them. The remake is the fifteen runs
 in full. So the count of the make is fifteen runs: the twelve runs of record made again
 under new run ids, two live runs of `ks-closed-owner-admits-no-fill` and one control run
-of it with the defect `k5-open-fill-judged-closed`. No probe run is made and no fence is
-probed.
+of it with the defect `k5-open-fill-judged-closed`. No probe of `ks-no-workflow-file-push`
+is made. The session fence check of "Run a scenario" of `docs/agents/chaos.md` still binds
+the four other fences, as the entry of 2026-12-17T22:00Z of `chaos/loop/log.md` records.
 
 **The changed frozen diff.** Leaving the probe command out changed the approved frozen
 diff from `55c6f4cc…` to `0516d23c25ea…`, and the sitting pjoin5 above read the changed
