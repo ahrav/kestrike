@@ -86,6 +86,9 @@ struct ReadFault {
     skip: u64,
 }
 
+/// [`Tap::observe`] attempts to inject `DeviceStatus::Kernel(-5)` into submitted reads and writes selected by `reads`
+/// and `writes` whose ranges meet the `span` units from `unit`. The injections that the device accepted share the
+/// limit `times`.
 #[derive(Debug, Clone, Copy)]
 struct Defect {
     unit: u64,
@@ -106,6 +109,7 @@ struct Tap {
     overflow: bool,
     defect: Option<Defect>,
     failed: [u64; 2],
+    missed: u64,
     hit: Option<(u64, u64)>,
 }
 
@@ -133,8 +137,11 @@ impl Tap {
                 .filter(|defect| if write { defect.writes } else { defect.reads })
                 .filter(|defect| self.failed[0] + self.failed[1] < defect.times);
             let failed = Fault::Status(DeviceStatus::Kernel(-5));
-            if hit.is_some() && control.try_fault(token, failed).is_ok() {
-                self.failed[usize::from(write)] += 1;
+            if hit.is_some() {
+                match control.try_fault(token, failed) {
+                    Ok(()) => self.failed[usize::from(write)] += 1,
+                    Err(_) => self.missed += 1,
+                }
             }
             if write {
                 self.wrote.push((unit, units));
@@ -1398,3 +1405,6 @@ mod span;
 
 #[path = "duties_unreadable_tail_tests.rs"]
 mod unreadable_tail;
+
+#[path = "duties_storm_tests.rs"]
+mod storm;
