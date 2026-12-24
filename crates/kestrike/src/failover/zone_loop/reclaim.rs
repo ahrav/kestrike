@@ -435,7 +435,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if foreign(held, &peers, sighted.chain(surveyed)) {
                 return (Verdict::Alarm(Reason::Foreign), None);
             }
-            let ended = (self.deposed(gate, &record, &peers)).and_then(|witness| {
+            let ended = (self.deposed(gate, tick, &record, &peers)).and_then(|witness| {
                 let ended = (self.reconciler).end_deposed(gate, &witness, lookup, &peers, surveyed);
                 ended.map_err(|error| self.failed(error))
             });
@@ -633,7 +633,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let surveyed = |at: u32, bound: InstanceId| at == seq && Some(bound) == event.instance;
         let peers = tick.view.directory.peers();
         let deposed = match owner {
-            true => match self.deposed(gate, &record, &peers) {
+            true => match self.deposed(gate, tick, &record, &peers) {
                 Ok(witness) => Some(witness),
                 Err(verdict) => return (contradicted(verdict), None),
             },
@@ -902,6 +902,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn deposed(
         &mut self,
         gate: &StandbyGate,
+        tick: &Tick<'_>,
         record: &ShardRecord,
         peers: &[Peer],
     ) -> Result<Deposition, Verdict> {
@@ -910,7 +911,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let target = Target::of(record);
         let read = (self.reconciler).deposition(gate, record.shard, target, standby, peers);
-        read.map_err(|error| self.failed(error))
+        let lapsed = records(tick.view, record.shard).and_then(|held| {
+            let at = (tick.started_us, tick.surveyed_us);
+            self.lapse(at, record.shard, held)
+        });
+        let witness = read.map(|witness| witness.behind_lapse(lapsed));
+        witness.map_err(|error| self.failed(error))
     }
 
     /// `fencing` returns `Alarm(Reason::Fence)` when an owner survey reaches or exceeds the fence deadline; otherwise
@@ -999,7 +1005,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (requested, budget): (u64, &mut Budget),
     ) -> (Verdict, Option<Reclaim>) {
         let volume = record.active;
-        let witness = match self.deposed(gate, record, peers) {
+        let witness = match self.deposed(gate, tick, record, peers) {
             Ok(witness) => witness,
             Err(verdict) => return (verdict, None),
         };
@@ -1444,23 +1450,28 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         started_us: u64,
         now_us: u64,
     ) -> BTreeSet<Shard> {
+        let lapsed = |shard: &Shard| {
+            let held = view.and_then(|view| records(view, *shard));
+            held.is_some_and(|held| self.lapse((started_us, now_us), *shard, held).is_some())
+        };
+        self.fences.keys().copied().filter(lapsed).collect()
+    }
+
+    fn lapse(
+        &self,
+        (started_us, surveyed_us): (u64, u64),
+        shard: Shard,
+        held: &ShardRecords,
+    ) -> Option<(Request, u32)> {
         if !crate::failover::loss::marks_written() {
-            return BTreeSet::new();
+            return None;
         }
         let floor = started_us.saturating_add(self.bounds.config().tick_us);
-        let fence_us = self.bounds.fence_us();
-        let surveyed = |shard: Shard, fencing: &Fencing| {
-            let records = view.and_then(|view| super::actuate::records(view, shard));
-            records.is_some_and(|records| fencing.stands(records))
-        };
-        (self.fences.iter())
-            .filter(|&(&shard, fencing)| {
-                fencing.last.is_none()
-                    && fencing.overdue(floor, fence_us, now_us)
-                    && surveyed(shard, fencing)
-            })
-            .map(|(&shard, _)| shard)
-            .collect()
+        let fencing = (self.fences.get(&shard)).filter(|fencing| fencing.stands(held))?;
+        let unsent = fencing.last.is_none();
+        let overdue = fencing.overdue(floor, self.bounds.fence_us(), surveyed_us);
+        let attempt = (fencing.witness.request(), fencing.witness.attempt());
+        (unsent && overdue).then_some(attempt)
     }
 }
 

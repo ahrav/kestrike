@@ -1333,7 +1333,7 @@ fn a_bump_committed_behind_a_mark_with_no_write_back_opens_no_session_and_costs_
         let target = Target::of(&shard_record());
         let fence = (steps.deposition(&gate, shard(), target, c_host(), &[])).unwrap();
         let lost = Arm::Timeout { commit: false };
-        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, lost] {
+        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, lost] {
             st.schedule(arm);
         }
         let owner_s = Some(instance_of(shard_record().owner));

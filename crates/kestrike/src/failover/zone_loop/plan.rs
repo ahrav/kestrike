@@ -320,7 +320,7 @@ use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
     self, ReconcileError, bind_listed, bindings_hold, bound, detach_ready, end_binds, end_ready,
-    end_refused, foreign, relist_ready, reservable,
+    end_refused, flip_pends, foreign, relist_ready, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
@@ -2747,17 +2747,8 @@ pub(crate) fn marked(records: &ShardRecords) -> Option<loss::FenceMark> {
     (named && mark.volume == records.record.active).then_some(mark)
 }
 
-/// ONE-FENCE: whether the shard's replacement awaits its flip behind the loss fence: the pending receipt is unheld
-/// and in `Phase::Created` for the shard's named spare, or the receipt's fence mark stands (`marked`).
 pub(crate) fn flip_awaits(records: &ShardRecords) -> bool {
-    let spare = records.record.spare.map(|(volume, _)| volume);
-    let named =
-        |receipt: &&Receipt| spare.is_some_and(|spare| receipt.phase == Phase::Created(spare));
-    let unheld = pending(records)
-        .filter(|receipt| next_generation(&records.record, receipt))
-        .filter(named)
-        .is_some_and(|receipt| !receipt.held);
-    unheld || marked(records).is_some()
+    pending(records).is_some_and(|receipt| flip_pends(&records.record, receipt))
 }
 
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or

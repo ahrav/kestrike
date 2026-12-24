@@ -662,6 +662,7 @@ pub struct Deposition {
     standby: Host,
     volume: VolumeId,
     entries: Vec<DeposedEntry>,
+    lapsed: Option<(Request, u32)>,
 }
 
 /// A `DeposedEntry` represents an event for the deposed owner.
@@ -700,6 +701,10 @@ impl Deposition {
 
     pub fn latest(&self) -> Option<&DeposedEntry> {
         self.entries.last()
+    }
+
+    pub(crate) fn behind_lapse(self, lapsed: Option<(Request, u32)>) -> Self {
+        Self { lapsed, ..self }
     }
 
     /// `ended` returns `Some` when an `Ended` entry binds an instance and holds its pair. That entry must be the
@@ -1662,8 +1667,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if tenure.attempts == 0 || tenure.active != volume {
             return Err(ReconcileError::Conflict);
         }
-        if fenced.is_some_and(|fenced| !deposes(tenure, fenced.witness)) {
-            return Err(ReconcileError::Stale);
+        if let Some(fenced) = fenced {
+            if !deposes(tenure, fenced.witness) {
+                return Err(ReconcileError::Stale);
+            }
+            self.stands_down(tenure, fenced.witness.lapsed)?;
         }
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
@@ -2105,6 +2113,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             standby,
             volume,
             entries: own.map(entry).collect(),
+            lapsed: None,
         })
     }
 
@@ -2139,6 +2148,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if !deposes(record.value(), witness) {
             return Err(ReconcileError::Stale);
         }
+        self.stands_down(record.value(), witness.lapsed)?;
         let ended = witness.ended().ok_or(ReconcileError::Conflict)?;
         let (seq, instance, owner) = (ended.seq, ended.instance, witness.owner());
         let read = self
@@ -3393,14 +3403,28 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// generation names no flip of this tenure. The caller reads `tenure` before `spare_pending` reads the
     /// replacement receipt. The two reads can observe different shard states.
     pub(crate) fn spare_pending(&mut self, tenure: &ShardRecord) -> Result<bool, ReconcileError> {
-        let Some((spare, _)) = tenure.spare else {
+        if tenure.spare.is_none() {
             return Ok(false);
-        };
+        }
         let receipt = self.receipt(tenure.shard)?;
-        Ok(receipt.is_some_and(|held| {
-            let held = held.value();
-            held.phase == Phase::Created(spare) && next_generation(tenure, held.request)
-        }))
+        Ok(receipt.is_some_and(|receipt| flip_pends(tenure, receipt.value())))
+    }
+
+    fn stands_down(
+        &mut self,
+        tenure: &ShardRecord,
+        lapsed: Option<(Request, u32)>,
+    ) -> Result<(), ReconcileError> {
+        if tenure.spare.is_none() {
+            return Ok(());
+        }
+        let receipt = self.receipt(tenure.shard)?;
+        let stands = receipt.is_some_and(|receipt| {
+            let receipt = receipt.value();
+            let own = lapsed == Some((receipt.request, receipt.attempt));
+            flip_pends(tenure, receipt) && !(own && receipt.fence.is_none())
+        });
+        (!stands).then_some(()).ok_or(ReconcileError::Conflict)
     }
 
     /// Refuses [`ReconcileError::Held`] while the shard's replacement receipt holds `volume` as the volume its create
@@ -3836,6 +3860,11 @@ fn origin_intact(held: &VolumeRecord) -> bool {
 /// Whether `request` names the generation after `record`'s, the one a replacement of its active volume activates at.
 fn next_generation(record: &ShardRecord, request: Request) -> bool {
     record.generation.get().checked_add(1) == Some(request.generation.get())
+}
+
+pub(crate) fn flip_pends(tenure: &ShardRecord, receipt: &Receipt) -> bool {
+    let named = |(spare, _)| receipt.phase == Phase::Created(spare);
+    tenure.spare.is_some_and(named) && next_generation(tenure, receipt.request)
 }
 
 /// The receipt at the attempt after `current`'s, held while `others` other volumes of the AZ are impaired or lost and
