@@ -32,6 +32,9 @@ use super::observe::{S, START, ZONE, volume};
 use super::slot_host::tight_tick;
 use super::world::{AttachFault, DetachFault, Event};
 
+#[path = "stated.rs"]
+mod stated;
+
 pub(super) fn gone(cell: &Cell, number: u32, host: Host) -> bool {
     let held = cell.volume(number);
     held.latest(host)
@@ -118,6 +121,7 @@ pub(super) fn record_on(cell: &Cell, number: u32, third: Host) -> Host {
         instance: instance(third.get()),
         unbound: &peers,
         listing: None,
+        stated: &[],
     };
     let bounds = *cell.bounds.bounds();
     let era = crate::failover::records::ERA;
@@ -676,6 +680,7 @@ fn a_detached_host_whose_gone_entry_a_full_record_shed_still_waits_for_the_detac
         instance: instance(other.get()),
         unbound: &peers,
         listing: Some(&listed),
+        stated: &[],
     };
     let bounds = *cell.bounds.bounds();
     peer.record_standby(&gate, shard(1), volume(1), other, ERA, &bounds, &binding)
@@ -6300,6 +6305,7 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                     instance: instance(n),
                     unbound: &peers,
                     listing: Some(&listed),
+                    stated: &[],
                 };
                 let live = held.live(drawn).is_some();
                 let at_cap = Closed::of(&held, drawn, &bounds) == Some(Closed::PairCap);

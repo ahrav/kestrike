@@ -362,7 +362,8 @@ host's own attachment under a row that names another instance, or an
 attachment that the volume record binds for no host while the host's own
 attachment has ended. The listing reads the same under both causes: it
 omits the row's instance and shows another. Which instance the host runs
-on is verified from a source other than the directory and that listing.
+on is stated by the host's own report, which can refuse a row (BIND-STATED,
+below).
 The standby attach record then leaves the entry unbound, the slot keeps its
 census place, and each
 later survey judges its own record and listing: the slot asks for a unit
@@ -419,8 +420,62 @@ listed or unattached instances. With the owner's row or binding on an
 unattached instance and a stuck host's row on the owner's attached one, the
 stuck host's end detaches the owner's attachment. The slot is then free, and
 in the zone double the loop names the next standby and the shard reads
-`Protected` again within twenty ticks with no change of the directory. An
-independent source of each host's instance is separate work.
+`Protected` again within twenty ticks with no change of the directory. A
+fresh report of the owner, or of the stuck host, refuses that end
+(BIND-STATED, below).
+
+The host's own report is a second check on a row, and it can only refuse
+(BIND-STATED, `bind_stated` and `misstated` in
+`crates/kestrike/src/failover/reconcile.rs`). A host report states the
+instance that its writer read for itself in its boot: the kernel's DMI text
+that the binder stamps its records with (`shown_instance` in
+`crates/kestrike/src/failover/report/headroom.rs`). A host that cannot read
+that text, or reads a text that is no instance ID, states none. The loop
+gives an unbound entry the instance of the directory's row only where no
+fresh report of that host states another instance. A report refuses a row
+and admits none: the check against the listing (BIND-LISTED) applies whether
+a report agrees or not. A host with no fresh report that states an instance
+is judged by the listing alone. A fresh report of another host that states
+the row's instance refuses the row as well, since one instance runs one
+host and one of the two is then misnamed.
+
+A report is fresh while it is the loop's held report of the host, the one
+that stamped the host's last advance, and that advance lies at most the
+fresh window back (`fresh_periods` report periods). The first report a loop
+reads of a host is its baseline and states nothing to this rule. Warm-up
+lasts at least two report periods, so a host that reports each period holds
+a fresh report on the first tick that plans a step. A mismatch that an
+earlier boot stated refuses a correct row until the host's next report and
+no longer.
+
+Both writers ask the rule behind every older check, so it changes no answer
+of BIND-LISTED. The first standby record asks it of the candidate's own row
+and of each row that fills an unbound live entry, and refuses
+`RowMismatch` with no store write. The plan parks the slot as it does for
+`RowUnlisted`, and a record step that meets the state over a record that
+moved behind its survey waits `RowMismatch` and returns its write. The end
+of an unbound entry asks it of the row of the entry's host: the plan holds
+no `End` step, and each tick outside warm-up reads `Alarm(RowMismatch)` on
+an `End` of that host, apart from the `Alarm(Binding)` of the older causes.
+The status counts a step's `RowMismatch` under
+`zones.events.errors.conflict`.
+
+A mismatch means one of two things. The directory's row names an instance
+the host does not run on, or the host's report key stands on another
+machine, whose agent seals reports under that host's name. Compare the
+`instance` of the host's report with the row in the directory file, and
+verify on the control plane which machine is the host. A wrong row takes a
+corrected directory in a restarted process, as above. A key on another
+machine is removed from that machine; the refusal ends with the next report
+that the host itself seals, or once the other machine's last report is
+older than the fresh window.
+
+What the rule leaves: a host whose reports stop is judged by the listing
+alone, so the two wrong facts above bind again once every host that could
+refuse them is silent. A report states what its writer read, so a key on
+another machine refuses a true row while that machine reports. The deposed
+owner's end under the takeover fence (`Reconciler::end_deposed`) binds an
+owner's unbound entry by its row and reads no report.
 
 Both writers read every row of the directory. An entry's host can be one
 that the directory places in another zone: the end takes that host's

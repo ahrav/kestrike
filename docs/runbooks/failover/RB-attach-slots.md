@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -66,7 +66,13 @@ instance may be the host's own attachment under a wrong row, or another host's. 
 listing omits refuses nothing, whichever entry binds it. The listing shows
 a contradiction with the rows and does not prove which host an instance belongs to: rows that exchange the
 instances of two hosts pass while the listing shows both, and so do two wrong rows that name only listed
-or unattached instances. The end's write asks the same function of the
+or unattached instances. A fresh report of the host that states another instance than its row, or of
+another host that states the row's instance, refuses the end as well (BIND-STATED, `misstated` in
+`failover/reconcile.rs`): the plan names the host in `Plan::refused` and in `Plan::mismatched`, and the
+outcomes read `Alarm(RowMismatch)` on the `End`, apart from the `Alarm(Binding)` of the other causes. A
+report refuses a row and admits none, and a host with no fresh report that states an instance is judged
+by the listing alone. An end step that meets the report's refusal over a record that moved behind its
+survey alarms `RowMismatch` and writes nothing. The end's write asks the same function of the
 record it reads (`Reconciler::end_attach_bound`), so an end step that meets that state over a record that
 moved behind its survey alarms `Binding` as well and writes nothing. On a tick with no listing of the
 volume the end step of an entry that binds no instance waits `Unlisted` and writes nothing. That wait
@@ -253,7 +259,18 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       field of `status.json` names a refused end or its cause. Tell the three causes apart in this order,
       from the volume record, `{directory_file}` and the volume's attachment listing under
       `{ec2_read_role}`: the directory lists no entry for the host; else an attach or ended entry of the
-      record binds the instance the directory lists for it; else the listing refuses the rows. No loop step
+      record binds the instance the directory lists for it; else the listing refuses the rows. An `End`
+      that reads `Alarm(RowMismatch)` has a fourth cause, which the outcome names: a fresh report
+      contradicts the host's row (BIND-STATED). Read the `instance` of the host's report and of each
+      other reporting host of the record under `{report_viewer}`, beside `{directory_file}`: the row
+      names another instance than the host's own report states, or another host's report states the
+      row's instance. Either the row is wrong, or the report key of the host whose report disagrees
+      stands on another machine, whose agent seals reports under that host's name. Which of the two
+      machines is the host is read on the control plane under `{ec2_read_role}`. The refusal ends with
+      the host's next report that agrees with the row, or once the report that disagrees is older than
+      the fresh window; the row's correction with its restart and the removal of a key from a machine
+      that is not its host: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the record,
+      the rows and the reports. No loop step
       ends an attach whose end is refused for the first or the second cause, or an attach whose pair
       carries another key that is not spent, while the record stands so, and no operator act frees it on
       this tree; escalate to `{escalation_owner}` with the record, the directory rows of the record's
@@ -262,7 +279,8 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       actuation admits a directory whose row names the attached instance
       ([the reconciler guide](../../agents/reconciler.md) states which instance a row names and how a
       corrected row is admitted). No process on this tree runs that end. The read that shows whose
-      attachment a listed instance is, from a source other than the directory and that listing, and the
+      attachment a listed instance is, which the `instance` of a host's fresh report states under
+      `{report_viewer}` for a host that reports and no read states for a host that does not, and the
       row correction with its restart: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with
       the same three reads. This build writes neither form: `record_standby` binds an instance
       to every live entry in the write that records a standby attach, and `VolumeRecord::enroll` admits a pair

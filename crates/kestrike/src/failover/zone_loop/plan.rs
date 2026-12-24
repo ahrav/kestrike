@@ -307,8 +307,8 @@ use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
-    self, ReconcileError, bind_listed, detach_ready, end_binds, end_ready, end_refused, foreign,
-    relist_ready, reservable,
+    self, Binding, ReconcileError, bind_stated, detach_ready, end_binds, end_ready, end_refused,
+    foreign, misstated, relist_ready, reservable,
 };
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
@@ -455,6 +455,7 @@ pub struct Plan {
     /// nothing for it.
     pub refused: Vec<Step>,
     /// Each `End` in `Plan::capped` yields an `Alarm(EntryCap)` verdict.
+    pub mismatched: Vec<Step>,
     pub capped: Vec<Step>,
     pub relisted: Vec<Step>,
     pub shards: Vec<ShardPlan>,
@@ -887,6 +888,7 @@ struct Zone<'a> {
     /// takes it and leaves the `Zone` whole, so the `Zone` is dropped by its one drop and not field by field
     /// inside `plan`.
     refused: Vec<Step>,
+    mismatched: Vec<Step>,
     capped: Vec<Step>,
     relisted: Vec<Step>,
 }
@@ -954,6 +956,7 @@ impl<'a> Zone<'a> {
             unissued: context.unissued,
             moving: context.moving,
             refused: Vec::new(),
+            mismatched: Vec::new(),
             capped: Vec::new(),
             relisted: Vec::new(),
         }
@@ -1094,18 +1097,34 @@ impl<'a> Zone<'a> {
             let instance = row.instance.as_str();
             ids.iter().all(|id| id != instance)
         });
-        let refused = || {
+        let refused = |row: &HostEntry| {
             let rows = peers(self.view.directory.hosts().iter());
-            match bind_listed(volume, &rows, listing) {
+            let binding = Binding {
+                instance: row.instance,
+                unbound: &rows,
+                listing,
+                stated: &self.stated(),
+            };
+            match bind_stated(volume, host, &binding) {
                 Ok(_) => false,
-                Err(ReconcileError::RowUnlisted) => true,
+                Err(ReconcileError::RowUnlisted | ReconcileError::RowMismatch) => true,
                 Err(_) => {
                     let owner = records.record.owner;
                     Closed::reserving(volume, owner, host, self.bounds.bounds()).is_none()
                 }
             }
         };
-        reported && volume.live(host).is_none() && omitted && refused()
+        reported && volume.live(host).is_none() && omitted && row.is_some_and(refused)
+    }
+
+    fn stated(&self) -> Vec<Peer> {
+        stated(&self.view.hosts, self.bounds.fresh_us())
+    }
+
+    fn end_misstated(&self, volume: &VolumeRecord, host: Host) -> bool {
+        let row = self.view.directory.host(host);
+        end_ready(volume, host).is_none()
+            && row.is_some_and(|row| misstated(&self.stated(), host, row.instance))
     }
 
     /// BIND-LISTED for the `End` of `host`, over every directory row, which `ZoneLoop::end` hands
@@ -1791,11 +1810,17 @@ impl<'a> Zone<'a> {
     #[inline(never)]
     fn ends_stuck(&mut self, records: &ShardRecords, host: Host) -> bool {
         let binds = self.binds(&records.active, host);
+        let misstated = binds && self.end_misstated(&records.active, host);
+        let end = Step::End {
+            shard: records.record.shard,
+            host,
+        };
         if !binds {
-            let shard = records.record.shard;
-            self.refused.push(Step::End { shard, host });
+            self.refused.push(end);
+        } else if misstated {
+            self.mismatched.push(end);
         }
-        binds
+        binds && !misstated
     }
 
     /// END-BINDS: whether the end of `host`'s live attach of `volume` leaves an entry that names an instance: the
@@ -2842,6 +2867,15 @@ fn fresh_need(plan: &ShardPlan) -> bool {
     matches!(plan.state, ShardState::Enrolling { need: held, .. } if held == need)
 }
 
+pub(super) fn stated(hosts: &[HostView], fresh_us: u64) -> Vec<Peer> {
+    let stated = |view: &HostView| {
+        let instance = view.stated(fresh_us)?;
+        let host = view.entry.host;
+        Some(Peer { host, instance })
+    };
+    hosts.iter().filter_map(stated).collect()
+}
+
 pub(super) fn peers<'h>(hosts: impl Iterator<Item = &'h HostEntry>) -> Vec<Peer> {
     let peer = |entry: &HostEntry| Peer {
         host: entry.host,
@@ -2884,6 +2918,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     let idle = |holds, shards, inflight| Plan {
         steps: Vec::new(),
         refused: Vec::new(),
+        mismatched: Vec::new(),
         capped: Vec::new(),
         relisted: Vec::new(),
         shards,
@@ -2969,8 +3004,12 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 // UNITS: a refused `Step::End` for the same shard and host suppresses the slot claim and turns an
                 // in-flight `Step::Attach` for that host into `Work::Idle`.
                 let barred = |host| {
-                    let shard = records.record.shard;
-                    zone.refused.contains(&Step::End { shard, host })
+                    let end = Step::End {
+                        shard: records.record.shard,
+                        host,
+                    };
+                    zone.refused.contains(&end)
+                        || zone.mismatched.contains(&end)
                         || (ends.contains(&host) && waits(host))
                 };
                 let claim = zone.holds_slot(records);
@@ -3177,6 +3216,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             refused.extend(conflicted);
             refused
         },
+        mismatched: std::mem::take(&mut zone.mismatched),
         capped: std::mem::take(&mut zone.capped),
         relisted: std::mem::take(&mut zone.relisted),
         shards,

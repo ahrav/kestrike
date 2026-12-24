@@ -44,6 +44,8 @@ pub(in crate::failover) mod replay_driver;
 mod settle;
 #[path = "standbys_replay_tests.rs"]
 mod standbys_replay;
+#[path = "reconcile_stated_tests.rs"]
+mod stated;
 
 fn vol(name: &str) -> VolumeId {
     VolumeId::new(name).unwrap()
@@ -10923,7 +10925,7 @@ fn a_standby_attach_counts_a_listed_instance_that_a_row_gives_another_unbound_en
             assert_eq!(held, before, "{listing:?}");
             let seq = before.live(host(third)).unwrap();
             let ended = reconciler(&store)
-                .end_attach_bound(&gate, sid(), active, host(third), seq, rows, &listing)
+                .end_attach_bound(&gate, sid(), active, host(third), seq, rows, &listing, &[])
                 .map(drop);
             assert_eq!(ended, Err(ReconcileError::RowUnlisted), "{listing:?}");
             assert_eq!(stored_volume(&store, active), before, "{listing:?}");
@@ -11858,6 +11860,7 @@ fn end_attach_bound_binds_a_free_instance_to_an_unbound_entry_and_ends_it() {
                 seq,
                 &row(host(h), lookup),
                 &[],
+                &[],
             )
             .map(drop)
     };
@@ -11946,6 +11949,7 @@ fn end_attach_bound_ends_an_unbound_entry_only_under_a_listing_that_admits_the_r
                 entry,
                 rows,
                 &ids(listing),
+                &[],
             )
             .map(drop);
         let stored = stored_volume(&store, active);
@@ -12028,7 +12032,16 @@ fn end_attach_bound_refuses_a_listing_row_that_is_no_instance_id_for_an_unbound_
         }
         let store = seeded_with(held.clone());
         let ended = reconciler(&store)
-            .end_attach_bound(&gate, sid(), active, host(third), entry, &rows, &listing)
+            .end_attach_bound(
+                &gate,
+                sid(),
+                active,
+                host(third),
+                entry,
+                &rows,
+                &listing,
+                &[],
+            )
             .map(drop);
         let stored = stored_volume(&store, active);
         match unbound {
@@ -12065,7 +12078,7 @@ fn end_attach_bound_ends_a_listed_and_an_omitted_unbound_entry_in_either_order()
         for (ended, h) in order.into_iter().enumerate() {
             let seq = latest_seq(&store, h);
             let end = reconciler(&store)
-                .end_attach_bound(&gate, sid(), active, host(h), seq, &rows, &listing)
+                .end_attach_bound(&gate, sid(), active, host(h), seq, &rows, &listing, &[])
                 .map(drop);
             assert_eq!(end, Ok(()), "{order:?}");
             assert_eq!(commits(&store, Key::Volume(active)), before + ended + 1);
@@ -12183,7 +12196,16 @@ fn true_rows_refuse_no_binding_write_and_one_wrong_row_binds_no_entry_that_the_l
             let store = seeded_with(held.clone());
             let seq = held.live(host(ending)).unwrap();
             let ended = reconciler(&store)
-                .end_attach_bound(&gate, sid(), active, host(ending), seq, &rows, &listing)
+                .end_attach_bound(
+                    &gate,
+                    sid(),
+                    active,
+                    host(ending),
+                    seq,
+                    &rows,
+                    &listing,
+                    &[],
+                )
                 .map(drop);
             let stored = stored_volume(&store, active);
             assert_eq!(ended.is_err(), stored == held, "{world:?}, {stray}");
@@ -12290,7 +12312,16 @@ fn end_attach_bound_reads_no_listed_instance_from_two_rows_of_a_host_that_disagr
         assert!(held.bound_by_lookup(host(older)));
         let store = seeded_with(held.clone());
         let ended = reconciler(&store)
-            .end_attach_bound(&gate, sid(), active, host(third), entry, rows, &listing)
+            .end_attach_bound(
+                &gate,
+                sid(),
+                active,
+                host(third),
+                entry,
+                rows,
+                &listing,
+                &[],
+            )
             .map(drop);
         assert_eq!(ended, expected, "{rows:?}");
         let stored = stored_volume(&store, active);
@@ -12350,6 +12381,7 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
             host(third),
             entry,
             &rows,
+            &[],
             &[],
         );
         assert_eq!(ended.map(drop), Ok(()));
@@ -12541,6 +12573,7 @@ fn the_binding_end_writes_exactly_where_end_binds_admits() {
             host(of),
             entry,
             &row(host(of), Some(lookup)),
+            &[],
             &[],
         );
         let wrote = commits(&store, Key::Volume(active)) - before;

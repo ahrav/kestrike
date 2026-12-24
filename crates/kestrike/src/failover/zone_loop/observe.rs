@@ -57,7 +57,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::failover::attachments::Unlisted;
+use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::{Health, Phase, Receipt};
 use crate::failover::reconcile::unused;
 use crate::failover::records::{Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
@@ -127,6 +127,13 @@ pub struct HostView {
     pub down: bool,
     pub held_us: u64,
     pub gap_us: Option<u64>,
+}
+
+impl HostView {
+    pub(crate) fn stated(&self, fresh_us: u64) -> Option<InstanceId> {
+        let fresh = self.advanced_us.is_some() && self.held_us <= fresh_us;
+        self.report.as_ref().filter(|_| fresh)?.host.instance
+    }
 }
 
 #[derive(Debug, Clone)]

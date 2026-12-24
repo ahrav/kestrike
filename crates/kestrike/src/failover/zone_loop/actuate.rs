@@ -238,7 +238,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
-    next_generation, peers, pending, unissuable,
+    next_generation, peers, pending, stated, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -282,6 +282,7 @@ pub enum Reason {
     OwnerNotReady,
     /// `record_standby` propagates `RowUnlisted` from `standby_successor` before writing.
     RowUnlisted,
+    RowMismatch,
     /// [`Population::admit`] refused the reservation.
     Population(PopulationRefusal),
     /// The survey holds no accepted report of the host, no directory entry of it, or no records of the shard.
@@ -441,6 +442,7 @@ pub(super) fn verdict_of(error: ReconcileError) -> Verdict {
         ReconcileError::Population(refusal) => Verdict::Wait(Reason::Population(refusal)),
         ReconcileError::Held => Verdict::Wait(Reason::Held),
         ReconcileError::RowUnlisted => Verdict::Wait(Reason::RowUnlisted),
+        ReconcileError::RowMismatch => Verdict::Wait(Reason::RowMismatch),
         other => Verdict::Alarm(Reason::Step(other)),
     }
 }
@@ -872,7 +874,8 @@ impl Plan {
         });
         let capped = (self.capped.iter()).map(|&step| (step, Some(Reason::EntryCap)));
         let relisted = (self.relisted.iter()).map(|&step| (step, Some(Reason::Fence)));
-        refused.chain(capped).chain(relisted)
+        let mismatched = (self.mismatched.iter()).map(|&step| (step, Some(Reason::RowMismatch)));
+        refused.chain(capped).chain(relisted).chain(mismatched)
     }
 }
 
@@ -1796,10 +1799,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Step::End { shard, host } => {
                 budget.writes -= 1;
                 let (verdict, reclaim) = self.end(gate, tick, shard, host);
-                // `ZoneLoop::end` returns both verdicts ahead of its store write, so the tick keeps this write.
                 if matches!(
                     verdict,
-                    Verdict::Wait(Reason::Unlisted) | Verdict::Alarm(Reason::Binding)
+                    Verdict::Wait(Reason::Unlisted)
+                        | Verdict::Alarm(Reason::Binding | Reason::RowMismatch)
                 ) {
                     budget.return_write();
                 }
@@ -1903,10 +1906,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(error) => return (self.failed(error.into()), false),
         }
         let unbound = peers(view.directory.hosts().iter());
+        let stated = stated(&view.hosts, self.bounds.fresh_us());
         let binding = Binding {
             instance: entry.instance,
             unbound: &unbound,
             listing: Some(listed),
+            stated: &stated,
         };
         let bounds = self.bounds.bounds();
         *writes -= 1;
@@ -1923,6 +1928,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 // BIND-LISTED refuses ahead of every store write of the step, so the tick keeps this write.
                 *writes = writes.saturating_add(1);
                 (self.failed(ReconcileError::RowUnlisted), false)
+            }
+            Err(ReconcileError::RowMismatch) => {
+                *writes = writes.saturating_add(1);
+                (self.failed(ReconcileError::RowMismatch), false)
             }
             Err(error) => (self.failed(error), false),
         }

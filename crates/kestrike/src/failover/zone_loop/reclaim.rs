@@ -62,7 +62,7 @@ use crate::failover::zone_loop::actuate::{
 };
 use crate::failover::zone_loop::evidence::ListedVolumeState;
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{nominated, peers, pending};
+use crate::failover::zone_loop::plan::{nominated, peers, pending, stated};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, WatermarkLog};
@@ -344,17 +344,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(lookup) => lookup,
             Err(verdict) => return (verdict, None),
         };
-        let (rows, listed) = match lookup {
-            None => (Vec::new(), &[][..]),
+        let (rows, listed, stated) = match lookup {
+            None => (Vec::new(), &[][..], Vec::new()),
             Some(_) => {
                 let Some(listed) = listing(tick.view, volume) else {
                     return (Verdict::Wait(Reason::Unlisted), None);
                 };
-                (peers(tick.view.directory.hosts().iter()), listed)
+                let rows = peers(tick.view.directory.hosts().iter());
+                let stated = stated(&tick.view.hosts, self.bounds.fresh_us());
+                (rows, listed, stated)
             }
         };
-        let ended =
-            (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, &rows, listed);
+        let ended = (self.reconciler)
+            .end_attach_bound(gate, shard, volume, host, seq, &rows, listed, &stated);
         match ended {
             Ok(ended) if ended.named() => (Verdict::Wait(Reason::Moved), Some(Reclaim::EndedNamed)),
             Ok(_) => {
@@ -382,6 +384,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(ReconcileError::RowUnlisted) => {
                 self.telemetry.events.failed(ReconcileError::RowUnlisted);
                 (Verdict::Alarm(Reason::Binding), None)
+            }
+            Err(ReconcileError::RowMismatch) => {
+                self.telemetry.events.failed(ReconcileError::RowMismatch);
+                (Verdict::Alarm(Reason::RowMismatch), None)
             }
             Err(error) => (self.failed(error), None),
         }

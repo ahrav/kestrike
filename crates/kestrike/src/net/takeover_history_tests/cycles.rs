@@ -1563,6 +1563,7 @@ fn ended_stays(
             instance: probe,
             unbound: &[],
             listing: Some(&listed),
+            stated: &[],
         };
         let limits = crate::storage::gate_fixture::limits();
         let bounds = crate::storage::gate_fixture::bounds_of(limits);
@@ -1619,6 +1620,7 @@ fn attached(
         instance: instance_of(host),
         unbound: &unbound,
         listing: Some(&listed),
+        stated: &[],
     };
     let bounds = crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
     let volume_id = restart_tests::volume_id();

@@ -996,6 +996,7 @@ impl Replay<'_> {
                         instance: instance_of_host(host(h)),
                         unbound: &[],
                         listing: None,
+                        stated: &[],
                     };
                     let store = Probing {
                         store: proxy,
