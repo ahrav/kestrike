@@ -992,8 +992,11 @@ fn verified<'f, 'b>(
     Ok(Authenticated { frame, peer })
 }
 
-/// Whole body blocks reach the compression in place, [`RUN`] at a time; the straddling, partial and padding blocks go one at a time.
+/// Whole body blocks reach the compression in place, [`RUN`] at a time; the straddling, partial and padding blocks go one at a time. With no bytes to hint the tag is [`unhinted`]'s.
 fn truncated(key: &PeerKey, input: &MacInput<'_>, ahead: &[u8]) -> [u8; TAG_LEN] {
+    if ahead.is_empty() {
+        return unhinted(key, input);
+    }
     let mut ahead = Ahead::new(ahead);
     let mut inner = first_state(key, input);
     ahead.step();
@@ -1024,21 +1027,37 @@ fn truncated(key: &PeerKey, input: &MacInput<'_>, ahead: &[u8]) -> [u8; TAG_LEN]
     tag_of(&outer_hash(&key.keyed, &inner))
 }
 
-/// [`truncated`] with no bytes to hint, each run of whole blocks compressed in one call so the hash keeps its state in registers across the run.
+/// [`truncated`] with no bytes to hint. A chain whose inner hash ends on one block behind the header's middle blocks, the padding block of an empty covered body or a 16-byte body's block, ends through [`ended`]. Every other chain compresses each run of whole blocks in one call, so the hash keeps its state in registers across the run.
 fn unhinted(key: &PeerKey, input: &MacInput<'_>) -> [u8; TAG_LEN] {
     let mut inner = first_state(key, input);
-    sha_lanes::lone(&mut inner, rest_blocks(input));
     if input.body_len() == 0 {
-        sha_lanes::lone(&mut inner, &[PAD_HEADER]);
-    } else if let Some(block) = digest_block(input) {
-        sha_lanes::lone(&mut inner, &[block]);
-    } else {
-        let mut body = Body::of(input);
-        sha_lanes::lone(&mut inner, body.run(usize::MAX));
-        while let Some(block) = body.next_block() {
-            sha_lanes::lone(&mut inner, std::slice::from_ref(block));
+        return ended(key, &inner, rest_blocks(input), &PAD_HEADER);
+    }
+    if let Some(block) = digest_block(input) {
+        return ended(key, &inner, rest_blocks(input), &block);
+    }
+    sha_lanes::lone(&mut inner, rest_blocks(input));
+    let mut body = Body::of(input);
+    sha_lanes::lone(&mut inner, body.run(usize::MAX));
+    while let Some(block) = body.next_block() {
+        sha_lanes::lone(&mut inner, std::slice::from_ref(block));
+    }
+    tag_of(&outer_hash(&key.keyed, &inner))
+}
+
+/// The tag of the chain that compresses `middle` and then `last` from `inner`, which ends its inner hash: one kernel pass where [`sha_lanes::lone_tail`] runs it, with the chain's state in registers through the outer block, and where it does not run the three compressions of that pass in its order.
+fn ended(key: &PeerKey, inner: &[u32; 8], middle: &[Block], last: &Block) -> [u8; TAG_LEN] {
+    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+    {
+        let pad = PAD_DIGEST.last_chunk().expect("a block's second half");
+        let mut tag = [0; TAG_LEN];
+        if sha_lanes::lone_tail(inner, middle, last, &key.keyed.outer, pad, &mut tag) {
+            return tag;
         }
     }
+    let mut inner = *inner;
+    sha_lanes::lone(&mut inner, middle);
+    sha_lanes::lone(&mut inner, std::slice::from_ref(last));
     tag_of(&outer_hash(&key.keyed, &inner))
 }
 

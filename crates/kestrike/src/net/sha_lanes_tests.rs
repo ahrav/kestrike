@@ -397,6 +397,123 @@ fn the_tail_computes_the_rfc_4231_vectors_in_every_chain_position() {
     }
 }
 
+/// [`lone_tail`](super::sha_lanes::lone_tail) ends one chain in one pass of the one-chain kernel inside its witness, and the sixteen bytes it writes start the digest [`composed`] gives, at each count of middle blocks and each of four alignments of them, and start the published tag of RFC 4231 cases 1 to 7. The kernel counts one pass a tail: four counts at four alignments and seven cases, 23 passes, so a tail that ended another way lowers the count. On a host without `sha2` and `sha3` every call returns false with its tag unchanged and the kernel reports itself unreached.
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+#[test]
+fn the_lone_tail_runs_one_pass_a_chain_and_matches_its_three_compressions() {
+    use super::sha_lanes::lone_tail;
+    use crate::isa_witness::{Kernel, detected, runs, witness};
+    let one = detected!(aarch64: "sha2", "sha3");
+    let present = one.present;
+    let leading = |digest: State| -> [u8; 16] {
+        let mut bytes = [0; 16];
+        for (word, out) in digest.iter().zip(bytes.as_chunks_mut::<4>().0) {
+            *out = word.to_be_bytes();
+        }
+        bytes
+    };
+    let before = runs(Kernel::Sha2OneTail);
+    witness(
+        "sha2-lone-tail",
+        one,
+        || runs(Kernel::Sha2OneTail),
+        || {
+            let mut rng = SplitMix64::new(0x7A11);
+            for count in [0, 1, 2, 5] {
+                for offset in [0, 1, 7, 15] {
+                    let bytes: Vec<u8> = (0..offset + count * BLOCK_LEN)
+                        .map(|_| rng.next_u64() as u8)
+                        .collect();
+                    let middle: &[Block] = bytes[offset..].as_chunks().0;
+                    let last = blocks(&mut rng, 1)[0];
+                    let pad: [u8; BLOCK_LEN / 2] = std::array::from_fn(|_| rng.next_u64() as u8);
+                    let (start, outer) = (states(&mut rng), states(&mut rng));
+                    let mut tag = [0; 16];
+                    let ran = lone_tail(&start, middle, &last, &outer, &pad, &mut tag);
+                    assert_eq!(ran, present, "{count} middle blocks at offset {offset}");
+                    let want = if ran {
+                        leading(composed(start, middle, &last, outer, &pad))
+                    } else {
+                        [0; 16]
+                    };
+                    assert_eq!(tag, want, "{count} middle blocks at offset {offset}");
+                }
+            }
+            let mut pad = [0u8; BLOCK_LEN / 2];
+            pad[0] = 0x80;
+            pad[BLOCK_LEN / 2 - 8..].copy_from_slice(&(96u64 * 8).to_be_bytes());
+            for (key, data, mac) in &super::auth_tests::rfc_4231_cases() {
+                let mut message = data.clone();
+                message.push(0x80);
+                while message.len() % BLOCK_LEN != BLOCK_LEN - 8 {
+                    message.push(0);
+                }
+                message.extend_from_slice(&((BLOCK_LEN + data.len()) as u64 * 8).to_be_bytes());
+                let (padded, _) = message.as_chunks::<BLOCK_LEN>();
+                let (last, middle) = padded.split_last().unwrap();
+                let keyed = [keyed_state(key, 0x36), keyed_state(key, 0x5C)];
+                let mut tag = [0; 16];
+                let ran = lone_tail(&keyed[0], middle, last, &keyed[1], &pad, &mut tag);
+                assert_eq!(ran, present);
+                if ran {
+                    let shared = mac.len().min(tag.len());
+                    assert_eq!(tag[..shared], mac[..shared]);
+                }
+            }
+        },
+    );
+    assert_eq!(
+        runs(Kernel::Sha2OneTail) - before,
+        if present { 23 } else { 0 },
+        "every lone tail is one pass of the one-chain kernel"
+    );
+}
+
+/// A run of 256 random chains, each with zero to forty middle blocks at a random alignment, a random last block and random states: [`lone_tail`](super::sha_lanes::lone_tail) writes the sixteen bytes that the three compressions of [`lone`] give for the same chain, the middle blocks, the last block, and the outer block built from the digest's bytes and the pad. On a host without `sha2` and `sha3` every call returns false and leaves its tag unchanged.
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+#[test]
+fn a_lone_tail_matches_three_lone_compressions_over_random_chains() {
+    use super::sha_lanes::lone_tail;
+    let mut rng = SplitMix64::new(0x1A11);
+    for draw in 0..256 {
+        let count = (rng.next_u64() % 41) as usize;
+        let offset = (rng.next_u64() % 64) as usize;
+        let bytes: Vec<u8> = (0..offset + count * BLOCK_LEN)
+            .map(|_| rng.next_u64() as u8)
+            .collect();
+        let middle: &[Block] = bytes[offset..].as_chunks().0;
+        let last = blocks(&mut rng, 1)[0];
+        let pad: [u8; BLOCK_LEN / 2] = std::array::from_fn(|_| rng.next_u64() as u8);
+        let (start, outer) = (states(&mut rng), states(&mut rng));
+        let mut inner = start;
+        lone(&mut inner, middle);
+        lone(&mut inner, std::slice::from_ref(&last));
+        let mut block = [0; BLOCK_LEN];
+        for (word, out) in inner.iter().zip(block.as_chunks_mut::<4>().0) {
+            *out = word.to_be_bytes();
+        }
+        block[BLOCK_LEN / 2..].copy_from_slice(&pad);
+        let mut digest = outer;
+        lone(&mut digest, &[block]);
+        let mut want = [0; 16];
+        for (word, out) in digest.iter().zip(want.as_chunks_mut::<4>().0) {
+            *out = word.to_be_bytes();
+        }
+        let mut tag = [0; 16];
+        if lone_tail(&start, middle, &last, &outer, &pad, &mut tag) {
+            assert_eq!(
+                tag, want,
+                "draw {draw}: {count} middle blocks at offset {offset}"
+            );
+        } else {
+            assert_eq!(
+                tag, [0; 16],
+                "draw {draw}: a call that returns false writes nothing"
+            );
+        }
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 fn published_tail_in_every_position<const G: usize>(
     rng: &mut SplitMix64,

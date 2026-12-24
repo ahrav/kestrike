@@ -333,35 +333,39 @@ fn frame_tags_are_exact_truncated_hmacs_of_the_mac_input() {
     assert_eq!(datagram[176..192], hand_hmac(&KEY, &input)[..16]);
 }
 
-/// A header-only GET tagged alone and then authenticated alone compresses every block of its chain through the one-chain `sha2` kernel, and its tag is the hand-built HMAC of its MAC input. Each ring's memo starts empty, so the client's tag runs the kernel for the first block, for the two middle header blocks in one run, for the padding block and for the outer block, four runs, and the owner's authentication runs it for the same four: eight runs, so a block compressed another way lowers the count. On a host without `sha2` and `sha3` the line reports the kernel unreached and the tag still matches.
+/// A header-only GET tagged alone and then authenticated alone compresses its chain through the one-chain `sha2` kernels, each inside its own witness, and its tag is the hand-built HMAC of its MAC input. Each ring's memo starts empty, so the client's tag runs the compression kernel once, for the first block, and the tail kernel once, for the two middle header blocks, the padding block and the outer block in one pass, and the owner's authentication runs each once more: two runs of each kernel, so a block compressed another way changes a count. On a host without `sha2` and `sha3` each line reports its kernel unreached and the tag still matches.
 #[test]
 fn a_frame_tagged_and_authenticated_alone_runs_the_one_chain_kernel() {
     use crate::isa_witness::{Kernel, detected, runs, witness};
     let (owner_ring, client_ring) = rings();
     let one = detected!(aarch64: "sha2", "sha3");
     let present = one.present;
-    let before = runs(Kernel::Sha2One);
+    let kernels = [Kernel::Sha2One, Kernel::Sha2OneTail];
+    let before = kernels.map(runs);
     let mut datagram = Vec::new();
+    let sealing = || {
+        datagram = sealed(
+            &client_ring,
+            PeerId(0),
+            &get(3, 1, CLIENT_NONCE),
+            &[],
+            Direction::ClientToOwner,
+        );
+        let frame = parsed(&datagram);
+        assert!(authenticate(&owner_ring, &frame, PeerId(0), Direction::ClientToOwner).is_ok());
+    };
     witness(
         "hmac-lone",
-        one,
+        one.clone(),
         || runs(Kernel::Sha2One),
         || {
-            datagram = sealed(
-                &client_ring,
-                PeerId(0),
-                &get(3, 1, CLIENT_NONCE),
-                &[],
-                Direction::ClientToOwner,
-            );
-            let frame = parsed(&datagram);
-            assert!(authenticate(&owner_ring, &frame, PeerId(0), Direction::ClientToOwner).is_ok());
+            witness("hmac-lone-tail", one, || runs(Kernel::Sha2OneTail), sealing);
         },
     );
     assert_eq!(
-        runs(Kernel::Sha2One) - before,
-        if present { 8 } else { 0 },
-        "a lone header-only chain runs the kernel four times to tag and four to authenticate"
+        std::array::from_fn(|at| runs(kernels[at]) - before[at]),
+        if present { [2, 2] } else { [0, 0] },
+        "a lone header-only chain compresses its first block and ends in one pass, to tag and to authenticate"
     );
     let mut input = vec![0x00, 0xE1, 0x00, 0x01, 1];
     input.extend_from_slice(&[0; 11]);
@@ -6095,4 +6099,36 @@ fn a_peer_retired_by_epoch_exhaustion_stays_retired_through_a_rekey() {
         "the retired peer's state stands"
     );
     assert_eq!(owner.active(PeerId(0)), None);
+}
+
+/// A run of 512 random inputs, each a random header in either direction with a covered body of no bytes, of 16 bytes or of a random length below 300: the tag of each alone is the truncated HMAC an independent RFC 2104 construction over SHA-256 gives for its MAC input. An empty body and a 16-byte body end their chains in one kernel pass on a host with `sha2` and `sha3`, and every other length ends through separate compressions, so the run holds both ends to the definition.
+#[test]
+fn lone_tags_match_an_independent_hmac_over_random_headers_and_body_lengths() {
+    let (_, client_ring) = rings();
+    let mut rng = crate::storage::seeded::SplitMix64::new(0x7A61);
+    for draw in 0..512 {
+        let header: [u8; 176] = std::array::from_fn(|_| rng.next_u64() as u8);
+        let len = match rng.next_u64() % 3 {
+            0 => 0,
+            1 => 16,
+            _ => (rng.next_u64() % 300) as usize,
+        };
+        let body: Vec<u8> = (0..len).map(|_| rng.next_u64() as u8).collect();
+        let direction = if rng.next_u64().is_multiple_of(2) {
+            Direction::ClientToOwner
+        } else {
+            Direction::OwnerToClient
+        };
+        let input = MacInput {
+            endpoint: ENDPOINT,
+            direction,
+            header: &header,
+            body: [&body[..], &[]],
+        };
+        assert_eq!(
+            client_ring.tag(PeerId(0), &input),
+            Some(hand_tag(&KEY, &input)),
+            "draw {draw}: a covered body of {len} bytes"
+        );
+    }
 }
