@@ -490,3 +490,35 @@ fn the_schedule_of_the_fixture_workload_is_the_fixture_reader_s() {
     let (first, other) = (taped(3), taped(5));
     assert_ne!(first.open, other.open, "each seed has its own tape");
 }
+
+#[test]
+fn a_workload_with_a_composition_is_refused_ahead_of_its_tape_by_its_member() {
+    let fixture = include_str!(
+        "../../../../kestrike/src/storage/device/spdk/hardware_tests/cell/fixtures/composed-workload.json"
+    );
+    let composed = Workload::read(fixture.as_bytes()).expect("the cell's composed fixture reads");
+    assert!(composed.seeds().contains(&34));
+    assert!(matches!(
+        Schedule::of(&composed, 34),
+        Err(Unbuilt::Composition)
+    ));
+    assert!(matches!(open_rows(&composed), Err(Unbuilt::Composition)));
+    let seeds = "\"seeds\":[3,5]";
+    assert_eq!(fixture::WORKLOAD.matches(seeds).count(), 1);
+    let member = r#""composition":{"retired_units":531,"invalidate_share":0,"replace_share":0,"attach_budget_bytes":268435456}"#;
+    let drawless = fixture::WORKLOAD.replace(seeds, &format!("{member},{seeds}"));
+    let drawless =
+        Workload::read(drawless.as_bytes()).expect("the member with two zero shares reads");
+    assert!(matches!(
+        Schedule::of(&drawless, 3),
+        Err(Unbuilt::Composition)
+    ));
+    assert_eq!(
+        Unbuilt::Composition.to_string(),
+        "the workload holds a composition, and the tool builds the tape of a workload with none"
+    );
+    assert!(
+        Schedule::of(&workload(), 3).is_ok(),
+        "the workload with no member"
+    );
+}

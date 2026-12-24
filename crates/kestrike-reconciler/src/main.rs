@@ -5,8 +5,8 @@
 //! `run::serve`. The run sends only `DescribeTable`, `GetItem`, `DescribeVolumes`, `DescribeVolumeStatus` and
 //! `DescribeInstanceStatus`.
 //!
-//! `verdict` constructs the zone listings, which sends no request, and hands `process::verdict` the zone's bounds
-//! and the volume listing, and nothing else; that function runs the command over the boot clock and standard
+//! `verdict` loads its configuration with `config::load_unguarded`, constructs the zone listings, which sends no
+//! request, and hands `process::verdict` the zone's bounds and the volume listing, and nothing else; that function runs the command over the boot clock and standard
 //! output and returns its exit code. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens
 //! neither the state directory nor the store table. Cases run `process::verdict` over a volume listing of their
 //! own, in a process of its own; no case runs `fn verdict` here, whose listing calls the provider.
@@ -60,18 +60,19 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    let (config, serve): (_, fn(&Service) -> u8) = match command {
+    type Load = fn(&Path) -> Result<Service, config::ConfigError>;
+    let (config, load, serve): (_, Load, fn(&Service) -> u8) = match command {
         Command::Check {
             config,
             candidate,
             prior,
         } => return ExitCode::from(check(&config, &candidate, prior.as_deref())),
-        Command::Init { config } => (config, init),
-        Command::Run { config } => (config, run),
-        Command::Verdict { config } => (config, verdict),
+        Command::Init { config } => (config, config::load, init),
+        Command::Run { config } => (config, config::load, run),
+        Command::Verdict { config } => (config, config::load_unguarded, verdict),
         Command::Help => return ExitCode::from(help()),
     };
-    let service = match config::load(&config) {
+    let service = match load(&config) {
         Ok(service) => service,
         Err(error) => {
             cli::report(format_args!("{}: {error}", config.display()));
