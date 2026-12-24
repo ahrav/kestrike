@@ -335,7 +335,9 @@ pub struct Eni {
 /// main-table IPv4 routes. The capture admits only the module's restoration
 /// domain. A bind compares two captures with `same_configuration`, which
 /// ignores the order of addresses and routes. Release replays a record as it
-/// stands, whatever the admission rule a later binder applies.
+/// stands, whatever the admission rule a later binder applies: that holds for
+/// the captured addresses and routes, and not for a record that the mappings
+/// read refuses, which no release replays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetState {
     /// The device's MTU, as the kernel reports it.
@@ -580,7 +582,9 @@ pub enum EniError {
     Duplicate,
     /// The ENI is the instance's primary interface.
     Primary,
-    /// A metadata or device attribute is missing or malformed, or the MAC is not permanent.
+    /// A metadata or device attribute is missing or malformed, the MAC is not permanent, or the listed
+    /// address lies outside the listed subnet or names no one station: the unspecified address, a loopback
+    /// or a multicast address, or the limited broadcast address.
     Attribute(&'static str),
     /// The device is not on `ena`, or its PCI ID is not one the pinned driver supports.
     NotEna,
@@ -701,6 +705,20 @@ pub(crate) fn parse_cidr(text: &str) -> Option<(Ipv4Addr, u8)> {
 fn in_subnet(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
     let mask = u32::MAX << (32 - cidr.1);
     u32::from(ip) & mask == u32::from(cidr.0)
+}
+
+/// Whether `ip` is an address the dedicated ENI can hold in subnet `cidr`: one inside the subnet that names
+/// one station. It is not the unspecified address or a loopback one, which name no host on the network, nor a
+/// multicast one or the limited broadcast address `255.255.255.255`, which name a group of them.
+/// The ENI resolver and the mappings reader both hold the ENI's address to this function. It does not refuse
+/// an address for being its subnet's network or broadcast address: the limited broadcast address is refused
+/// as itself and not as a subnet's last address. It compares `ip` with no address the
+/// ENI's device carries. `cidr` is a subnet [`parse_cidr`] admits, whose prefix keeps the subnet test's shift
+/// below 32: both callers pass that function's result.
+pub(super) fn valid_eni_ipv4(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
+    let one_station =
+        !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast());
+    in_subnet(cidr, ip) && one_station
 }
 
 /// The address `ip` is reached through from subnet `cidr`: itself inside the subnet, the subnet's router outside it.
@@ -982,7 +1000,7 @@ impl Host {
         if device_number == 0 && network_card == 0 {
             return Err(EniError::Primary);
         }
-        // The dedicated ENI carries exactly one address, in its own subnet.
+        // The dedicated ENI carries exactly one address, one it can hold in its own subnet.
         let addresses = field(2)?;
         let mut addresses = addresses
             .lines()
@@ -995,7 +1013,7 @@ impl Host {
         .ok_or(EniError::Attribute("local-ipv4s"))?;
         let subnet = field(3)?;
         let cidr = parse_cidr(&field(4)?).ok_or(EniError::Attribute("subnet-ipv4-cidr-block"))?;
-        if !in_subnet(cidr, ipv4) {
+        if !valid_eni_ipv4(cidr, ipv4) {
             return Err(EniError::Attribute("local-ipv4s"));
         }
         let (netdev, ran, bdf) = match (devices, located) {
