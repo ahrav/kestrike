@@ -16,6 +16,9 @@
 //! - [`stop_port`] proves the port's DMA off; its proof releases the packet
 //!   mempools and then retires the port's lease, so the registration may
 //!   undo.
+//! - [`stop_allowed`] is the stop of a start that attached no port: it
+//!   clears the bus mastering of every function the environment was
+//!   allowed, and each clear's read-back is that function's proof.
 //! - [`PATCHES`] states two digests of the native patch set, as the binding
 //!   crate's library holds them: the one the linked install's build record
 //!   states and the one of the checkout the build read.
@@ -25,6 +28,7 @@
 //! MAC the inventory recorded.
 
 use std::fmt;
+use std::io;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
@@ -33,6 +37,7 @@ use super::dma::DmaReport;
 use super::ena::{EnaConfig, EnaPort, PortError, PortReport};
 use super::env::{Environment, PciAddress};
 use super::mempool::PacketMempool;
+use super::pci::Function;
 use super::registration::{ArenaRegistration, DeviceStopped};
 use super::watchdog::Supervisor;
 use super::wire::Station;
@@ -164,11 +169,18 @@ pub(crate) fn pci_address(bdf: &str) -> Option<PciAddress> {
     })
 }
 
-/// The PCI devices the inventory recorded: the volume's controller, when present, then the ENI.
-pub fn allowed_devices(mappings: &Mappings) -> Vec<PciAddress> {
+/// The PCI devices the inventory recorded, each as the inventory writes its address beside the address the
+/// environment is given: the volume's controller, when present, then the ENI.
+fn allowed(mappings: &Mappings) -> impl Iterator<Item = (&str, PciAddress)> {
     let nvme = mappings.nvme.iter().map(|n| n.bdf.as_str());
     let eni = mappings.eni.iter().map(|e| e.eni.bdf.as_str());
-    nvme.chain(eni).filter_map(pci_address).collect()
+    nvme.chain(eni)
+        .filter_map(|bdf| Some((bdf, pci_address(bdf)?)))
+}
+
+/// The PCI devices the inventory recorded: the volume's controller, when present, then the ENI.
+pub fn allowed_devices(mappings: &Mappings) -> Vec<PciAddress> {
+    allowed(mappings).map(|(_, address)| address).collect()
 }
 
 /// This host's station at base port `port` and each peer's at its base
@@ -303,6 +315,37 @@ pub fn start_port(
 pub fn stop_port(port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
     port.stop()?;
     port.stop_proof().ok_or(Unproven)
+}
+
+/// The stop of a start that attached no port: clears the bus mastering of every function
+/// [`allowed_devices`] gave the environment, whose probe enabled each of them, on `host`. It needs no
+/// port and no lease, so it stops a function behind a refused registration or a refused attach.
+///
+/// # Errors
+///
+/// As [`stop_functions`], over each function's judged open ([`Function::open`]).
+pub(crate) fn stop_allowed(host: &Host, mappings: &Mappings) -> Result<(), Unproven> {
+    stop_functions(allowed(mappings).map(|(bdf, _)| Function::open(host, bdf)))
+}
+
+/// Clears the bus mastering of each function of `functions` through [`Function::set_bus_master`], which
+/// refuses unless the clear reads back: the read-back is the proof that the function issues no further
+/// memory request. Each clear is one write of the function's command register and one read of it, and
+/// waits on no device and no thread. Every function is tried, also behind one that gave no proof, so
+/// one function's refusal leaves no other function enabled.
+///
+/// # Errors
+///
+/// [`Unproven`] where a function did not open, or its clear failed or did not read back.
+pub(crate) fn stop_functions(
+    functions: impl IntoIterator<Item = io::Result<Function>>,
+) -> Result<(), Unproven> {
+    let mut proven = true;
+    for function in functions {
+        let cleared = function.and_then(|function| function.set_bus_master(false));
+        proven &= cleared.is_ok();
+    }
+    if proven { Ok(()) } else { Err(Unproven) }
 }
 
 #[cfg(test)]

@@ -21,24 +21,27 @@
 //! from an idle port, one with accepted source-backed PUT DATA and the
 //! receive ring posted at the stop, which records the stop certificate and
 //! the custody it ends. Three more single-host tests fail a start on the
-//! device and require what the failed start leaves. A start whose view
+//! device and require what the failed start leaves, and each test process
+//! must then exit with status 0. A start whose view
 //! refuses ends with its typed error and a complete release, which stops
 //! the port and closes it ahead of the case's pass line. A start whose
 //! port's attach refuses ends with its typed error and a complete release
-//! that holds no port's stop and no port's close, so the driver closes the
-//! function the environment probed at the process's exit. A start whose
+//! that holds no port's close: no port attached, so the release's stop
+//! stage clears the bus mastering of the function the environment probed,
+//! with its read-back, and the driver closes the stopped function at the
+//! process's exit. A start whose
 //! caller's check unwinds runs no release and leaves the port unclosed,
-//! which the driver closes at the exit as well. Neither of those two
-//! processes stops a port ahead of its exit, and the view case's release
-//! stops one only where the port attached: where the port's attach
-//! refuses there, against that case's design, the release holds no port
-//! and the process ends with the function probed and never stopped. In
+//! which the driver closes at the exit as well. That process stops no
+//! function ahead of its exit. The release of each of the two others stops
+//! its function, the port where it attached and else the function the
+//! environment probed, and is held where that stop gives no proof: the
+//! case then fails, and its process exits with the function still
+//! enabled. In
 //! no-IOMMU mode a process's exit is no proof that a function's DMA
 //! stopped, so all three failed-start cases start only on a host whose
 //! kernel lists an IOMMU unit. On a host whose kernel lists none, or whose
 //! class cannot be read, each fails ahead of its record's read and of the
-//! environment's start, with no function probed. Each test process must
-//! then exit with status 0. The recovery test resets the device and runs
+//! environment's start, with no function probed. The recovery test resets the device and runs
 //! only with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
 
 use std::cell::RefCell;
@@ -804,10 +807,12 @@ fn started<C: CallerStage<TestPlatform>>(
 /// port's close as a stage that ran. The port's close hands on no status of
 /// the driver's own close, so the case shows that this close neither
 /// faulted nor held the release, and not what the driver returned.
-/// The release stops the port only where the port attached. Where the
-/// port's attach refuses, against this case's design, the release holds
-/// no port to stop: the function stays as the environment's probe left it
-/// until the driver closes it at the exit, and in no-IOMMU mode a
+/// The release stops the port where the port attached. Where the port's
+/// attach refuses, against this case's design, no port attached, and the
+/// release's stop stage clears the bus mastering of the function the
+/// environment probed, with its read-back. A stop that gives no proof
+/// holds the release, and this case then fails with the function still
+/// enabled: its process exits, and in no-IOMMU mode a
 /// process's exit is no proof that a function's DMA stopped. The case
 /// therefore starts through [`view_start`], and so only on a host with an
 /// IOMMU. On a host whose kernel lists none, or whose class cannot be
@@ -903,10 +908,12 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 /// the test process then exits. The refusal stands ahead of the driver's
 /// configure, so the device holds no configured queue: the case passes with
 /// the driver's null guards and without them.
-/// The release stops no port, since none attached, and the port's stop is
-/// the one step of a release that clears the function's bus mastering: the
-/// function stays as the environment's probe left it until the driver
-/// closes it at the exit, and in no-IOMMU mode a process's exit is no
+/// No port attached, so the release stops no port. Its stop stage clears
+/// the bus mastering of the function the environment probed, with its
+/// read-back, and the release names that stage; the driver closes the
+/// stopped function at the exit. A clear that gives no proof holds the
+/// release, and this case then fails with the function still enabled: its
+/// process exits, and in no-IOMMU mode a process's exit is no
 /// proof that a function's DMA stopped. The case therefore starts through
 /// [`port_attach_start`], and so only on a host with an IOMMU. On a host
 /// whose kernel lists none, or whose class cannot be read, it fails ahead
@@ -948,6 +955,7 @@ fn a_start_whose_port_attach_refuses_releases_everything_and_exits_clean() {
         let report = release.unwrap_or_else(|held| panic!("the release held: {held:?}"));
         let stages = [
             ReleaseStage::CallerStop,
+            ReleaseStage::PortStop,
             ReleaseStage::Undo,
             ReleaseStage::CallerDetach,
             ReleaseStage::EnvironmentFinish,
@@ -999,16 +1007,16 @@ impl CallerStage<TestPlatform> for Unwinds {
 }
 
 /// The start of the three failed-start cases, none of whose processes is
-/// certain to stop a port ahead of its exit: the case whose caller's check
-/// unwinds runs no release, the release of the case whose port's attach
-/// refuses holds no port to stop, and the release of the case whose view
-/// refuses stops its port only where the port attached, so a port's
-/// attach that refuses there, against that case's design, leaves it none.
+/// certain to stop its function ahead of its exit: the case whose caller's
+/// check unwinds runs no release, and the release of each of the two
+/// others, which stops the port where it attached and else the function
+/// the environment probed, is held where that stop gives no proof, and the
+/// case then fails.
 /// `start` runs with every role's configuration under which a host with no
 /// IOMMU is refused, and only where `listed`, the host's reading of its
 /// kernel's IOMMU class, is a unit. The first case's process ends with its
-/// function configured and never stopped, and the second's, as the third's
-/// behind such an attach, with its function probed and never stopped, and
+/// function configured and never stopped, and each of the two others',
+/// behind such a hold, with its function still enabled, and
 /// in no-IOMMU mode a process's exit is no proof that the function's DMA
 /// stopped. So where the class lists no unit or cannot be read, nothing
 /// starts: no environment, and so no probe of the function. The
@@ -1037,8 +1045,8 @@ fn under_an_iommu<R>(
 /// there too, so each row counts the start's runs. The port-attach case
 /// and the view case start through the same gate, so all three
 /// failed-start cases start only on a host whose kernel lists an IOMMU
-/// unit: none of their processes is certain to stop a port ahead of its
-/// exit, and in no-IOMMU mode an exit is no proof that a function's DMA
+/// unit: none of their processes is certain to stop its function ahead of
+/// its exit, and in no-IOMMU mode an exit is no proof that a function's DMA
 /// stopped. The refusal is the gate's own: every role's configuration,
 /// which the file's other cases start from, admits a host with no IOMMU.
 #[test]

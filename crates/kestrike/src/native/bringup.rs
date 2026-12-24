@@ -57,6 +57,18 @@
 //!   device that the caller's stage returns retires the port's lease and
 //!   none of the caller's. A lease that a caller's failed attach kept holds
 //!   the release at [`ReleaseStage::Undo`], ahead of the teardown watchdog.
+//! - A start that its registration, its caller's attach or its port's
+//!   attach refuses holds no port, and the environment's probe has enabled
+//!   each function it was allowed. Its release stops those functions
+//!   itself, at [`ReleaseStage::PortStop`], under every DMA policy: it
+//!   clears the bus mastering of each, and each clear's read-back is the
+//!   proof, behind the caller's stop and ahead of the undo, the
+//!   environment's finish and the arena's release. A clear that gives no
+//!   proof holds the release there as unproven, so nothing is undone,
+//!   finished or unmapped behind a function that may still reach memory,
+//!   and asks nothing of the supervisor: the caller reads the hold. An
+//!   exit is no such proof, so a refused start does not leave the stop to
+//!   its process's end.
 //! - One start per process: a start reserves the process's one environment
 //!   through the environment's own latch ahead of the arena's stage, so a
 //!   start in a process whose latch is set, by an earlier start's
@@ -94,7 +106,7 @@ use std::time::Duration;
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
     DataplaneError, StartupReport, allowed_devices, attach_port, current, start_port, stations,
-    stop_port,
+    stop_allowed, stop_port,
 };
 use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError};
@@ -190,7 +202,9 @@ pub enum ReleaseStage {
     CallerStop,
     /// The port stops with its proof. A port that arrives stopped, by its
     /// body or by the burst's settle, gives the proof it holds and is not
-    /// stopped again.
+    /// stopped again. A start that attached no port stops here every
+    /// function the environment was allowed: it clears the bus mastering of
+    /// each, and each clear's read-back is that function's proof.
     PortStop,
     ReceivePool,
     HeaderPool,
@@ -296,7 +310,10 @@ pub enum Cause<E> {
     /// The port's stop gave no proof. Where the stop stayed unproven, the
     /// port keeps its lease and asked its supervisor to contain. Where the
     /// body took the proof of the port it handed back, the port holds no
-    /// lease, the release called no stop of it and nothing was asked.
+    /// lease, the release called no stop of it and nothing was asked. Where
+    /// the start attached no port, the clear of a function the environment
+    /// was allowed failed or did not read back, so that function may still
+    /// reach memory, and nothing was asked.
     Unproven,
     /// A pool came back from its release with this report. `outstanding` is
     /// the count its release gate read when it came back: payload
@@ -604,6 +621,10 @@ pub(crate) trait Stages<P: Platform> {
     ) -> Result<Burst<'b, EnaPort<'e>>, BurstRefusal<'b, EnaPort<'e>>>;
     fn port_back<'e>(&mut self, burst: Burst<'_, EnaPort<'e>>) -> EnaPort<'e>;
     fn stop_port(&mut self, port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven>;
+    /// The stop of a start that attached no port: clears the bus mastering
+    /// of every function the environment was allowed from `mappings`, each
+    /// clear with its read-back.
+    fn stop_allowed(&mut self, mappings: &Mappings) -> Result<(), Unproven>;
     fn release_pool<'a>(
         &mut self,
         pool: PacketMempool<'a>,
@@ -819,6 +840,10 @@ impl<P: Platform> Stages<P> for Native {
         stop_port(port)
     }
 
+    fn stop_allowed(&mut self, mappings: &Mappings) -> Result<(), Unproven> {
+        stop_allowed(&Host::system(), mappings)
+    }
+
     fn release_pool<'a>(
         &mut self,
         pool: PacketMempool<'a>,
@@ -877,7 +902,9 @@ impl<P: Platform> Stages<P> for Native {
 /// held behind an unproven stop or an expired watchdog returns only once
 /// `contain` returns: under a supervisor that parks, the call does not
 /// return. Not every held release asks: a body that took the proof of the
-/// port it handed back holds the release with nothing asked. The stages
+/// port it handed back holds the release with nothing asked, and so does a
+/// start that attached no port and could not prove the stop of a function
+/// its environment was allowed. The stages
 /// charge `budget`, which the body then gets. `caller` is the role's own
 /// stage, `()` for a client, and the body gets it too. The environment's
 /// core is the calling thread's.
@@ -1163,7 +1190,10 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
     ///
     /// Returns the body's value or the refusing stage's error, and the
     /// release's outcome so far: the armed teardown watchdog, `None` where no
-    /// registration was made, or the release stage that refused.
+    /// registration was made, or the release stage that refused. A refused
+    /// registration runs one release stage here, the stop of the functions
+    /// the environment was allowed, which stands ahead of the environment's
+    /// finish.
     #[expect(
         clippy::type_complexity,
         reason = "the start's outcome and the release's are independent, and each is a result"
@@ -1187,7 +1217,10 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         let config = self.config;
         let mut registration = match self.stages.register(env, arena, config.dma) {
             Ok(registration) => registration,
-            Err(error) => return (Err(StartError::Registration(error)), Ok(None)),
+            Err(error) => {
+                let release = self.stop_allowed().map(|()| None);
+                return (Err(StartError::Registration(error)), release);
+            }
         };
         caller.completed(Stage::Registration);
         if let Err(error) = caller.attach(&mut registration) {
@@ -1301,7 +1334,9 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
     /// The release from the caller's stop proof through the caller's detach,
     /// for `registration` and whatever else exists: the caller's stage where
     /// it `attached`, the port with the device its attach leased, and its
-    /// pools. Returns the teardown watchdog,
+    /// pools. Where no port attached, the port's stop stage stops the
+    /// functions the environment was allowed in its place. Returns the
+    /// teardown watchdog,
     /// armed ahead of the undo, which also covers the port's close, the
     /// caller's detach and the environment's finish: a stage the watchdog
     /// expired ahead of does not run, and a stage behind the arming that
@@ -1340,7 +1375,10 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             self.ran.push(stage);
         }
         let port = match port {
-            None => None,
+            None => {
+                self.stop_allowed()?;
+                None
+            }
             Some((mut port, _)) => {
                 // A stopped port gives the proof it holds: a repeated stop writes the function's configuration again, and a failed write would lose the proven stop. A stopped port that holds no proof, as where the body took it, is not stopped again either: the release holds here, with no proof to release the pools and the registration behind.
                 let mut stopped = match port.stop_proof() {
@@ -1418,6 +1456,22 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         self.stages
             .watchdog(self.config.teardown, Arc::clone(&self.supervisor))
             .map_err(|error| (stage, Cause::Watchdog(error.kind())))
+    }
+
+    /// The port's stop stage of a start that attached no port: the
+    /// environment's probe enabled every function it was allowed, and no
+    /// port's stop clears one. A clear that gives no proof holds the release
+    /// here as unproven, with nothing asked of the supervisor. The stage
+    /// stands ahead of the teardown watchdog's arming, as a port's stop
+    /// does: each clear is one write of a command register and its
+    /// read-back.
+    fn stop_allowed<E>(&mut self) -> Result<(), Refused<E>> {
+        let stage = ReleaseStage::PortStop;
+        self.stages
+            .stop_allowed(self.mappings)
+            .map_err(|Unproven| (stage, Cause::Unproven))?;
+        self.ran.push(stage);
+        Ok(())
     }
 
     /// The environment's finish under the teardown watchdog, armed here

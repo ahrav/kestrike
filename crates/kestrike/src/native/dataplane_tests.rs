@@ -1,16 +1,21 @@
 //! The dataplane's inventory-derived inputs and its startup report.
 
+use std::io;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::os::unix::fs::MetadataExt;
 
 use super::PATCHES;
+use super::burst::Unproven;
 use super::dataplane::{
     DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current_eni, stations,
+    stop_allowed, stop_functions,
 };
 use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortReport};
 use super::env::PciAddress;
+use super::pci::{BUS_MASTER, Function};
+use super::pci_tests::Dir;
 use crate::bind::{
     DeviceKind, Eni, EniBinding, Host, Mappings, NetState, NvmeBinding, WcManifest, WcModule,
 };
@@ -83,6 +88,43 @@ fn the_environment_allows_exactly_the_recorded_devices() {
     };
     assert_eq!(allowed_devices(&mappings(true)), [nvme, eni]);
     assert_eq!(allowed_devices(&mappings(false)), [eni]);
+}
+
+/// The stop of a start that attached no port tries every function and is proven only where every clear reads back. Behind a function whose command register reads all zeroes, so that its clear is refused, and behind one that did not open, the last function's bus mastering is cleared, and the stop is unproven: a stop that ended at its first refusal would leave that function enabled. Over two functions that both clear, the stop is proven and both read clear.
+#[test]
+fn the_stop_of_the_allowed_functions_tries_each_and_is_proven_only_where_every_clear_reads_back() {
+    let live = 0x0406;
+    let (dead, behind) = (Dir::new(0, None), Dir::new(live, None));
+    let unopened = Err(io::ErrorKind::NotFound.into());
+    let tried = [
+        Function::file_backed(&dead.0),
+        unopened,
+        Function::file_backed(&behind.0),
+    ];
+    assert_eq!(stop_functions(tried), Err(Unproven));
+    assert_eq!(
+        behind.command(),
+        live & !BUS_MASTER,
+        "the function behind two refusals is stopped"
+    );
+    let both = [Dir::new(live, None), Dir::new(live, None)];
+    let opened = both.each_ref().map(|dir| Function::file_backed(&dir.0));
+    assert_eq!(stop_functions(opened), Ok(()));
+    let commands = both.each_ref().map(Dir::command);
+    assert_eq!(commands, [live & !BUS_MASTER; 2]);
+}
+
+/// The native stop opens the functions the inventory recorded through the judged open: on a scratch host, whose sysfs holds no function, the ENI's function does not open and the stop is unproven, and an inventory that records no device has nothing to stop and is proven. A stop that read no inventory would be proven on that host over both.
+#[test]
+fn the_stop_of_the_allowed_functions_is_unproven_where_a_recorded_function_does_not_open() {
+    let (host, root) = host();
+    let unopened = stop_allowed(&host, &mappings(false));
+    let mut empty = mappings(false);
+    empty.eni = None;
+    let nothing = stop_allowed(&host, &empty);
+    let _ = std::fs::remove_dir_all(root);
+    assert_eq!(unopened, Err(Unproven));
+    assert_eq!(nothing, Ok(()));
 }
 
 /// This host and each peer get eight source ports at their base port, the peer through its recorded next hop; a peer without one is refused.
