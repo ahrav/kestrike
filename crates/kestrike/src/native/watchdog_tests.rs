@@ -443,7 +443,7 @@ fn a_disarm_call_ends_a_deadline_it_finds_running_and_reports_an_expiry_the_work
 fn a_disarm_call_at_the_deadline_latches_the_expiry_and_the_worker_contains_once() {
     let (watchdog, script, observer) = armed(None);
     assert_eq!(script.until_waiting(1), [DEADLINE]);
-    script.advance(DEADLINE);
+    script.cross(&watchdog.shared(), DEADLINE);
     assert!(!watchdog.expired(), "the worker published no expiry");
     assert_eq!(watchdog.disarm(), Disarm::Expired);
     assert!(watchdog.expired(), "the checkpoint published the expiry");
@@ -476,7 +476,7 @@ fn a_due_check_leaves_a_running_deadline_armed_and_latches_one_at_its_bound() {
 
     let (watchdog, script, observer) = armed(None);
     assert_eq!(script.until_waiting(1), [DEADLINE]);
-    script.advance(DEADLINE);
+    script.cross(&watchdog.shared(), DEADLINE);
     assert!(!watchdog.expired(), "the worker published no expiry");
     assert!(watchdog.due(), "the check latched the expiry");
     assert!(watchdog.expired(), "the check published the expiry");
@@ -548,10 +548,11 @@ fn a_checkpoint_measures_a_deadline_from_a_begin_at_a_later_clock_reading() {
             !watchdog.due(),
             "a deadline begun at three bounds on the clock has its whole bound left"
         );
-        script.advance(DEADLINE * 4 - short);
+        script.cross(&watchdog.shared(), DEADLINE * 4 - short);
         if checked {
             let due = decided == Disarm::Expired;
             assert_eq!(watchdog.due(), due, "{short:?}");
+            assert_eq!(watchdog.expired(), due, "{short:?}: the check's own latch");
         }
         assert_eq!(watchdog.disarm(), decided, "{short:?} {checked}");
         drop(watchdog);

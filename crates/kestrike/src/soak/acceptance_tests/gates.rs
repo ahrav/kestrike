@@ -323,7 +323,7 @@ fn an_attach_that_succeeds_behind_its_deadline_is_contained_and_ends_the_step_wi
                 pause.entered();
                 clocked(&step.deadlines, Deadline::Attach, late);
                 pause.resume();
-                let (outcome, log, attached) = step
+                let (outcome, log, attached, held) = step
                     .ended
                     .recv_timeout(SETTLED)
                     .expect("the step returned behind its late attach");
@@ -344,8 +344,8 @@ fn an_attach_that_succeeds_behind_its_deadline_is_contained_and_ends_the_step_wi
                 assert_eq!(step.written(), "", "{how}: the late attach printed nothing");
                 assert_eq!(began(&step.deadlines), [Deadline::Attach], "{how}");
                 assert!(
-                    claimed(&step.locks, bdf),
-                    "{how}: the device lock stays held behind the late attach"
+                    held,
+                    "{how}: the device lock stays held behind the late attach, read on the step's thread"
                 );
                 assert!(
                     step.held.try_recv().is_err(),

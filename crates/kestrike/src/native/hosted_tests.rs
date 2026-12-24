@@ -26,9 +26,10 @@ use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started};
 use super::dataplane_tests::mappings;
 use super::hosted::{
-    ACCEPTS, Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey, START_WORDS,
-    Slot, Start, StartError, Step, Stream, Streams, Unserved, check, credential as credential_of,
-    free_hugepages, native, native_stages, notified, parse, run_client, served_run, timely,
+    ACCEPTS, BEHIND_START, Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey,
+    START_WORDS, Slot, Start, StartError, Step, Stream, Streams, Unserved, answered, check,
+    credential as credential_of, free_hugepages, native, native_stages, notified, parse, printed,
+    run_client, served_run, timely,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
@@ -3046,22 +3047,167 @@ fn stalled() -> (File, File) {
 /// The thread running `job` checks the clock after `job` returns.
 #[test]
 fn a_job_that_returns_past_its_deadline_gives_no_result_by_the_clock_of_the_thread_that_ran_it() {
-    let until = Instant::now();
+    let until = Instant::now() + Duration::from_millis(500);
+    let mut began = false;
     let late = timely(until, || {
+        began = Instant::now() <= until;
         while Instant::now() <= until {
             std::thread::sleep(Duration::from_millis(1));
         }
         "late"
     });
     assert_eq!(
-        late, None,
-        "a job that returned past its deadline gave a result"
+        (began, late),
+        (true, None),
+        "(the job began ahead of its deadline, a job that returned past its deadline gave a result)"
     );
     let ahead = Instant::now() + Duration::from_secs(3600);
     assert_eq!(
         timely(ahead, || "ahead"),
         Some("ahead"),
         "a job that returned ahead of its deadline gave no result"
+    );
+}
+
+#[test]
+fn a_result_queued_behind_a_timed_receive_s_timeout_is_taken_by_one_further_look() {
+    use mpsc::RecvTimeoutError::{Disconnected, Timeout};
+    type Timed = Result<Option<u8>, mpsc::RecvTimeoutError>;
+    let look = |queued: Option<Option<u8>>, timed: Timed| {
+        let (done, returned) = mpsc::sync_channel(1);
+        if let Some(answer) = queued {
+            done.send(answer).unwrap();
+        }
+        answered(timed, &returned)
+    };
+    let seen = [
+        look(Some(Some(7)), Err(Timeout)),
+        look(Some(None), Err(Timeout)),
+        look(None, Err(Timeout)),
+        look(None, Err(Disconnected)),
+        look(None, Ok(Some(9))),
+        look(None, Ok(None)),
+    ];
+    assert_eq!(
+        seen,
+        [Some(7), None, None, None, Some(9), None],
+        "behind a timeout: a queued timely result, a queued late one, an empty queue; behind a helper that \
+         ended with no answer; behind a received timely result and a received late one"
+    );
+}
+
+struct Ended(mpsc::Sender<()>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+thread_local! {
+    static ENDED: std::cell::RefCell<Option<Ended>> = const { std::cell::RefCell::new(None) };
+}
+
+/// When `until` is `Some(t)`, `flush` waits until the clock reads past `t`. With `None`, `flush` returns without
+/// waiting. The thread that called `flush` signals `ended` at thread exit.
+struct Slow {
+    taken: Arc<Mutex<Vec<u8>>>,
+    until: Option<Instant>,
+    ended: mpsc::Sender<()>,
+}
+
+impl std::io::Write for Slow {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.taken.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        ENDED.with_borrow_mut(|ended| *ended = Some(Ended(self.ended.clone())));
+        while self.until.is_some_and(|until| Instant::now() <= until) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_line_counts_by_its_helper_s_clock_where_the_caller_looks_behind_the_helper_s_answer() {
+    use std::io::ErrorKind::TimedOut;
+    let bound = Duration::from_millis(500);
+    let rows = [
+        ("a flush past the bound, a late caller", true, true),
+        ("a flush inside the bound, a late caller", false, true),
+        ("a flush inside the bound, a caller on time", false, false),
+    ];
+    let mut seen = Vec::new();
+    for (row, slow, held) in rows {
+        let taken = Arc::new(Mutex::new(Vec::new()));
+        let (ended, end) = mpsc::channel();
+        let past = Instant::now() + bound + Duration::from_millis(50);
+        let stream = Slow {
+            taken: taken.clone(),
+            until: slow.then_some(past),
+            ended,
+        };
+        let mut slot: Option<Stream> = Some(Box::new(stream));
+        if held {
+            BEHIND_START.set(Some(Box::new(move || {
+                end.recv_timeout(Duration::from_secs(20))
+                    .expect("the helper thread ended behind its answer");
+                while Instant::now() <= past {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })));
+        }
+        let printed = printed(&mut slot, "READY\n".to_owned(), bound).map_err(|error| error.kind());
+        let paused = BEHIND_START.take().is_none();
+        let written = taken.lock().unwrap().clone();
+        seen.push((row, printed, slot.is_some(), written, paused));
+    }
+    let line = b"READY\n".to_vec();
+    assert_eq!(
+        seen,
+        [
+            (rows[0].0, Err(TimedOut), false, line.clone(), true),
+            (rows[1].0, Ok(()), true, line.clone(), true),
+            (rows[2].0, Ok(()), true, line, true),
+        ],
+        "(the row, the print, the slot holds the stream, the bytes the stream took, the caller's pause ran)"
+    );
+}
+
+#[test]
+fn a_bound_past_the_clock_s_range_refuses_the_line_and_keeps_the_stream_for_the_next_line() {
+    let taken = Arc::new(Mutex::new(Vec::new()));
+    let (ended, _end) = mpsc::channel();
+    let stream = Slow {
+        taken: taken.clone(),
+        until: None,
+        ended,
+    };
+    let mut slot: Option<Stream> = Some(Box::new(stream));
+    let refused = printed(&mut slot, "READY 1\n".to_owned(), Duration::MAX);
+    let kept = (slot.is_some(), taken.lock().unwrap().clone());
+    let next = printed(&mut slot, "READY 2\n".to_owned(), Duration::from_secs(20));
+    let written = taken.lock().unwrap().clone();
+    assert_eq!(
+        (
+            refused.map_err(|error| error.kind()),
+            kept,
+            next.map_err(|error| error.kind()),
+            slot.is_some(),
+            written
+        ),
+        (
+            Err(std::io::ErrorKind::InvalidInput),
+            (true, Vec::new()),
+            Ok(()),
+            true,
+            b"READY 2\n".to_vec()
+        ),
+        "(a line under a bound the clock cannot hold, (the slot holds the stream, the bytes it took), the next \
+         line, the slot holds the stream, the bytes it took)"
     );
 }
 

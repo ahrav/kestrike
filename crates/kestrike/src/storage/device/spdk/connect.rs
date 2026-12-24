@@ -468,7 +468,7 @@ fn unregistered_within<'a>(
 
 pub(crate) const TEARDOWN: Duration = Duration::from_secs(30);
 
-const TEARDOWN_EXPIRED: &str = "the teardown watchdog expired";
+pub(crate) const TEARDOWN_EXPIRED: &str = "the teardown watchdog expired";
 
 fn unstarted(error: std::io::Error) -> String {
     format!("watchdog: {error}")
@@ -491,10 +491,6 @@ pub(crate) fn parking_watchdog(
     expired: &'static str,
 ) -> Result<Watchdog, String> {
     Watchdog::arm(deadline, Arc::new(Park(expired))).map_err(unstarted)
-}
-
-pub(crate) fn teardown_reserved() -> Result<Reserved, String> {
-    parking_reserved(TEARDOWN, TEARDOWN_EXPIRED)
 }
 
 pub(crate) fn parking_reserved(

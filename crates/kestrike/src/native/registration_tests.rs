@@ -1513,14 +1513,7 @@ fn an_undo_step_that_returns_at_the_deadline_stops_the_undo_before_its_next_step
         registration.verify().unwrap();
         let supervisor = Arc::new(Recorder::new());
         let (watchdog, deadline) = super::watchdog_tests::scripted(supervisor.clone());
-        let shared = watchdog.shared();
-        let crossing = Box::new(move || {
-            deadline.cross();
-            assert!(
-                !super::watchdog::expired(&shared),
-                "{crossed:?}: the worker published no expiry"
-            );
-        });
+        let crossing = Box::new(move || deadline.cross());
         match crossed {
             Some(call) => fake.0.borrow_mut().inside = Some((call, crossing)),
             None => crossing(),

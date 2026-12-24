@@ -310,6 +310,7 @@ impl Reserved {
         let (lock, wake) = &*self.0.shared;
         let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
         state.armed = Some(self.0.timer.now());
+        // The notified worker can reacquire the state lock only after `begin` releases it.
         wake.notify_all();
         drop(state);
         self.0

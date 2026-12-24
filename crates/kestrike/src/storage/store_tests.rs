@@ -2141,15 +2141,27 @@ fn file_log_refuses_a_name_with_a_nul_byte_at_its_construction() {
             .map(drop)
             .map_err(|error| error.kind())
     };
-    let logs = [kind(b"water\0mark"), kind(b"\0"), kind(b"watermark")];
-    let entries = std::fs::read_dir(&directory).unwrap().count();
+    let logs = [
+        kind(b"water\0mark"),
+        kind(b"\0"),
+        kind(b"watermark"),
+        kind(b"absent/water\0mark"),
+        kind(b"absent/watermark"),
+    ];
+    let entries = std::fs::read_dir(&directory)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+        .len();
     std::fs::remove_dir_all(&directory).unwrap();
 
     let refused = Err(std::io::ErrorKind::InvalidInput);
+    let unopened = Err(std::io::ErrorKind::NotFound);
     assert_eq!(
         (logs, entries),
-        ([refused, refused, Ok(())], 0),
-        "(a log at a name with a NUL byte inside, at a name of one NUL byte, at a plain name; the directory's entries)"
+        ([refused, refused, Ok(()), refused, unopened], 0),
+        "(a log at a name with a NUL byte inside, at a name of one NUL byte, at a plain name, at a name with a \
+         NUL byte under an absent parent, at a plain name under that parent; the directory's entries)"
     );
 }
 

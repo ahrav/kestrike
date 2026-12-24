@@ -568,21 +568,20 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
          text, the inode) of the entries at the name and at its staging name)"
     );
 
-    type Encoder = fn(&Path, &str) -> std::io::Result<()>;
-    let encoders: [(&str, Encoder); 2] = [
-        ("write", |dir, name| {
-            let record = Mappings {
-                nvme: None,
-                ..sample(None)
-            };
-            record.write(&dir.join(name))
-        }),
+    fn undeviced() -> Mappings {
+        Mappings {
+            nvme: None,
+            ..sample(None)
+        }
+    }
+    fn counted(dir: &Path) -> usize {
+        let entries: Result<Vec<_>, _> = fs::read_dir(dir).unwrap().collect();
+        entries.unwrap().len()
+    }
+    let encoders: [(&str, Writer); 2] = [
+        ("write", |dir, name| undeviced().write(&dir.join(name))),
         ("write_in", |dir, name| {
-            let record = Mappings {
-                nvme: None,
-                ..sample(None)
-            };
-            record.write_in(&HeldDirectory::open(dir)?, OsStr::new(name))
+            undeviced().write_in(&HeldDirectory::open(dir)?, OsStr::new(name))
         }),
     ];
     let seen = encoders.map(|(writer, write)| {
@@ -591,7 +590,7 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
             write(&dir, name)
                 .map_err(|error| (error.kind(), error.to_string().contains("\".tmp\"")))
         });
-        let entries = fs::read_dir(&dir).unwrap().count();
+        let entries = counted(&dir);
         fs::remove_dir_all(&dir).unwrap();
         (writer, refusals, entries)
     });
@@ -621,7 +620,7 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
         ] {
             let dir = scratch("record-name");
             let written = write(&dir, name).map_err(|error| error.kind());
-            let entries = fs::read_dir(&dir).unwrap().count();
+            let entries = counted(&dir);
             let named = fs::symlink_metadata(dir.join(name)).is_ok_and(|entry| entry.is_file());
             fs::remove_dir_all(&dir).unwrap();
             seen.push((writer, name, written, entries, named));

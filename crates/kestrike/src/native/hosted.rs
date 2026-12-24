@@ -1481,7 +1481,13 @@ fn within<T: Send + 'static>(
     bound: Duration,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
-    let until = Instant::now().checked_add(bound)?;
+    within_until(Instant::now().checked_add(bound)?, job)
+}
+
+fn within_until<T: Send + 'static>(
+    until: Instant,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     let (done, returned) = mpsc::sync_channel(1);
     let helper = std::thread::Builder::new().name(format!("{PROGRAM}-lines"));
     let job = move || {
@@ -1490,8 +1496,28 @@ fn within<T: Send + 'static>(
     };
     // The thread's handle is dropped unjoined.
     helper.spawn(job).ok()?;
+    #[cfg(test)]
+    if let Some(pause) = BEHIND_START.take() {
+        pause();
+    }
     let left = until.saturating_duration_since(Instant::now());
-    returned.recv_timeout(left).ok().flatten()
+    answered(returned.recv_timeout(left), &returned)
+}
+
+pub(super) fn answered<T>(
+    timed: Result<Option<T>, mpsc::RecvTimeoutError>,
+    returned: &mpsc::Receiver<Option<T>>,
+) -> Option<T> {
+    match timed {
+        Ok(answer) => answer,
+        Err(mpsc::RecvTimeoutError::Timeout) => returned.try_recv().ok().flatten(),
+        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEHIND_START: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 /// Writes `line`, which ends with its line feed, to the stream `slot`
@@ -1507,11 +1533,19 @@ fn within<T: Send + 'static>(
 /// The error of a write or a flush the stream refused, `WriteZero` for a
 /// stream that took only part of the line, and `TimedOut` where the line
 /// and its flush did not return inside `bound` or `slot` held no stream.
-fn printed(slot: &mut Option<Stream>, line: String, bound: Duration) -> std::io::Result<()> {
+pub(super) fn printed(
+    slot: &mut Option<Stream>,
+    line: String,
+    bound: Duration,
+) -> std::io::Result<()> {
     let late = || {
         let late = "no helper thread wrote the whole line in time";
         std::io::Error::new(std::io::ErrorKind::TimedOut, late)
     };
+    let until = Instant::now().checked_add(bound).ok_or_else(|| {
+        let unbounded = "the line's bound is past the clock's range";
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, unbounded)
+    })?;
     let stream = slot.take().ok_or_else(late)?;
     let job = move || {
         let mut stream = stream;
@@ -1520,7 +1554,7 @@ fn printed(slot: &mut Option<Stream>, line: String, bound: Duration) -> std::io:
             .and_then(|()| stream.flush());
         (stream, written)
     };
-    let (stream, written) = within(bound, job).ok_or_else(late)?;
+    let (stream, written) = within_until(until, job).ok_or_else(late)?;
     *slot = Some(stream);
     written
 }
