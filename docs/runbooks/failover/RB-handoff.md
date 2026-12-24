@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 49 |
+| Revision | 50 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -184,8 +184,8 @@
   and record it; where it names another owner or another `(g, E)` than step 1's, a resend names a tenure the
   record left, and a handoff of the shard starts again at step 1 under a new id. `Refused` with `receipts`: the
   gate keeps a row for each handoff it took, as that handoff's receipt,
-  for its whole life, and at `MAX_HOSTS` (4096) rows refuses every handoff under a new id (RECEIPTS in
-  `failover/rollout/gate.rs`), so a resend refuses the same way. A rebuild holds the same bound: a log that names a handoff under an id the gate does not hold is refused `Length` once the gate holds `MAX_HOSTS` receipts (`Gate::rebuild`), which takes the rebuild rule of [RB-wave](RB-wave.md) step 3. No step of this procedure frees a row: record the
+  for its whole life, and at `MAX_HOSTS` (4096) receipts, a retry with the handoff it replaced counting as one, refuses every handoff under a new id (RECEIPTS in
+  `failover/rollout/gate.rs`), so a resend refuses the same way. A rebuild holds the same bound: a log is refused `Length` where the receipts the gate holds, with each logged handoff it holds no row of, would pass `MAX_HOSTS`, as a log with two such handoffs does on a gate one below the bound (`Gate::rebuild`); that refusal takes the rebuild rule of [RB-wave](RB-wave.md) step 3. No step of this procedure frees a row: record the
   decision, leave the shard where the read after the refusal shows it, escalate to `{escalation_owner}` with the
   decision, that read and the zone, and stop; the handoff stays blocked until the escalation decides. `Refused` with `busy` has four
   causes (`Gate::check` in `failover/rollout/gate.rs`): the owner host stands under the controller's move
@@ -559,7 +559,10 @@
      `entries.serving` `serving`, nothing withheld, no refusal, no withdrawal and `entries.served` above 0;
   5. a new standby is enrolled: the record names a standby whose live attach of the active volume holds an enrolled
      pair, the shard row reads `Protected`, and that standby's fresh report lists the shard and the volume with
-     role standby and `entries.named` true. The transfer write clears the record's standby, so this waits for the
+     role standby and `entries.named` true, and the shard record write range that the installed release lists
+     for the digest of that report holds the record's stored format, a digest with no listed set, and every
+     digest on a gate with no installed release, counting for formats 2 to 4 (`standby_writes` in
+     `failover/rollout/gate.rs`). The transfer write clears the record's standby, so this waits for the
      ordinary enrollment;
   6. on that tick or an earlier one, the gate read the shard record at the admitted generation and at exactly
      `E + 2`, naming the target owner, with a fresh report of the target that held its entry for the shard and its

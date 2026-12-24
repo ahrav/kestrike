@@ -224,8 +224,10 @@ neither shows that those bytes are the ones the executor met. The recorded
 digests cover the runbook, the parts of this README it links with the sources
 they cite, and each action's source. The other files of the comparison stand
 outside them: a later change of a script, a unit file, a data file or a
-delegated runbook moves no digest and reads no entry `STALE`, so a new
-rehearsal follows such a change by the recorder's word alone. The entry then
+delegated runbook moves no digest of the entry that delegates to it, and that
+entry reads no `STALE` for the change, so a new rehearsal of it follows such a
+change by the recorder's word alone. A delegated runbook is the file of its own entry, and a
+change of it reads that entry `STALE`. The entry then
 takes these members:
 
 - `status` reads `VERIFIED`, or `VERIFIED WITH LIMITATIONS` with each limit as
