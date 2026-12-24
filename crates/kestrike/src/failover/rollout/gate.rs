@@ -474,7 +474,8 @@ pub enum Reason {
     /// The gate has not rebuilt its accounting since its start, the loop is in its warm-up, or the loop has not yet
     /// accepted a report of every zone host since its start. For a `HostMoved`: before its first rebuild, the gate
     /// holds the host idle and the `HostMoved` identity differs from the identity of the host's last ended move; the
-    /// rebuild may restore the reported move.
+    /// rebuild may restore the reported move. For `Abandon`, the gate awaits rebuild after an empty action lookup
+    /// by command id; the rebuild may restore that action.
     Rebuilding,
     /// No wave is installed.
     NoWave,
@@ -2884,7 +2885,11 @@ impl Gate {
             }
             Command::Abandon { id } => {
                 let Some(at) = self.abandon_target(id) else {
-                    return (Decision::Refused(Reason::Unknown), None);
+                    let reason = match self.rebuilt {
+                        true => Reason::Unknown,
+                        false => Reason::Rebuilding,
+                    };
+                    return (Decision::Refused(reason), None);
                 };
                 let abandoned =
                     |admitted: &&Admitted| matches!(admitted.progress, Progress::Abandoned { .. });

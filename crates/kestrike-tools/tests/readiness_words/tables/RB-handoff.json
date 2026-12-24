@@ -670,7 +670,7 @@
   {"case": "a_committed_handoff_records_which_write_committed_apart_from_what_its_reads_show",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn command("}, {"before": "\n    }\n"}],
-   "count": {"let Some(at) = self.abandon_target(id) else {": 1, "return (Decision::Refused(Reason::Unknown), None);": 1, "admitted.progress = Progress::Abandoned { past: false };": 1, "if admitted.progress == Progress::Unverified {": 1}},
+   "count": {"let Some(at) = self.abandon_target(id) else {": 1, "true => Reason::Unknown,": 1, "admitted.progress = Progress::Abandoned { past: false };": 1, "if admitted.progress == Progress::Unverified {": 1}},
   {"case": "a_committed_handoff_records_which_write_committed_apart_from_what_its_reads_show",
    "document": "crates/kestrike/src/failover/planned/machine.rs",
    "region": [{"after": "fn withdrawn("}, {"before": "\n    }\n"}],

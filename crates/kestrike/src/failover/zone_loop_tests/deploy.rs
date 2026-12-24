@@ -1372,7 +1372,7 @@ fn a_refused_rebuild_reads_rebuilding_over_a_latched_halt_that_a_rebuild_and_a_r
     let unknown = Command::Abandon {
         id: ExitOperation::new([9; 16]).unwrap(),
     };
-    let refused = [Decision::Refused(Reason::Unknown)];
+    let refused = [Decision::Refused(Reason::Rebuilding)];
     for tick in 0..3 {
         let cached = zone.fixture.zone.deployed().cloned();
         zone.fixture.zone.command(unknown.clone()).unwrap();
@@ -5883,7 +5883,7 @@ fn an_unread_survey_publishes_the_latched_halt_where_a_whole_survey_s_phase_read
     let unknown = Command::Abandon {
         id: ExitOperation::new([9; 16]).unwrap(),
     };
-    let refused = vec![Decision::Refused(Reason::Unknown)];
+    let refused = vec![Decision::Refused(Reason::Rebuilding)];
     zone.step();
     zone.fixture.zone.command(unknown).unwrap();
     let whole = zone.step();

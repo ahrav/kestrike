@@ -165,3 +165,38 @@ fn a_seeded_gate_reads_the_progress_bound_behind_its_rebuild_wait() {
     let unverified = (State::Halted, Some(Reason::ProgressUnverified));
     assert_eq!(read(&behind), unverified);
 }
+
+#[test]
+fn a_gate_that_has_not_rebuilt_answers_an_abandon_of_an_action_it_does_not_hold_rebuilding() {
+    let mut world = solo();
+    let mut earlier = gate();
+    let first = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]);
+    let canary = first.admitted[0];
+    let abandon = Command::Abandon { id: canary.id };
+    let rebuilding = [Decision::Refused(Reason::Rebuilding)];
+    let mut gate = Gate::succeeding(bounds(), &earlier);
+    world.later(1);
+    let queued = tick(&mut gate, &mut world, vec![abandon.clone()]);
+    assert_eq!(queued.decisions, rebuilding, "ahead of the first rebuild");
+    let log = earlier.unreleased().copied();
+    let rebuilt = gate.rebuild(log, [], earlier.kept(), earlier.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    assert_eq!(
+        gate.unreleased().count(),
+        1,
+        "the rebuild restores the action"
+    );
+    let unheld = Command::Abandon { id: operation(9) };
+    world.later(1);
+    let known = tick(&mut gate, &mut world, vec![unheld.clone()]);
+    assert_eq!(known.decisions, [Decision::Refused(Reason::Unknown)]);
+    refuse_a_rebuild(&mut gate, &world);
+    world.later(1);
+    let waiting = tick(&mut gate, &mut world, vec![unheld, abandon]);
+    let ended = [Decision::Refused(Reason::Rebuilding), Decision::Accepted];
+    assert_eq!(
+        waiting.decisions, ended,
+        "in the wait behind a refused rebuild"
+    );
+    assert_eq!(gate.unreleased().count(), 0);
+}
