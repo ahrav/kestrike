@@ -57,6 +57,11 @@
 //! place of failing, behind its attempt at one line on standard error, and
 //! the process keeps its memory and its lock until the host is contained
 //! from outside.
+//!
+//! An owner case, which the hardware lane asks to close by SIGTERM, takes
+//! [`OwnerTerm`] ahead of its start: outside its serving loop the signal is
+//! ignored, so the lane's request ends no owner that drains, tears down,
+//! reads its function's stop or holds.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
@@ -814,8 +819,13 @@ impl OwnerTerm {
     pub(super) fn ignored() -> Self {
         let _claim = Serving::claimed().expect("no serving loop runs ahead of the owner's start");
         let mut found = MaybeUninit::<libc::sigaction>::zeroed();
-        // SAFETY: a null new action reads the disposition and changes nothing, and `found` is writable storage for one `sigaction`.
-        let set = unsafe { libc::sigaction(libc::SIGTERM, std::ptr::null(), found.as_mut_ptr()) };
+        // SAFETY: `action` is a zeroed `sigaction` whose handler and mask are set before the call, and `found` is writable storage for the one `sigaction` the call replaces.
+        let set = unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = libc::SIG_IGN;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(libc::SIGTERM, &action, found.as_mut_ptr())
+        };
         assert_eq!(set, 0, "SIGTERM accepts the ignore action");
         Self { found }
     }
