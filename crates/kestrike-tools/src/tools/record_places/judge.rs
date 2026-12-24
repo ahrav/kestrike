@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use super::record::{CELL, Place, read};
-use super::source::{commit, committed, in_tree, standing};
+use super::source::{commit, committed, in_tree, running, standing};
 use crate::text::escaped;
 use crate::tools::no_python::{Start, Tree, entered, is_object_id};
 
@@ -34,6 +34,21 @@ fn listed(lines: &[usize]) -> String {
     match shown.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => shown.concat(),
+    }
+}
+
+/// What a text holds of a quotation: the lines that each hold it whole and, where none does,
+/// the first and the last line of the first place [`running`] finds its words at.
+type Held = (Vec<usize>, Option<(usize, usize)>);
+
+/// `across` closes the line of a quotation on no line with the place its words run at.
+fn across(place: Option<(usize, usize)>) -> String {
+    match place {
+        None => String::new(),
+        Some((first, last)) if first == last => {
+            format!("; its words stand on line {first} under other white space")
+        }
+        Some((first, last)) => format!("; its words run from line {first} to line {last}"),
     }
 }
 
@@ -132,7 +147,7 @@ pub(super) fn judged(
         }
     }
     let ids = blobs(start, &cited.keys().copied().collect::<Vec<_>>())?;
-    let mut found: Vec<Vec<Option<Vec<usize>>>> = records
+    let mut found: Vec<Vec<Option<Held>>> = records
         .iter()
         .map(|record| vec![None; record.places.len()])
         .collect();
@@ -150,7 +165,11 @@ pub(super) fn judged(
         };
         for &(at, slot) in places {
             let words = &records[at].places[slot].words;
-            found[at][slot] = text.map(|text| standing(text, words));
+            found[at][slot] = text.map(|text| {
+                let lines = standing(text, words);
+                let place = lines.is_empty().then(|| running(text, words)).flatten();
+                (lines, place)
+            });
         }
     }
     let mut verdict = Verdict::default();
@@ -167,12 +186,15 @@ pub(super) fn judged(
                 None => ("in the tree", &mut in_place),
             };
             counts.0 += 1;
-            let sentence = match found.as_deref() {
+            let sentence = match found {
                 None => format!("{path} is no text file {place}: \"{words}\""),
-                Some([]) => format!("{path} {place} holds \"{words}\" on no line"),
-                Some(found) => {
+                Some((whole, run)) if whole.is_empty() => {
+                    let run = across(*run);
+                    format!("{path} {place} holds \"{words}\" on no line{run}")
+                }
+                Some((found, _)) => {
                     counts.1 += 1;
-                    if let [_, _, ..] = found {
+                    if let [_, _, ..] = found.as_slice() {
                         several += 1;
                         let found = listed(found);
                         let note = format!("{path} {place} holds \"{words}\" on lines {found}");

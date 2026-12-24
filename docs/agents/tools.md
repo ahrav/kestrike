@@ -3759,6 +3759,14 @@ the change's own branch is such a commit once it holds the cited files' change, 
 `main`'s history where the change lands as a merge commit, as the decision under "Landing" in
 `docs/DECISIONS.md` has it.
 
+A fault's line of either reading that ends `; its words run from line 13 to line 14` names a quotation
+whose words the file holds across a line break, as a paragraph wrapped anew leaves them: the words did
+not change, and the row is cut anew at those lines. A line that ends
+`; its words stand on line 13 under other white space` names one whose words stand on that line with
+other white space between two of them. A fault's line with neither end names a quotation that the
+file holds under no such reading of its white space, and the place is read again.
+`bash scripts/tool.sh record-places -h` states the two readings.
+
 ## The tool cargo-config
 
 ```sh

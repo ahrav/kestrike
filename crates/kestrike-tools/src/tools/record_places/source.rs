@@ -1,9 +1,12 @@
-//! [`standing`] matches `words` only within individual lines of `text`.
+//! [`standing`] matches `words` only within individual lines of `text`. [`running`] finds
+//! `words` across white space, a line break included, for the line of a quotation that
+//! stands on no line.
 //!
 //! [`in_tree`] and [`committed`] return one file as a [`Body`] of at most `most` bytes.
 //! [`in_tree`] reads up to `most.saturating_add(1)` bytes to detect an oversized file.
 //! [`committed`] compares the object's size with `most` before it reads the object's bytes.
 
+use std::collections::VecDeque;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
@@ -68,6 +71,61 @@ pub(super) fn standing(text: &[u8], words: &str) -> Vec<usize> {
         .filter(|(_, line)| line.windows(needle.len()).any(|window| window == needle))
         .map(|(at, _)| at + 1)
         .collect()
+}
+
+/// `worded` yields each word of `text`, a run of bytes that are no ASCII white space, with the
+/// 1-based number of its line. With `leaders`, a line's opening `//`, `///` or `//!` is taken
+/// off ahead of its words.
+fn worded(text: &[u8], leaders: bool) -> impl Iterator<Item = (usize, &[u8])> {
+    text.split(|&byte| byte == b'\n')
+        .enumerate()
+        .flat_map(move |(at, line)| {
+            let line = match line.trim_ascii_start() {
+                [b'/', b'/', b'/' | b'!', rest @ ..] | [b'/', b'/', rest @ ..] if leaders => rest,
+                line => line,
+            };
+            line.split(u8::is_ascii_whitespace)
+                .filter(|word| !word.is_empty())
+                .map(move |word| (at + 1, word))
+        })
+}
+
+/// `running` returns the first and the last 1-based line of the first place of `text` that
+/// holds `words` once each run of ASCII white space, a line break included, reads as one
+/// space in both. It reads `text` as it stands and, where that holds no such place, once more
+/// without the `//`, `///` or `//!` that opens a line. `words` without a word match nothing.
+///
+/// The place may start and end inside a word of `text`, as a place of [`standing`] may. The
+/// search holds the last words of `text`, as many as `words` has, and no copy of `text`.
+pub(super) fn running(text: &[u8], words: &str) -> Option<(usize, usize)> {
+    let sought: Vec<&[u8]> = words.split_ascii_whitespace().map(str::as_bytes).collect();
+    let (first, rest) = sought.split_first()?;
+    let place = |held: &VecDeque<(usize, &[u8])>| {
+        let (&(from, front), &(to, back)) = (held.front()?, held.back()?);
+        if held.len() != sought.len() {
+            return None;
+        }
+        let whole = match rest.split_last() {
+            None => front.windows(first.len()).any(|run| run == *first),
+            Some((last, inner)) => {
+                let between = held.iter().skip(1).take(inner.len());
+                front.ends_with(first)
+                    && back.starts_with(last)
+                    && inner.iter().eq(between.map(|(_, word)| word))
+            }
+        };
+        whole.then_some((from, to))
+    };
+    [false, true].into_iter().find_map(|leaders| {
+        let mut held = VecDeque::with_capacity(sought.len());
+        worded(text, leaders).find_map(|word| {
+            if held.len() == sought.len() {
+                held.pop_front();
+            }
+            held.push_back(word);
+            place(&held)
+        })
+    })
 }
 
 /// `commit` succeeds when `id` is the full id of a commit in the object store.

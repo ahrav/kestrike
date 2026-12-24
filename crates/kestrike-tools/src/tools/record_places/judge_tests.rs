@@ -184,3 +184,39 @@ fn the_two_records_and_one_cited_file_are_held_at_a_time() {
         assert_eq!(verdict.faults, 1, "{reading:?}");
     }
 }
+
+/// The expected lines are worked by hand from the three lines of `src/a.rs`. The case rejects
+/// a report that counts a quotation whose words run across a line break as standing, and one
+/// that names a place for a quotation whose words the file does not hold.
+#[test]
+fn a_quotation_on_no_line_names_the_lines_its_words_run_across_and_stays_a_fault() {
+    let tree = Tree::new();
+    tree.write("src/a.rs", "alpha beta\ngamma delta\nepsilon  zeta\n");
+    let commit = tree.commit();
+    let first = "`src/a.rs`: \"beta gamma\" \"beta delta\"\n`src/a.rs`: \"epsilon zeta\"\n";
+    tree.records(&commit, [first, "`src/a.rs`: \"alpha beta\"\n"]);
+    let cells = "0 on more than one line; 0 cells read \"not stated\"";
+    let at_commit = format!("at commit {commit} and 0 of 0 in the tree");
+    for (reading, place, stand) in [
+        (Reading::Pinned, "at the commit", at_commit.as_str()),
+        (Reading::Moved, "in the tree", "in the tree"),
+    ] {
+        let holds = format!("{}:2: src/a.rs {place} holds", RECORDS[0]);
+        let lines = [
+            format!("{holds} \"beta gamma\" on no line; its words run from line 1 to line 2"),
+            format!("{holds} \"beta delta\" on no line"),
+            format!(
+                "{}:3: src/a.rs {place} holds \"epsilon zeta\" on no line; its words stand on \
+                 line 3 under other white space",
+                RECORDS[0]
+            ),
+            format!("{}: 0 of 3 quotations stand {stand}, {cells}", RECORDS[0]),
+            format!("{}: 1 of 1 quotations stand {stand}, {cells}", RECORDS[1]),
+        ];
+        let starts = RefCell::new(Vec::new());
+        let verdict = judged(&tree.start(&starts), tree.top(), reading, WHOLE);
+        let verdict = verdict.expect("the reading has a verdict");
+        assert_eq!(verdict.lines, lines, "{reading:?}");
+        assert_eq!(verdict.faults, 3, "{reading:?}");
+    }
+}

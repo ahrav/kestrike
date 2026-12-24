@@ -13,7 +13,7 @@ use std::{
 
 #[cfg(target_os = "linux")]
 use super::in_tree;
-use super::{committed, standing};
+use super::{committed, running, standing};
 use crate::paths::tests::Scratch;
 #[cfg(target_os = "linux")]
 use crate::tools::no_python::WHOLE;
@@ -27,6 +27,35 @@ fn words_stand_on_each_line_that_holds_them_whole() {
     assert_eq!(standing(text, "absent"), []);
     assert_eq!(standing(text, ""), []);
     assert_eq!(standing(b"", "the words"), []);
+}
+
+/// Each expected place is counted by hand on the eight lines of `text`. The cases reject a
+/// search that joins two lines with nothing between them, one that names the line of the first
+/// or of the last word for both ends, one that reads an empty line as a word, one that asks
+/// for whole words at a place's ends, one that compares the ends of a place and no word
+/// between them, one that takes a line's opening `//` off on the first read, and one that
+/// takes `//` off inside a line.
+#[test]
+fn words_run_across_the_white_space_and_the_line_breaks_between_them() {
+    let text = b"one two\n  three four\n\nfive  six\n//! seven eight\n/// nine\n// ten\nelev//en\n";
+    assert_eq!(running(text, "two three"), Some((1, 2)));
+    assert_eq!(running(text, "wo three fo"), Some((1, 2)));
+    assert_eq!(running(text, "four five"), Some((2, 4)));
+    assert_eq!(running(text, "five six"), Some((4, 4)));
+    assert_eq!(running(text, " three\tfour "), Some((2, 2)));
+    assert_eq!(running(text, "one two three four five six"), Some((1, 4)));
+    assert_eq!(running(text, "hre"), Some((2, 2)));
+    assert_eq!(running(text, "eight nine ten"), Some((5, 7)));
+    assert_eq!(running(text, "eight /// nine"), Some((5, 6)));
+    assert_eq!(running(text, "ten elev//en"), Some((7, 8)));
+    assert_eq!(running(text, "ten eleven"), None);
+    assert_eq!(running(text, "twothree"), None);
+    assert_eq!(running(text, "two four"), None);
+    assert_eq!(running(text, "one four three"), None);
+    assert_eq!(running(text, "six seven"), Some((4, 5)));
+    assert_eq!(running(text, " \t"), None);
+    assert_eq!(running(text, ""), None);
+    assert_eq!(running(b"", "one two"), None);
 }
 
 #[cfg(target_os = "linux")]

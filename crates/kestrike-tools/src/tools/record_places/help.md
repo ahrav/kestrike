@@ -31,6 +31,16 @@ unclosed span ends them at its line's end and a stray closing mark where it stan
 A quotation stands on a line of its path's text where the line holds the quotation's bytes in
 one run. A quotation that stands on two lines or more stands, and the report names its lines.
 
+A quotation on no line is a fault, and its line says where the text holds its words in another
+shape, where it does. The tool reads each run of ASCII white space as one space, a line break
+included, in the text and in the quotation, whose ends it reads without their white space, and
+names the first and the last line of the first place that holds the quotation so; the place may
+start and end inside a word, as a quotation on one line may. Where the text as it stands holds
+no such place, the tool reads it once more without the `//`, `///` or `//!` that opens a line.
+A fault that names lines is a quotation whose words the text holds and whose white space
+differs, as behind a new wrap of the cited paragraph: the row is cut anew at the text's lines.
+A fault that names none is a quotation that the text holds under neither reading.
+
 `pinned` holds each record to its own rule of resolution. A quotation of `docs/DECISIONS.md`
 or of the other record is read in the working tree, the tree that holds the citing text.
 Each other quotation is read in the tree of the commit the record names, from Git's object
@@ -64,6 +74,8 @@ Standard output holds, for each record, one line for each fault and each quotati
 lines, in the order of the record's lines, and then the record's count line:
 
   RECORD:LINE: PATH at the commit holds "WORDS" on no line
+  RECORD:LINE: PATH in the tree holds "WORDS" on no line; its words run from line 13 to line 14
+  RECORD:LINE: PATH in the tree holds "WORDS" on no line; its words stand on line 13 under other white space
   RECORD:LINE: PATH in the tree holds "WORDS" on lines 13 and 201
   RECORD:LINE: PATH is no text file at the commit: "WORDS"
   RECORD:LINE: "WORDS" follows no path in its section
@@ -93,5 +105,6 @@ places rightly, whether the item a row names holds the quoted line, and whether 
 side by side are consecutive lines stay with the reader. A pass of `moved` shows the same of
 the working tree. A fault of `moved` says that the working tree's file holds the quoted words
 on no line. Its cause stays with the reader: a change of the cited line after the record's
-commit, or a row that misquotes it. `pinned` needs the record's commit in the repository's
-object store, so it has no verdict in a shallow clone that lacks it.
+commit, or a row that misquotes it. The lines a fault names say where the words stand across
+white space and nothing of what stands around them. `pinned` needs the record's commit in the
+repository's object store, so it has no verdict in a shallow clone that lacks it.
