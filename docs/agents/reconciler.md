@@ -367,7 +367,11 @@ on is verified from a source other than the directory and that listing.
 The standby attach record then leaves the entry unbound, the slot keeps its
 census place, and each
 later survey judges its own record and listing: the slot asks for a unit
-again on the first one that admits the binding. The end of an unbound
+again on the first one that admits the binding. A slot that still needs its
+first record takes its unit only on a survey that reads the volume's
+listing, finds the slot host's instance omitted and admits the record, and
+a slot whose host's instance an attach or ended entry already binds is
+parked the same way. The end of an unbound
 entry is a separate write under the same rule: where such an entry of a
 host outside the shard's roles grows stuck, its end binds the host's
 directory instance (`Reconciler::end_attach_bound`), and the detach behind
@@ -383,9 +387,10 @@ The first standby record is refused in two cases (`bind_listed`):
 2. The rows cannot fill the record, and the listing shows an instance that
    no stored attach or ended entry binds. The rows cannot fill it where an
    unbound live entry has no single row, where two entries would take one
-   instance, or where a row gives an unbound entry the instance that the
-   rows also give another host whose newest entry is an attach or ended
-   entry that names no instance. An empty listing refuses nothing.
+   instance, or where a row gives an unbound entry an instance that is
+   another host's: the rows also give it to a host whose newest entry is an
+   attach or ended entry that names no instance, or a gone entry of another
+   host binds it and the listing shows it. An empty listing refuses nothing.
 
 The end of an unbound entry is refused in two cases (`end_refused`):
 
@@ -396,7 +401,9 @@ The end of an unbound entry is refused in two cases (`end_refused`):
 2. The rows give the entry's instance to another host whose newest entry is
    an attach or ended entry that names no instance: a live unbound entry's
    host, or the host of an older ended or format-2 entry. One of the two
-   rows is then wrong.
+   rows is then wrong. The same holds where a gone entry of another host
+   binds the instance and the listing shows it: the listed attachment is
+   then that host's, which the loop detaches again.
 
 Where another attach or ended entry already binds the row's instance, the end
 returns `Conflict` and writes nothing, as it did before the listing's check,
