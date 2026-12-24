@@ -216,6 +216,8 @@ hold.
   `false`, it sets the hold as this run's own once that set is admitted. Where the locked read is `true`,
   it writes nothing, and the hold is inherited unless step 1 still finds
   this run as the run that set it.
+  Where the document that read false reads `directory_version` null, do not take this branch: follow the rule on
+  a null version below.
   At each review a run that still needs the hold, whoever set it, compares the status document's
   `directory_version`, if not null,
   with the `version` it read with the hold under the directory lock on its latest pass through step 1, before
