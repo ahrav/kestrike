@@ -1256,6 +1256,58 @@ fn a_header_longer_than_the_join_is_refused_behind_its_refused_tail() {
     assert_eq!(accepted_writes(&control), []);
 }
 
+#[test]
+fn a_flush_marks_the_volume_once_for_a_saved_refusal_and_not_for_a_run_a_full_queue_sends_back() {
+    let storage = joined_storage(2 * UNIT);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[5]);
+    let (_, set) = &sets[0];
+    assert_eq!(last_unit(&mut volume, &arena, *set, 0, 4), Ok(()));
+    assert_eq!(volume.open_runs.len(), 1, "premise: the tail joins a run");
+    assert!(!volume.take_write_refused(), "a join saves no refusal");
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    });
+    assert!(
+        matches!(
+            segment(&mut volume, &arena, *set, 0, 4),
+            Err(Refusal::TableFull { .. })
+        ),
+        "premise: the header waits behind the run a full queue sent back"
+    );
+    assert_eq!(volume.open_runs.len(), 1, "premise: the run stays");
+    assert!(
+        !volume.take_write_refused(),
+        "a run a full queue sends back saves no refusal"
+    );
+    let refusal = SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    };
+    control.refuse_next(refusal);
+    assert_eq!(
+        segment(&mut volume, &arena, *set, 0, 4),
+        Err(Refusal::Device(refusal)),
+        "premise: the flush ahead of the header ends the tail's run unwritten"
+    );
+    assert!(
+        volume.take_write_refused(),
+        "the flush that write_at runs marks the refusal it saved"
+    );
+    assert!(!volume.take_write_refused(), "the take clears the mark");
+    assert_eq!(
+        segment(&mut volume, &arena, *set, 0, 4),
+        Err(Refusal::Device(refusal)),
+        "premise: a retried header takes the saved refusal"
+    );
+    assert!(
+        !volume.take_write_refused(),
+        "a segment that takes a saved refusal saves none"
+    );
+}
+
 /// A member appended behind a multi-unit run lands at the run's byte length.
 #[test]
 fn a_member_appended_behind_a_multi_unit_run_lands_at_its_byte_offset() {

@@ -6510,6 +6510,7 @@
             "storage::volume::write_join_tests::a_device_held_foreign_or_reservation_buffer_is_refused_ahead_of_the_hold_assertion",
             "storage::volume::write_join_tests::a_failed_terminal_fails_every_member_of_its_command",
             "storage::volume::write_join_tests::a_flush_behind_a_taken_terminal_seals_its_runs_and_on_loss_fails_them",
+            "storage::volume::write_join_tests::a_flush_marks_the_volume_once_for_a_saved_refusal_and_not_for_a_run_a_full_queue_sends_back",
             "storage::volume::write_join_tests::a_full_device_queue_at_a_metadata_command_ends_the_ticks_submit_attempts",
             "storage::volume::write_join_tests::a_full_device_queue_at_the_flush_ends_the_ticks_submit_attempts",
             "storage::volume::write_join_tests::a_full_device_queue_at_the_report_ends_the_ticks_submit_attempts",
