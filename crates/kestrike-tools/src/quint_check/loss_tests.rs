@@ -121,7 +121,10 @@ fn a_model_text_other_than_the_bound_traces_record_fails_the_family_at_its_first
     let compared = recorded_tests::compare(RECORDING, "loss", &stale.0);
     assert!(compared.is_ok(), "{compared:?}");
     let pairs = recorded_tests::blobs(RECORDING).unwrap();
-    let (_, recorded) = pairs.iter().find(|(path, _)| path == "quint/loss.qnt").unwrap();
+    let (_, recorded) = pairs
+        .iter()
+        .find(|(path, _)| path == "quint/loss.qnt")
+        .unwrap();
     let tree = crate::quint_check::sweep_tests::source_text(&stale.0, "quint/loss.qnt");
     let changed = recorded_tests::changed_copy(&tree, recorded);
     std::fs::write(quint.join("loss.qnt"), changed).unwrap();
