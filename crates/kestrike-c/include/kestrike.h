@@ -158,8 +158,8 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_DATAPLANE_BATCH 108
 /*
  * `mappings`, also where its lock or its file could not be read, and where
- * the network interface it records is not on `vfio-pci` or its `config`
- * does not open
+ * the network interface it records is not on `vfio-pci`, shows another
+ * device than an ENA by its PCI id, or its `config` does not open
  */
 #define KESTRIKE_START_CONFIG_MAPPINGS 109
 /* `clients`, the list's count */
@@ -764,9 +764,11 @@ int32_t kestrike_start(const kestrike_config *config,
  * process may end; `held` names what the process keeps until then. The
  * call does not return in two cases. The first is the supervisor's
  * containment: the hosted client's supervisor holds the polling thread
- * behind an unproven stop of the port, or the teardown watchdog's thread
- * where a step of the release passed its deadline, which can stand behind
- * a proven stop of the port. The second is the function in reach: the
+ * behind an unproven stop of the port, or holds the teardown watchdog's
+ * thread where a step of the release passed its deadline, which can stand
+ * behind a proven stop of the port, or holds the recovery watchdog's
+ * thread where a recovery of the port in place passed its own deadline.
+ * The second is the function in reach: the
  * polling thread parks because the network function's bus mastering could
  * not be shown off behind a release with no proven stop of the port. A
  * program ends
