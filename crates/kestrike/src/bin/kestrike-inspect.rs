@@ -1,5 +1,5 @@
 //! ```text
-//! kestrike-inspect --image <path> --chunk-len <bytes> [--range <start>:<end>]
+//! kestrike-inspect --image <path> [--range <start>:<end>]
 //! kestrike-inspect clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped>
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
 //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
@@ -12,29 +12,30 @@
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. The image scan runs for every other command line.
 //!
-//! The image scan exits 0 when all candidates verify, empty windows included.
-//! The process exits with status 1 when a candidate fails and status 2 for
-//! a usage, open, size, read, or write error. Sizing accepts only a regular
-//! file or a block device.
-//! The scan covers the whole image by default.
+//! The scan covers the whole image by default. Each candidate verifies under
+//! the chunk length its own header states, and its line prints that length:
+//! a volume's objects stand under the volume's configured chunk length, and
+//! the checkpoint units and delta blocks of its metadata area under one I/O
+//! unit.
 //!
 //! Arguments are read as OS strings: `--image` takes any path the OS can
 //! name, its bytes passed through unchanged. Option names must be UTF-8,
-//! `--chunk-len` is a decimal `u32`, and `--range` is two decimal `u64`
-//! offsets with `start <= end <=` the image length.
+//! and `--range` is two decimal `u64` offsets with `start <= end <=` the
+//! image length.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
 
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use kestrike::failover::rollout::Family;
-use kestrike::storage::{Crc32c, RecordConfig, Window, inspect};
+use kestrike::storage::{Crc32c, Window, inspect};
 use kestrike::version::{self, Access, Format};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
@@ -803,11 +804,21 @@ mod bind_words {
     }
 }
 
-fn usage(message: &str) -> ExitCode {
-    eprintln!(
-        "kestrike-inspect: {message}; give --image <path> --chunk-len <bytes> [--range <start>:<end>]"
-    );
+const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>]
+  the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic
+  a window that starts at 0 and holds the first 32768 bytes has its two root slots read
+  exit 0: a record found, every record valid and, where the root slots are read, one whole
+  exit 1: a record failed, no record found, or the root slots read and none whole
+  exit 2: a usage, open, size, read or write error";
+
+/// `refused` returns status 2 even when writing to stderr fails.
+fn refused(sentence: std::fmt::Arguments<'_>) -> ExitCode {
+    let _ = writeln!(io::stderr(), "kestrike-inspect: {sentence}");
     ExitCode::from(2)
+}
+
+fn usage(message: &str) -> ExitCode {
+    refused(format_args!("{message}; {SCAN_USAGE}"))
 }
 
 fn main() -> ExitCode {
@@ -836,12 +847,16 @@ fn main() -> ExitCode {
 
 /// The image scan over `args`, the command line behind the program's name.
 fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
-    let (mut image, mut chunk_len, mut range) = (None::<PathBuf>, None, None);
+    // `limits_as_errors` makes writes at the process's file size limit return an error.
+    if kestrike::soak::limits_as_errors().is_err() {
+        return ExitCode::from(2);
+    }
+    let (mut image, mut range) = (None::<PathBuf>, None);
     while let Some(arg) = args.next() {
         let Some(name) = arg.to_str() else {
             return usage(&format!("unknown argument {}", arg.display()));
         };
-        if !matches!(name, "--image" | "--chunk-len" | "--range") {
+        if !matches!(name, "--image" | "--range") {
             return usage(&format!("unknown argument {name}"));
         }
         let Some(value) = args.next() else {
@@ -857,13 +872,6 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                 image = Some(PathBuf::from(&value));
                 Ok(())
             }
-            "--chunk-len" => text().and_then(|text| match text.parse::<u32>() {
-                Ok(len) => {
-                    chunk_len = Some(len);
-                    Ok(())
-                }
-                Err(_) => Err(usage("--chunk-len needs a byte count")),
-            }),
             "--range" => text().and_then(|text| {
                 match text
                     .split_once(':')
@@ -876,22 +884,18 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
                     None => Err(usage("--range needs <start>:<end> byte offsets")),
                 }
             }),
-            _ => unreachable!("the name check above admits only these three"),
+            _ => unreachable!("the name check above admits only these two"),
         };
         if let Err(code) = parsed {
             return code;
         }
     }
-    let (Some(path), Some(chunk_len)) = (image, chunk_len) else {
-        return usage("--image and --chunk-len are required");
+    let Some(path) = image else {
+        return usage("--image is required");
     };
     // `Debug` escapes the bytes a path holds that are not UTF-8, so the
     // message names the path exactly.
     let shown = format!("{path:?}");
-    let config = match (RecordConfig { chunk_len }).validate() {
-        Ok(config) => config,
-        Err(error) => return usage(&format!("--chunk-len {chunk_len}: {error:?}")),
-    };
     // `O_NONBLOCK` keeps a FIFO with no writer from blocking the open, so
     // the file-type check below refuses it. Reads of a regular file or a
     // block device are unaffected by the flag.
@@ -901,28 +905,20 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
         .open(&path)
     {
         Ok(file) => file,
-        Err(error) => {
-            eprintln!("kestrike-inspect: opening {shown}: {error}");
-            return ExitCode::from(2);
-        }
+        Err(error) => return refused(format_args!("opening {shown}: {error}")),
     };
     match file.metadata().map(|meta| meta.file_type()) {
         Ok(kind) if kind.is_file() || kind.is_block_device() => {}
         Ok(_) => {
-            eprintln!("kestrike-inspect: sizing {shown}: not a regular file or block device");
-            return ExitCode::from(2);
+            return refused(format_args!(
+                "sizing {shown}: not a regular file or block device"
+            ));
         }
-        Err(error) => {
-            eprintln!("kestrike-inspect: sizing {shown}: {error}");
-            return ExitCode::from(2);
-        }
+        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
     }
     let len = match file.seek(SeekFrom::End(0)) {
         Ok(len) => len,
-        Err(error) => {
-            eprintln!("kestrike-inspect: sizing {shown}: {error}");
-            return ExitCode::from(2);
-        }
+        Err(error) => return refused(format_args!("sizing {shown}: {error}")),
     };
     let (start, end) = range.unwrap_or((0, len));
     let window = match Window::new(start, end, len) {
@@ -933,12 +929,15 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             ));
         }
     };
-    let mut out = BufWriter::new(io::stdout().lock());
+    let mut out = match io::stdout().as_fd().try_clone_to_owned() {
+        Ok(out) => BufWriter::new(File::from(out)),
+        Err(error) => return refused(format_args!("standard output: {error}")),
+    };
     let mut output_failed = false;
     let mut emit =
         |line: &dyn Display| writeln!(out, "{line}").inspect_err(|_| output_failed = true);
     let result = emit(&format_args!("image {shown} ({len} bytes)"))
-        .and_then(|()| inspect(&file, window, Crc32c::detect(), &config, |f| emit(&f)))
+        .and_then(|()| inspect(&file, window, Crc32c::detect(), |f| emit(&f)))
         .and_then(|report| emit(&report).map(|()| report));
     let result = result.and_then(|report| {
         out.flush()
@@ -946,7 +945,7 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             .map(|()| report)
     });
     match result {
-        Ok(report) if report.verified() => ExitCode::SUCCESS,
+        Ok(report) if report.whole() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err(error) => {
             let step = if output_failed {
@@ -954,8 +953,7 @@ fn scan(mut args: impl Iterator<Item = OsString>) -> ExitCode {
             } else {
                 "reading"
             };
-            eprintln!("kestrike-inspect: {step} {shown}: {error}");
-            ExitCode::from(2)
+            refused(format_args!("{step} {shown}: {error}"))
         }
     }
 }

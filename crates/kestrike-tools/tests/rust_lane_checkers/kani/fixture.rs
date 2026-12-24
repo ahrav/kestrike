@@ -165,6 +165,34 @@ fn a_repeated_pr_name_leaves_the_batch_plan_unchanged() {
     );
 }
 
+fn listed_by_source<'a>(declaration: &Value, names: impl Iterator<Item = &'a String>) -> Value {
+    let sources: Vec<String> = items(member(declaration, "sources"))
+        .iter()
+        .map(string)
+        .collect();
+    let module = |source: &str| {
+        let below = source
+            .strip_prefix("crates/kestrike/src/")
+            .and_then(|below| below.strip_suffix(".rs"))
+            .unwrap_or_else(|| panic!("{source} is no Rust file of the package"));
+        format!("{}::", below.replace('/', "::"))
+    };
+    let mut files: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    for name in names {
+        let source = sources
+            .iter()
+            .filter(|source| name.starts_with(&module(source)))
+            .max_by_key(|source| source.len())
+            .unwrap_or_else(|| panic!("no declared source holds {name}"));
+        files.entry(source).or_default().push(text(name));
+    }
+    let keyed = files
+        .into_iter()
+        .map(|(source, names)| (source, Value::Array(names)))
+        .collect();
+    object(vec![("standard-harnesses", object(keyed))])
+}
+
 pub(super) struct BatchLane {
     pub(super) lane: Lane,
     pub(super) top: PathBuf,
@@ -193,13 +221,7 @@ impl BatchLane {
             "pr",
         );
         let scheduled = planned(&declaration, harnesses.keys().cloned(), "scheduled");
-        let listing = object(vec![(
-            "standard-harnesses",
-            object(vec![(
-                "src/lib.rs",
-                Value::Array(harnesses.keys().map(text).collect()),
-            )]),
-        )]);
+        let listing = listed_by_source(&declaration, harnesses.keys());
         written(&lane.path("listing.json"), json::line(&listing));
         let table: String = harnesses
             .into_iter()
@@ -360,16 +382,14 @@ set -eu
 case " $* " in
   *" config "*) echo '{}' ; exit 0 ;;
 esac
-if [ -n "${STUB_GATED:-}" ] && [ "$1" = kani ]; then
-    case " $* " in
-        *" --lib "*) ;;
-        *) printf 'error: %s\n' "$STUB_GATED" >&2; exit 101 ;;
-    esac
-fi
 if [ "$1 ${2:-} ${3:-}" = 'kani --lib list' ]; then
     [ -n "${STUB_NO_LISTING:-}" ] || cp "$STUB_LISTING" kani-list.json
     exit 0
 fi
+case "$1 ${2:-} ${3:-} ${4:-}" in
+    'kani -p kestrike --lib') ;;
+    *) printf 'error: the batch %s names no library target\n' "$*" >&2; exit 101 ;;
+esac
 names=()
 while [ "$#" -gt 0 ]; do
     if [ "$1" = --harness ]; then names+=("$2"); shift; fi
