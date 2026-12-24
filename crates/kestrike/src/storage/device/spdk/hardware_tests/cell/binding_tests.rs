@@ -11774,8 +11774,7 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let lent = (what == LENT_TO).then(Scratch::new);
-    let root = lent.as_ref().map(|lent| lent.path().to_str());
-    let env = root.map(|root| (LENT, root.expect("the lent root's path is text")));
+    let env = lent.as_ref().map(|lent| (LENT, lent.path().as_os_str()));
     let child =
         crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, env.as_slice());
     let child = child.unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"));
