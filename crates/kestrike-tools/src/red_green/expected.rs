@@ -156,14 +156,20 @@ const TIMED: &str = r"( <(0|[1-9][0-9]*)\.[0-9]{3}s>)?";
 
 /// libtest writes one color selection ahead of a colored word. `COLOR` takes a sequence with a
 /// nonzero parameter as that selection.
-const COLOR: &str = r"\x1b\[[0-9;]*[1-9][0-9;]*m";
+const COLOR: &str = concat!(
+    r"(?:\x1b\[|\xed\xb2\x9b)(?:[0-9]*;)*",
+    r"0*(?:[1-9]|[12][0-9]|3[0-8]|4[0-8]|[5-9][0-9]|[1-9][0-9]{2,})(?:;[0-9]*)*m",
+);
 
 /// `SEQUENCE` matches one terminal sequence after an outcome or around its reported time,
 /// including a trailing Shift In byte (`\x0f`) on a reset.
-const SEQUENCE: &str = r"\x1b(\[0?m\x0f?|\[[0-9;]*m|\(B)";
+const SEQUENCE: &str = r"(?:\x1b(\[0?m(\x0f(\$<2>)?)?|\[[0-9;]*m|\(B)|\xed\xb2\x9b[0-9;]*m)";
 
 /// `RESET` matches a terminal's `sgr0` sequence, which libtest emits after a colored word.
-const RESET: &str = r"(\x1b\(B\x1b\[m|\x1b\[m\x1b\(B|\x1b\[0?m\x0f?|\x1b\[0;10m)";
+const RESET: &str = concat!(
+    r"(\x1b\(B\x1b\[m|\x1b\[m\x1b\(B|\x1b\[0?m(\x0f(\$<2>)?)?|\x1b\[0;10m",
+    r"|\xed\xb2\x9b0m\x1b\(B)",
+);
 
 pub const QUOTE: &str = "| ";
 

@@ -1118,6 +1118,18 @@ fn a_sequence_ahead_of_an_outcome_with_none_behind_the_word_stays_text() {
     rows.extend([
         (
             format!("test {TEST} ... {EXPECT}\u{1b}[39mFAILED\u{1b}[m\n"),
+            format!("\0{EXPECT}\u{1b}[39m\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[39;49mFAILED\u{1b}[m\u{f}$<2>\n"),
+            format!("\0{EXPECT}\u{1b}[39;49m\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[0;49mok\u{1b}[m\n"),
+            format!("\0{EXPECT}\u{1b}[0;49m\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[1;39mFAILED\u{1b}[m\n"),
             format!("\0{EXPECT}\0\n"),
         ),
         (
@@ -1478,5 +1490,44 @@ fn a_line_behind_an_opening_is_copied_into_one_buffer_of_its_final_size() {
     assert!(
         asked < 9 * LONG / 2,
         "{asked} bytes asked for a kept line of {LONG} bytes"
+    );
+}
+
+#[test]
+fn an_outcome_reads_the_same_under_a_padded_reset_and_under_the_8_bit_csi() {
+    let test = Text::from(TEST);
+    let opening = format!("test {TEST} ... ");
+    let samples = b":           0.36 ns/iter (+/- 0.00)";
+    let text = |bytes: &[u8]| Text::from_os(OsStr::from_bytes(bytes));
+    let rows: [(&[u8], &[u8], &[u8]); 9] = [
+        (opening.as_bytes(), b"FAILED\x1b[m\x0f$<2>", b"\0"),
+        (opening.as_bytes(), b"ok\x1b[m\x0f$<2>", b"\0"),
+        (b"", b"FAILED\x1b[m\x0f$<2>", b"\0"),
+        (
+            opening.as_bytes(),
+            b"trace\x1b[m\x0f$<2>",
+            b"\0trace\x1b[m\x0f$<2>",
+        ),
+        (opening.as_bytes(), b"\x9b31mFAILED\x9b0m\x1b(B", b"\0"),
+        (opening.as_bytes(), b"\x9b32mok\x9b0m\x1b(B", b"\0"),
+        (b"", b"\x9b31mFAILED\x9b0m\x1b(B", b"\0"),
+        (opening.as_bytes(), b"bench\x1b[m\x0f$<2>", b"\0"),
+        (opening.as_bytes(), b"\x9b36mbench\x9b0m\x1b(B", b"\0"),
+    ];
+    for (at, (opening, outcome, wanted)) in rows.into_iter().enumerate() {
+        let sampled: &[u8] = if at < 7 { b"" } else { samples };
+        let output = [opening, outcome, sampled].concat();
+        assert_eq!(
+            unframed(&output, &test, STREAMS[0]),
+            text(wanted),
+            "{output:?}"
+        );
+    }
+    let appended = [opening.as_bytes(), b"trace\x9b31mFAILED\x9b0m\x1b(B"].concat();
+    assert_eq!(unframed(&appended, &test, STREAMS[0]), text(b"\0trace\0"));
+    let selected = [opening.as_bytes(), b"trace\x9b39mFAILED"].concat();
+    assert_eq!(
+        unframed(&selected, &test, STREAMS[0]),
+        text(b"\0trace\x9b39m\0")
     );
 }
