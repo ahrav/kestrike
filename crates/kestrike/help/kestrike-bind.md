@@ -37,9 +37,9 @@ build declares, and exits 0, or 1 where the executable could not be read,
 which it prints as `build=unread`, or the print could not be written. It
 is read ahead of the parser and of the privilege check, opens no state
 directory and changes nothing. A word behind `build`, `--help` and `-h`
-among them, is refused with exit 2 and no print. The word is read as the
-first argument alone: in every other place the parser reads `build` as it
-reads any text there.
+among them, is refused with the usage line and exit 2, and no print. The
+word is read as the first argument alone: in every other place the parser
+reads `build` as it reads any text there.
 
 `--kind` states what the volume is, `ebs` when absent. `--serial` states
 the controller's serial. The bind finds the controller by the stated
@@ -640,9 +640,8 @@ lines:
   `<option> needs UTF-8`, `<option> needs` with the grammar of its value,
   `<option> given twice`, `choose one action`,
   `--kind and --serial need --volume`,
-  `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`
-  or `--wc-manifest is required`.
-- `build takes no argument`, with exit 2: a word stands behind `build`.
+  `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`,
+  `--wc-manifest is required` or `build takes no argument`.
 - `the help text: <error>`: standard output refused the help text.
 - `must run as root`: the effective user is another than root.
 - `must run in the host's PID namespace`, and

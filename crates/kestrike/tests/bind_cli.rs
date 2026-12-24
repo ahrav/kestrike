@@ -636,8 +636,9 @@ fn a_usage_refusal_exits_2_over_a_stream_that_refuses_every_write() {
 }
 
 /// `kestrike-bind build` prints the binder's own build and exits 0 ahead of the privilege check, so a user
-/// other than root reads it, and a word behind `build` is refused with status 2 and no print, also where the
-/// refusal's line cannot be written, on a device that takes no byte and at the process's file size limit.
+/// other than root reads it, and a word behind `build` is a usage refusal: status 2, no print and the usage
+/// line, whose text stands written out here, also where that line cannot be written, on a device that takes
+/// no byte and at the process's file size limit.
 /// `build` behind `--release` is an unknown argument. The two refused command lines that name a release name
 /// a state directory of the case's own, which stays absent: a binder that took either for a release would
 /// work on that directory and on no other.
@@ -655,7 +656,7 @@ fn build_prints_the_binder_s_build_with_no_privilege_and_refuses_a_word_behind_i
     assert_eq!(refused.stdout, b"");
     assert_eq!(
         String::from_utf8_lossy(&refused.stderr),
-        "kestrike-bind: build takes no argument\n"
+        "kestrike-bind: build takes no argument; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements\n"
     );
     let behind = bind(&[named[0], named[1], "--release".as_ref(), "build".as_ref()]);
     assert_eq!(behind.status.code(), Some(2));

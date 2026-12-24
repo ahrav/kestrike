@@ -13,7 +13,7 @@
 //! `build`, as the first argument alone, prints this program's own build, the SHA-256 of its executable and
 //! the format set it declares, as `kestrike::failover::rollout::print` states the text, and exits 0, or 1
 //! where the executable could not be read or the print could not be written. It needs no privilege, reads no
-//! state directory and changes nothing; a word behind it is refused with status 2.
+//! state directory and changes nothing; a word behind it is a usage refusal, with status 2.
 //!
 #![doc = include_str!("../../help/kestrike-bind.md")]
 
@@ -1326,15 +1326,7 @@ fn main() -> ExitCode {
             args.next();
             match args.next() {
                 None => ExitCode::from(kestrike::failover::rollout::print::word()),
-                Some(_) => {
-                    // The refusal's line goes out behind the file size limit's signal taken as a write's error and
-                    // through the writer that does not panic, so a standard error that takes no byte changes no
-                    // status.
-                    if kestrike::soak::limits_as_errors().is_ok() {
-                        kestrike::soak::complain("kestrike-bind: build takes no argument");
-                    }
-                    ExitCode::from(2)
-                }
+                Some(_) => usage("build takes no argument"),
             }
         }
         _ => bound(args),
@@ -3304,7 +3296,7 @@ mod tests {
         ),
         (
             "`build takes no argument`",
-            "\"kestrike-bind: build takes no argument\"",
+            "usage(\"build takes no argument\")",
         ),
         (
             "`the help text: <error>`",
@@ -3374,7 +3366,7 @@ mod tests {
                     .matches("usage(&format!(\"{name} needs UTF-8\"))")
                     .count(),
             ),
-            (10, 14, 1),
+            (10, 15, 1),
             "(the binary's sites of a line on standard error, of a usage line with its definition, and of a \
              value outside UTF-8): a new site names its line in the list above and in the help"
         );
