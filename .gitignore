@@ -1,4 +1,5 @@
 /target
+target/
 **/*.rs.bk
 /crates/kestrike/fuzz/Cargo.lock
 
