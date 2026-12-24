@@ -471,8 +471,15 @@ pub(crate) fn generate_closing(
         }
         meta.insert(key, Value::Object(record(model.style, &digest, trace)));
         data.insert("#meta", Value::Object(meta));
+        let text = json::dump(&Value::Object(data));
+        if !u64::try_from(text.len()).is_ok_and(|held| held <= LIMIT) {
+            return Err(format!(
+                "{}: the rewritten trace holds more than {LIMIT} bytes",
+                file.display()
+            ));
+        }
         let staged = directory.join(format!("{leaf}.new"));
-        replace(&file, &staged, mode, &json::dump(&Value::Object(data)))?;
+        replace(&file, &staged, mode, &text)?;
     }
     Ok(())
 }

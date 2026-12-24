@@ -1545,6 +1545,64 @@ fn the_writers_bound_is_the_judges_bound() {
 }
 
 #[test]
+fn a_rewrite_past_the_readers_bound_is_refused_and_one_at_the_bound_is_published() {
+    use super::write::LIMIT;
+
+    const OPEN: &str = r##"{"#meta":{"format":"ITF"},"states":[{}],"pad":""##;
+    let limit = usize::try_from(LIMIT).expect("the bound fits a usize");
+    super::write::fits(limit + 1).expect("the soft RLIMIT_FSIZE admits a file past the bound");
+    let scratch = Scratch::new("rewrite-bound");
+    let quint = scratch.0.join("quint");
+    script(
+        &quint,
+        "#!/bin/sh\nfor arg; do out=$arg; done\ncp ../../raw \"$out\"\n",
+    );
+    let padded = |length: usize| {
+        let pad = "a".repeat(length - OPEN.len() - 2);
+        fs::write(scratch.0.join("raw"), format!("{OPEN}{pad}\"}}"))
+            .expect("the raw trace is written");
+    };
+    let rewritten = |name: &str| {
+        let output = scratch.0.join(name);
+        let outcome = generate(
+            &tools::gate_fixtures::MODEL,
+            &checkout(),
+            quint.as_os_str(),
+            &output,
+            &[seeded("first", 0)],
+            keep,
+        );
+        (outcome, output.join("first.itf.json"))
+    };
+    let held = |file: &Path| fs::metadata(file).expect("the trace has a status").len();
+    padded(100);
+    let (outcome, file) = rewritten("short");
+    assert_eq!(outcome, Ok(()));
+    let growth = usize::try_from(held(&file)).expect("the length fits a usize") - 100;
+    assert!(growth > 1, "the record lengthens the trace: {growth}");
+    padded(limit - growth);
+    let (outcome, file) = rewritten("at");
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(held(&file), LIMIT);
+    assert!(recorded(&file).is_ok(), "the reader takes the trace");
+    padded(limit - growth + 1);
+    let (outcome, file) = rewritten("past");
+    assert_eq!(
+        outcome,
+        Err(format!(
+            "{}: the rewritten trace holds more than {LIMIT} bytes",
+            file.display()
+        ))
+    );
+    assert_eq!(held(&file), LIMIT - growth as u64 + 1, "Quint's bytes stay");
+    let staged = scratch.0.join("past/first/first.itf.json.new");
+    assert!(
+        fs::symlink_metadata(&staged).is_err(),
+        "the refusal precedes the new file"
+    );
+}
+
+#[test]
 fn a_link_at_a_trace_or_model_path_fails_the_open() {
     use std::os::unix::fs::OpenOptionsExt;
 
