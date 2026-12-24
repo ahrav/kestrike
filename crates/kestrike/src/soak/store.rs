@@ -945,12 +945,10 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     #[cfg(test)]
     behind(Admission::State);
     let named = lock.directory().anchored().join(STORE_DIR);
-    let shared = || {
-        format!(
-            "soak store: {} is not a private directory of this user; {PRIVATE_STORE}",
-            lock.state_dir().join(STORE_DIR).display()
-        )
-    };
+    let shown = lock.state_dir().join(STORE_DIR);
+    let shown = shown.display();
+    let shared =
+        || format!("soak store: {shown} is not a private directory of this user; {PRIVATE_STORE}");
     let refused_open = |error: io::Error| match error.raw_os_error() {
         Some(libc::ELOOP | libc::ENOTDIR) => shared(),
         _ => failed(error),
@@ -962,8 +960,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     return Err(format!(
-                        "soak store: an entry took {} behind this run's first open of that name",
-                        lock.state_dir().join(STORE_DIR).display()
+                        "soak store: an entry took {shown} behind this run's first open of that name"
                     ));
                 }
                 Err(error) => return Err(failed(error)),
@@ -979,12 +976,8 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     };
     #[cfg(test)]
     behind(Admission::Store);
-    let other_mount = || {
-        format!(
-            "soak store: {} stands on another mount than the state directory",
-            lock.state_dir().join(STORE_DIR).display()
-        )
-    };
+    let other_mount =
+        || format!("soak store: {shown} stands on another mount than the state directory");
     if !lock.directory().shares_mount(&dir.0).map_err(failed)? {
         return Err(other_mount());
     }
@@ -993,8 +986,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
         // A directory removed behind its open reads as empty and keeps its owner and mode; its link count is 0.
         if meta.nlink() == 0 {
             return Err(format!(
-                "soak store: the directory this run holds at {} was removed",
-                lock.state_dir().join(STORE_DIR).display()
+                "soak store: the directory this run holds at {shown} was removed"
             ));
         }
         if meta.uid() != owner || meta.mode() & 0o077 != 0 {
@@ -1021,8 +1013,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
         let mut entries = std::fs::read_dir(dir.itself()).map_err(failed)?;
         if entries.next().transpose().map_err(failed)?.is_some() {
             return Err(format!(
-                "soak store: {} holds an entry at the open behind its create",
-                lock.state_dir().join(STORE_DIR).display()
+                "soak store: {shown} holds an entry at the open behind its create"
             ));
         }
         #[cfg(test)]

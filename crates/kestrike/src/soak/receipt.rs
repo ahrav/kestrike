@@ -802,8 +802,8 @@ enum Listed {
     Spelled(Vec<(OsString, HeldDirectory)>),
 }
 
-/// `listed` contains the names from the `state` listing that match [`STORE_DIR`] under ASCII case folding. Where
-/// [`STORE_DIR`] names no entry, `listed_store` opens each listed name as a directory without following a link. A
+/// `listed` is the `state` listing. Where [`STORE_DIR`] names no entry, `listed_store` opens each listed name that
+/// matches [`STORE_DIR`] under ASCII case folding as a directory without following a link. A
 /// case-folding directory resolves each such spelling to the store, so the alias scan checks each directory opened.
 ///
 /// # Errors
@@ -848,18 +848,19 @@ fn listed_store(state: &HeldDirectory, listed: &[OsString]) -> Result<Listed, St
 /// error, including `NotFound`, for listed state records and listed entries in scanned directories.
 fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, String> {
     let shown = state.state_dir();
-    let same = |directory: &HeldDirectory, mount: u64, shown: &Path, name: &OsStr, listed: bool| {
-        match scanned_entry(directory, mount, name) {
+    let state = state.directory();
+    let above = state.place().map_err(state_lookup)?.mount;
+    let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr, listed: bool| {
+        let scanned = scanned_entry(directory, above, name);
+        match scanned {
             Ok(record) => Ok((record.dev(), record.ino()) == (own.dev(), own.ino())),
             Err(error) if !listed && error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(format!("receipt: {}: {error}", shown.join(name).display())),
         }
     };
-    let state = state.directory();
-    let above = state.place().map_err(state_lookup)?.mount;
     for name in FIXED {
         for staged in [name.to_owned(), format!("{name}{STAGING_SUFFIX}")] {
-            if same(state, above, shown, OsStr::new(&staged), false)? {
+            if same(state, shown, OsStr::new(&staged), false)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {staged} record"));
             }
         }
@@ -876,13 +877,8 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
     if let Some(pause) = BEHIND_STATE_LISTING.take() {
         pause();
     }
-    let listed: Vec<OsString> = names
-        .iter()
-        .filter(|name| name.as_bytes().eq_ignore_ascii_case(STORE_DIR.as_bytes()))
-        .cloned()
-        .collect();
-    for name in names {
-        if listed_record(name.as_bytes()) && same(state, above, shown, &name, true)? {
+    for name in &names {
+        if listed_record(name.as_bytes()) && same(state, shown, name, true)? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {} record",
                 name.to_string_lossy()
@@ -905,7 +901,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
             pause();
         }
         for name in names {
-            if same(directory, above, &shown.join(spelling), &name, true)? {
+            if same(directory, &shown.join(spelling), &name, true)? {
                 return Err(format!(
                     "KESTRIKE_SOAK_RECEIPT names the {}/{} record",
                     spelling.to_string_lossy(),
@@ -915,7 +911,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
         }
         Ok(())
     };
-    let store = match listed_store(state, &listed)? {
+    let store = match listed_store(state, &names)? {
         Listed::Store(store) => store,
         Listed::Spelled(spelled) => {
             for (spelling, directory) in &spelled {
