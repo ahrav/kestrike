@@ -126,6 +126,124 @@ fn a_sigterm_closes_the_run_behind_one_notice_that_starts_close_requested_by_sig
     );
 }
 
+const BANNER: &str = "owner serving until 600s or SIGTERM\n";
+
+fn piped_standard_error() -> (
+    std::os::fd::OwnedFd,
+    std::io::PipeReader,
+    std::io::PipeWriter,
+) {
+    use std::os::fd::{AsFd, AsRawFd};
+    let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    // SAFETY: `writer` keeps the source descriptor open during `dup2`; the redirection affects descriptor 2 in
+    // the child process.
+    assert_eq!(unsafe { libc::dup2(writer.as_raw_fd(), 2) }, 2);
+    (saved, reader, writer)
+}
+
+fn filled(writer: &mut std::io::PipeWriter, held: usize) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    // SAFETY: `writer` is a live pipe descriptor, and `F_GETPIPE_SZ` reads its capacity.
+    let capacity = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    let capacity = usize::try_from(capacity).expect("the pipe states its capacity");
+    writer.write_all(&vec![b'.'; capacity - held]).unwrap();
+    let mut full = libc::pollfd {
+        fd: writer.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `full` is one initialized `pollfd`, which `poll` reads and writes.
+    let ready = unsafe { libc::poll(&raw mut full, 1, 0) };
+    assert_eq!(ready, 0, "premise: the pipe is at its capacity");
+}
+
+fn drained(
+    saved: std::os::fd::OwnedFd,
+    mut reader: std::io::PipeReader,
+    writer: std::io::PipeWriter,
+) -> Vec<u8> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    // SAFETY: `saved` is a live descriptor this function owns, and `dup2` repoints descriptor 2 at it.
+    assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+    drop(writer);
+    let mut held = Vec::new();
+    reader.read_to_end(&mut held).unwrap();
+    held
+}
+
+#[test]
+fn a_sigterm_closes_the_run_where_standard_error_is_a_pipe_that_filled_behind_the_banner_and_nobody_reads()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigterm_closes_the_run_where_standard_error_is_a_pipe_that_filled_behind_the_banner_and_nobody_reads",
+        Duration::from_secs(120),
+        || {
+            let (saved, reader, mut writer) = piped_standard_error();
+            let serving = super::bound::announced(Duration::from_secs(600));
+            filled(&mut writer, BANNER.len());
+            // SAFETY: `raise` targets the calling thread after `announced` installs the process's SIGTERM handler.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            let (done, ended) = std::sync::mpsc::channel();
+            let run = std::thread::spawn(move || {
+                let _ = done.send(silent_gate_outcome(PATIENT));
+            });
+            let outcome = ended.recv_timeout(Duration::from_secs(30));
+            let held = drained(saved, reader, writer);
+            assert_eq!(
+                outcome,
+                Ok(Ok(Some(SoakFailure::Interrupted))),
+                "the close notice ends at its bound, and the run records the interrupt, stops its controller \
+                 and drains"
+            );
+            run.join().unwrap();
+            let (banner, filler) = held.split_at(BANNER.len());
+            assert_eq!(banner, BANNER.as_bytes(), "the banner keeps its bytes");
+            assert!(
+                filler.iter().all(|byte| *byte == b'.'),
+                "the close notice the bound ended left no byte in the pipe"
+            );
+            drop(serving);
+        },
+    );
+}
+
+#[test]
+fn the_serving_banner_ends_at_its_bound_where_standard_error_is_a_full_pipe_nobody_reads() {
+    crate::exact_child::run(
+        "soak::bound_tests::the_serving_banner_ends_at_its_bound_where_standard_error_is_a_full_pipe_nobody_reads",
+        Duration::from_secs(120),
+        || {
+            let (saved, reader, mut writer) = piped_standard_error();
+            filled(&mut writer, 0);
+            let (done, announced) = std::sync::mpsc::channel();
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let owner = std::thread::spawn(move || {
+                let began = std::time::Instant::now();
+                let serving = super::bound::announced(Duration::from_secs(600));
+                let _ = done.send(began.elapsed());
+                let _ = held.recv();
+                drop(serving);
+            });
+            let waited = announced.recv_timeout(Duration::from_secs(30));
+            let filler = drained(saved, reader, writer);
+            let waited = waited.expect("the banner's write ends at its bound");
+            assert!(
+                waited >= Duration::from_secs(1),
+                "the banner had its one second: {waited:?}"
+            );
+            assert!(
+                filler.iter().all(|byte| *byte == b'.'),
+                "the banner the bound ended left no byte in the pipe"
+            );
+            drop(release);
+            owner.join().unwrap();
+        },
+    );
+}
+
 const GATE_ADDRESS: &str = "scripted:soak-authority";
 
 /// Drives a 50 ms run under `config` whose controller samples enabled and
@@ -264,6 +382,127 @@ fn a_stop_that_stays_unproven_parks_the_run_when_standard_error_cannot_be_writte
                 "the run parks at its volume's close, behind the gate's Register"
             );
             std::thread::sleep(PARKED_FOR.saturating_sub(began.elapsed()));
+            assert!(!run.is_finished(), "the run ended instead of parking");
+            assert!(
+                scripted_attached(GATE_ADDRESS),
+                "the parked run keeps its controller attached"
+            );
+        },
+    );
+}
+
+const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines";
+
+#[test]
+fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_the_park_s_act_ahead_of_the_park_s_notice()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_the_park_s_act_ahead_of_the_park_s_notice",
+        Duration::from_secs(120),
+        || {
+            use std::os::fd::{AsFd, AsRawFd};
+            let dir = state("park-lines");
+            let log = dir.join("standard-error");
+            let file = fs::File::create(&log).unwrap();
+            let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+            // SAFETY: `file` keeps the source descriptor open during `dup2`; the redirection affects descriptor 2
+            // in the child process.
+            assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), 2) }, 2);
+            let (parked, park) = std::sync::mpsc::channel();
+            let run = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = parked.send(why.to_owned());
+                })));
+                silent_gate_outcome(IMPATIENT)
+            });
+            let held = park.recv_timeout(Duration::from_secs(60));
+            // SAFETY: `saved` is a live descriptor this case owns, and `dup2` repoints descriptor 2 at it.
+            assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+            assert_eq!(
+                held,
+                Ok("the volume's stop stayed unproven".to_owned()),
+                "premise: the run parks at its volume's close"
+            );
+            assert!(!run.is_finished(), "premise: the run parked");
+            let printed = fs::read_to_string(&log).unwrap();
+            remove(&dir);
+            let expected = format!(
+                "kestrike-soak: NeverServing\n\
+                 kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
+                 {PARK_ACT}\n\
+                 kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n"
+            );
+            assert!(
+                printed.ends_with(&expected),
+                "the failure, its cause and the park's act, then the park's notice: {printed}"
+            );
+            assert!(
+                !printed.contains("run the soak again") && !printed.contains("run again"),
+                "a parked run prints no act that says to run again: {printed}"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_park_s_lines_hold_the_park_s_act_behind_a_failure_of_any_act_and_behind_no_recorded_failure() {
+    use super::bound::park_lines;
+    use crate::storage::MetadataOutcome;
+    assert_eq!(
+        park_lines(None),
+        format!("kestrike-soak: the soak recorded no failure ahead of this park\n{PARK_ACT}")
+    );
+    let zeroing = SoakFailure::Metadata {
+        outcome: MetadataOutcome::FormatMismatch,
+    };
+    let restore = SoakFailure::Metadata {
+        outcome: MetadataOutcome::StaleSession,
+    };
+    let rerun = SoakFailure::Interrupted;
+    for failure in [rerun, zeroing, restore, no_space(), SoakFailure::Untracked] {
+        assert_eq!(
+            park_lines(Some(failure)),
+            format!("kestrike-soak: {failure:?}\nkestrike-soak: cause: {failure}\n{PARK_ACT}")
+        );
+    }
+}
+
+#[test]
+fn a_run_parks_where_standard_error_is_a_pipe_whose_reader_closed_under_the_default_action_of_sigpipe()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_parks_where_standard_error_is_a_pipe_whose_reader_closed_under_the_default_action_of_sigpipe",
+        Duration::from_secs(120),
+        || {
+            use std::os::fd::AsRawFd;
+            // SAFETY: `SIG_DFL` selects the kernel's default action, and the call changes the disposition of
+            // `SIGPIPE` alone.
+            let earlier = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+            assert_ne!(earlier, libc::SIG_ERR, "SIGPIPE takes its default action");
+            assert_eq!(
+                signal_state(libc::SIGPIPE),
+                (libc::SIG_DFL, false),
+                "premise: SIGPIPE has its default action and is open on this thread, whose mask the run's \
+                 thread and its output thread inherit"
+            );
+            let (saved, reader, writer) = piped_standard_error();
+            drop(reader);
+            let (parked, park) = std::sync::mpsc::channel();
+            let run = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = parked.send(why.to_owned());
+                })));
+                silent_gate_outcome(IMPATIENT)
+            });
+            let held = park.recv_timeout(Duration::from_secs(60));
+            // SAFETY: `saved` is a live descriptor this case owns, and `dup2` repoints descriptor 2 at it.
+            assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+            drop(writer);
+            assert_eq!(
+                held,
+                Ok("the volume's stop stayed unproven".to_owned()),
+                "the run reaches its park behind the lines the closed pipe refused"
+            );
             assert!(!run.is_finished(), "the run ended instead of parking");
             assert!(
                 scripted_attached(GATE_ADDRESS),
@@ -604,8 +843,37 @@ fn the_smoke_soak_s_watermark_is_the_structural_floor_of_one_promise() {
         .expect("the smoke configuration");
     let marks = validated.volume().maintenance.expect("watermarks");
     assert_eq!(validated.largest_geometry().total_units(), 49);
-    assert_eq!((marks.retired_units, marks.low_units), (49, 99));
-    assert_eq!(validated.structural_floor(1), Ok(99));
+    assert_eq!(
+        (marks.retired_units, marks.low_units),
+        (99, 149),
+        "the allowance is 2 * 49 + 1 = 99 units, and the floor is the reserve, one promise and the allowance: 1 + 49 + 99 = 149"
+    );
+    assert_eq!(validated.structural_floor(1), Ok(149));
+}
+
+#[test]
+fn every_composition_holds_the_chunk_length_and_the_header_version_its_volumes_were_written_with() {
+    const PLANNED: &str = "a change of this value makes every cached object of every volume unreadable: it is a \
+                           planned cold open of each volume, and the row RECORD-FORMAT of \
+                           docs/storage-assumptions.md states what such a change takes";
+    assert_eq!(
+        crate::storage::RECORD_HEADER_VERSION,
+        3,
+        "the record header version that the build writes and reads: {PLANNED}"
+    );
+    let soak = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
+        .expect("the smoke configuration");
+    let fixture = crate::storage::test_volume_with(1 << 20, 64, 4);
+    let chunks = [
+        ("the soak's composition", soak.volume().record.chunk_len),
+        ("the fixture volume", fixture.record.chunk_len),
+    ];
+    for (composition, chunk_len) in chunks {
+        assert_eq!(
+            chunk_len, 8192,
+            "the chunk length of {composition}: {PLANNED}"
+        );
+    }
 }
 
 #[test]
@@ -1652,6 +1920,66 @@ fn a_stop_refused_at_unregistration_after_a_run_returns_its_error_with_the_stora
     );
 }
 
+#[test]
+fn a_stop_refused_behind_a_recorded_failure_names_the_failure_in_its_error_and_in_the_receipt() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_stop_refused_behind_a_recorded_failure_names_the_failure_in_its_error_and_in_the_receipt",
+        Duration::from_secs(120),
+        || {
+            use super::bound::{Begun, guarded};
+            const ADDRESS: &str = "scripted:soak-stop-behind-failure";
+            let (env, arena) = (Environment::detached(), serving_arena());
+            let (mut storage, _log) = logged_soak_storage();
+            let mut registration = registration_tests::registered(&env, &arena);
+            let mut disk = granting(ADDRESS, &mut registration);
+            serve(&mut disk);
+            let _live = registration.device_attached();
+            scripted_registers(false);
+            let bound = BoundConfig {
+                run: Duration::from_millis(50),
+                ..SMOKE_BOUND
+            };
+            let mut written = Vec::new();
+            let receipt = Begun {
+                receipt: &mut written,
+                begun: false,
+            };
+            let outcome = guarded(receipt, PATIENT.patience, |_, receipt| {
+                let limits = (serving(), crate::storage::next_session());
+                let driven = drive(
+                    &mut storage,
+                    &arena,
+                    registration,
+                    disk,
+                    PATIENT,
+                    limits,
+                    &bound,
+                    receipt,
+                );
+                driven.and_then(|(outcome, _watchdog)| outcome)
+            });
+            let error = outcome.expect_err("the registration keeps a device that proved no stop");
+            assert!(
+                error.starts_with("unregister: ") && error.contains("the failure NeverServing"),
+                "the stop's error names the failure the run recorded: {error}"
+            );
+            let text = String::from_utf8(written).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            let [.., lifecycle, last] = lines.as_slice() else {
+                panic!("the receipt holds a lifecycle line and a last line: {text}");
+            };
+            assert!(
+                lifecycle.contains("\"failure\": \"Some(NeverServing)\""),
+                "{lifecycle}"
+            );
+            assert!(
+                last.contains("\"concluded\": \"error\"") && last.contains("NeverServing"),
+                "the receipt's last line names the failure beside the stop's error: {last}"
+            );
+        },
+    );
+}
+
 type Register = for<'a> fn(&'a Environment, &'a BufferArena<TestPlatform>) -> ArenaRegistration<'a>;
 
 /// A driver leased from another registration supplies the mismatched stop
@@ -2538,7 +2866,7 @@ fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the
             },
         };
         let file = setup.state.join("mappings");
-        let ((), (nvme, _, opened, _)) = receipted(&host, &mut setup.lock, |_| {
+        let ((), _, (nvme, _, opened, _)) = receipted(&host, &mut setup.lock, |_| {
             let mut mappings = crate::bind::Mappings::read_regular(&file).unwrap();
             mappings.nvme = Some(changed.clone());
             mappings.write(&file).unwrap();
@@ -2596,7 +2924,7 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     let host = setup.host().clone();
     mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
     let state = setup.state.clone();
-    let (stored, (_, reach, ..)) = receipted(&host, &mut setup.lock, |locked| {
+    let (stored, _, (_, reach, ..)) = receipted(&host, &mut setup.lock, |locked| {
         assert_eq!(locked.state_dir(), state);
         Ok(store_files(&state))
     })
@@ -2791,7 +3119,7 @@ fn refused_runs_behind_a_receipt() {
             }
             open
         })
-        .and_then(|(open, (nvme, _, _, claim))| {
+        .and_then(|(open, _, (nvme, _, _, claim))| {
             let claim = claimed(&host, &nvme, claim);
             drop(open);
             claim
@@ -2906,7 +3234,7 @@ fn a_receipt_opened_through_the_callback_s_lock_is_compared_with_the_store_held_
 }
 
 #[test]
-fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_s_remedy_stands_on_a_second_line() {
+fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_its_act_behind_it() {
     use super::bound::soak_status;
     use crate::failover::records::Reach;
     use crate::storage::MetadataOutcome;
@@ -2917,7 +3245,33 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_s_remedy_stands_on_a_se
             Ok(Some((SoakFailure::Inconclusive, Reach::Shared))),
             receipt
         ),
-        (1, Some("kestrike-soak: Inconclusive".to_owned()))
+        (
+            1,
+            Some(
+                "kestrike-soak: Inconclusive\n\
+                 kestrike-soak: cause: the soak could not go on: its ledger was full at its next operation, or its close found no way to read a published key back within its patience\n\
+                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write"
+                    .to_owned()
+            )
+        )
+    );
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let unwritten = SoakFailure::Receipt {
+        error: super::ReceiptError::of(&full),
+        withdrawn: None,
+    };
+    assert_eq!(
+        soak_status(Ok(Some((unwritten, Reach::Shared))), receipt),
+        (
+            1,
+            Some(
+                "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: None }\n\
+                 kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28)\n\
+                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again\n\
+                 kestrike-soak: the receipt receipts/soak lacks lines of this run, and where this run could not empty the file it still holds an earlier run's"
+                    .to_owned()
+            )
+        )
     );
     let stale = SoakFailure::Metadata {
         outcome: MetadataOutcome::StaleSession,
@@ -2926,18 +3280,499 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_s_remedy_stands_on_a_se
     let diagnostic = diagnostic.unwrap();
     let lines: Vec<&str> = diagnostic.lines().collect();
     assert_eq!(status, 1);
-    assert_eq!(lines.len(), 2, "{diagnostic}");
+    assert_eq!(lines.len(), 3, "{diagnostic}");
     assert_eq!(
         lines[0],
         "kestrike-soak: Metadata { outcome: StaleSession }"
     );
+    assert_eq!(
+        lines[1],
+        "kestrike-soak: cause: the volume's metadata ended StaleSession: its bootstrap refused, its format failed, or a metadata write failed for good"
+    );
     assert!(
-        lines[1].starts_with("kestrike-soak: a valid root slot holds a session at or above"),
+        lines[2].starts_with(
+            "kestrike-soak: remedy: a valid root slot of the volume holds a session at or above"
+        ),
         "{diagnostic}"
     );
     assert_eq!(
         soak_status(Err("arena: refused".to_owned()), receipt),
         (2, Some("kestrike-soak: arena: refused".to_owned()))
+    );
+}
+
+#[test]
+fn the_run_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_session() {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use super::run_lines::run_line;
+    use crate::bind::authority_tests::Setup;
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    let written = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let (instance, boot) = host.instance_and_boot().unwrap();
+    let (receipt, recorded, (nvme, reach, opened, _)) =
+        receipted(&host, &mut setup.lock, |_| Ok(Vec::<u8>::new())).unwrap();
+    assert_eq!(
+        (recorded.instance.as_str(), recorded.boot.as_str()),
+        (instance.as_str(), boot.as_str()),
+        "the instance and the boot the check compared"
+    );
+    assert_eq!(nvme, written);
+    assert!(receipt.is_empty(), "the open and the store wrote no line");
+    let session = opened.session.get();
+    let line = run_line(
+        &SMOKE,
+        Duration::from_secs(60),
+        &recorded,
+        &nvme,
+        reach,
+        session,
+    );
+    for member in [
+        "\"seed\": 1, \"seconds\": 60,".to_owned(),
+        format!("\"volume\": \"{}\"", written.volume),
+        format!("\"serial\": \"{}\"", written.serial),
+        format!("\"pci_address\": \"{}\"", written.bdf),
+        "\"reach\": \"Shared\"".to_owned(),
+        format!("\"instance\": \"{instance}\""),
+        format!("\"boot\": \"{boot}\""),
+        format!("\"tenure_session\": {session}}}}}"),
+    ] {
+        assert!(line.contains(&member), "{member}: {line}");
+    }
+}
+
+#[test]
+fn a_record_of_another_boot_or_instance_leaves_an_earlier_receipt_whole() {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    for boot in [true, false] {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        let mut mappings = setup.lock.mappings().unwrap();
+        match boot {
+            true => mappings.boot = "an-earlier-boot".to_owned(),
+            false => mappings.instance = "i-0000000000000another".to_owned(),
+        }
+        mappings.write(&setup.state.join("mappings")).unwrap();
+        let receipt = setup.state.join("receipt");
+        fs::write(&receipt, EARLIER_RECEIPT).unwrap();
+        let opened = Cell::new(false);
+        let ended = receipted(&host, &mut setup.lock, |locked| {
+            let inputs = crate::soak::inputs::InForce::acceptance(crate::soak::Given {
+                value: false,
+                given: false,
+            });
+            let writer = locked.open_receipt(&receipt, &inputs)?;
+            opened.set(true);
+            Ok(writer)
+        });
+        let refusal = if boot { "Boot" } else { "Instance" };
+        let first = |refused: String| refused.lines().next().map(str::to_owned);
+        assert_eq!(
+            ended.map(drop).map_err(first),
+            Err(Some(format!("mappings: {refusal}"))),
+            "the refusal's first line"
+        );
+        assert!(opened.get(), "premise: the run opened its receipt");
+        assert_eq!(
+            fs::read(&receipt).unwrap(),
+            EARLIER_RECEIPT,
+            "boot={boot}: the refused run wrote nothing to the receipt it opened"
+        );
+        assert_eq!(
+            store_files(&setup.state),
+            None,
+            "boot={boot}: no soak store"
+        );
+    }
+}
+
+struct Refusing {
+    writes: usize,
+}
+
+impl std::io::Write for Refusing {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        self.writes += 1;
+        Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn no_space() -> SoakFailure {
+    let error = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    SoakFailure::Receipt {
+        error: super::ReceiptError::of(&error),
+        withdrawn: None,
+    }
+}
+
+const SOAK_HEAD: &str = "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {";
+
+#[test]
+fn the_concluded_line_states_the_outcome_of_a_run_that_wrote_to_its_receipt_and_of_no_other() {
+    use super::bound::{Begun, concluded};
+    let failed = Some(SoakFailure::Interrupted);
+    let error = "finalize: Blocked".to_owned();
+    let rows = [
+        (Ok(None), "\"concluded\": \"passed\"}}\n"),
+        (
+            Ok(failed),
+            "\"concluded\": \"failed\", \"failure\": \"Interrupted\"}}\n",
+        ),
+        (
+            Err(error),
+            "\"concluded\": \"error\", \"error\": \"finalize: Blocked\"}}\n",
+        ),
+    ];
+    for (outcome, tail) in rows {
+        let mut written = b"the lifecycle line\n".to_vec();
+        let receipt = Begun {
+            receipt: &mut written,
+            begun: true,
+        };
+        assert_eq!(
+            concluded(receipt, outcome.clone(), PATIENT.patience),
+            outcome
+        );
+        let text = String::from_utf8(written).unwrap();
+        assert_eq!(
+            text,
+            format!("the lifecycle line\n{SOAK_HEAD}{tail}"),
+            "{outcome:?}"
+        );
+        let mut untouched = Vec::new();
+        let receipt = Begun {
+            receipt: &mut untouched,
+            begun: false,
+        };
+        assert_eq!(
+            concluded(receipt, outcome.clone(), PATIENT.patience),
+            outcome
+        );
+        assert!(
+            untouched.is_empty(),
+            "{outcome:?}: a run that wrote no line gets no last line"
+        );
+    }
+}
+
+#[test]
+fn a_receipt_that_refuses_its_last_line_fails_a_run_that_recorded_no_failure_at_exit_1() {
+    use super::bound::{Begun, concluded, soak_status};
+    use crate::failover::records::Reach;
+    let refused = |outcome| {
+        let receipt = Begun {
+            receipt: Refusing { writes: 0 },
+            begun: true,
+        };
+        concluded(receipt, outcome, PATIENT.patience)
+    };
+    let ended = refused(Ok(None));
+    assert_eq!(ended, Ok(Some(no_space())));
+    let (status, lines) = soak_status(
+        ended.map(|failure| failure.map(|at| (at, Reach::Shared))),
+        Path::new("receipts/soak"),
+    );
+    assert_eq!(status, 1, "a pass whose last line was refused: {lines:?}");
+    let failed = Some(SoakFailure::Interrupted);
+    let error = "finalize: Blocked".to_owned();
+    for outcome in [Ok(failed), Err(error)] {
+        assert_eq!(refused(outcome.clone()), outcome);
+    }
+}
+
+/// The first flush returns `WouldBlock` if `raise(SIGTERM)` succeeds or the OS error if it fails. Later flushes
+/// return `Ok(())`.
+struct Signalled<'a> {
+    held: &'a mut Vec<u8>,
+    raised: &'a Cell<bool>,
+}
+
+impl std::io::Write for Signalled<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.held.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.raised.replace(true) {
+            return Ok(());
+        }
+        // SAFETY: SIGTERM is a valid signal number, and `raise` sends it to the calling thread.
+        if unsafe { libc::raise(libc::SIGTERM) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Err(std::io::ErrorKind::WouldBlock.into())
+    }
+}
+
+/// Returns the process's action for `signal` and whether the calling thread blocks `signal`.
+fn signal_state(signal: libc::c_int) -> (libc::sighandler_t, bool) {
+    // SAFETY: all-zero bytes are a valid `sigaction` and a valid `sigset_t`; with a null new action `sigaction`
+    // writes the signal's action to `action`, with a null new mask `pthread_sigmask` writes the calling thread's
+    // mask to `held`, and `sigismember` reads that initialized set.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        assert_eq!(libc::sigaction(signal, std::ptr::null(), &mut action), 0);
+        let mut held: libc::sigset_t = std::mem::zeroed();
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut held),
+            0
+        );
+        (action.sa_sigaction, libc::sigismember(&held, signal) == 1)
+    }
+}
+
+/// `guarded` keeps the run's SIGTERM guard active until `concluded` returns.
+#[test]
+fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_outcome_and_its_line()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_outcome_and_its_line",
+        Duration::from_secs(120),
+        || {
+            use super::bound::{Begun, announced, guarded};
+            let default = (libc::SIG_DFL, false);
+            assert_eq!(
+                signal_state(libc::SIGTERM),
+                default,
+                "premise: SIGTERM has its default action and is open on this thread"
+            );
+            let (mut held, raised) = (Vec::new(), Cell::new(false));
+            let receipt = Begun {
+                receipt: Signalled {
+                    held: &mut held,
+                    raised: &raised,
+                },
+                begun: true,
+            };
+            let outcome = guarded(receipt, PATIENT.patience, |guard, _| {
+                *guard = Some(announced(Duration::from_secs(600)));
+                Ok(None)
+            });
+            assert_eq!(outcome, Ok(None), "the run's outcome stands");
+            assert!(
+                raised.get() && crate::net::serving::Serving::requested(),
+                "the flush raised the SIGTERM, and the guard's handler took it"
+            );
+            assert_eq!(
+                String::from_utf8(held).unwrap(),
+                format!("{SOAK_HEAD}\"concluded\": \"passed\"}}}}\n")
+            );
+            assert_eq!(
+                signal_state(libc::SIGTERM),
+                default,
+                "the default action stands again behind the last line"
+            );
+        },
+    );
+}
+
+fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Option<SoakFailure> {
+    let arena = arena_on(TestPlatform::heap(4096), 16, 8);
+    let Device { volume, control } = Device::new(storage, &arena);
+    let reader = storage.register().unwrap();
+    let config = SoakConfig {
+        body_cap: 40_000,
+        capacity: 8,
+        pressure: 2,
+        cut_every: 8,
+        ..PATIENT
+    };
+    let mut soak = Soak::new(storage, volume, reader, config, receipt);
+    soak.device = Some(control);
+    soak.begin(super::bound::DRIVEN, None);
+    let ended = super::bound::soaked(soak, Duration::from_millis(200), None);
+    assert!(matches!(ended.closed, Closed::Drained(_)));
+    ended.failure
+}
+
+#[test]
+fn a_drained_run_s_receipt_opens_with_its_run_line_and_ends_passed_behind_its_lifecycle_line() {
+    use super::bound::{Begun, DRIVEN, concluded};
+    let mut storage = heap_storage_on(512 << 10, 64 << 10);
+    let mut receipt = Begun {
+        receipt: Vec::new(),
+        begun: false,
+    };
+    let failure = sim_run(&storage, &mut receipt);
+    assert_eq!(failure, None, "premise: the soak recorded no failure");
+    let outcome = conclude(Ok(failure), drain(&mut storage));
+    assert!(receipt.begun, "the run line marks the receipt begun");
+    let mut written = receipt.receipt.clone();
+    let receipt = Begun {
+        receipt: &mut written,
+        begun: receipt.begun,
+    };
+    assert_eq!(concluded(receipt, outcome, PATIENT.patience), Ok(None));
+    let text = String::from_utf8(written).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let [first, cuts @ .., lifecycle, last] = lines.as_slice() else {
+        panic!("a run line, a lifecycle line and a last line: {text}");
+    };
+    assert_eq!(*first, DRIVEN);
+    assert!(
+        !cuts.is_empty() && cuts.iter().all(|cut| cut.contains("\"cut\": ")),
+        "{text}"
+    );
+    assert!(
+        lifecycle.contains("\"lifecycle\": \"drained\"")
+            && lifecycle.contains("\"failure\": \"None\""),
+        "{lifecycle}"
+    );
+    assert_eq!(*last, format!("{SOAK_HEAD}\"concluded\": \"passed\"}}}}"));
+}
+
+#[test]
+fn a_soak_with_no_failure_whose_storage_does_not_drain_ends_its_receipt_in_the_drain_s_error() {
+    use super::bound::{Begun, concluded};
+    let (mut storage, _log) = logged_storage(Some(REFUSED_UNMAP));
+    let mut written = Vec::new();
+    let failure = sim_run(&storage, &mut written);
+    assert_eq!(failure, None, "premise: the soak recorded no failure");
+    let drained = drain(&mut storage);
+    let error = drained.clone().expect_err("premise: the refused unmap");
+    let receipt = Begun {
+        receipt: &mut written,
+        begun: true,
+    };
+    let outcome = concluded(receipt, conclude(Ok(failure), drained), PATIENT.patience);
+    assert_eq!(outcome, Err(error.clone()));
+    let text = String::from_utf8(written).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let [.., lifecycle, last] = lines.as_slice() else {
+        panic!("the receipt holds a lifecycle line and a last line: {text}");
+    };
+    assert!(
+        lifecycle.contains("\"lifecycle\": \"drained\"")
+            && lifecycle.contains("\"failure\": \"None\""),
+        "premise: the lifecycle line reads as a run with no failure: {lifecycle}"
+    );
+    assert_eq!(
+        *last,
+        format!(
+            "{SOAK_HEAD}\"concluded\": \"error\", \"error\": {}}}}}",
+            super::run_lines::json_string(&error)
+        )
+    );
+}
+
+#[test]
+fn a_run_line_the_receipt_refuses_fails_the_run_as_receipt_and_the_run_takes_no_step() {
+    let storage = heap_storage_on(512 << 10, 64 << 10);
+    let mut receipt = Refusing { writes: 0 };
+    let failure = sim_run(&storage, &mut receipt);
+    assert_eq!(failure, Some(no_space()));
+    assert_eq!(
+        receipt.writes, 2,
+        "the run line and the lifecycle line: a step would add the close's cut"
+    );
+}
+
+struct Stopping {
+    receipt: super::Receipt,
+    filler: fs::File,
+    written: bool,
+    stopped: bool,
+}
+
+impl std::io::Write for Stopping {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.written = true;
+        self.receipt.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.receipt.flush()?;
+        if self.written && !self.stopped {
+            self.stopped = true;
+            for block in [1 << 16, 1] {
+                let refused = loop {
+                    if let Err(error) = self.filler.write(&vec![b'.'; block]) {
+                        break error.kind();
+                    }
+                };
+                assert_eq!(refused, std::io::ErrorKind::WouldBlock);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_fifo_receipt_whose_reader_stops_reading_fails_the_run_as_receipt_and_the_soak_closes_drained()
+{
+    crate::exact_child::run(
+        "soak::bound_tests::a_fifo_receipt_whose_reader_stops_reading_fails_the_run_as_receipt_and_the_soak_closes_drained",
+        Duration::from_secs(120),
+        || {
+            use std::io::Read;
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::OpenOptionsExt;
+
+            use super::bound::{Begun, DRIVEN, concluded};
+            const FIRST: &str = "{\"first\": true}\n";
+            let dir = state("receipt-fifo-reader-stopped");
+            let fifo = dir.join("receipt");
+            crate::bind::fixture::make_fifo(&fifo);
+            let end =
+                |how: &mut fs::OpenOptions| how.custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+            let mut reader = end(fs::OpenOptions::new().read(true));
+            let filler = end(fs::OpenOptions::new().write(true));
+            // SAFETY: `filler` is a live FIFO descriptor, and `F_GETPIPE_SZ` reads its capacity.
+            let capacity = unsafe { libc::fcntl(filler.as_raw_fd(), libc::F_GETPIPE_SZ) };
+            let capacity = usize::try_from(capacity).expect("the FIFO states its capacity");
+            let receipt = super::Receipt::over(
+                end(fs::OpenOptions::new().write(true)),
+                None,
+                FIRST.to_owned(),
+                Duration::from_millis(500),
+            );
+            let mut receipt = Begun {
+                receipt: Stopping {
+                    receipt,
+                    filler,
+                    written: false,
+                    stopped: false,
+                },
+                begun: false,
+            };
+            let mut storage = heap_storage_on(512 << 10, 64 << 10);
+            let failure = sim_run(&storage, &mut receipt);
+            let drained = drain(&mut storage);
+            let phase = storage.phase();
+            let stopped = receipt.receipt.stopped;
+            let outcome = concluded(receipt, conclude(Ok(failure), drained), PATIENT.patience);
+            let mut held = vec![0; capacity + 1];
+            let taken = reader.read(&mut held).unwrap();
+            fs::remove_file(&fifo).unwrap();
+            remove(&dir);
+            assert!(stopped, "premise: the FIFO filled behind the first write");
+            let timed_out = std::io::Error::from(std::io::ErrorKind::TimedOut);
+            let unwritten = SoakFailure::Receipt {
+                error: super::ReceiptError::of(&timed_out),
+                withdrawn: None,
+            };
+            assert_eq!(
+                (outcome, phase),
+                (Ok(Some(unwritten)), Phase::Drained),
+                "the run gave a line up at the receipt's bound, closed its volume and drained"
+            );
+            let opening = format!("{FIRST}{DRIVEN}\n");
+            let (first, filling) = held[..taken].split_at(opening.len());
+            assert_eq!(String::from_utf8_lossy(first), opening);
+            assert!(
+                filling.iter().all(|byte| *byte == b'.'),
+                "the FIFO took no byte of a line behind the receipt's first write"
+            );
+        },
     );
 }
 
@@ -3085,7 +3920,7 @@ fn attached_from(
         PATIENT,
         (serving(), crate::storage::next_session(), None),
         &SMOKE_BOUND,
-        Vec::new(),
+        (super::bound::DRIVEN, Vec::new()),
     )
     .map(|(outcome, _watchdog, arena)| {
         assert_eq!(release(arena), Ok(()));
