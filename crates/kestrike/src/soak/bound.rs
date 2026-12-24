@@ -288,9 +288,7 @@ const _: () = assert!(OBJECT_RIGHTS > SMOKE.pressure + SHAPE.read_ops as usize);
 /// its first step, a zero patience parks the stop at the first quiesce that
 /// reports the controller still stopping, a pressure at or past the ledger
 /// capacity holds leases the ledger refuses and loops that long over keys
-/// it cannot acquire, and a ledger capacity above the leases every slot's
-/// rights and every read operation can hold at once is never reached and
-/// would size the ledger past what the address space allocates.
+/// it cannot acquire.
 ///
 /// `pressure` leases, `SHAPE.read_ops` live reads, and one open fill occupy `held` ledger entries. `Soak::read` needs one spare entry to pass `room` before calling `Volume::read`.
 ///
@@ -404,6 +402,12 @@ pub(super) fn inspection_arena<P: Platform>(
     pooled(platform, budget, &[reservation_pool(reservations)])
 }
 
+const READ_RESPONSES: u32 = 16;
+const _: () = assert!(
+    READ_RESPONSES > SHAPE.read_ops,
+    "a read takes its response buffer ahead of its operation record, so the read past every read operation needs a buffer of its own"
+);
+
 pub(super) fn arena_with<P: Platform>(
     platform: P,
     budget: &mut EngineBudget,
@@ -412,7 +416,7 @@ pub(super) fn arena_with<P: Platform>(
     let mut pools = vec![
         PoolSpec {
             kind: PoolKind::ReadResponse,
-            count: 16,
+            count: READ_RESPONSES,
             buffer_len: SHAPE.buffer_bytes,
         },
         PoolSpec {
@@ -608,7 +612,7 @@ pub(super) fn storage_indexed<P: Platform>(
 ///
 /// The run takes its device claim behind its store and ahead of its storage, its arena and its environment ([`claimed`]), and its attach connects under that claim.
 ///
-/// Before `storage.register()`, `shape_admitted` checks the attach against `SHAPE` ([`AttachShape::EBS`]). On refusal, the run returns an error prefixed with `attach shape: `.
+/// Before `storage.register()`, `shape_admitted` checks the attach against `SHAPE` ([`AttachShape::EBS`]).
 /// After `receipted` succeeds, `storage` calls `admit`, which requires `config.capacity > config.pressure + SHAPE.read_ops + 1`.
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
 pub fn soak_bound<W: Write>(

@@ -217,6 +217,7 @@ fn the_help_text_states_each_input_s_bound_the_defaults_and_the_starting_values(
         "KESTRIKE_N_REG a count of registrants from 1 to 4,094, so the Extended Report of `64 + 64 * (N_REG + 1)` bytes fits the driver's largest command of 262,144 bytes. A Report is conclusive for a volume record's pairs when `N_REG >= 8`.",
         "The attach also refuses a Report larger than the largest transfer the device grants.",
         "Ahead of that check, the controller attach of a volume whose ownership is by NVMe reservations refuses a device whose effective limits do not hold the reservation share: a queue that grants 2 commands or fewer, or a largest transfer below the Report's bytes. That refusal reads `kestrike-soak: attach: SpdkAttachError::ReservationLimits`.",
+        "The soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena at every `KESTRIKE_N_REG` it admits: its two reservation buffers hold 4 KiB each up to 62 registrants and at most 256 KiB each, at 4,094.",
         "The limit is the soft `RLIMIT_MEMLOCK` of the running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial user namespace has no such limit; the capability in a child user namespace keeps the soft limit.",
         "A proven stop can end the same way: the unregistration, the detach and the environment's finish run under one deadline of 30 seconds, and a teardown that passes it parks the process, which then returns no exit status either.",
         "KESTRIKE_N_RESV a count of reservation commands, exactly 2.",

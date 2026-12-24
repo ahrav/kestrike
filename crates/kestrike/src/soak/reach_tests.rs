@@ -4128,12 +4128,6 @@ fn a_turn_s_advance_fails_a_fill_aged_past_patience_and_keeps_a_fill_aged_inside
         let (key, token) = staged_write(&mut soak, control, None);
         control.hold(token);
         let patience = soak.config.patience;
-        assert!(
-            std::time::Instant::now()
-                .checked_sub(2 * patience)
-                .is_some(),
-            "premise: the monotonic clock reads past twice the patience"
-        );
         let turn = |soak: &mut SimSoak<'_, '_>, age| {
             super::AGE_FILL.set(Some(age));
             let _ = soak.step_with(None);
@@ -4530,9 +4524,10 @@ fn staged_write(
 }
 
 fn aged(soak: &mut SimSoak<'_, '_>) {
-    let past = std::time::Instant::now().checked_sub(2 * soak.config.patience);
+    let twice = i128::try_from(2 * soak.config.patience.as_micros()).unwrap();
+    let now = i128::from(soak.now());
     let fill = soak.filling.as_mut().expect("premise: an open fill");
-    fill.begun = past.expect("premise: the monotonic clock reads past twice the patience");
+    fill.begun = now - twice;
 }
 
 fn a_report_basis_close_with_an_open_fill(history: History, old: bool) {

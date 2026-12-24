@@ -202,7 +202,7 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   it for a write that a power loss cuts, and neither the file system's type nor the acceptance mode's capture
   of the cache volume shows it. Where no such statement stands: `TBD - BLOCKS EXECUTION`, and escalate to
   `{escalation_owner}` ahead of the first soak.
-- The pages: with its two 4 KiB reservation buffers the soak's arena maps four 2 MiB hugepages on NUMA node 0;
+- The pages: at every `KESTRIKE_N_REG` the run admits the soak's arena maps four 2 MiB hugepages on NUMA node 0;
   in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 8 MiB, with room beside
   it for the memory DPDK itself locks for the device. DPDK's own allocations draw from the same hugepage pool;
   no run on a device has measured either. An `arena:` line whose `Map` failed for lack of memory, or whose
