@@ -5281,10 +5281,19 @@ controller's, the suite tool's, the TLC runner's and judge's and the cell
 start scan's) write standard output to a pipe. The other checks inherit
 all three standard streams.
 The hook reads the pipe of each of the six rows ahead of each poll of the
-row's `cargo`, 20 ms apart at most, and once more when the wait for that
-`cargo` returns, on a recorded signal too, and writes the bytes to its own
-standard output as they stand. Where such a write fails the hook reads on,
-writes no more of that row's output and ends the push with exit 120 once
+row's `cargo`, 20 ms apart at most, and hands the bytes to a thread of its
+own, which writes them to the hook's standard output as they stand. The
+hook queues at most sixteen reads of 64 KiB for that thread and holds one
+more. While standard output takes no write it reads the pipe no further, so
+the row waits on its pipe, and each poll still reads the signal record and
+the state of the row's `cargo`. Once that `cargo` has exited the hook reads
+at most 1 MiB more and ends the row's wait when the thread has written what
+it was handed; a signal recorded in that wait stops the row's group, as one
+recorded while the `cargo` runs does. Behind a recorded signal or a wait
+that failed, the hook makes one more pass over the pipe and gives the thread
+at most one second to write. Where a write fails, as on a standard output
+opened for reading alone, the hook reads on, writes and keeps no more of
+that row's output and ends the push with exit 120 once
 the row's `cargo` has exited. A process of the row that outlives the row's
 `cargo` and writes to standard output afterwards writes to a pipe with no
 reader.
@@ -5664,11 +5673,15 @@ names from those parts. Where they name no failed case, an output with no
 summary line reads `its output holds no test summary` and one with a
 summary line `its output names no failed case`; one the summary reader
 refuses, a line that is no UTF-8 among its reasons, reads `its output is no
-libtest report: REASON`. The kept parts and the line in hand count against
-a bound of 256 MiB: past it the clause reads `its output holds more than
+libtest report: REASON`. The kept parts count against a bound of 256 MiB by
+the bytes the hook holds for them, where a byte that is no UTF-8 takes
+three, and the line in hand by its own bytes: past the bound the clause
+reads `its output holds more than
 268435456 bytes of test lines or in one line, so no failed case is named`,
-and a read of the pipe that fails reads `its output was not read: ERROR`.
-Neither changes the row's verdict.
+and the row's verdict stands. A read of the pipe that fails stops the row:
+the hook sends SIGKILL to the row's group and refuses the row with `its
+output was not read: ERROR` in the place of the cases, whatever its `cargo`
+would have returned.
 Each refusal of a comparison of the judges' row reads
 `LABEL: selected by PATH [and N more]: REASON`, the paths read against the
 comparison's own base. Where the tip has a comparison base and no such path
@@ -5791,9 +5804,9 @@ prints only a failed removal, a check or an add that could not be stopped,
 with the line of its kept worktree, a row's leader whose reap failed, and an
 unlocking of a row's lock that failed
 (`pre-push-checks: PATH: ERROR`, with the lock file's path), and
-exits `128 + n`. On standard output it writes what the pipe of a row that
+exits `128 + n`. On standard output its writing thread writes what the pipe of a row that
 starts `cargo` alone holds at that `cargo`'s end, one read pass of at most
-1 MiB, as far as standard output takes it. Where a check's SIGKILL or the wait behind it failed, or the
+1 MiB, as far as standard output takes it within one second. Where a check's SIGKILL or the wait behind it failed, or the
 `cargo` of a row or a compared command had not ended ten seconds after its SIGKILL, a process of
 the check may still run in the worktree: the tool then keeps the worktree,
 prints the check's line and the worktree's path with the command that
