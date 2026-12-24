@@ -30,6 +30,7 @@ use crate::ownership::{PathError, ignored};
 use crate::paths;
 use crate::process::refuse_ignored_sigchld;
 use crate::text::{Text, strip_str, text};
+use crate::tools::record_places::top::strayed;
 
 /// The score's path under the checkout's top: a file of the build directory, which the repository's
 /// `.gitignore` names.
@@ -123,13 +124,18 @@ pub enum Outcome {
 /// `--campaign` is joined to `here` as given before its `..` is read lexically, so a caller passes the
 /// physical path `std::env::current_dir` returns. Of a variable `env` names twice, the first is read and
 /// passed on.
-pub fn prepare(args: &[OsString], env: Environ, here: io::Result<PathBuf>) -> Outcome {
+pub fn prepare(
+    launcher: &Path,
+    args: &[OsString],
+    env: Environ,
+    here: io::Result<PathBuf>,
+) -> Outcome {
     let options = match parse(args) {
         Parsed::Run(options) => options,
         Parsed::Help(text) => return Outcome::Help(text),
         Parsed::Refused { code, text } => return Outcome::Usage { code, text },
     };
-    match checked(options, env, here) {
+    match checked(launcher, options, env, here) {
         Ok(inputs) => Outcome::Run(Box::new(inputs)),
         Err(Stop::Rejected(reason)) => Outcome::Rejected(reason),
         Err(Stop::Failed(reason)) => Outcome::Failed(reason),
@@ -198,6 +204,7 @@ fn score_directories(top: &Path) -> Result<(), Stop> {
 /// directory that cannot be read, an ignored SIGCHLD, an invoking directory outside a Git checkout, a
 /// top that cannot be resolved, and a checkout with no `HEAD` commit.
 pub(super) fn checkout(
+    launcher: &Path,
     env: Environ,
     here: io::Result<PathBuf>,
 ) -> Result<(Environ, PathBuf, PathBuf, String), Stop> {
@@ -222,6 +229,9 @@ pub(super) fn checkout(
         &["--show-toplevel"],
         "the invoking directory is outside a Git checkout",
     )?;
+    if let Some(refusal) = strayed(launcher, &here, found.as_bytes()) {
+        return Err(Stop::rejected(refusal));
+    }
     let top = paths::resolve(&here.join(found))
         .map_err(|error| Stop::failed(format!("the checkout's top: {error}")))?;
     let head = rev_parse(
@@ -233,8 +243,13 @@ pub(super) fn checkout(
     Ok((env, here, top, head))
 }
 
-fn checked(options: Options, env: Environ, here: io::Result<PathBuf>) -> Result<Inputs, Stop> {
-    let (env, here, top, head) = checkout(env, here)?;
+fn checked(
+    launcher: &Path,
+    options: Options,
+    env: Environ,
+    here: io::Result<PathBuf>,
+) -> Result<Inputs, Stop> {
+    let (env, here, top, head) = checkout(launcher, env, here)?;
     let plants = load_plants(&env, &top, &head, options.plants())?;
     score_directories(&top)?;
     let lock = lock(&top)?;

@@ -85,7 +85,7 @@ fn the_invoking_directory_lies_in_a_checkout_with_a_head_commit() {
 fn an_unreadable_invoking_directory_is_a_failure() {
     let repository = Repository::new();
     let gone = || Err(io::Error::from_raw_os_error(libc::ENOENT));
-    let Outcome::Failed(reason) = prepare(&[], repository.env(), gone()) else {
+    let Outcome::Failed(reason) = prepare(&repository.top, &[], repository.env(), gone()) else {
         panic!("an unreadable directory fails");
     };
     assert_eq!(
@@ -94,7 +94,7 @@ fn an_unreadable_invoking_directory_is_a_failure() {
     );
     let mut env = repository.env();
     env.push((OsString::from("GIT_DIR"), OsString::from("x")));
-    let Outcome::Rejected(reason) = prepare(&[], env, gone()) else {
+    let Outcome::Rejected(reason) = prepare(&repository.top, &[], env, gone()) else {
         panic!("the variable is refused first");
     };
     assert_eq!(format!("rejected: {reason}"), redirect("GIT_DIR"));

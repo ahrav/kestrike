@@ -12,6 +12,10 @@ The runbook is read from Git's object store at REV, in the repository that Git s
 working directory and the caller's Git environment: the stored objects, whatever the repository
 says of replace refs, and the entry at the runbook's path a regular file of at most 4194304 bytes.
 No Git child fetches: an object that a partial clone lacks leaves the runbook unread.
+That repository's top level is the checkout's top, the top of the checkout whose launcher started
+the tool: from a working directory at or below that top, a top that stands below the top level of
+the repository Git finds leaves the runbook unread, as in a copy of the tree that holds no `.git`
+entry inside another checkout.
 
 Every number comes from that text: the steps by their headings `### Step N: Title`, counted from 1
 with no gap, the marked step by its Effect item, and the revision by the header row `Revision`.

@@ -10,6 +10,8 @@ use crate::scan_research_artifacts::Repo;
 
 const NOTE: &str = "docs/note.md";
 
+const RECORD: &str = include_str!("activation_records/fixtures/full.json");
+
 fn reference() -> String {
     ["The plan stands in ", "#", "12.\n"].concat()
 }
@@ -58,7 +60,17 @@ fn each_tool_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
         copy.display(),
         level.display()
     );
-    let starts: [(&str, &[&str], &str); 8] = [
+    let record = repo.temp.join("record.json");
+    fs::write(&record, RECORD).expect("the record is written");
+    let record = record.to_str().expect("a UTF-8 scratch path");
+    let judged = [
+        "judge",
+        "--score=score.json",
+        "--work=work",
+        "--runner-exit=0",
+        "--workers=1",
+    ];
+    let starts: [(&str, &[&str], &str); 12] = [
         (
             "tracker-references",
             &["--commit", "HEAD"],
@@ -83,6 +95,18 @@ fn each_tool_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
             "mutants rejected: ",
         ),
         ("red-green", &LEGS, "red-green rejected: "),
+        ("plant-runner", &[], "plant-runner rejected: "),
+        ("plant-runner", &judged, "plant-runner judge: "),
+        (
+            "activation-records",
+            &["check", "--record", record, "--commit", "HEAD"],
+            "activation-records: the runbook is unread: ",
+        ),
+        (
+            "activation-records",
+            &["check", "--record", record, "--commit", "HEAD", "--partial"],
+            "activation-records: the runbook is unread: ",
+        ),
     ];
     let mut passed = Vec::new();
     for (tool, args, lead) in starts {
