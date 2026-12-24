@@ -1180,13 +1180,16 @@ fn an_entries_row_holds_the_ids_of_the_elements_that_hold_every_mark_in_the_list
     );
     let odd = Tree::new();
     odd.write(
-        "doc.md",
+        "doc.json",
         br#"{"entries": [{"id": "A", "t": "x"}, {"id": "N", "t": 1}],
             "": [{"id": "A", "t": "x"}, {"id": "B", "t": "y"}],
             "claims": [{"id": "S", "t": ["\ud800 a", "x"]}, {"id": "T", "t": ["x"]}]}"#,
     );
-    let entries = |each: &str, region: &str, ids: &str| odd.row(&entries_row(each, region, ids));
-    failed(
+    let entries = |each: &str, region: &str, ids: &str| {
+        odd.row(&entries_row(each, region, ids).replace("doc.md", "doc.json"))
+    };
+    failed_on(
+        "doc.json",
         entries(r#"["entries"]"#, whole, r#"["A"]"#),
         &[
             "each cut member [\"entries\"]: element 1: key in \"x\": the region is no text, list or object",
@@ -1201,24 +1204,28 @@ fn an_entries_row_holds_the_ids_of_the_elements_that_hold_every_mark_in_the_list
     assert!(
         surrogate.len() == 1
             && surrogate[0].starts_with(&format!(
-                "{LINE}each cut member [\"claims\"]: element 0: cut flat: the text "
+                "{}each cut member [\"claims\"]: element 0: cut flat: the text ",
+                LINE.replace("doc.md", "doc.json")
             ))
             && surrogate[0].ends_with("holds a lone surrogate"),
         "{surrogate:?}"
     );
     let named = Tree::new();
     named.write(
-        "doc.md",
+        "doc.json",
         br#"{"entries": [
             {"id": "R", "t": "{\"holds a lone surrogate\": 1, \"holds a lone surrogate\": 2}"},
             {"id": "G", "t": "{\"x\": \"x\"}"}]}"#,
     );
     assert_eq!(
-        named.row(&entries_row(
-            r#"["entries"]"#,
-            r#"[{"member": ["t"]}, {"member": ["x"]}]"#,
-            r#"["G"]"#
-        )),
+        named.row(
+            &entries_row(
+                r#"["entries"]"#,
+                r#"[{"member": ["t"]}, {"member": ["x"]}]"#,
+                r#"["G"]"#
+            )
+            .replace("doc.md", "doc.json")
+        ),
         [] as [String; 0]
     );
     assert_eq!(

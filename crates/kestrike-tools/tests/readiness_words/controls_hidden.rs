@@ -1162,6 +1162,8 @@ fn a_cells_cut_keeps_an_escaped_pipe_inside_its_cell() {
 
 const MASKED: &str = "the region holds a literal's content, a link's destination or a fence's info \
                       string, which a member cut reads as no JSON";
+const SPELLED: &str = "the region of a Markdown document holds a backslash, which a member cut reads \
+                       as no JSON: a page shows an escape as the document spells it";
 const RECORD: &str = r##"{"a": "[n](#the-gate-holds)", "list": [{"id": "x", "b": "[n](#the-gate-holds)"}]}
 "##;
 
@@ -1197,6 +1199,43 @@ fn a_member_cut_refuses_a_region_that_holds_a_link_s_destination() {
         tree.row(&entries),
         &[&format!("each cut member [\"list\"]: {MASKED}")],
     );
+}
+
+const ESCAPE: &str = r#"{"a": "caf\u00e9", "list": [{"id": "x", "b": "caf\u00e9"}]}
+"#;
+
+/// A page shows the six characters of `\u00e9` in `escape.md`, where a JSON parse gives one
+/// character.
+#[test]
+fn a_member_cut_refuses_a_markdown_region_that_holds_a_backslash() {
+    let tree = Tree::new();
+    tree.write("escape.md", ESCAPE.as_bytes());
+    tree.write("escape.json", ESCAPE.as_bytes());
+    let entries = |name: &str| {
+        format!(
+            r#"{{"case": "c", "document": "{name}", "each": ["list"], "ids": ["x"], "in": ["café"], "region": [{{"member": ["b"]}}]}}"#
+        )
+    };
+    for region in [
+        r#"[{"member": ["a"]}]"#,
+        r#"[{"line": "{"}, {"member": ["a"]}]"#,
+    ] {
+        for keys in [within("café"), r#", "equals": "café""#.to_owned()] {
+            failed_on(
+                "escape.md",
+                tree.row(&row_on("escape.md", region, &keys)),
+                &[&format!("cut member [\"a\"]: {SPELLED}")],
+            );
+            let read = tree.row(&row_on("escape.json", region, &keys));
+            assert_eq!(read, NONE, "{region} {keys}");
+        }
+    }
+    failed_on(
+        "escape.md",
+        tree.row(&entries("escape.md")),
+        &[&format!("each cut member [\"list\"]: {SPELLED}")],
+    );
+    assert_eq!(tree.row(&entries("escape.json")), NONE);
 }
 
 #[test]

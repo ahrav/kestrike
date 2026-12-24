@@ -57,7 +57,7 @@ pub(super) fn read_as(path: &str, text: String) -> Result<Reading, String> {
     let text = text::newlines(text);
     if path.ends_with(".md") {
         let veils = markdown::shown(&text)?;
-        Ok(Reading::veiled(text, &veils))
+        Ok(Reading::veiled(text, &veils).page())
     } else {
         Ok(Reading::plain(text))
     }

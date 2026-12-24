@@ -2484,7 +2484,10 @@ The cuts, each a JSON object:
   end), `{"id": "GD-5"}` for the one element with that `id`, or `"*"` for every element. The cut
   fails on a region that holds a character of a link's destination, of a fence's info string or of
   a literal's content, since the values it gives carry no places; behind the cut `written` it reads
-  a literal's words.
+  a literal's words. Over a `.md` document the cut also fails on a region that holds a backslash:
+  a parse decodes an escape, and a page shows the escape as the document spells it. The rule
+  goes by the backslash alone, so it also refuses an escape that decodes to the character a page
+  shows.
 - `{"after": m}`, `{"before": m}` and `{"after_last": m}`: the text behind the first place of `m`,
   ahead of it, or behind its last place; `{"flat": true}`: the region joined, a list of texts first
   joined by one blank.

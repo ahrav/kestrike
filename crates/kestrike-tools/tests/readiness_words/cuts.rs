@@ -126,14 +126,19 @@ impl Failure {
 const MASKED: &str = "the region holds a literal's content, a link's destination or a fence's info \
                       string, which a member cut reads as no JSON";
 
+const SPELLED: &str = "the region of a Markdown document holds a backslash, which a member cut reads \
+                       as no JSON: a page shows an escape as the document spells it";
+
 /// A text that a row's cuts and keys read, with its mask. The mask holds the text's bytes, with a
 /// blank in place of each byte of a literal's content, of a link's destination or of a fence's
 /// info string. The place of a mark holds where the mask holds a character other than white space
-/// inside it, and at every place of a mark of white space alone.
+/// inside it, and at every place of a mark of white space alone. `page` is `true` for the text of
+/// a Markdown document and for each part cut from it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Reading {
     text: String,
     mask: String,
+    page: bool,
 }
 
 impl Reading {
@@ -141,7 +146,12 @@ impl Reading {
         Self {
             mask: text.clone(),
             text,
+            page: false,
         }
+    }
+
+    pub(super) fn page(self) -> Self {
+        Self { page: true, ..self }
     }
 
     /// `veiled` blanks in the mask each character of `text` that starts inside a range of `veils`
@@ -159,7 +169,11 @@ impl Reading {
                 mask.push(each);
             }
         }
-        Self { text, mask }
+        Self {
+            text,
+            mask,
+            page: false,
+        }
     }
 
     pub(super) fn text(&self) -> &str {
@@ -171,10 +185,14 @@ impl Reading {
     }
 
     /// `json` requires `self.text == self.mask` because parsing discards character-mask
-    /// information.
+    /// information. A parse decodes each escape, and a page shows the escape's own characters, so
+    /// `json` refuses a Markdown document's text that holds a backslash.
     pub(super) fn json(&self) -> Result<Value, String> {
         if self.text != self.mask {
             return Err(MASKED.to_owned());
+        }
+        if self.page && self.text.contains('\\') {
+            return Err(SPELLED.to_owned());
         }
         json::parse_unique(&self.text).map_err(|error| format!("the document is no JSON: {error}"))
     }
@@ -239,6 +257,7 @@ impl Reading {
         Self {
             text: self.text[range.clone()].to_owned(),
             mask: self.mask[range].to_owned(),
+            page: self.page,
         }
     }
 
@@ -260,7 +279,11 @@ impl Reading {
             text.push(each);
             mask.push_str(&self.mask[at..at + each.len_utf8()]);
         }
-        Self { text, mask }
+        Self {
+            text,
+            mask,
+            page: self.page,
+        }
     }
 }
 
