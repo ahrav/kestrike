@@ -8,6 +8,7 @@ use super::delta_replay::Hole;
 use super::{CaptureEntry, GuardedLoad};
 use crate::failover::records::Suffix;
 
+mod closed_end;
 mod pair_histories;
 
 /// The device's content of one block at rest.
