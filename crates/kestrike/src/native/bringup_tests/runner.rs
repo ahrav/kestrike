@@ -61,8 +61,11 @@ fn started(
     })
 }
 
-/// How often `process`'s start asked its stages to show the scripted function's bus mastering off, and the function's command register as it reads now; `None` where its `config` cannot be read.
-fn left(process: &Process) -> (usize, Option<u16>) {
+/// What a start left: how often it asked its stages to show the scripted function's bus mastering off, and the function's command register, `None` where its `config` cannot be read.
+type Remains = (usize, Option<u16>);
+
+/// What `process`'s start left, as it reads now.
+fn left(process: &Process) -> Remains {
     (
         process.script.counted.clears(),
         command_at(&process.function_dir()),
@@ -145,7 +148,7 @@ fn told(scene: Scene, ending: Ending) -> mpsc::Receiver<Told> {
 /// # Panics
 ///
 /// Where the thread tells a park, with the park's notice, and where it tells nothing inside [`PROMPT`].
-fn gone(row: &str, seen: &mpsc::Receiver<Told>) -> (Result<u8, String>, (usize, Option<u16>)) {
+fn gone(row: &str, seen: &mpsc::Receiver<Told>) -> (Result<u8, String>, Remains) {
     match seen.recv_timeout(PROMPT) {
         Ok(Told::Left(ended, _, clears, register)) => (ended, (clears, register)),
         told => panic!("{row}: the runner's call did not leave its frame: {told:?}"),
@@ -157,9 +160,9 @@ const SHOWN: &str = concat!(
     "the_runner_shows_its_function_stopped_ahead_of_its_panic",
 );
 
-/// A start of the runner that ends behind its environment's probe with no stop of a port proven has its function's bus mastering off where the runner's panic leaves the call, by one clear of the runner's own that read back: a start refused at the registration, one refused at the port's attach behind the driver's configure, a served start whose release holds at the header pool, ahead of the undo, and a start whose body unwinds. The panic is the runner's own for the first three, with the start's error or the held release, and the body's for the fourth. Two controls take no clear: a start that served and whose release ran to its end returns the body's value behind the port's own proven stop, and a start refused at the arena, ahead of the environment, leaves the register as it stood. Each row's start runs on a thread of its own in a child of the case, which has [`CHILD`], 120 seconds, for its rows: the call's end is told inside [`PROMPT`], 30 seconds, and a park told in its place fails the row with the park's notice. Every row runs twice: under an IOMMU, with words that refuse a host with none, and on a host with no IOMMU, in the script's physical-address posture, with words that allow it.
+/// A start of the runner that ends behind its environment's probe with no stop of a port proven gets one ask of the runner's own for the function's stop, which reads back, ahead of the runner's panic. Two rows rest on that ask for the register they leave, since no port of theirs started: a start refused at the registration and one refused at the port's attach behind the driver's configure read bus mastering off by the runner's clear alone. Two rows hold the ask and not the register: a served start whose release holds at the header pool, behind the port's own stop, and a start whose body unwinds, whose dropped port clears the register itself. Their register reads bus mastering off with and without the runner's clear, so the count of asks is their one witness. The panic is the runner's own for the first three rows, with the start's error or the held release, and the body's for the fourth. Two controls take no ask: a start that served and whose release ran to its end returns the body's value behind the port's own proven stop, and a start refused at the arena, ahead of the environment, leaves the register as it stood, bus mastering on. Each row's start runs on a thread of its own in a child of the case, which has [`CHILD`], 120 seconds, for its rows: the call's end is told inside [`PROMPT`], 30 seconds, and a park told in its place fails the row with the park's notice. Every row runs twice: under an IOMMU, with words that refuse a host with none, and on a host with no IOMMU, in the script's physical-address posture, with words that allow it. What the rows of one host left is compared as one table.
 ///
-/// The case rejects a runner that panics ahead of its stop: the register then reads bus mastering on where the panic leaves the call, with no clear made. The controls reject a runner that clears at every end. The rows on a host with no IOMMU reject a runner that asks no stop where its words allow such a host.
+/// The case rejects a runner that asks no stop where its start ends, as one that panics ahead of its stop does: the first two rows then read no ask and bus mastering on, and the next two no ask over a register their port cleared. The controls reject a runner that asks at every end: the served start then reads one ask behind its port's own proven stop, and the start refused at the arena parks, since a stop writes nothing where no port shows the start to control the function, and the register reads bus mastering on. The rows on a host with no IOMMU reject a runner that asks no stop where its words allow such a host.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -169,23 +172,44 @@ fn the_runner_shows_its_function_stopped_ahead_of_its_panic() {
     run_in_scratch(SHOWN, CHILD, || {
         let behind_configure = Plant::Attach(PortError::Native("mtu", -libc::EINVAL));
         let held_pool = Plant::Refuse(ReleaseStage::HeaderPool);
-        let rows: [(&str, Ending, &str); 4] = [
+        let asked = (1, Some(QUIET));
+        let rows: [(&str, Ending, Result<u8, &str>, Remains); 6] = [
             (
                 "refused at the registration",
                 (Some(Stage::Registration), None, false),
-                "the start failed at Registration(",
+                Err("the start failed at Registration("),
+                asked,
             ),
             (
                 "refused at the port's attach behind the driver's configure",
                 (Some(Stage::PortAttach), Some(behind_configure), false),
-                "the start failed at PortAttach(",
+                Err("the start failed at PortAttach("),
+                asked,
             ),
             (
                 "a release held at the header pool",
                 (None, Some(held_pool), false),
-                "the release held: ",
+                Err("the release held: "),
+                asked,
             ),
-            ("a body that unwinds", (None, None, true), UNWOUND),
+            (
+                "a body that unwinds",
+                (None, None, true),
+                Err(UNWOUND),
+                asked,
+            ),
+            (
+                "a served start",
+                (None, None, false),
+                Ok(SERVED),
+                (0, Some(QUIET)),
+            ),
+            (
+                "refused at the arena",
+                (Some(Stage::Arena), None, false),
+                Err("the start failed at Arena("),
+                (0, Some(LIVE)),
+            ),
         ];
         for physical in [false, true] {
             let host = Scene {
@@ -193,37 +217,20 @@ fn the_runner_shows_its_function_stopped_ahead_of_its_panic() {
                 ..Scene::default()
             };
             let on = posture(physical);
-            for (row, ending, text) in rows {
-                let row = &format!("{row}, {on}");
-                let (ended, left) = gone(row, &told(host, ending));
-                let panic = ended.expect_err(row);
-                assert!(panic.starts_with(text), "{row}: the panic reads: {panic}");
-                assert_eq!(
-                    left,
-                    (1, Some(QUIET)),
-                    "{row}: one clear of the runner's own, read back, ahead of its panic"
-                );
-            }
-            let row = &format!("a served start, {on}");
-            let (served, left) = gone(row, &told(host, (None, None, false)));
-            assert_eq!(served, Ok(SERVED), "{row} returns its body's value");
+            let left = rows.map(|(row, ending, how, _)| {
+                let (ended, left) = gone(&format!("{row}, {on}"), &told(host, ending));
+                let as_the_row_says = match (&ended, how) {
+                    (Ok(value), Ok(served)) => *value == served,
+                    (Err(panic), Err(text)) => panic.starts_with(text),
+                    _ => false,
+                };
+                assert!(as_the_row_says, "{row}, {on}: the call ended {ended:?}");
+                (row, left)
+            });
             assert_eq!(
                 left,
-                (0, Some(QUIET)),
-                "{row}: the port's own proven stop takes no clear of the runner's"
-            );
-            let row = &format!("refused at the arena, {on}");
-            let arena = (Some(Stage::Arena), None, false);
-            let (refused, left) = gone(row, &told(host, arena));
-            let panic = refused.expect_err(row);
-            assert!(
-                panic.starts_with("the start failed at Arena("),
-                "{row}: {panic}"
-            );
-            assert_eq!(
-                left,
-                (0, Some(LIVE)),
-                "{row}: a start that ended ahead of its environment takes no clear"
+                rows.map(|(row, .., left)| (row, left)),
+                "{on}: each row's asks for a stop and the register its start left"
             );
         }
     });
@@ -234,9 +241,9 @@ const HELD: &str = concat!(
     "the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown",
 );
 
-/// A start of the runner whose function's stop is not shown parks its thread for good, behind one attempt at the stop, with the notice of a hardware case's function in reach, and the runner's call neither returns nor unwinds: a start refused at the port's attach over a function whose command register reads all zeroes; one refused at the registration whose claimed access takes no write, so the register stays as the probe left it; one refused at the environment's initialization, where no port shows the start to control the function, nothing is written and the register reads bus mastering on; one whose body unwinds over the all-zero register; and that last one under the hardware cases' own supervisor, which the started port's drop asks to contain while the body's panic unwinds. Each row's park is told inside [`PROMPT`], 30 seconds, and no return and no unwind of the runner's call is told inside [`UNRETURNED`], 200 milliseconds, behind it. Every row runs under an IOMMU and on a host with no IOMMU that the start's words allow, as the rows of [`the_runner_shows_its_function_stopped_ahead_of_its_panic`] do.
+/// A start of the runner whose function's stop is not shown parks its thread for good, behind one attempt at the stop, with the notice of a hardware case's function in reach, and the runner's call neither returns nor unwinds: a start refused at the port's attach over a function whose command register reads all zeroes; one refused at the registration whose claimed access takes no write, so the register stays as the probe left it; one refused at the environment's initialization, where no port shows the start to control the function, nothing is written and the register reads bus mastering on; one whose body unwinds over the all-zero register; and that last one under the hardware cases' own supervisor, which the started port's drop asks to contain while the body's panic unwinds. Each row's park is told inside [`PROMPT`], 30 seconds, and no return and no unwind of the runner's call is told inside [`UNRETURNED`], 200 milliseconds, behind it. Every row runs under an IOMMU and on a host with no IOMMU that the start's words allow, as the rows of [`the_runner_shows_its_function_stopped_ahead_of_its_panic`] do, and what the rows of one host told is compared as one table.
 ///
-/// The case rejects a runner that calls the stop and does not read its result, and one that reads it and skips the hold: each then panics with the start's error, or resumes the body's unwind, and its process ends with the function in reach. The last row rejects a hardware supervisor that panics where it is asked to contain during an unwind: that second panic aborts the process ahead of the runner's reading of the function, and the case's child ends by the abort with no park told. The case first holds that supervisor to its panic outside an unwind. The rows on a host with no IOMMU reject a runner that skips its hold where its words allow such a host: its call then leaves the thread with the function in reach.
+/// The case rejects a runner that asks the stop and parks nowhere, whether it drops the stop's result or reads it and skips the hold: each row's call then leaves its thread behind one ask, with the start's error or the body's unwind, and its process ends with the function in reach. The last row rejects a hardware supervisor that panics where it is asked to contain during an unwind: that second panic aborts the process ahead of the runner's reading of the function, and the case's child ends by the abort with no park told. The case first holds that supervisor to its panic outside an unwind. The rows on a host with no IOMMU reject a runner that skips its hold where its words allow such a host: its call then leaves the thread with the function in reach.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -295,21 +302,20 @@ fn the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown() {
         ];
         for physical in [false, true] {
             let on = posture(physical);
-            for (row, scene, ending, register) in rows {
-                let row = &format!("{row}, {on}");
+            let read = rows.map(|(row, scene, ending, _)| {
                 let seen = told(Scene { physical, ..scene }, ending);
+                let first = seen.recv_timeout(PROMPT);
+                (row, first, seen.recv_timeout(UNRETURNED))
+            });
+            let parked = rows.map(|(row, .., register)| {
                 let parked = Told::Parked(HELD_IN_REACH.to_owned(), 1, Some(register));
-                assert_eq!(
-                    seen.recv_timeout(PROMPT),
-                    Ok(parked),
-                    "{row}: the thread parks behind one attempt at the stop"
-                );
-                assert_eq!(
-                    seen.recv_timeout(UNRETURNED),
-                    Err(mpsc::RecvTimeoutError::Timeout),
-                    "{row}: the runner's call left its thread behind the park"
-                );
-            }
+                (row, Ok(parked), Err(mpsc::RecvTimeoutError::Timeout))
+            });
+            assert_eq!(
+                read, parked,
+                "{on}: each row's thread parks behind one attempt at the stop, and the runner's \
+                 call tells no end behind the park"
+            );
         }
     });
 }
