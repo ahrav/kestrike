@@ -13,6 +13,7 @@ use super::super::starts::Starts;
 use super::{HOSTED_STEPS, Tlc, WORKFLOW_VALUES, rejection};
 use crate::environ::Environ;
 use crate::json::{self, Value};
+use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::paths::tests::Scratch;
 use crate::tla_check::{self, Case, violation};
 
@@ -433,4 +434,46 @@ fn the_recipe_is_the_tlc_job_s_steps_under_the_workflow_s_own_toolchains() {
             .unwrap_or_else(|| panic!("the tlc job holds, in order: {held}"));
         rest = behind;
     }
+}
+
+#[test]
+fn a_model_that_git_does_not_track_is_refused_ahead_of_the_lane_and_at_the_run_s_close() {
+    let ignored: &[u8] = b"/tla/*_TTrace_*\n/tla/states/\n";
+    let repository = repository(
+        "row-tlc-models",
+        &[("tla/M.tla", b"m\n"), (".gitignore", ignored)],
+    );
+    let top = repository.0.as_path();
+    commit(top, "a commit");
+    let environ = tracked_tree::environ();
+    let checkout = checkout(top, catalog());
+    let judge = judge(Selection::Record("m-model"));
+    let run = run(
+        &checkout,
+        &environ,
+        &judge,
+        [MODEL, DROP[0], DROP[1], KILLED],
+    );
+    let held = |run: &Run<'_>| {
+        let ahead = Tlc.planned(run, false).map(drop);
+        let behind = Tlc.closing(run);
+        [ahead, behind].map(|held| held.map_err(|refused| refused.reason().to_string()))
+    };
+    fs::create_dir(top.join("tla/states")).expect("a directory of TLC's states");
+    for unread in ["tla/states/s.tla", "tla/notes.txt", "N.tla"] {
+        fs::write(top.join(unread), "x\n").expect("a file the judge does not read");
+    }
+    assert_eq!(held(&run), [Ok(()), Ok(())]);
+    for stray in ["tla/N.tla", "tla/M.cfg", "tla/M_TTrace_1.tla"] {
+        fs::write(top.join(stray), "x\n").expect("a model no commit holds");
+        let refused = format!(
+            "the checkout holds {stray}, which Git does not track, among the models under tla"
+        );
+        for held in held(&run) {
+            let reason = held.expect_err("a model that the commit does not hold");
+            assert!(reason.starts_with(&refused), "{reason}");
+        }
+        fs::remove_file(top.join(stray)).expect("the model goes");
+    }
+    assert_eq!(held(&run), [Ok(()), Ok(())]);
 }

@@ -239,6 +239,10 @@ pub(super) trait Arm {
         Ok(None)
     }
 
+    fn closing(&self, _run: &Run<'_>) -> Result<(), Fault> {
+        Ok(())
+    }
+
     /// `entry` is the entry of the test or case `name` of a credited selection in the detail
     /// line.
     fn entry(&self, checkout: &Checkout<'_>, name: &str) -> Result<String, Fault>;
@@ -1271,6 +1275,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     if judged.outcome != Outcome::Failure {
         keyed(id, &one_line(&judged.detail))?;
         let closing = unmoved(top, environ, &commit).and_then(|()| unnamed(top, environ));
+        let closing = closing.and_then(|()| arm.closing(&run));
         judged = match (closing, INTERRUPT.recorded()) {
             (Ok(()), _) => {
                 compared = true;
