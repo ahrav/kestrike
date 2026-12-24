@@ -58,6 +58,16 @@ fn rooted(stored: &[u8]) -> Option<bool> {
 /// range. One child gives every such commit of the base's history, each as [`headers`]
 /// keeps it.
 ///
+/// A range that holds a commit is listed twice. The first listing says only whether the
+/// range holds a commit, so that a range that holds none asks nothing of the base's side.
+/// The second is taken behind the read of that side, the question of a shallow repository,
+/// the commits at which the base's history ends and their headers, and it is the list that
+/// `chain` checks, returns and asks the descent question about. A fetch that deepens the
+/// history while `chain` runs then leaves the range the verdict of the deeper history or
+/// none: a list taken ahead of that read could hold a commit from below a cut that the read
+/// no longer finds, and that commit would be judged. A fetch that makes the history
+/// shallower while `chain` runs is outside what this order holds.
+///
 /// Two replies have no mark of their end, and one that is cut at a record's end is read as
 /// whole: the list of the commits at which the base's history ends, here, and the listing of
 /// a tree, which [`read`] takes. `chain` refuses a listing of the range that lost lines, and
@@ -89,44 +99,50 @@ pub fn chain(
         head,
         &excluded,
     ];
-    let reply = output(start, &args)?;
-    let other = || "git rev-list --first-parent --parents: a line has another form".to_owned();
-    let text = std::str::from_utf8(&reply).map_err(|_| other())?;
-    let mut commits = Vec::new();
-    for line in text.lines() {
-        let mut ids = line.split(' ');
-        let commit = ids.next().ok_or_else(other)?;
-        let parents: Vec<&str> = ids.collect();
-        if !is_object_id(commit.as_bytes()) || !parents.iter().all(|id| is_object_id(id.as_bytes()))
-        {
-            return Err(other());
+    // Git lists the range in answer to this one question, which a range that holds a commit
+    // is asked twice.
+    let listed = || -> Result<Vec<(String, Option<String>)>, String> {
+        let reply = output(start, &args)?;
+        let other = || "git rev-list --first-parent --parents: a line has another form".to_owned();
+        let text = std::str::from_utf8(&reply).map_err(|_| other())?;
+        let mut commits = Vec::new();
+        for line in text.lines() {
+            let mut ids = line.split(' ');
+            let commit = ids.next().ok_or_else(other)?;
+            let parents: Vec<&str> = ids.collect();
+            if !is_object_id(commit.as_bytes())
+                || !parents.iter().all(|id| is_object_id(id.as_bytes()))
+            {
+                return Err(other());
+            }
+            commits.push((
+                commit.to_owned(),
+                parents.first().map(|id| (*id).to_owned()),
+            ));
         }
-        commits.push((
-            commit.to_owned(),
-            parents.first().map(|id| (*id).to_owned()),
-        ));
-    }
-    // Git lists a first-parent chain, oldest first, so a whole list ends at the head and
-    // each commit behind the oldest names the one ahead of it as its first parent. A reply
-    // that lost its last lines ends below the head, and its commits would be judged without
-    // the newest.
-    let joined = |pair: &[(String, Option<String>)]| pair[1].1.as_ref() == Some(&pair[0].0);
-    let joined = commits.windows(2).all(joined);
-    if commits
-        .last()
-        .is_some_and(|(tip, _)| tip != head || !joined)
-    {
-        return Err(format!(
-            "git rev-list --first-parent --parents: the list is no first-parent chain that \
-             ends at {head}, so the range has no verdict"
-        ));
-    }
+        // Git lists a first-parent chain, oldest first, so a whole list ends at the head and
+        // each commit behind the oldest names the one ahead of it as its first parent. A reply
+        // that lost its last lines ends below the head, and its commits would be judged without
+        // the newest.
+        let joined = |pair: &[(String, Option<String>)]| pair[1].1.as_ref() == Some(&pair[0].0);
+        let ended = commits.last().is_none_or(|(tip, _)| tip == head);
+        if !(ended && commits.windows(2).all(joined)) {
+            return Err(format!(
+                "git rev-list --first-parent --parents: the list is no first-parent chain that \
+                 ends at {head}, so the range has no verdict"
+            ));
+        }
+        Ok(commits)
+    };
+    // The first listing says whether the range holds a commit: a range that holds none asks
+    // nothing of the base's side.
+    let mut commits = listed()?;
     // A shallow history may be cut on the base's side as well. What stands below a boundary
     // commit of the base's history is then no part of what the range leaves out, so a commit
     // that the whole history holds below the base is listed here. A listed commit that
     // descends from each such boundary commit cannot stand below one, and each listed commit
     // descends from the oldest.
-    if let Some((oldest, _)) = commits.first() {
+    if !commits.is_empty() {
         // Git answers `true` or `false` on a line of its own. Another reply, one with more
         // behind that line among them, shows neither a whole history nor a cut one, and a
         // shallow history in which no commit of the base's stands without a parent shows no
@@ -179,6 +195,13 @@ pub fn chain(
                 }
             }
         }
+        // The list that is judged is taken behind the read of the base's side. A history
+        // that a fetch deepens while this function runs is then listed as it stands behind
+        // that read and held to the cut that the read found.
+        commits = listed()?;
+        let Some((oldest, _)) = commits.first() else {
+            return Ok(commits);
+        };
         // The question is asked as a count, which a reply of nothing does not answer: `0`
         // says that the oldest commit descends from each cut commit.
         let above = format!("^{oldest}");

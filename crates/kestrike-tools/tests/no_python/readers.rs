@@ -992,6 +992,47 @@ fn a_range_has_no_verdict_behind_a_listing_or_a_count_that_lost_its_lines() {
     );
 }
 
+/// A fetch may deepen the history while a range is read. The clone here holds the tip's
+/// history whole and the base at depth one, the graph of a base that is cut from its
+/// history: Git lists the first commit, which holds `old.py`, in the tip's range. The
+/// stand-in answers the question of a shallow repository as the clone stands, with `true`,
+/// and completes the history behind that answer, ahead of the read of the commits at which
+/// the base's history ends. The range then has the verdict of the whole history, the tip
+/// alone, which passes. A `chain` that judges a listing taken ahead of the read of the
+/// base's side finds no cut behind it and reports `old.py`, a file of a commit below the
+/// old cut, as a fault of this range.
+#[test]
+fn a_history_that_deepens_behind_the_shallow_question_is_listed_as_it_then_stands() {
+    let repo = passing("no-python-range-deepens");
+    repo.git(&["checkout", "-q", "--orphan", "whole"]);
+    repo.commit(&[("old.py", "x = 1\n")]);
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    let base = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "whole"]);
+    repo.git(&["rm", "-q", "old.py"]);
+    repo.git(&["commit", "-q", "-m", "change"]);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    let clone = repo.temp.join("deepens");
+    let path = clone.to_str().expect("the scratch path is UTF-8");
+    let source = repo.repo.to_str().expect("the scratch path is UTF-8");
+    repo.git(&["clone", "-q", "--no-local", source, path]);
+    let depth = ["fetch", "-q", "--depth", "1", "origin", "base:base"];
+    repo.git(&[&["-C", path], &depth[..]].concat());
+    let script = format!(
+        r#"cd '{path}' || exit 2
+    case "$1 $2" in
+        "rev-parse --is-shallow-repository") git "$@" && git fetch -q --unshallow origin;;
+        *) exec git "$@";;
+    esac"#
+    );
+    let started = Cell::new(0);
+    let start = scripted(&repo, &script, &started);
+    assert_eq!(
+        ranged(&start, &tip, &base, usize::MAX, &mut { FOUND }),
+        Ok(vec![(tip.clone(), Vec::new())])
+    );
+}
+
 /// One child reads the commits of a shallow base's history that Git gives no parent. The
 /// base here joins two branches of one commit each, and the clone holds the tip at depth
 /// three, so it cuts both branches below their commits and Git names two commits without
