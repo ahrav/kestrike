@@ -886,7 +886,8 @@ impl Fleet<'_> {
     /// host that stopped, already serves the cell or
     /// has the cell's restart queued as its return, and one with no free slot, runs no incarnation and is counted, as
     /// [`Fleet::rerun`] counts its own. A held process's rerun that finds no free slot stays queued, with its return
-    /// marker and the round its recovery counts from, and is counted again in each later round it finds none.
+    /// marker, the round its recovery counts from and its mark of a refusal that recurred, and is counted again in
+    /// each later round it finds none.
     pub(super) fn rerun_refused<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -902,7 +903,7 @@ impl Fleet<'_> {
         );
         let returning = self.returning.remove(&(at, member));
         let ended = self.rerun_starts.remove(&(at, member));
-        self.recurred.remove(&(at, member));
+        let recurred = self.recurred.remove(&(at, member));
         // A host that stopped runs no incarnation, and one that already serves the cell needs none. A host whose
         // return has the cell's restart queued runs that restart, which this entry's incarnation would repeat.
         let serves = live[at].is_some() && self.cells[at].holder == member;
@@ -922,10 +923,14 @@ impl Fleet<'_> {
         }
         if !slots.free(member) {
             self.log.unslotted += 1;
-            // A held process's rerun stays due, with its return marker, until a slot is free and its incarnation
-            // starts.
+            // A held process's rerun stays due, with its return marker and its mark of a refusal that recurred,
+            // until a slot is free and its incarnation starts: the turn ran no incarnation, so the entry is the
+            // one it was.
             if (self.cells[at].held.iter()).any(|(of, _)| *of == member) {
                 self.refused.insert((at, member), (self.round, after_loss));
+                if recurred {
+                    self.recurred.insert((at, member));
+                }
                 if returning {
                     self.returning.insert((at, member));
                 }

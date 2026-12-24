@@ -6149,6 +6149,88 @@ fn the_rerun_arm_queues_a_held_restart_s_next_incarnation_the_stated_rounds_behi
     }
 }
 
+/// A held entry that its turn puts back for want of a free tenure slot stays what it was, as the rule of the rerun
+/// arm's field states ([`Fleet::held_rerun_rounds`]): a hold recorded inside a rerun that the queue ran is a
+/// refusal that recurred and keeps no host loop open, and any other hold is a first refusal, which keeps the loop
+/// open to its rerun's turn. On a seeded fleet under the arm H3's restart of s3 at its host's return holds over
+/// the stalled device, and the arm queues its next incarnation as a first refusal, the queue's one entry. That
+/// entry's turn with the host's one tenure slot taken runs no incarnation and puts the entry back unmarked, so a
+/// first refusal still stands open ([`Fleet::refused_first`]). Its next turn, on the free slot, runs the
+/// incarnation, which holds again inside the rerun the queue ran: the entry is marked ([`Fleet::recurred`]) and
+/// no first refusal stands open. That entry's turn with the slot taken again puts it back with the mark and the
+/// return's marker ([`Fleet::returning`]), so it still keeps no host loop open. Each turn that finds no slot is
+/// counted. A turn that put the entry back without the mark it took off would read the recurred hold as a first
+/// refusal again, which keeps a finished run open to the horizon; the last turn's assertions fail on it.
+#[test]
+fn a_held_entry_put_back_for_want_of_a_free_slot_keeps_its_mark_of_a_refusal_that_recurred() {
+    use super::volumes::Device;
+    /// The queued entry's turn, eight rounds on, with the host's one tenure slot free or taken.
+    fn turn<'w>(
+        fleet: &mut Fleet<'_>,
+        live: &mut Live<'w>,
+        slots: &mut Slots<'w>,
+        (at, member): (usize, usize),
+        free: bool,
+    ) {
+        let taken = (!free).then(|| slots.take(member));
+        fleet.round += HELD_RERUN_ROUNDS;
+        let due = fleet.refused_due();
+        assert_eq!(due, Some((at, member, true)), "slot free: {free}");
+        let ran = fleet.rerun_refused(live, slots, (at, member, true));
+        assert_eq!(ran, Ok(()), "slot free: {free}");
+        if let Some((grounds, _)) = taken {
+            slots.put_back(member, grounds);
+        }
+    }
+    let config = Config::stall(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = hosts::FAULTED;
+    let member = fleet.cells[at].holder;
+    let process = (at, member);
+    fleet.hosts[member].up = hosts::Up::Running;
+    fleet.held_rerun_rounds = Some(HELD_RERUN_ROUNDS);
+    on_one_slot(&mut fleet, member, |fleet, live, slots| {
+        fleet.cells[at].device = Device::Stalled;
+        assert_eq!(fleet.refused.len(), 0, "the seeded queue");
+        assert_eq!(fleet.restart_returned(live, slots, process), Ok(()));
+        // What the queue reads of the process: its one entry, the entry's mark of a refusal that recurred, the
+        // return's marker, whether a first refusal stands open, and the turns counted with no free slot.
+        let reads = |fleet: &Fleet<'_>| {
+            assert!(
+                fleet.cells[at].held.iter().any(|(of, _)| *of == member),
+                "the hold stands"
+            );
+            let queued: Vec<(usize, usize)> = fleet.refused.keys().copied().collect();
+            assert_eq!(queued, [process], "the queue's one entry");
+            (
+                fleet.recurred.contains(&process),
+                fleet.returning.contains(&process),
+                fleet.refused_first(),
+                fleet.log.unslotted,
+            )
+        };
+        assert_eq!(reads(fleet), (false, true, true, 0), "the first hold");
+        turn(fleet, live, slots, process, false);
+        assert_eq!(
+            reads(fleet),
+            (false, true, true, 1),
+            "a first refusal put back for want of a slot stays a first refusal"
+        );
+        turn(fleet, live, slots, process, true);
+        assert_eq!(
+            reads(fleet),
+            (true, true, false, 1),
+            "a hold inside the queue's rerun is a refusal that recurred"
+        );
+        turn(fleet, live, slots, process, false);
+        assert_eq!(
+            reads(fleet),
+            (true, true, false, 2),
+            "a refusal that recurred, put back for want of a slot, keeps its mark"
+        );
+    });
+}
+
 /// The lost-alone script in which H0's fresh activation of s3 holds at a kept command and H0 crashes once its report
 /// carries the hold, returning two rounds later with no rerun of the held activation.
 fn fresh_hold_then_crash() -> Vec<Episode> {

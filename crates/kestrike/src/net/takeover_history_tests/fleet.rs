@@ -4102,11 +4102,12 @@ struct Fleet<'c> {
     /// where it is the process's first hold behind a rerun exit, as the hold of an activation's retry is, and
     /// keeps no host loop open. A hold recorded at any other place, a later hold of the same process among them,
     /// is queued as a first refusal and keeps the host loop open to its rerun's turn as [`Fleet::refused_first`]
-    /// and [`Fleet::fresh_first`] state, and so does a held entry that its turn put back for want of a free
-    /// tenure slot. A stated zero reads as one: an entry is due no earlier than the round behind the one its
-    /// incarnation ended in. A count past the last round saturates there, and its entry never comes due. The
-    /// queueing reads no state of the volume, so the arm reruns every process whose hold those places record,
-    /// whatever held it. The rounds are the harness's own scale and state no seconds: one backoff of the
+    /// and [`Fleet::fresh_first`] state. A held entry that its turn put back for want of a free tenure slot
+    /// stays what it was: one marked as a refusal that recurred keeps the mark and keeps no host loop open, and
+    /// a first refusal stays one. A stated zero reads as one: an entry is due no earlier than the round behind
+    /// the one its incarnation ended in. A count past the last round saturates there, and its entry never comes
+    /// due. The queueing reads no state of the volume, so the arm reruns every process whose hold those places
+    /// record, whatever held it. The rounds are the harness's own scale and state no seconds: one backoff of the
     /// production policy (`host::supervise`), 1 s to 8 s, is 10,000 to 80,000 rounds against a horizon of
     /// [`hosts::HORIZON_ROUNDS`].
     held_rerun_rounds: Option<u64>,

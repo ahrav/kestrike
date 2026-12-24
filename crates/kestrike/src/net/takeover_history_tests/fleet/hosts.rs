@@ -5886,7 +5886,7 @@ impl<'c> Fleet<'c> {
     /// Whether a first refusal still waits for its next incarnation's turn: an entry of [`Fleet::refused`] outside
     /// [`Fleet::recurred`] whose host is not paused. The host loop runs that turn before it ends; a refusal that
     /// recurred holds no run open.
-    fn refused_first(&self) -> bool {
+    pub(super) fn refused_first(&self) -> bool {
         (self.refused.keys())
             .any(|key| !self.recurred.contains(key) && self.hosts[key.1].up != Up::Paused)
     }
