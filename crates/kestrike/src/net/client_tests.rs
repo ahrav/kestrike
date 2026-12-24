@@ -327,19 +327,28 @@ fn sealed_header(
 ) -> [u8; HEADER_LEN] {
     let mut encoded = [0u8; HEADER_LEN];
     encode(crc, header, payload, &mut encoded).expect("canonical");
+    seal_encoded(ring, &mut encoded, payload, direction);
+    encoded
+}
+
+fn seal_encoded(
+    ring: &KeyRing,
+    encoded: &mut [u8; HEADER_LEN],
+    payload: [&[u8]; 2],
+    direction: Direction,
+) {
     let mut digest = [0; 16];
     let input = ring
         .mac_input(
             PeerId(0),
-            &encoded,
+            encoded,
             payload,
             (ENDPOINT, direction),
             &mut digest,
         )
         .expect("a canonical frame");
     let tag = ring.tag(PeerId(0), &input).expect("a key");
-    seal(&mut encoded, tag);
-    encoded
+    seal(encoded, tag);
 }
 
 /// Encodes, tags and sends one owner frame, returning whether the transport took or failed it.
@@ -2962,11 +2971,7 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_no_admitted_frame_of_its_get() {
     let mut encoded = [0u8; HEADER_LEN];
     let wrong = honest.body_crc() ^ 1;
     super::frame::encode_with_body_crc(crc, &header, body, wrong, &mut encoded).unwrap();
-    let mut digest = [0; 16];
-    let sealing = (ENDPOINT, Direction::OwnerToClient);
-    let input = (owner.ring).mac_input(PeerId(0), &encoded, body, sealing, &mut digest);
-    let tag = owner.ring.tag(PeerId(0), &input.unwrap()).unwrap();
-    seal(&mut encoded, tag);
+    seal_encoded(&owner.ring, &mut encoded, body, Direction::OwnerToClient);
     let sealed = [&encoded[..], body[0]].concat();
     let refused = parse(crc, &sealed, false).unwrap().check_body(crc);
     assert!(refused.is_err(), "premise: the body fails its crc");

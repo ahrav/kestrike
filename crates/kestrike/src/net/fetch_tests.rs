@@ -2323,31 +2323,35 @@ fn the_count_of_admitted_frames_takes_each_start_and_data_of_an_undecided_get_an
         Request,
     }
     use Names::{Get, Key, Manifest, Request, Session};
-    let (start, data, error) = (
-        (Kind::Start, 0, Get),
-        (Kind::Data, 0, Get),
-        (Kind::Error, 0, Get),
-    );
-    let arms: [(&str, &[(Kind, u32, Names)], u32); 17] = [
-        ("a START sent again", &[start, start], 2),
+    type Sent = (Kind, u32, Names);
+    type Arm = (&'static str, &'static [Sent], u32);
+    const START: Sent = (Kind::Start, 0, Get);
+    const DATA: Sent = (Kind::Data, 0, Get);
+    const ERROR: Sent = (Kind::Error, 0, Get);
+    let arms: [Arm; 17] = [
+        ("a START sent again", &[START, START], 2),
         (
             "a START of another manifest",
-            &[start, (Kind::Start, 0, Manifest)],
+            &[START, (Kind::Start, 0, Manifest)],
             2,
         ),
-        ("a DATA ahead of its START", &[data], 1),
-        ("a DATA sent again", &[start, data, data], 3),
-        ("a DATA past the window", &[start, (Kind::Data, 9, Get)], 2),
+        ("a DATA ahead of its START", &[DATA], 1),
+        ("a DATA sent again", &[START, DATA, DATA], 3),
+        ("a DATA past the window", &[START, (Kind::Data, 9, Get)], 2),
         (
             "a DATA of another manifest",
-            &[start, (Kind::Data, 0, Manifest)],
+            &[START, (Kind::Data, 0, Manifest)],
             2,
         ),
         ("a PARKED", &[(Kind::Parked, 0, Get)], 0),
-        ("a COMPLETE", &[start, (Kind::Complete, 0, Get)], 1),
-        ("an ERROR", &[start, error], 1),
-        ("a START behind the GET's end", &[start, error, start], 1),
-        ("a DATA behind the GET's end", &[start, error, data], 1),
+        (
+            "a COMPLETE ahead of the last DATA",
+            &[START, (Kind::Complete, 0, Get)],
+            1,
+        ),
+        ("an ERROR", &[ERROR], 0),
+        ("a START behind the GET's end", &[START, ERROR, START], 1),
+        ("a DATA behind the GET's end", &[START, ERROR, DATA], 1),
         (
             "a START of another session",
             &[(Kind::Start, 0, Session)],
@@ -2424,6 +2428,27 @@ fn the_count_of_admitted_frames_takes_each_start_and_data_of_an_undecided_get_an
         let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
         assert_eq!(admitted, Some(counted), "{arm}");
     }
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 8, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .expect("an admitted GET");
+    let own = start_for(&last_sent(&mut client, 0), 8192);
+    client.start(SESSION, &own, 0);
+    deliver(&mut client, &pool, crc, SESSION, &own, 0);
+    assert_eq!(client.outcome(id), None, "premise: the GET is undecided");
+    let complete = Header {
+        kind: Kind::Complete,
+        index: own.count,
+        ..own
+    };
+    client.complete(SESSION, &complete);
+    let admitted = client.requests.fetch(id).map(|fetch| fetch.admitted());
+    assert_eq!(
+        (client.outcome(id), admitted),
+        (Some(Outcome::Complete), Some(2)),
+        "the COMPLETE that ends its GET"
+    );
 }
 
 /// Wire statuses 1 through 24, plus 0 and `u16::MAX`, which lie outside the named range 1 through 28, end a request as the table says: `Incomplete` whenever a fragment was handed out; before that a miss for `Missing` and `Expired`, pressure for the pressure statuses, and failure for the rest. The client reads 0 and `u16::MAX` as `InvalidRequest`; the test spells that status literally, so a decoding that maps either value to a status other than `InvalidRequest` fails the comparison.
