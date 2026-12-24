@@ -89,6 +89,7 @@ pub struct WarmReport {
     /// Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail.
     pub suffix_damage: u32,
     pub suffix_tails: u32,
+    /// `suffix_closed` counts suffixes whose first hole is classified as closed.
     pub suffix_closed: u32,
     /// Whole suffix inserts behind their suffix's first hole, and the replay's unread markers: the LSNs whose read
     /// failed, the region end of each suffix recorded longer than its region, and the first LSN a replay that refused
