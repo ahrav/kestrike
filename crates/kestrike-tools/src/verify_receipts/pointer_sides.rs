@@ -371,6 +371,34 @@ impl Side<'_> {
         Ok(Some(blob))
     }
 
+    /// `regulars` returns the raw path of each regular file directly in `directory` of this
+    /// side's commit, and no path for the working tree's side.
+    ///
+    /// # Errors
+    ///
+    /// `regulars` returns a crash where Git cannot list the directory, and where the tree
+    /// lists a path twice.
+    pub(super) fn regulars(&self, directory: &str) -> Result<Vec<Vec<u8>>, Fault> {
+        let Some(commit) = self.commit else {
+            return Ok(Vec::new());
+        };
+        let unread = |cause: &str| {
+            Crash::new(Text::from(format!(
+                "unreadable {directory} at {commit}{cause}"
+            )))
+        };
+        let below = format!("{directory}/");
+        let listing = [&LISTING[..], &[commit, "--", &below]].concat();
+        let entries = tree_entries(&self.git(&listing)?.ok_or_else(|| unread(""))?);
+        let mut paths: Vec<&[u8]> = entries.iter().map(|entry| &entry.path[..]).collect();
+        paths.sort_unstable();
+        if paths.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(unread(&format!(": {LISTED_TWICE}")).into());
+        }
+        let regular = entries.into_iter().filter(|entry| entry.regular);
+        Ok(regular.map(|entry| entry.path).collect())
+    }
+
     /// `working` is the bytes of the working tree's regular file at `path`, an [`enclosed`] name
     /// as its bytes, with whether its owner may execute it, both of the one descriptor that the
     /// walk of [`open_beneath`] opens through no link; and `None` where no such file stands

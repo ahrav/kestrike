@@ -655,3 +655,30 @@ fn a_name_that_ends_in_a_space_is_read_as_the_judge_reads_it() {
     let opening = "the checkout holds \"tla/ .tla\", which is no regular file of the judged commit, among the models under tla";
     refused(&run, opening);
 }
+
+#[test]
+fn a_model_whose_name_is_no_plain_text_is_held_by_its_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let repository = repository("row-tlc-bytes", &[("tla/M.tla", b"m\n")]);
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let environ = tracked_tree::environ();
+    let checkout = checkout(top, catalog());
+    let judge = judge(Selection::Record("m-model"));
+    let tabbed = top.join("tla/A\tb.tla");
+    fs::write(&tabbed, "x\n").expect("a model whose name holds a tab");
+    let run = at(&checkout, &environ, &judge, &head, OWN);
+    refused(&run, "the checkout holds \"tla/A");
+    fs::remove_file(&tabbed).expect("the model goes");
+    let raw = top.join("tla").join(OsStr::from_bytes(b"N\xff.tla"));
+    fs::write(&raw, "x\n").expect("a model whose name is no UTF-8");
+    let opening =
+        "the checkout holds \"tla/N\\xff.tla\", which is no regular file of the judged commit";
+    refused(&run, opening);
+    fs::write(&tabbed, "x\n").expect("a model whose name holds a tab");
+    let named = commit(top, "a commit that holds both models");
+    let run = at(&checkout, &environ, &judge, &named, OWN);
+    assert_eq!(held(&run), [Ok(()), Ok(())]);
+}

@@ -89,15 +89,16 @@ fn own<'a>(run: &Run<'a>) -> Result<&'a Object, Fault> {
 }
 
 fn models_held(run: &Run<'_>) -> Result<(), Fault> {
+    let committed = run.side.regulars(MODEL_DIRECTORY)?;
     for (name, regular) in Tree::new(run.top, run.environ).listed(MODEL_DIRECTORY)? {
         if !is_model(OsStr::from_bytes(&name)) {
             continue;
         }
         let path = [MODEL_DIRECTORY.as_bytes(), b"/", &name].concat();
-        let unheld = match str::from_utf8(&path) {
-            _ if !regular => "is no regular file there",
-            Ok(path) if run.side.file(path)?.is_some() => continue,
-            _ => "is no regular file of the judged commit",
+        let unheld = match (regular, committed.contains(&path)) {
+            (true, true) => continue,
+            (false, _) => "is no regular file there",
+            (true, false) => "is no regular file of the judged commit",
         };
         return Err(refusal(format!(
             "the checkout holds {}, which {unheld}, among the models under {MODEL_DIRECTORY}, which the lane's judge reads by their names there: the run would rest on a model that the judged commit does not hold; commit it as a regular file or take it out of the checkout",

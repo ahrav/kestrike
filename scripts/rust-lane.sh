@@ -85,7 +85,7 @@ if [ "${1:-}" = tlc ]; then
     printf 'tlc: the evidence path is not a plain directory: %s\n' "$EVIDENCE" >&2
     exit 2
   fi
-  old_tlc=("$EVIDENCE"/{results.json,tlc.argv,tlc.exit,tlc.txt,tlctools.txt,identity.txt,identity.json,pins.txt,report.json,receipt.json,credit.json,exit.txt,failure.txt})
+  old_tlc=("$EVIDENCE"/{results.json,tlc.argv,tlc.exit,tlc.txt,tlctools.txt,identity.txt,identity.json,pins.txt,report.json,receipt.json,credit.json,exit.txt,failure.txt,commit.txt})
   for old in "${old_tlc[@]}"; do
     if [[ -L $old || ( -e $old && ! -f $old ) ]]; then
       printf 'tlc: an old evidence record is not a regular file: %s\n' "$old" >&2
@@ -492,27 +492,39 @@ lock_check() {
     || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 }
 
+commit_changes() {
+  local status marks
+  status=$(git -C "$1" -c core.fsmonitor=false --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
+    && marks=$(git -C "$1" ls-files -v 2> /dev/null) || return 1
+  marks=$(grep -v '^H ' <<< "$marks" || true)
+  if [ -n "$status" ]; then
+    printf 'git status shows %s' "${status%%$'\n'*}"
+  elif [ -n "$marks" ]; then
+    printf 'the index marks an entry as other than a plain tracked file, %s' "${marks%%$'\n'*}"
+  fi
+}
+
 commit_record() {
-  local top=${LAUNCHER%/scripts/tool.sh} found status
-  rm -f -- "$EVIDENCE/commit.txt"
+  local top=${LAUNCHER%/scripts/tool.sh} found changed
   LANE_COMMIT=
+  ! git -C "$EVIDENCE" ls-files --error-unmatch -- commit.txt > /dev/null 2>&1 \
+    || fail "a repository tracks commit.txt of the evidence directory $EVIDENCE; the lane writes its commit record over no tracked file"
+  rm -f -- "$EVIDENCE"/{commit.txt,report.json,receipt.json,exit.txt,failure.txt,run.txt}
   found=$(git -C "$top" rev-parse --show-toplevel 2> /dev/null) && [ "$found" -ef "$top" ] \
     && found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) \
     && [[ $found =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] \
-    && status=$(git -C "$top" -c core.fsmonitor=false --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && [ -z "$status" ] || return 0
+    && changed=$(commit_changes "$top") && [ -z "$changed" ] || return 0
   LANE_COMMIT=$found
   printf '%s\n' "$LANE_COMMIT" > "$EVIDENCE/commit.txt"
 }
 
 commit_check() {
-  local top=${LAUNCHER%/scripts/tool.sh} found status
+  local top=${LAUNCHER%/scripts/tool.sh} found changed
   [ -n "$LANE_COMMIT" ] || return 0
   found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
-  status=$(git -C "$top" -c core.fsmonitor=false --no-optional-locks status --porcelain --untracked-files=no 2>&1) \
-    || status="git status failed: $status"
-  [ "$found" = "$LANE_COMMIT" ] && [ -z "$status" ] \
-    || fail "the checkout left the commit the lane started on, $LANE_COMMIT: HEAD names ${found:-no commit}${status:+, and git status shows ${status%%$'\n'*}}; the run's evidence is of no one commit"
+  changed=$(commit_changes "$top") || changed="Git cannot read the checkout's status or index"
+  [ "$found" = "$LANE_COMMIT" ] && [ -z "$changed" ] \
+    || fail "the checkout left the commit the lane started on, $LANE_COMMIT: HEAD names ${found:-no commit}${changed:+, and $changed}; the run's evidence is of no one commit"
 }
 
 # pkg-config over the selected install's metadata alone.
@@ -758,6 +770,7 @@ judge() {
   else
     wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
   fi
+  commit_check
   bash scripts/tool.sh select-tests run "$@" --list "$EVIDENCE/list.txt" \
     --ignored "$EVIDENCE/ignored.txt" --output "$EVIDENCE/run.txt" --exit "$code" \
     > "$EVIDENCE/report.json"
@@ -2498,8 +2511,7 @@ tlc_prefix() {
 }
 
 tlc_tools() {
-  local prefix cache=$HOME/.cache/kestrike-tlc
-  prefix=$(tlc_prefix)
+  local prefix=$1 cache=$HOME/.cache/kestrike-tlc
   [[ $prefix == "$cache"/* && ${prefix#"$cache"/} =~ ^[0-9a-f]{16}-[0-9a-f]{16}$ ]] \
     || fail "the TLC tool cache entry is not 16 hexadecimal digits of each declared digest under $cache: $prefix; the lane makes and removes no other path"
   [ -f "$prefix/tla2tools.jar" ] || tlc_install "$prefix"
@@ -2509,7 +2521,7 @@ tlc() {
   local profile=$1 prefix workers code=0 verdict=0 argv jar output began limit allowance
   commit_record
   prefix=$(tlc_prefix)
-  step tlctools tlc_tools
+  step tlctools tlc_tools "$prefix"
   workers=$(bash scripts/tool.sh json-field verification/tlc/expected.json workers)
   export PATH="$prefix/jdk/bin:$PATH"
   # The TLC runner prints the canonical output path
@@ -2550,8 +2562,13 @@ tlc() {
   commit_check
   bash scripts/tool.sh judge-tlc judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
   echo "tlc-lane took $SECONDS s of its ${allowance}s allowance"
-  printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
-  [ "$verdict" -eq 0 ] || fail "the TLC judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  if [ "$verdict" -ne 0 ]; then
+    printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
+    fail "the TLC judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
+  fi
+  lock_check
+  commit_check
+  printf '0\n' > "$EVIDENCE/exit.txt"
 }
 
 # The JDK, Node.js, Apalache and Quint archives are fetched once per declared digest into the runner's cache, and the cache
@@ -3384,7 +3401,9 @@ case "${1:-}" in
   kani) kani "${2:?usage: rust-lane.sh kani pr|scheduled}" ;;
   kani-compare) shift; kani_compare "$@" ;;
   kani-toolchain) kani_toolchain ;;
-  tlctools) step tlctools tlc_tools ;;
+  tlctools)
+    TLC_PREFIX=$(tlc_prefix)
+    step tlctools tlc_tools "$TLC_PREFIX" ;;
   tlc) tlc "${2:?usage: rust-lane.sh tlc pr|scheduled}" ;;
   quinttools) step quinttools quint_tools ;;
   quint) quint "${2:-}" ;;
