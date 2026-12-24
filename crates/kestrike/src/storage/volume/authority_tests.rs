@@ -5272,7 +5272,6 @@ impl ServingClock for Stepping {
     }
 }
 
-/// A [`Stepping`] clock whose cell holds `None` for a failed reading.
 struct FaultyStepping {
     time: Rc<Cell<Option<u64>>>,
     then: Rc<Cell<Option<u64>>>,
@@ -6937,9 +6936,7 @@ fn a_report_submit_refused_for_good_is_made_once_a_period_and_a_busy_one_on_each
     );
 }
 
-/// A serving clock that reads the cell's time and then adds `step` to it, and that logs each reading beside the
-/// driver's count of refused reservation submits. While `fails` is set, the first reading behind a further refused
-/// submit fails once.
+/// `Logged` reads the cell's time, advances it by `step`, and logs each reading it returns with the driver's count of refused reservation submits. When `fails` is set, the first reading after a further refusal fails once.
 struct Logged {
     time: Rc<Cell<u64>>,
     step: Rc<Cell<u64>>,
@@ -7616,7 +7613,6 @@ fn a_report_the_poll_cannot_read_still_requests_the_flip_its_retirement_trigger_
         }
         let (_, _, submitted) = volume.authority.report.expect("the periodic Report");
         {
-            // A type-2 reservation has one holder: an unrecorded pair took it before the device ran the Report.
             let mut registry = registry.borrow_mut();
             for entry in &mut registry.entries {
                 entry.holder = false;
