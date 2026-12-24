@@ -594,7 +594,7 @@ the deployment runs on AArch64.
   none, a `Refused` decision starts no bound, and a rebuild that restores the action makes it unreleased
   again, so the bound starts at the `Accepted` decision on the last gate that held the action unreleased, once
   the controller's log holds it no longer (`ZoneLoop::deploy`, `Gate::rebuild`; that step's
-  Timeout). A restored action returns to that procedure's step 2 for a new `Abandon`, which waits for no expiry on a gate that has installed no release since it opened. The send's tick is read on the loop's clock and the status's publication on the owner's, so the
+  Timeout). A restored action returns to that procedure's step 2 for a new `Abandon`, which on a new gate with no authorization goes out only on the proof that procedure's step 4 states. The send's tick is read on the loop's clock and the status's publication on the owner's, so the
   read that applies the bound orders the two, by a stated bound on their offset that is added to the transit
   bound or by readings of one clock; an absolute expiry names the clock it is minted on and the clock its
   owner checks it against. The read of that send is `TBD - BLOCKS EXECUTION` as well. A take of this step owes both reads

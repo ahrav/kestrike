@@ -92,7 +92,7 @@ abandoned action is accounted for.
   with `inventory`, also where a latched halt makes the pair read `Halted`. A `Removed` admits no action; an
   accepted one can bring the gate back
   within its bound on omitted shards, and the next deploy phase can then deliver an unreleased handoff again,
-  so the order queues an `Abandon` for every unreleased action ahead of that phase. An abandon frees its
+  so the order queues an `Abandon` for every unreleased action ahead of that phase where the queue has a place for each, as that order states. An abandon frees its
   action's slot and cancels no request, so one the controller sends by itself adds an action step 4 must account
   for. A stop that leaves one of those commands able to go out is no stop: escalate. Then read the controller's
   action log for every `Abandon` it sent for the zone before the stop that no earlier run of step 4 accounted for,
@@ -160,9 +160,9 @@ abandoned action is accounted for.
   call for a tick whose `observed_us` reads at or above `until_us`, kept by the loop's caller:
   `TBD - BLOCKS EXECUTION` (`ZoneLoop::actuate` has no production caller on this tree). The abandons below wait
   for no such proof: `observed_us` at or above the `until_us` of the authorization the gate holds, in a document
-  of that authorization's run of the loop, proves the end. A gate that has installed no release since it
-  opened holds no authorization and has no end to prove: the `Abandon` of an action that a rebuild restored
-  there waits for the controller's record of that gate alone, as step 4's Timeout states. The gate
+  of that authorization's run of the loop, proves the end. A new gate that holds no authorization has no end
+  to prove: the `Abandon` of an action that a rebuild restored there goes out only on the proof that step 4's
+  Timeout states for such a gate, and stays unsent without it. The gate
   reads `Held` with reason `Authorization` only when nothing earlier masks it: a latched `Halted`, another `Held`
   reason or `Done` can show instead; do not send `Resume` to reveal the reason. An unreleased handoff that resumed
   in place masks it too while it waits for its one retry: `Gate::advance` runs `Gate::retry` ahead of its
@@ -186,8 +186,8 @@ abandoned action is accounted for.
 - **Timeout:** the remaining life of the authorization the gate holds plus one tick, for a document whose
   `observed_us` reads at or above that `until_us`; then one tick for the deploy phase that decides the abandons
   (`ZoneLoop::command` queues a command and the next deploy phase takes the queue,
-  `failover/zone_loop/deploy.rs`), and one more for each repeat of the list read. A gate that has installed
-  no release since it opened holds no authorization, and the first of those waits is one tick there. An `Abandon` that
+  `failover/zone_loop/deploy.rs`), and one more for each repeat of the list read. On a gate that step 4's
+  Timeout proves to hold no authorization, the first of those waits is one tick. An `Abandon` that
   `ZoneLoop::command` refuses was never queued, and its resend meets the queue as it then stands: `Closed` until
   a deploy phase opens, and `Full` until the next deploy phase takes the queue. `Oversized` answers a `Start` or a
   `Rollback` alone, where neither `Closed` nor `Full` answers first, until the release is cut to its bounds.
@@ -225,8 +225,9 @@ abandoned action is accounted for.
   An `Abandon`'s decision reads `Refused` with `inventory`: the tick was refused whole at the gate's bound on
   omitted shards (`Gate::refuse`), and the abandon released nothing. Do not repeat it as it stands: follow
   [RB-wave](RB-wave.md) step 4's order for that cause, which says when the next `Abandon` goes out. That step
-  takes the decision as its precondition whatever `gate.state` reads: under a latched halt the pair of such a
-  tick reads `Halted` with the halt's reason, and `Held` with `inventory` under none.
+  takes the decision as its precondition whatever `gate.state` reads: the pair of such a tick reads `Halted`
+  with the halt's reason under a latched halt, and under none `Held` with `rebuilding` on a gate that has not
+  rebuilt and `Held` with `inventory` on one that has.
 - **Retry or reconcile:** an `Abandon` is idempotent by action identity; repeat it for an action still listed.
   After the abandons, read the list again: an action admitted since the first reading is abandoned like the
   others.
@@ -334,12 +335,17 @@ abandoned action is accounted for.
   `Refused` decision releases nothing and starts no bound. A rebuild that restores the action from a
   controller's log that still counts it in flight, on a reopened phase's gate or a successor's, makes it
   unreleased again (`Gate::rebuild`): the action returns to step 2 for a new `Abandon`, and its copies can leave
-  again, a restored first copy that waits behind a hold among them. On a gate that has installed no release
-  since it opened, as a successor's gate and the gate of a reopen over a gate with no halt are until a `Start`
-  or a `Rollback` is decided `Accepted` there, step 2's expiry proof has no `until_us` to read
-  (`Gate::rebuild` installs no wave and no authorization): that gate admits no wave action and delivers no
-  restart request, and the new `Abandon` goes out once the controller's record shows no `Start` and no
-  `Rollback` decided `Accepted` on it. The bound therefore starts at the tick
+  again, a restored first copy that waits behind a hold among them. A new gate, a successor's or that of a
+  reopen over a gate with no halt, holds no wave and no authorization until a `Start` or a `Rollback` is
+  decided `Accepted` on it (`Gate::rebuild` installs neither): step 2's expiry proof has no `until_us` to read
+  there, and such a gate admits no wave action and delivers no restart request. The new `Abandon` goes out on
+  it only on a positive proof from the controller's record: the gate is such a new gate, and each `Start` and
+  `Rollback` that the controller passed to `ZoneLoop::command` and that can have reached it, one carried in
+  the queue across the reopen included, has a recorded decision other than `Accepted` or a recorded refusal of
+  its enqueue. A missing entry counts as unknown, and the read of a command's decision is
+  `TBD - BLOCKS EXECUTION`: where the record cannot give that proof, keep the stop, send no `Abandon` and
+  escalate to `{escalation_owner}`. A gate that a reopen over a latched halt kept holds its earlier wave and
+  authorization, behind a `Resume` as well, and takes step 2's expiry proof. The bound therefore starts at the tick
   whose decision of the `Abandon` reads `Accepted` on the last gate that held the action unreleased, and only
   once the controller's log holds the action no longer, so that no rebuild can restore it. That tick is a
   reading of the loop's clock in one run of the reconciler, and the owner publishes its status on its own

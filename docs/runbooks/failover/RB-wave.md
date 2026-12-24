@@ -1394,19 +1394,18 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   run as written: the gate answers the `Abandon` of an unreleased action `Refused` with `inventory`
   (`Gate::refuse`), so RB-emergency-stop step 2 releases nothing and its step 4 account cannot become whole
   while the bound stands. Run RB-emergency-stop step 1 and step 2's wait for the authorization's end. Where
-  the gate holds no unreleased action, step 2 sends no `Abandon`, its step 4 accounts for no action, and the
-  order above runs as written. Where it holds one, read
+  the gate holds no unreleased action, step 2 sends no `Abandon` and this order reads no decision of one. RB-emergency-stop step 4 still accounts for each earlier `Abandon` that its step 1's read of the controller's action log finds, under an earlier authorization or wave included, and the order above goes on only once that account is whole; the gate's list of unreleased actions shows nothing of it. Where it holds one, read
   the decision of the first `Abandon`: behind an `inventory` decision send no further `Abandon` until the
   removals below are decided. Then bring the
   count to 4,096 or fewer by [step 8](#step-8-record-a-shards-removal-from-the-zone), under its own
   Precondition and proofs, for omitted shards that left the zone and hold no unreleased action: a `Removed` is
   the one new command the gate decides under the bound. The tick that accepts the removal that leaves 4,096 or
-  fewer refuses every other command it takes, and the next deploy phase is the first that fits the bound: it
-  takes its queue, at most 64 commands (`COMMANDS_MAX`), ahead of its sends, and then sends a due copy of each
+  fewer still answers the `Abandon` of an unreleased action `inventory` and sends no request, and the next deploy phase is the first that can fit the bound: it
+  takes its queue, at most 64 commands of every kind (`COMMANDS_MAX`), ahead of its sends, and then sends a due copy of each
   handoff that stays unreleased and deliverable where no halt is latched (`ZoneLoop::deploy`). One queued
-  `Abandon` holds its own action alone. So behind that accepted removal queue an `Abandon` for every unreleased
-  action ahead of that phase, the handoffs first, and read each decision; a handoff that the phase reaches
-  unabandoned can have a copy under way, and RB-emergency-stop step 4 accounts for it. Once no `Abandon`'s
+  `Abandon` holds its own action alone. So ahead of the removal that would leave 4,096 or fewer, count the unreleased handoffs against the places the queue has free for that phase: where they do not all fit, withhold that removal, keep the controller's stop and escalate to `{escalation_owner}` with both counts. Where they fit, queue behind that accepted removal an `Abandon` for every unreleased
+  action ahead of that phase, the handoffs first, and read each decision; an `Abandon` answered `Full` was never queued, and a handoff that the phase reaches
+  unabandoned can have a copy under way, and RB-emergency-stop step 4 accounts for it. Once no action stands unreleased and no `Abandon`'s
   decision reads
   `inventory`, the order above goes on from RB-emergency-stop step 2's abandons. Where step 8 cannot bring the
   count down, because the omitted shards are still the zone's, a proof of step 8 fails or the gate refuses the
