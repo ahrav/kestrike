@@ -818,22 +818,22 @@ impl Runner {
             .handle
             .join()
             .map_err(|_| "the build fetch panicked".to_owned())?;
+        let build = &fetching.commit.build;
+        self.probed.retain(|pair, _| pair.build != *build);
+        if self
+            .probe_after
+            .as_ref()
+            .is_some_and(|(pair, _)| pair.build == *build)
+        {
+            self.probe_after = None;
+        }
+        if let Some(probing) = &mut self.probe
+            && probing.pair.build == *build
+        {
+            probing.stale = true;
+        }
         match fetched {
             Ok(()) => {
-                let build = &fetching.commit.build;
-                self.probed.retain(|pair, _| pair.build != *build);
-                if self
-                    .probe_after
-                    .as_ref()
-                    .is_some_and(|(pair, _)| pair.build == *build)
-                {
-                    self.probe_after = None;
-                }
-                if let Some(probing) = &mut self.probe
-                    && probing.pair.build == *build
-                {
-                    probing.stale = true;
-                }
                 self.fetched = Some(fetching.commit);
                 self.fetch_error = None;
                 self.adopted = true;
@@ -2858,45 +2858,47 @@ mod tests {
 
     #[test]
     fn a_returned_fetch_drops_the_verdicts_and_the_retry_wait_of_its_build() {
-        let dir = crate::file::scratch("fetch-drops-verdicts");
-        let mut runner = runner(&dir);
-        let commit = installed(&mut runner);
-        let read = document(vec!["a".into()]);
-        let pair = Pair::new(&commit.build, &read.profiles);
-        let other = Pair::new(&crate::file::sha256(b"other"), &read.profiles);
-        runner.latest = Some((read, commit.clone()));
-        for kept in [&pair, &other] {
-            runner.probed.insert(
-                kept.clone(),
-                Verdict::Refused("the archive is refused".to_owned()),
+        for returned in [Ok(()), Err("the fetch failed".to_owned())] {
+            let dir = crate::file::scratch("fetch-drops-verdicts");
+            let mut runner = runner(&dir);
+            let commit = installed(&mut runner);
+            let read = document(vec!["a".into()]);
+            let pair = Pair::new(&commit.build, &read.profiles);
+            let other = Pair::new(&crate::file::sha256(b"other"), &read.profiles);
+            runner.latest = Some((read, commit.clone()));
+            for kept in [&pair, &other] {
+                runner.probed.insert(
+                    kept.clone(),
+                    Verdict::Refused("the archive is refused".to_owned()),
+                );
+            }
+            runner.probe_after = Some((pair.clone(), Instant::now() + Duration::from_secs(600)));
+            runner.probe = Some(Probing {
+                pair: pair.clone(),
+                handle: finished(Ok(Verdict::Refused("the archive is refused".to_owned()))),
+                stale: false,
+            });
+            runner.fetch = Some(super::Fetching {
+                commit,
+                handle: finished(returned.clone()),
+            });
+            runner.poll_fetch().expect("the fetch is joined");
+            assert!(
+                !runner.probed.contains_key(&pair),
+                "the verdict of a tree the fetch may have replaced is dropped: {returned:?}"
             );
+            assert!(runner.probed.contains_key(&other), "another build's stays");
+            assert!(
+                runner.probe_after.is_none(),
+                "the build's retry wait is dropped: {returned:?}"
+            );
+            runner.poll_probe().expect("the probe is joined");
+            assert!(
+                runner.probe.is_none() && !runner.probed.contains_key(&pair),
+                "a probe that ran across the fetch is dropped: {returned:?}"
+            );
+            std::fs::remove_dir_all(&dir).expect("cleanup");
         }
-        runner.probe_after = Some((pair.clone(), Instant::now() + Duration::from_secs(600)));
-        runner.probe = Some(Probing {
-            pair: pair.clone(),
-            handle: finished(Ok(Verdict::Refused("the archive is refused".to_owned()))),
-            stale: false,
-        });
-        runner.fetch = Some(super::Fetching {
-            commit,
-            handle: finished(Ok(())),
-        });
-        runner.poll_fetch().expect("the fetch is joined");
-        assert!(
-            !runner.probed.contains_key(&pair),
-            "the verdict of the replaced tree is dropped"
-        );
-        assert!(runner.probed.contains_key(&other), "another build's stays");
-        assert!(
-            runner.probe_after.is_none(),
-            "the build's retry wait is dropped"
-        );
-        runner.poll_probe().expect("the probe is joined");
-        assert!(
-            runner.probe.is_none() && !runner.probed.contains_key(&pair),
-            "a probe that ran across the fetch is dropped"
-        );
-        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
