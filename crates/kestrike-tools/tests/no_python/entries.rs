@@ -1469,8 +1469,10 @@ fn a_row_beyond_those_that_enter_draws_its_fault_in_the_exact_room_of_a_commit_s
 /// path, a source of more pieces than the limit on one source holds, and the range passes the
 /// commit all the same. A comparison that reads a first parent's file at each listed path,
 /// and not at the paths of the rows that enter alone, ends with that source's refusal. The
-/// pieces of that source pass the limit where a pointer has 64 bits: where it has 32 they fit
-/// it, and the second range then passes under either comparison.
+/// tool has no verdict on that parent by its own tree, where the reading of a literal's text
+/// alone cuts the source into its pieces: a piece's slot is four words, so the pieces pass the
+/// limit at 32 bytes a slot and fit it where a pointer has 32 bits.
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn a_row_for_a_line_of_a_literal_s_text_enters_and_a_listed_source_is_read_for_no_other_commit() {
     let repo = passing("no-python-range-literal");
@@ -1488,6 +1490,9 @@ fn a_row_for_a_line_of_a_literal_s_text_enters_and_a_listed_source_is_read_for_n
     assert_eq!(read(step(&repo, &parent)), passed(&listed));
     added(&repo, path, &format!("{source}{}\n", ";".repeat(4_000_000)));
     let wide = repo.commit(NOTHING);
+    let refusal =
+        "src/plant.rs: the pieces of the Rust source and the lists read from them take more";
+    no_verdict(&repo, &["--commit", &wide], "", refusal);
     added(&repo, path, &source);
     let tip = repo.commit(NOTHING);
     assert_eq!(read(step(&repo, &wide)), passed(&tip));
