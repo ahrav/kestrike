@@ -4171,12 +4171,13 @@ fn a_launch_keeps_the_child_whose_reap_behind_a_setup_error_fails() {
                 continued()
             })
         });
+        let sent = signals_sent();
         let mut missing = Launch::of("/kept-threads/no/such/program");
         assert_eq!(refusal(&mut missing), os(libc::ENOENT));
         assert_eq!(
-            unreaped(),
-            1,
-            "a launch whose reap failed left its child to no later wait"
+            (unreaped(), signals_sent()),
+            (1, sent),
+            "a launch whose reap failed inside its deadline left its child to no later wait, or signalled it"
         );
         let until = Instant::now() + REAP;
         while unreaped() > 0 {
@@ -4200,7 +4201,7 @@ fn a_launch_whose_wait_fails_past_its_bound_behind_an_interrupted_poll_kills_its
     let id = "child::tests::\
               a_launch_whose_wait_fails_past_its_bound_behind_an_interrupted_poll_kills_its_child";
     run(id, DEADLINE, || {
-        const BOUND: Duration = Duration::from_secs(1);
+        const BOUND: Duration = Duration::from_secs(3);
         let before = (open_descriptors(), signals_sent());
         let this = caller().cast_unsigned();
         let polling = u32::try_from(libc::WEXITED | libc::WNOHANG).unwrap();

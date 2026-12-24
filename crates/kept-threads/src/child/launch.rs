@@ -892,7 +892,7 @@ impl Launched {
                 Err(_) if left.is_none() => return self.killed(true),
                 Err(_) => return self.kept(),
             }
-            let Some(left) = left else {
+            let Some(left) = left.and_then(|_| until.spare()) else {
                 return self.killed(true);
             };
             if reported {
