@@ -173,7 +173,7 @@
   action and a detail that marks a receipt (`Detail::Receipt` in the same file): that copy admitted nothing, and
   the action carries its stored admission time and target;
   an `Admitted` handoff with no such mark is an admission of the deciding tick. The lookup runs
-  ahead of the receipts' bound, so at `MAX_HOSTS` rows a copy under a held id still answers so. On a rebuilt gate
+  ahead of the receipts' bound, so at `MAX_HOSTS` receipts a copy under a held id still answers so. On a rebuilt gate
   a copy under the id of a row the rebuild restored answers from that row, whose time is the one the
   controller's log holds for the admission, or the rebuild's clock where the clock reads earlier. A copy under
   the id of a handoff whose retry the gate holds with no row of the handoff itself answers from the retry's row
@@ -185,7 +185,7 @@
   record left, and a handoff of the shard starts again at step 1 under a new id. `Refused` with `receipts`: the
   gate keeps a row for each handoff it took, as that handoff's receipt,
   for its whole life, and at `MAX_HOSTS` (4096) receipts, a retry with the handoff it replaced counting as one, refuses every handoff under a new id (RECEIPTS in
-  `failover/rollout/gate.rs`), so a resend refuses the same way. A rebuild holds the same bound: a log is refused `Length` where the receipts the gate holds, with each logged handoff it holds no row of, would pass `MAX_HOSTS`, as a log with two such handoffs does on a gate one below the bound (`Gate::rebuild`); that refusal takes the rebuild rule of [RB-wave](RB-wave.md) step 3. No step of this procedure frees a row: record the
+  `failover/rollout/gate.rs`), so a resend refuses the same way. A rebuild holds the same bound: a log is refused `Length` where the rows the gate holds, merged with the log's, would hold more than `MAX_HOSTS` receipts, as a log that adds two receipts does on a gate one below the bound (`Gate::rebuild`); that refusal takes the rebuild rule of [RB-wave](RB-wave.md) step 3. No step of this procedure frees a row: record the
   decision, leave the shard where the read after the refusal shows it, escalate to `{escalation_owner}` with the
   decision, that read and the zone, and stop; the handoff stays blocked until the escalation decides. `Refused` with `busy` has four
   causes (`Gate::check` in `failover/rollout/gate.rs`): the owner host stands under the controller's move
@@ -560,8 +560,8 @@
   5. a new standby is enrolled: the record names a standby whose live attach of the active volume holds an enrolled
      pair, the shard row reads `Protected`, and that standby's fresh report lists the shard and the volume with
      role standby and `entries.named` true, and the shard record write range that the installed release lists
-     for the digest of that report holds the record's stored format, a digest with no listed set, and every
-     digest on a gate with no installed release, counting for formats 2 to 4 (`standby_writes` in
+     for the digest of that report holds the record's stored format, a report that carries no digest, a digest with
+     no listed set, and every report on a gate with no installed release, counting for formats 2 to 4 (`standby_writes` in
      `failover/rollout/gate.rs`). The transfer write clears the record's standby, so this waits for the
      ordinary enrollment;
   6. on that tick or an earlier one, the gate read the shard record at the admitted generation and at exactly

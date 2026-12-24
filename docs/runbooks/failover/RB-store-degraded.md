@@ -303,8 +303,9 @@
   caller of the engine client, record the client with the request field of each call that returned `Ok` and
   the local error of each call that returned one. For a caller of the hosted client, record the service's own
   name of each submit with its `attempted_us` and what the caller holds of it: its completion's outcome, that it
-  was cancelled, that its ticket still reads `Pending`, or the `Refused` that its submit returned, which gave no
-  ticket. Keep the
+  was cancelled, that its ticket still reads `Pending`, that its ticket reads `Gone` with no outcome and no
+  cancel on the caller's record, which shows neither an acknowledgment nor a cancel, or the `Refused` that its
+  submit returned, which gave no ticket. Keep the
   invalidation unresolved, and escalate to `{escalation_store}`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.

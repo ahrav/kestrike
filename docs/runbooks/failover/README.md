@@ -227,8 +227,8 @@ outside them: a later change of a script, a unit file, a data file or a
 delegated runbook moves no digest of the entry that delegates to it, and that
 entry reads no `STALE` for the change, so a new rehearsal of it follows such a
 change by the recorder's word alone. A delegated runbook is the file of its own entry, and a
-change of it reads that entry `STALE`. The entry then
-takes these members:
+change of it reads that entry `STALE` where the entry holds a recorded digest.
+The entry of a recorded rehearsal then takes these members:
 
 - `status` reads `VERIFIED`, or `VERIFIED WITH LIMITATIONS` with each limit as
   a text of `limitations`. `VERIFIED` keeps `limitations` empty. A rehearsal
@@ -273,10 +273,13 @@ stands outside the fenced blocks and comments `check`'s scan of the page
 reads. `check` also reads every line of the page as raw text, inside a fence,
 a comment, a quote and a list as well. A line that holds a run of `#` and then
 the word `step` in any case, with no letter and no digit between them, looks
-like a step heading. A run of one or two `#` needs at least one character
-between it and the word, so a link to a `#step-` anchor is no such line. A
-heading whose anchor opens with `step-` looks like a step heading too, so
-markup inside the word does not hide it. Each such line is a step heading the
+like a step heading. A run of one or two `#` needs, directly behind it, a character that is no `#`,
+no letter and no digit, so a link to a `#step-` anchor is no such line. A
+heading whose anchor is `step` or opens with `step-`, its `_` left out, looks like a step heading too, so
+markup inside the word does not hide it. `check` reads such a heading behind quote and list
+markers and on a line that its scan places in a fence or a comment, and it reads so the first line
+of a paragraph directly above a line of `=` or `-`, with each line of that paragraph that opens a
+list item or a deeper quote. It reads each line with its character references decoded as well. Each such line is a step heading the
 rule counts, or `check` refuses the plain `VERIFIED` entry and names the first
 such line by its number and its text. So a step written behind a quote or list
 marker, under emphasis marks, in lower case, with a label of no digit, under
