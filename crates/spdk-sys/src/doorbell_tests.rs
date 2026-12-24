@@ -10,7 +10,7 @@
 //! attach.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::string::String;
 
 pub(crate) const WRAPPED: [&str; 3] = [
@@ -371,10 +371,26 @@ int main(int argc, char **argv)
 }
 "#;
 
+pub(crate) fn contained(dir: &Path, command: &mut Command) -> (Option<ExitStatus>, String, String) {
+    let runtime = dir.join("runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    command.env("RUNTIME_DIRECTORY", &runtime);
+    let ended = crate::sigbus_tests::waited(command);
+    let dpdk = runtime.join("dpdk");
+    if let Ok(prefixes) = std::fs::read_dir(&dpdk) {
+        for prefix in prefixes {
+            std::fs::remove_dir(prefix.unwrap().path()).unwrap();
+        }
+        std::fs::remove_dir(&dpdk).unwrap();
+    }
+    std::fs::remove_dir(&runtime).unwrap();
+    ended
+}
+
 fn ran(binary: &Path, mode: Option<&str>) -> String {
     let mut command = Command::new(binary);
     command.args(mode);
-    let (status, stdout, stderr) = crate::sigbus_tests::waited(&mut command);
+    let (status, stdout, stderr) = contained(binary.parent().unwrap(), &mut command);
     assert!(
         status.is_some_and(|status| status.success()),
         "the probe with the argument {mode:?} ended {status:?} within {:?}:\n{stdout}\n{stderr}",

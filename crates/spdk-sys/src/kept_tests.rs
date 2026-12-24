@@ -432,7 +432,7 @@ fn ran(script: &str) -> String {
         crate::registry_tests::compiled_probe(&dir, "kept_probe", &source, &flags, &wrapped);
     let mut command = Command::new(&binary);
     command.arg(script);
-    let (status, stdout, stderr) = crate::sigbus_tests::waited(&mut command);
+    let (status, stdout, stderr) = crate::doorbell_tests::contained(&dir, &mut command);
     for file in &files {
         std::fs::remove_file(file).unwrap();
     }
