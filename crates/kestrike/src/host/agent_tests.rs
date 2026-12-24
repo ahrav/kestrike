@@ -5399,14 +5399,22 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
             unpaired(serving, None, Some(ClockClass::Other)),
         ),
     ];
+    let placement = placement();
+    let missing = Members::Known { used: 1, limit: 2 };
     for (name, status) in cases {
-        let mut agent = synced(&records, &[status, other]);
-        for (now, fresh) in [
-            (REPORT_US, &[][..]),
-            (STALE_US + 2 * REPORT_US, &[other][..]),
-        ] {
+        let mut agent = agent();
+        let turns = [
+            (0, &[status, other][..], true),
+            (REPORT_US, &[][..], false),
+            (STALE_US + 2 * REPORT_US, &[other][..], false),
+        ];
+        for (sequence, (now, statuses, first)) in (1..).zip(turns) {
             let inputs = Inputs {
-                statuses: fresh,
+                statuses,
+                sync: first.then_some(Synced {
+                    records: &records,
+                    placement: &placement,
+                }),
                 clock: clock(now),
                 ..Inputs::NONE
             };
@@ -5414,24 +5422,36 @@ fn an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s
             assert_eq!(out.seal_refused, None, "{name} at {now}");
             let report = out.report.expect("a report is due");
             let sealed = Reader::default().accept(&report, reader_key).unwrap();
+            assert_eq!(sealed.sequence, sequence, "{name} at {now}");
             let shards: Vec<u32> = (sealed.entries.iter())
                 .map(|entry| entry.shard.get())
                 .collect();
             assert_eq!(shards, [2], "{name} at {now}");
+            assert_eq!(sealed.host.producer_missing, missing, "{name} at {now}");
         }
     }
 }
 
 fn beside_a_sound_volume(status: Status) -> Outputs {
     let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
-    let mut agent = synced(&records, &[status, reporting_status(2)]);
-    at(&mut agent, REPORT_US, &[])
+    let placement = placement();
+    let inputs = Inputs {
+        statuses: &[status, reporting_status(2)],
+        sync: Some(Synced {
+            records: &records,
+            placement: &placement,
+        }),
+        clock: clock(0),
+        ..Inputs::NONE
+    };
+    agent().turn(0, inputs)
 }
 
 fn sealed_shards(out: &Outputs) -> (Vec<u32>, Members) {
     assert_eq!(out.seal_refused, None);
     let report = out.report.as_ref().expect("a report is due");
     let report = Reader::default().accept(report, reader_key).unwrap();
+    assert_eq!(report.sequence, 1, "the writer's first report");
     let shards = (report.entries.iter())
         .map(|entry| entry.shard.get())
         .collect();
