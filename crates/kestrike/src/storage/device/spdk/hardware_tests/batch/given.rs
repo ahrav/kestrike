@@ -219,6 +219,11 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     let named = |error: String| format!("{}: {error}", Reader::name("WORKLOAD"));
     let workload = Workload::parse(&bytes).map_err(named)?;
     let Plan { mut shape, .. } = workload.plan(&base.run, base.bytes, limit_us);
+    if shape.composition.is_some() {
+        return Err(named(
+            "composition: the batch runs no composition".to_owned(),
+        ));
+    }
     shape.cpus = Some(cpus);
     // The batch holds the volume's bytes to no member of the workload file, so a volume too small for the shape's metadata is the bytes variable's refusal.
     shape

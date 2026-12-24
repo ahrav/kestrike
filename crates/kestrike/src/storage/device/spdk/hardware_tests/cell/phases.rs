@@ -10,14 +10,14 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 use super::measure::StepEnds;
-use super::ops::{Drained, Local, STAGED_LIMIT, Written, overstaged};
+use super::ops::{Drained, Local, Op, Outcome, STAGED_LIMIT, Tally, Written, overstaged};
 use super::owner::{
     Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle,
     open, stop, warm_reads_peak, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
-use super::timed::{Bounds, Ends, Mode, Row, Turns, counted, forward};
+use super::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, forward};
 use super::tools::{POLL, readable, threaded, until};
 use crate::storage::os::{LinuxPlatform, OsCode, Platform};
 
@@ -60,7 +60,41 @@ pub(crate) struct Ran {
     pub(crate) restart_wait_us: Option<u64>,
     /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
     pub(crate) busy: Vec<(&'static str, Busy)>,
+    pub(crate) composition: Option<Composed>,
     pub(crate) cut: Option<Cut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Composed {
+    pub(crate) retired_units: u64,
+    pub(crate) reserve_units: u64,
+    pub(crate) low_units: u64,
+    pub(crate) attach_budget: usize,
+    pub(crate) phases: Vec<(&'static str, Phased)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Phased {
+    pub(crate) open: usize,
+    pub(crate) tally: Tally,
+    pub(crate) outcomes: [[u64; Outcome::ALL.len()]; Op::ALL.len()],
+    pub(crate) maintain_us: Option<u64>,
+    pub(crate) elapsed_us: Option<u64>,
+}
+
+impl Composed {
+    fn of(shape: &Shape) -> Option<Self> {
+        let composition = shape.composition?;
+        let (_, config, _) = shape.plan(false).ok()?;
+        let marks = config.volume().maintenance?;
+        Some(Self {
+            retired_units: marks.retired_units,
+            reserve_units: config.volume().reserve_units,
+            low_units: marks.low_units,
+            attach_budget: composition.attach_budget,
+            phases: Vec::new(),
+        })
+    }
 }
 
 /// `Busy` records one phase's timed loop.
@@ -186,6 +220,7 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     written: Vec<(&'static str, Written)>,
     restart_wait_us: Option<u64>,
     busy: Vec<(&'static str, Busy)>,
+    composition: Option<Composed>,
 }
 
 /// `Place::Held` names a descriptor that the bench keeps open on the admitted directory. Zeroings and opens resolve names through that descriptor.
@@ -645,21 +680,43 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ends: Ends::AtPoll,
         };
         let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
-        let ahead = processor();
-        let ran = counted(
-            &mut ops,
-            &mut self.clock,
-            (rows, &shape.classes),
-            mode,
-            bounds,
-            &mut |sample| samples.take(sample),
-        );
+        let open = self.opens.len().saturating_sub(1);
+        let tape_rows = (rows, shape.classes.as_slice());
+        let mut outcomes = [[0u64; Outcome::ALL.len()]; Op::ALL.len()];
+        let (ahead, ran) = match ops.composed() {
+            None => {
+                let take = &mut |sample| samples.take(sample);
+                let ahead = processor();
+                let ran = counted(&mut ops, &mut self.clock, tape_rows, mode, bounds, take);
+                (ahead, ran)
+            }
+            Some(mut composed) => {
+                let take = &mut |sample: Sample| {
+                    let count = &mut outcomes[sample.op.index()][sample.outcome.index()];
+                    *count = count.saturating_add(1);
+                    samples.take(sample)
+                };
+                let ahead = processor();
+                let ran = counted(
+                    &mut composed,
+                    &mut self.clock,
+                    tape_rows,
+                    mode,
+                    bounds,
+                    take,
+                );
+                (ahead, ran)
+            }
+        };
         let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
         let drained = ops.drained();
         let written = ops.written();
+        let tally = ops.tally();
         drop(ops);
         self.drained.push((span.phase, drained));
         self.written.push((span.phase, written));
+        let maintain_us = ran.as_ref().ok().map(|(_, turns)| turns.maintain_us);
+        let mut elapsed_us = None;
         let ended = match ran {
             Ok((end_us, turns)) => {
                 let closed = match span.phase {
@@ -673,6 +730,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                         cpu_ns,
                         owner_cpu_ns,
                     };
+                    elapsed_us = Some(busy.span_us);
                     self.busy.push((span.phase, busy));
                 }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
@@ -681,6 +739,16 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             // text ends with that phase's opening line followed by any rows already written.
             Err(cut) => Err(unwritten(cut, samples.rows())),
         };
+        if let (Some(composed), Some(tally)) = (&mut self.composition, tally) {
+            let phased = Phased {
+                open,
+                tally,
+                outcomes,
+                maintain_us,
+                elapsed_us,
+            };
+            composed.phases.push((span.phase, phased));
+        }
         live(rig, tenure, ended).map(|(tenure, ())| tenure)
     }
 
@@ -915,6 +983,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
             written: Vec::new(),
             restart_wait_us: None,
             busy: Vec::new(),
+            composition: None,
             cut: Some(Cut::new("concurrency")),
         };
     };
@@ -932,6 +1001,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         written: Vec::new(),
         restart_wait_us: None,
         busy: Vec::new(),
+        composition: Composed::of(&plan.shape),
     };
     let cut = (runner.samples.header(tape.header(), &plan.run))
         .and_then(|()| ordered(bench, &mut runner))
@@ -944,6 +1014,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         written: runner.written,
         restart_wait_us: runner.restart_wait_us,
         busy: runner.busy,
+        composition: runner.composition,
         cut,
     }
 }

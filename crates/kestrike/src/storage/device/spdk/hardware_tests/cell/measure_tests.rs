@@ -94,7 +94,7 @@ fn on_cpus_below<T: Send>(bound: usize, run: impl FnOnce() -> T + Send) -> Resul
 #[test]
 fn the_cases_that_expect_a_variable_s_refusal_run_the_input_check_on_the_low_cpus() {
     let sources = [
-        ("inputs_tests.rs", include_str!("inputs_tests.rs"), 2),
+        ("inputs_tests.rs", include_str!("inputs_tests.rs"), 3),
         ("shape_tests.rs", include_str!("shape_tests.rs"), 8),
     ];
     for (file, source, calls) in sources {
@@ -4291,6 +4291,7 @@ fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_nul
         busy: 2,
         idle: 3,
         hits: 4,
+        ..Turns::default()
     };
     let busy = Busy {
         turns,

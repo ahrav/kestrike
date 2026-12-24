@@ -141,6 +141,33 @@ pub(crate) struct Shape {
     pub(crate) record: Option<Record>,
     /// `Some(pair)` sets every plan's recovery CPUs to `pair.recovery()`; `None` keeps the fixture's set. The closure that `started` returns initializes the environment on `pair.owner()` for `Some(pair)` and returns `recovery-cpus` for `None`.
     pub(crate) cpus: Option<Cpus>,
+    /// `Some` configures plan watermarks through [`watermarked`] and gives each attach `attach_budget` bytes. `None` validates the supplied config unchanged and gives each attach `ENGINE_BUDGET` bytes.
+    pub(crate) composition: Option<Composition>,
+}
+
+/// `retired_units` sets the plan's watermark allowance for retired units; `attach_budget` sets the byte budget for each attach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Composition {
+    pub(crate) retired_units: u64,
+    pub(crate) attach_budget: usize,
+}
+
+/// On success, the array is `[placeable_ceiling, structural_floor]`, and the validated config uses the floor for `low_units`.
+pub(super) fn watermarked(
+    mut config: StorageConfig,
+    retired_units: u64,
+    puts: u32,
+) -> Result<([u64; 2], crate::storage::ValidatedConfig), crate::storage::ConfigError> {
+    let ceiling = config.validate()?.placeable_ceiling();
+    let marks = |low_units| crate::storage::VolumeWatermarks {
+        low_units,
+        min_free_slots: 1,
+        retired_units,
+    };
+    config.volume.maintenance = Some(marks(ceiling));
+    let floor = config.validate()?.structural_floor(puts)?;
+    config.volume.maintenance = Some(marks(floor));
+    Ok(([ceiling, floor], config.validate()?))
 }
 
 /// `cpus_of` builds the pair: `owner` is the reading thread's CPU, and `recovery` holds its other permitted CPUs, at least one.
@@ -205,6 +232,10 @@ pub(crate) fn startable(cpus: &Cpus) -> Result<(), String> {
 impl Shape {
     pub(crate) fn values(&self) -> Values {
         (self.record.as_ref()).map_or_else(|| Values::absent(self.concurrency), Record::values)
+    }
+
+    pub(crate) fn attach_budget(&self) -> usize {
+        (self.composition).map_or(ENGINE_BUDGET, |composition| composition.attach_budget)
     }
 
     pub(crate) fn largest(&self) -> Result<usize, String> {
@@ -408,9 +439,13 @@ impl Shape {
             reader_limit: 2,
             volume,
         };
-        let validated = config
-            .validate()
-            .map_err(|error| format!("storage config: {error:?}"))?;
+        let validated = match self.composition {
+            None => config.validate(),
+            Some(Composition { retired_units, .. }) => {
+                watermarked(config, retired_units, self.concurrency).map(|(_, config)| config)
+            }
+        };
+        let validated = validated.map_err(|error| format!("storage config: {error:?}"))?;
         let limits = [slots; SHARDS];
         let fills = [self.concurrency.max(1) as usize; SHARDS];
         let index = IndexConfig {
@@ -944,6 +979,10 @@ impl<'s, 'a, D: crate::storage::Disk> Tenure<'s, 'a, D> {
 
     pub(super) fn parts(&mut self) -> (&mut RigVolume<'s, 'a, D>, &mut Marks) {
         (&mut self.volume, &mut self.marks)
+    }
+
+    pub(super) fn composed(&self) -> bool {
+        self.shape.composition.is_some()
     }
 }
 
