@@ -2148,6 +2148,10 @@ fn parked<S: Store, L: WatermarkLog>(
             && matches!(read, Ok((_, volume, record))
                 if volume_state(record, volume) != Err(VolumeMismatch::ForeignShard));
         if ends {
+            // `taken` means `cell` accepted this park's status, so any status still waiting belongs to the ending park.
+            if taken.get() {
+                let _ = cell.take();
+            }
             // Clearing `status` on this `RoleChanged` exit makes the park return `None` for its parked status.
             status.set(None);
         }
