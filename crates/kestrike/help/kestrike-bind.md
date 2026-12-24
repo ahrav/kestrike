@@ -886,7 +886,12 @@ these programs leaves. A name that ends in `.legacy` is no staging name:
 no staging sweep removes an entry under one, and no record write refuses
 over one. The move frees the staging name and shows nothing of a later
 run: a `kestrike-soak` run's receipt check and a lab build's `reset` read
-an entry under a `.legacy` name by their own rules. `reset` removes each
+an entry under a `.legacy` name by their own rules. The receipt check
+reserves the staging names and not the names the move makes, so a soak's
+`KESTRIKE_SOAK_RECEIPT` names no entry under a `.legacy` name of these
+directories and no other name of such a file. A symbolic link elsewhere
+in these directories that leads to a moved entry dangles behind the move,
+and the receipt check refuses over it where it follows that link. `reset` removes each
 regular file of `soak-store`, and each regular file of the state
 directory whose name opens with `authority-refused-` or
 `authority-unconfirmed-`, a `.legacy` file among them, and removes
