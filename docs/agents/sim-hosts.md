@@ -588,8 +588,10 @@ A verdict belongs to a pair: the build and the document's profiles,
 sorted and distinct. The build is the one the runner would sweep the
 latest documents with: the build `current.json` names when it is on disk
 and no fetch of it runs, else the last fetched build under the same
-condition, else the build of the copy in force. When that pair has no
-verdict and its build is on disk with no fetch of it running, the runner
+condition, else the build of the copy in force under the same condition.
+With no such build the copy in force stays as it is, and a probe that
+returns is dropped. When that pair has no
+verdict, the runner
 probes it on its own thread, one probe at a time: it checks the build
 against `builds/<build>/record.json` and runs
 
@@ -621,13 +623,18 @@ after it, and a fetched build is probed when its fetch returns. While a
 probe runs, the previous copy stays in force and `assignment_error` reads
 as before. With no copy in force, as at a first start, the runner stays
 in phase `blocked` and starts its stint when the verdict arrives. A
-refused pair is not probed again while the runner keeps its verdict. It
-keeps the verdict of the pair it would put in force and of the pair in
-force; a pair the documents left and name again is probed again. A
-fetch that returns for a build drops that build's verdicts, since it
+refused pair is not probed again while the runner keeps its verdict.
+When a stint composes, the runner keeps the verdict of the pair it would
+put in force and of the pair in force and drops every other, and a copy
+that takes force drops the verdict of the pair that left force. A pair
+whose verdict was dropped is probed again when the documents name it
+again. A
+fetch that returns for a build, with or without an error, drops that
+build's verdicts, since it
 may have replaced the tree they judged, and a restart forgets every
 verdict. After a restart the pair of the copy
-that `state.json` names counts as admitted without a probe. A probe that
+that `state.json` names counts as admitted without a probe while its
+build is on disk as that copy's commit records it. A probe that
 returns after the runner's pair changed, to another build or another
 set of profiles, is dropped, whatever it says.
 
@@ -686,7 +693,10 @@ wait. A fetched build is [probed](#the-profile-probe) when
 its fetch returns and adopted at the next stint that starts after the
 probe admits it. It stays the runner's choice while `current.json` names
 a build that is not on disk; a newer build that is on disk, or whose
-fetch returns first, takes its place. A new
+fetch returns first, takes its place. A fetched build whose pair is
+refused while `current.json` names another build is forgotten at that
+stint, and the next store pass removes its directory under the rule of
+[Snapshots and root deletion](#snapshots-and-root-deletion). A new
 commit on `main` reaches a host within two stints when the download and
 the probe finish within the stint that read it.
 
@@ -1026,23 +1036,37 @@ prints it under `instance`.
    record the listing could not verify; `dispose` does not resolve it,
    and its root stays until a person has read it.
 
-4. Dispose one finding you reviewed, with `ID` its id. The command
-   writes only when `NEW` is a build other than `BUILD`:
+4. Dispose one finding you reviewed, with `ID` its id. The block reads
+   the copy in force and the root again, and it writes only when the
+   copy names a build of 64 lowercase hex digits other than `BUILD` and
+   the root is still one that step 2 lists:
 
    ```sh
-   test "${#NEW}" -eq 64 && test "$NEW" != "$BUILD" &&
+   NEW=$(jq -r .commit.build "$STATE/assignments/$(jq -r .assignment "$STATE/state.json").json")
+   if jq -e --arg campaign "$CAMPAIGN" --arg build "$BUILD" --arg instance "$INSTANCE" \
+        '.current != $campaign and (.roots[$campaign]
+           | .build == $build and .instance == $instance and .deleting != true)' \
+        "$STATE/state.json" > /dev/null &&
+      printf '%s\n' "$NEW" | grep -Eqx '[0-9a-f]{64}' && test "$NEW" != "$BUILD"
+   then
      "$STATE/builds/$BUILD/campaign" dispose --state "$ROOT" --finding "$ID" \
        --disposition resolved --evidence "the assignment moved to build $NEW"
+   else
+     false
+   fi
    echo "exit $?"
    ```
 
    The evidence is the text above with the new build's SHA-256 in it,
    which marks the finding as retired with its build and not as fixed.
+   The read and the write are two acts: while the runner runs, another
+   copy can take force between them, and the evidence names the build
+   the copy held at the read.
 
    | Exit | What to do |
    | --- | --- |
    | 0 | `dispose` printed the disposition it recorded |
-   | 1 with nothing printed | `NEW` is no build other than `BUILD`, and nothing was written: go back to step 1 |
+   | 1, with no line of `dispose` | the copy in force names no build other than `BUILD`, or the root is no longer one that step 2 lists; nothing was written: go back to step 1 |
    | 2 | `dispose` refused the call, such as an unknown finding or an evidence text it does not take: correct the call and run it again |
    | 3 (`another process holds the state directory lock`) | another process holds the lock of the root's `confirm/state`, such as a `confirm` of the root or the runner deleting it: list the roots again after the runner's next pass, and skip a root the runner has removed |
    | 4 | `dispose` holds, such as on a record under the root's `confirm/state` that does not read or verify: leave the root and read the line `dispose` printed |
