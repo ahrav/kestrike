@@ -15,6 +15,7 @@ use regex::Regex;
 use super::admit::{Checkout, INVENTORY, crashed, quint_blocks};
 use super::checker::{Checker, CheckerJudges, checker_inputs, derive_checker_receipt};
 use super::credit::{Lane, Refused, Workspace, blocked_lines, credit};
+use super::evidence::read_committed;
 use super::fault::Fault;
 use super::lane_evidence::lane_evidence;
 use super::receipt::{COMMITTED, LaneRun, Passed, ci_of, derived};
@@ -22,7 +23,7 @@ use super::records::{MALFORMED, keyed, malformed, records_of};
 use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::receipt_shape_gap;
-use super::shared::{Crash, dict_of, read_json, same_json, spelled};
+use super::shared::{Crash, READ_LIMIT, dict_of, read_json, same_json, spelled};
 use super::starts::{REJUDGE, Starts};
 use super::unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated};
 use super::values::said;
@@ -57,8 +58,7 @@ struct Bounds {
 
 fn bounds(top: &Path) -> Result<Bounds, Fault> {
     let path = spelled(&top.join(LANE_SCRIPT));
-    let script = std::fs::read(&path)
-        .map_err(|error| Fault::system(&path, &error))
+    let script = read_committed(&path, READ_LIMIT)
         .and_then(|bytes| {
             String::from_utf8(bytes)
                 .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
@@ -739,6 +739,10 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
         if let Some(blocked) = &blocked {
             extra.insert("blocked", Value::Object(blocked.clone()));
         }
+        let unprotected = super::envelope::unprotected(&judged.receipt);
+        if let Some(sentence) = unprotected {
+            extra.insert("unprotected", Value::String(sentence.into()));
+        }
         if read_only {
             return Ok(Ok(emitted("credit", &judged.refusals, extra)));
         }
@@ -769,6 +773,9 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
             )
         };
         let mut lines = vec![text!("- obligations for ", lane, ": ", verdict)];
+        if let Some(sentence) = unprotected {
+            lines.push(text!("- ", lane, ": ", sentence));
+        }
         if let Some(blocked) = &blocked {
             lines.extend(blocked_lines(blocked)?);
         }

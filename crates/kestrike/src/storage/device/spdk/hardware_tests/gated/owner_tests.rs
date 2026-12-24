@@ -20,10 +20,10 @@ use super::super::cell::owner::{CellRig, FORM, MARKED, Opened, Refused, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::owner::{
-    BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted, boot_ticks, records,
-    tenure,
+    BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted, boot_ticks, endpoint,
+    receive_buffers, records, tenure,
 };
-use super::sizing::{self, Pattern};
+use super::sizing::{self, Pattern, Wide};
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
 use crate::failover::attachments::InstanceId;
@@ -145,6 +145,22 @@ pub(super) fn shape() -> Shape {
     }
 }
 
+/// `shape` at the PUT width of its own concurrency: a shape a case builds by hand states its workload's concurrency itself.
+pub(super) fn widened(shape: &Shape) -> Wide<'_> {
+    Wide {
+        shape,
+        width: shape.concurrency,
+    }
+}
+
+/// A shape the sizing's layout admits and its storage refuses: half the fixture's bytes hold neither the resident pattern nor the headroom watermark.
+fn starved() -> Shape {
+    Shape {
+        bytes: shape().bytes / 2,
+        ..shape()
+    }
+}
+
 pub(super) const PATTERN: Pattern = Pattern {
     fills: 24,
     invalidations: 8,
@@ -217,6 +233,8 @@ pub(super) struct Run<'r> {
     pub(super) clock_us: &'r dyn Fn() -> Option<u64>,
     pub(super) publish: &'r Publisher<'r>,
     pub(super) shape: Shape,
+    /// The PUT width the tenure's `Gated` carries; the shape's own concurrency where it is `None`.
+    pub(super) width: Option<u32>,
     pub(super) stop: Option<&'r AtomicBool>,
     pub(super) requested: Option<&'r AtomicBool>,
     /// The live stop the tenure's `Gated` reads; the rig's `requested` flag where it is `None`.
@@ -247,6 +265,7 @@ impl Run<'_> {
             clock_us: &super::super::cell::measure::clock_us,
             publish: &put,
             shape: shape(),
+            width: None,
             stop: None,
             requested: None,
             asked: None,
@@ -281,6 +300,10 @@ where
         }
     };
     let shape = run.shape.clone();
+    let wide = Wide {
+        width: run.width.unwrap_or(shape.concurrency),
+        shape: &shape,
+    };
     let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
     let tenured = std::thread::scope(|threads| {
         threads.spawn(|| {
@@ -303,7 +326,7 @@ where
                 ordinal: run.ordinal,
                 pair: run.pair,
                 local: run.local.unwrap_or_else(|| owner_records(setup)),
-                shape: &shape,
+                shape: &wide,
                 pattern: run.pattern,
                 seed: SEED,
                 keys: run.keys,
@@ -387,11 +410,7 @@ fn store_in(state: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 pub(super) fn shard_record(setup: &Setup) -> ShardRecord {
-    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
-    *client
-        .read::<ShardRecord>(Key::Shard(shard))
-        .unwrap()
-        .value()
+    *shard_read(setup).value()
 }
 
 pub(super) fn shard_read(setup: &Setup) -> crate::storage::store::Read<ShardRecord> {
@@ -417,7 +436,7 @@ fn seeded_with(
         host,
         instance: InstanceId::new(&binding.instance).unwrap(),
     };
-    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
+    let sized = sizing::sized(&widened(&shape()), PATTERN, &BOUNDS).unwrap();
     let (mut shard_record, mut volume_record): (ShardRecord, VolumeRecord) =
         records((shard, &holder, namespace), &sized);
     change(&mut shard_record, &mut volume_record);
@@ -749,10 +768,7 @@ fn a_shard_record_of_another_volume_beside_the_bound_volume_s_record_ends_retire
     let setup = owner_setup();
     seeded_for(&setup, |record| record.active = elsewhere, true);
     let run = Run {
-        shape: Shape {
-            concurrency: 1 << 20,
-            ..shape()
-        },
+        shape: starved(),
         ..Run::of(1)
     };
     refused_with_no_driver(&setup, run, "Exit::Retired");
@@ -772,10 +788,7 @@ fn a_shard_record_of_another_host_is_refused_waits_and_a_fixture_draw_follows_a_
     seeded_for(&setup, elsewhere, true);
     refused_with_no_driver(&setup, Run::of(1), "Recovery::Waits");
     let run = Run {
-        shape: Shape {
-            concurrency: 1 << 20,
-            ..shape()
-        },
+        shape: starved(),
         ..Run::of(2)
     };
     refused_with_no_driver(&setup, run, "Recovery::Waits");
@@ -951,15 +964,17 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     assert_eq!(connect.matches("rig.borrow_mut()").count(), 1, "{connect}");
     assert_eq!(connect.matches("Relayed::over(").count(), 1, "{connect}");
     // The tenure's one fencer is the incarnation's: the gated owner hands its connect to the incarnation's device
-    // and builds no fencer of its own, and `begin` builds the reserving fencer over that device's connect.
+    // and builds no fencer of its own. The incarnation's file builds a fencer at two places, the sequence's in
+    // `begin` and a standby's in the branch `begin` dispatches to, each in this one form over that device's
+    // connect: the count of the whole statement is the count of `Fencer::new(` there.
     let handed_on = "device:Device{connect,arena,clock:&turns,},";
     let whole = tokens(owner).concat();
     assert_eq!(whole.matches(handed_on).count(), 1);
     assert_eq!(whole.matches("Fencer::new(").count(), 0);
     let incarnation = tokens(include_str!("../../../../../host/incarnation.rs")).concat();
     let fenced = "letfencer=Fencer::new(gate,connect,inputs.limits(),arena,steps);";
-    assert_eq!(incarnation.matches(fenced).count(), 1);
-    assert_eq!(incarnation.matches("Fencer::new(").count(), 1);
+    assert_eq!(incarnation.matches(fenced).count(), 2);
+    assert_eq!(incarnation.matches("Fencer::new(").count(), 2);
 
     assert!(calls("match rig.borrow_mut().driver() {", "driver"));
     assert!(calls("CellRig::driver(rig)", "driver"));
@@ -1050,22 +1065,23 @@ fn an_open_record_that_cannot_be_written_ends_the_tenure_refused_with_the_driver
 #[test]
 fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_object() {
     let keyed = |keys| Shape { keys, ..shape() };
-    let puts = u64::from(crate::net::owner_tests::OWNER.put.puts);
+    // The PUTs the fixture's endpoint admits at once: its concurrency of four.
+    let puts = u64::from(shape().concurrency);
     let largest = shape().largest().unwrap() as u64;
     let retired = 2 * (largest / crate::storage::IO_UNIT as u64 + 2);
     for keys in [1, shape().keys, 100] {
-        let slots = sizing::object_slots(&keyed(keys)).unwrap();
+        let slots = sizing::object_slots(&widened(&keyed(keys))).unwrap();
         assert!(slots > keys + puts + retired, "{keys} keys: {slots} slots");
     }
 
-    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
-    assert!(sizing::storage(&shape(), PATTERN, &sized.layout).is_ok());
-    let needed = sizing::object_slots(&shape()).unwrap();
+    let sized = sizing::sized(&widened(&shape()), PATTERN, &BOUNDS).unwrap();
+    assert!(sizing::storage(&widened(&shape()), PATTERN, &sized.layout).is_ok());
+    let needed = sizing::object_slots(&widened(&shape())).unwrap();
     let short = crate::failover::records::Layout {
         entries: u32::try_from(needed - 1).unwrap(),
         ..sized.layout
     };
-    let refused = sizing::storage(&shape(), PATTERN, &short)
+    let refused = sizing::storage(&widened(&shape()), PATTERN, &short)
         .err()
         .unwrap_or_default();
     assert!(refused.contains("the layout's entry cap"), "{refused}");
@@ -1074,21 +1090,23 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
         keys: 128,
         ..shape()
     };
-    let layout = sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout;
+    let layout = sizing::sized(&widened(&wide), PATTERN, &BOUNDS)
+        .unwrap()
+        .layout;
     let recorded = u64::from(layout.entries);
     assert!(
-        recorded > sizing::object_slots(&wide).unwrap(),
+        recorded > sizing::object_slots(&widened(&wide)).unwrap(),
         "{layout:?}"
     );
-    let built = sizing::storage(&wide, PATTERN, &layout).unwrap();
+    let built = sizing::storage(&widened(&wide), PATTERN, &layout).unwrap();
     let pool = built.pool_report().unwrap().descriptor.slot_count;
     assert_eq!(pool as u64, recorded, "{layout:?}");
     let packed = Shape {
         keys: 300,
         ..shape()
     };
-    let sized = sizing::sized(&packed, PATTERN, &BOUNDS).unwrap();
-    let refused = sizing::storage(&packed, PATTERN, &sized.layout)
+    let sized = sizing::sized(&widened(&packed), PATTERN, &BOUNDS).unwrap();
+    let refused = sizing::storage(&widened(&packed), PATTERN, &sized.layout)
         .err()
         .unwrap_or_default();
     assert!(refused.contains("the resident pattern"), "{refused}");
@@ -1100,15 +1118,17 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
         fills: retired - 1,
         invalidations: 1,
     };
-    let layout = sizing::sized(&roomy, within, &BOUNDS).unwrap().layout;
-    assert!(sizing::storage(&roomy, within, &layout).is_ok());
+    let layout = sizing::sized(&widened(&roomy), within, &BOUNDS)
+        .unwrap()
+        .layout;
+    assert!(sizing::storage(&widened(&roomy), within, &layout).is_ok());
     let past = Pattern {
         fills: retired,
         ..within
     };
     let refusals = [
-        sizing::sized(&roomy, past, &BOUNDS).map(|_| ()),
-        sizing::storage(&roomy, past, &layout).map(|_| ()),
+        sizing::sized(&widened(&roomy), past, &BOUNDS).map(|_| ()),
+        sizing::storage(&widened(&roomy), past, &layout).map(|_| ()),
     ];
     for refused in refusals {
         let refused = refused.err().unwrap_or_default();
@@ -1123,15 +1143,15 @@ fn the_sizing_admits_one_extent_refuses_more_and_a_seeded_store_refuses_a_larger
         ..shape()
     };
     let extent = crate::storage::EXTENT_PAYLOAD as usize;
-    assert!(sizing::sized(&class(extent - 64), PATTERN, &BOUNDS).is_ok());
-    let refused = sizing::sized(&class(extent - 63), PATTERN, &BOUNDS).unwrap_err();
+    assert!(sizing::sized(&widened(&class(extent - 64)), PATTERN, &BOUNDS).is_ok());
+    let refused = sizing::sized(&widened(&class(extent - 63)), PATTERN, &BOUNDS).unwrap_err();
     assert!(refused.contains("passes one extent's payload"), "{refused}");
-    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
+    let sized = sizing::sized(&widened(&shape()), PATTERN, &BOUNDS).unwrap();
     let larger = Pattern {
         fills: 100 - PATTERN.invalidations,
         ..PATTERN
     };
-    let more = sizing::sized(&shape(), larger, &BOUNDS).unwrap();
+    let more = sizing::sized(&widened(&shape()), larger, &BOUNDS).unwrap();
     assert!(more.layout.units > sized.layout.units);
     assert!(sizing::carried(&more.layout, &sized.layout).is_ok());
     assert!(sizing::carried(&sized.layout, &more.layout).is_err());
@@ -1139,13 +1159,15 @@ fn the_sizing_admits_one_extent_refuses_more_and_a_seeded_store_refuses_a_larger
         keys: shape().keys + 1,
         ..shape()
     };
-    let other = sizing::sized(&keyed, PATTERN, &BOUNDS).unwrap();
+    let other = sizing::sized(&widened(&keyed), PATTERN, &BOUNDS).unwrap();
     assert!(sizing::carried(&other.layout, &sized.layout).is_err());
     let kept = shape().keys as usize * sizing::INTERVALS;
     let page = crate::storage::page_coverage::page_len(kept);
     assert_eq!(sized.page_cap.get() as usize, page);
     assert_eq!(
-        sizing::sized(&shape(), larger, &BOUNDS).unwrap().page_cap,
+        sizing::sized(&widened(&shape()), larger, &BOUNDS)
+            .unwrap()
+            .page_cap,
         sized.page_cap
     );
 
@@ -1172,6 +1194,43 @@ fn the_sizing_admits_one_extent_refuses_more_and_a_seeded_store_refuses_a_larger
     let cap = std::num::NonZeroU32::new(one_tenure as u32).unwrap();
     seeded_for(&setup, |record| record.page_cap = cap, true);
     refused_with_no_driver(&setup, Run::of(1), "sizing-pages");
+}
+
+/// A recorded layout carries no tenure whose PUT width asks another entry cap. A largest class of 241,059 bytes takes 58 units and two beside them, so the retired slots are 120. With 64 keys the object slots, the keys, the PUT cap, the retired slots and one, pass twice the keys: 187 entries at a width of 2, 193 at 8 and 217 at 32, and the layout of 187 carries neither wider need. With 160 keys twice the keys holds the object slots at each width, so the entry cap stays 320 and the layout laid at a width of 2 carries both.
+#[test]
+fn a_layout_laid_at_a_width_of_two_carries_a_wider_tenure_only_where_twice_the_keys_hold_its_object_slots()
+ {
+    let keyed = |keys| Shape {
+        bytes: 64 << 30,
+        keys,
+        classes: vec![Class {
+            metadata: 48,
+            body: 241_011,
+        }],
+        concurrency: 1,
+        record: None,
+        cpus: None,
+    };
+    let laid = |keys, width| {
+        let shape = keyed(keys);
+        let wide = Wide {
+            shape: &shape,
+            width,
+        };
+        sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout
+    };
+    let [two, eight, wide] = [2, 8, 32].map(|width| laid(64, width));
+    assert_eq!((two.entries, eight.entries, wide.entries), (187, 193, 217));
+    assert!(sizing::carried(&two, &two).is_ok());
+    for needed in [&eight, &wide] {
+        let refused = sizing::carried(&two, needed).unwrap_err();
+        assert!(refused.contains("carries no tenure"), "{refused}");
+    }
+    let [two, eight, wide] = [2, 8, 32].map(|width| laid(160, width));
+    assert_eq!((two.entries, eight.entries, wide.entries), (320, 320, 320));
+    for needed in [&eight, &wide] {
+        assert_eq!(sizing::carried(&two, needed), Ok(()));
+    }
 }
 
 #[test]
@@ -1996,11 +2055,8 @@ fn a_tenure_reads_the_retirement_marker_in_its_lock_s_directory_where_another_ta
 #[test]
 fn a_shape_the_storage_refuses_leaves_the_store_empty_and_the_corrected_shape_then_opens_fresh() {
     let setup = owner_setup();
-    let idle = Shape {
-        concurrency: 1 << 20,
-        ..shape()
-    };
-    assert!(sizing::sized(&idle, PATTERN, &BOUNDS).is_ok());
+    let idle = starved();
+    assert!(sizing::sized(&widened(&idle), PATTERN, &BOUNDS).is_ok());
     let run = Run {
         shape: idle,
         ..Run::of(1)
@@ -2019,12 +2075,12 @@ fn a_shape_the_storage_refuses_leaves_the_store_empty_and_the_corrected_shape_th
 #[test]
 fn the_sizing_refuses_a_key_count_past_the_capture_s_slot_bound_ahead_of_every_store_write() {
     let keyed = |keys| Shape { keys, ..shape() };
-    let overhead = sizing::object_slots(&keyed(0)).unwrap();
+    let overhead = sizing::object_slots(&widened(&keyed(0))).unwrap();
     let capture = sizing::CAPTURE_SLOTS as u64;
     let bound = (capture - overhead + 1).min(capture / 2 + 1);
-    let past = sizing::sized(&keyed(bound), PATTERN, &BOUNDS).unwrap_err();
+    let past = sizing::sized(&widened(&keyed(bound)), PATTERN, &BOUNDS).unwrap_err();
     assert!(past.contains("capture's slot bound"), "{past}");
-    let below = sizing::sized(&keyed(bound - 1), PATTERN, &BOUNDS);
+    let below = sizing::sized(&widened(&keyed(bound - 1)), PATTERN, &BOUNDS);
     assert!(
         (below.as_ref().err()).is_none_or(|why| !why.contains("capture")),
         "{below:?}"
@@ -4309,8 +4365,9 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
     assert_eq!(opens, 1, "{order:?}");
 }
 
+/// A shape record of one read operation opens fresh: the endpoint's table holds the two PUTs of its cap beside the one slot a read backs, with both GET reserves at that slot.
 #[test]
-fn a_shape_whose_get_reserves_leave_no_slot_for_a_put_is_refused_ahead_of_the_store() {
+fn a_shape_of_one_read_operation_opens_fresh_with_two_puts_beside_one_read_backed_slot() {
     let members = serde_json::json!({
         "read_ops": 1,
         "read_commands": 4,
@@ -4325,14 +4382,229 @@ fn a_shape_whose_get_reserves_leave_no_slot_for_a_put_is_refused_ahead_of_the_st
         record: Some(record.unwrap()),
         ..shape()
     };
+    let arena = single.arena(TestPlatform::heap(4096));
+    let config = endpoint(&widened(&single), &arena);
+    assert_eq!(
+        (config.put.puts, config.get_reserve, config.request_slots),
+        (2, 1, 3)
+    );
     let setup = owner_setup();
+    let (mut rig, _) = rig(&arena);
     let run = Run {
         shape: single,
         ..Run::of(1)
     };
-    let tenured = refused_with_no_driver(&setup, run, "sizing-pattern");
-    let reason = tenured.reason.as_deref().unwrap_or_default();
-    assert!(reason.contains("no request slot for a PUT"), "{tenured:?}");
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "{tenured:?}"
+    );
+}
+
+/// Requires `left <= right` with the two sides reading `stated`, so each check names both of its sides.
+fn within(what: &str, (left, right): (u64, u64), stated: (u64, u64)) {
+    assert_eq!((left, right), stated, "{what}");
+    assert!(left <= right, "{what}: {left} <= {right}");
+}
+
+/// The shape of the workload that the `ebs` kind's first seal fixes, which the cases state themselves since no workload file of the tree reads it: a concurrency of 32 under the product's attach shape, over four times the fixture's bytes.
+fn wide() -> Shape {
+    let ebs = crate::storage::AttachShape::EBS;
+    let members = serde_json::json!({
+        "read_ops": ebs.read_ops,
+        "read_commands": ebs.read_commands,
+        "read_ahead": ebs.read_ahead,
+        "buffer_bytes": ebs.buffer_bytes,
+        "table_depth": ebs.table_depth,
+        "metadata_commands": ebs.metadata_commands,
+    });
+    let record = super::super::cell::shape::Record::parse(members.to_string().as_bytes());
+    Shape {
+        bytes: 4 * shape().bytes,
+        concurrency: 32,
+        record: Some(record.unwrap()),
+        ..shape()
+    }
+}
+
+/// The endpoint at the width of the workload that the `ebs` kind's first seal fixes: a concurrency of 32 under the product's attach shape, over an arena of 16 response buffers and 33 receive-write buffers. Each start check of the owner holds on the endpoint's values, the storage the sizing builds and the receive pool, with both sides stated. Under the cell's own pools for that shape the read-backed count is 6 and the receive-write buffers stand below the fill records and one, the bound the tenure's `bounds` refusal reads. The two cases below run a tenure over each arena.
+#[test]
+fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_each_start_check() {
+    let ebs = crate::storage::AttachShape::EBS;
+    let wide = wide();
+    let bytes = ebs.buffer_bytes;
+    let arena = arena_of((16, bytes), (33, bytes), 1);
+    let config = endpoint(&widened(&wide), &arena);
+    assert_eq!(
+        config,
+        crate::net::owner_tests::WIDE_OWNER,
+        "the configuration the serving gate's start case starts over the shape's read operations"
+    );
+    let (slots, share, put) = (config.request_slots, config.peer_requests, config.put);
+    let (reserve, peer_reserve) = (config.get_reserve, config.peer_get_reserve);
+    let wider = |value: u32| u64::from(value);
+    within(
+        "one peer's share within the table",
+        (wider(share), wider(slots)),
+        (40, 40),
+    );
+    within(
+        "one peer's PUT share within the PUT cap",
+        (wider(put.peer_puts), wider(put.puts)),
+        (32, 32),
+    );
+    within(
+        "the PUT cap within the table",
+        (wider(put.puts), wider(slots)),
+        (32, 40),
+    );
+    within(
+        "the PUT cap within the table less its GET reserve",
+        (wider(put.puts), wider(slots - reserve)),
+        (32, 32),
+    );
+    within(
+        "the peer's PUT share within its share less its GET reserve",
+        (wider(put.peer_puts), wider(share - peer_reserve)),
+        (32, 32),
+    );
+    within(
+        "one run waiter at the least",
+        (1, wider(put.run_waiters)),
+        (1, 32),
+    );
+    within(
+        "the run waiters within the PUT cap",
+        (wider(put.run_waiters), wider(put.puts)),
+        (32, 32),
+    );
+    within(
+        "the session slots within the serve slots",
+        (wider(config.caps.slots), wider(config.serve.slots)),
+        (40, 40),
+    );
+    let response = arena.config().pool(PoolKind::ReadResponse).count;
+    within(
+        "the slots past the PUT cap within the read operations",
+        (wider(slots - put.puts), wider(ebs.read_ops)),
+        (8, 8),
+    );
+    within(
+        "two response buffers for each slot past the PUT cap",
+        (wider(2 * (slots - put.puts)), wider(response)),
+        (16, 16),
+    );
+
+    let packets = crate::net::owner_tests::packet_arena(receive_buffers(&config), 16_384);
+    let receive = crate::net::PacketPool::new(&packets, PoolKind::PacketReceive, 8).unwrap();
+    within(
+        "each PUT's window within the receive pool's data capacity",
+        (wider(put.puts * put.window), wider(receive.data_cap())),
+        (128, 128),
+    );
+    let sized = sizing::sized(&widened(&wide), PATTERN, &BOUNDS).unwrap();
+    let storage = sizing::storage(&widened(&wide), PATTERN, &sized.layout).unwrap();
+    within(
+        "the PUT cap within the fill capacity",
+        (wider(put.puts), storage.fill_capacity() as u64),
+        (32, 32),
+    );
+    let terms = storage.floor_terms().expect("a live storage");
+    let marks = terms.marks.expect("a watermarked volume");
+    let floor = terms.floor(put.puts).expect("a floor within the ceiling");
+    let stated = terms.reserve_units + 32 * terms.record_units + marks.retired_units;
+    within(
+        "the floor of 32 promises within the low mark",
+        (floor, marks.low_units),
+        (stated, stated),
+    );
+    let held = arena.config().pool(PoolKind::ReceiveWrite).count;
+    // The tenure's pool check and the attach count the fill records themselves, where the fill capacity is also held to half the lease limit.
+    let needed = storage.fill_records as u64 + 1;
+    within(
+        "the fill records and one within the receive-write buffers",
+        (needed, wider(held)),
+        (33, 33),
+    );
+
+    let cell = wide.arena(TestPlatform::heap(4096));
+    let pools = cell.config();
+    let narrow = endpoint(&widened(&wide), &cell);
+    assert_eq!(
+        (
+            pools.pool(PoolKind::ReadResponse).count,
+            narrow.get_reserve,
+            narrow.request_slots
+        ),
+        (12, 6, 38),
+        "the cell's 12 response buffers back 6 slots"
+    );
+    assert!(
+        pools.pool(PoolKind::ReceiveWrite).count == 24 && 24 < needed,
+        "the cell's 24 receive-write buffers stand below the 33 the fills need"
+    );
+}
+
+/// A tenure at a concurrency of 32 under the product's attach shape opens fresh over the arena the case of the inequalities sizes, 16 response buffers and 33 receive-write buffers: the gated endpoint's table of 40 slots with a PUT cap of 32 starts over the storage the gated sizing builds and the receive pool the tenure builds for it.
+#[test]
+fn a_tenure_at_a_concurrency_of_thirty_two_opens_fresh_over_sixteen_response_and_thirty_three_receive_write_buffers()
+ {
+    let wide = wide();
+    let bytes = wide.values().buffer_bytes;
+    let arena = arena_of((16, bytes), (33, bytes), 1);
+    let config = endpoint(&widened(&wide), &arena);
+    assert_eq!(
+        (config.put.puts, config.request_slots),
+        (32, 40),
+        "the endpoint the tenure starts"
+    );
+    let setup = owner_setup();
+    let mut rig = Sim::shaped(&arena, &wide);
+    let run = Run {
+        shape: wide,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "{tenured:?}"
+    );
+}
+
+/// Over the cell's own pools for that shape a tenure is refused `bounds` with both figures: the 24 receive-write buffers the cell's pools hold for 8 read operations, and the 33 that 32 fill records and one need.
+#[test]
+fn a_tenure_at_a_concurrency_of_thirty_two_over_the_cell_s_own_pools_is_refused_bounds_with_both_figures()
+ {
+    let wide = wide();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let held = arena.config().pool(PoolKind::ReceiveWrite).count;
+    assert_eq!(
+        (held, wide.concurrency + 1),
+        (24, 33),
+        "the cell's receive-write buffers, and a fill record for each of 32 PUTs and one"
+    );
+    let setup = owner_setup();
+    let mut rig = Sim::shaped(&arena, &wide);
+    let run = Run {
+        shape: wide,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (
+            tenured.open,
+            tenured.code.as_str(),
+            tenured.reason.as_deref()
+        ),
+        (
+            Opened::Refused,
+            "bounds",
+            Some("the arena's 24 receive-write buffers fall below the 33 the storage's fills need")
+        ),
+        "{tenured:?}"
+    );
 }
 
 #[test]
@@ -4743,6 +5015,63 @@ fn a_waiting_role_whose_clock_fails_behind_the_entry_reading_still_waits_with_it
         "no failed reading raised the stop"
     );
     assert_eq!(reads.get(), 2, "the entry reading is the last one taken");
+}
+
+/// A record that names the host standby ends the gated tenure `Exit::Stopped` at its first view period. The
+/// incarnation runs a standby's wait, whose view period is the tenure's park, and the park stores the halt
+/// flag at every call: the wait ends at its first call with no role read of its own, as a refused open with
+/// no driver. The hook counts the park's calls and fails the case at the second, so a wait that its first view
+/// period did not end fails there, whatever flag the park stores: the park runs outside the wait's unwind
+/// boundary, and the hook's unwind leaves the tenure.
+#[test]
+fn a_record_that_names_the_host_standby_ends_the_tenure_stopped_at_its_first_view_period() {
+    let setup = owner_setup();
+    let named = |record: &mut ShardRecord| {
+        record.standby = Some(record.owner);
+        record.owner = Host::new(2).unwrap();
+    };
+    seeded_for(&setup, named, true);
+    let parks = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&parks);
+    let counting = move || {
+        counted.set(counted.get() + 1);
+        assert_eq!(counted.get(), 1, "the park's first call ended no wait");
+    };
+    super::owner::PARKING.with(|hook| *hook.borrow_mut() = Some(Box::new(counting)));
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let before = store_records(&setup);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    super::owner::PARKING.with(|hook| drop(hook.borrow_mut().take()));
+    assert_eq!(parks.get(), 1, "one view period: {tenured:?}");
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "Exit::Stopped", &Stopped::Clean)
+    );
+    assert_eq!(store_records(&setup), before, "the store's records");
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+}
+
+/// A record that names the host standby, beside a shape whose storage the sizing refuses, ends the gated tenure
+/// on that sizing, with its reason and no driver. A named standby waits inside its incarnation and may take
+/// over, which needs the storage, so a tenure that sized none ran no wait: an end coded as a role that waits
+/// tells of a wait that did not run. A host the records name in no role still ends so under the same shape,
+/// since it runs no sequence.
+#[test]
+fn a_named_standby_whose_storage_the_sizing_refuses_ends_on_the_sizing_and_not_as_a_role_that_waits()
+ {
+    let setup = owner_setup();
+    let named = |record: &mut ShardRecord| {
+        record.standby = Some(record.owner);
+        record.owner = Host::new(2).unwrap();
+    };
+    seeded_for(&setup, named, true);
+    let run = Run {
+        shape: starved(),
+        ..Run::of(1)
+    };
+    let refused = refused_with_no_driver(&setup, run, "sizing-storage");
+    assert!(refused.reason.is_some(), "the sizing's reason: {refused:?}");
 }
 
 #[test]
@@ -6562,7 +6891,7 @@ fn the_planner_the_preflight_checked_is_the_planner_the_tenure_attaches_under() 
     assert_eq!((rig.plans.get(), drivers.get(), rig.sim.stops), (1, 1, 1));
 }
 
-fn arena_of(
+pub(super) fn arena_of(
     (read, read_len): (u32, u32),
     (receive, receive_len): (u32, u32),
     maintenance: u32,
@@ -6597,8 +6926,8 @@ fn arena_of(
 
 #[test]
 fn an_arena_the_attach_would_refuse_for_a_storage_pool_is_refused_bounds_ahead_of_the_store() {
-    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
-    let storage = sizing::storage(&shape(), PATTERN, &sized.layout).unwrap();
+    let sized = sizing::sized(&widened(&shape()), PATTERN, &BOUNDS).unwrap();
+    let storage = sizing::storage(&widened(&shape()), PATTERN, &sized.layout).unwrap();
     let (fills, chunk) = (storage.fill_records as u32, storage.record.chunk_len());
     let bytes = shape().values().buffer_bytes;
     assert!(bytes.is_multiple_of(chunk) && chunk > IO_UNIT as u32);
@@ -7010,7 +7339,13 @@ fn certified_to_its_end(setup: &Setup) -> crate::storage::store::Read<ShardRecor
 }
 
 fn a_warm_tenure_over_a_certified_suffix(suffix: Suffix) -> (Tenured, [ShardRecord; 2], Tenured) {
-    let (refusing, [named, behind], successor) = a_tenure_over_a_suffix(suffix, None);
+    let OverSuffix {
+        refusing,
+        named,
+        behind,
+        successor,
+        ..
+    } = a_tenure_over_a_suffix(suffix, None);
     let written = behind.version().get() - named.version().get();
     match suffix {
         Suffix::Certified => assert_eq!(
@@ -7026,12 +7361,21 @@ fn a_warm_tenure_over_a_certified_suffix(suffix: Suffix) -> (Tenured, [ShardReco
     (refusing, [*named.value(), *behind.value()], successor)
 }
 
-type Reads = [crate::storage::store::Read<ShardRecord>; 2];
+/// All three tenures share one rig and store. `refusing` encounters the first tenure's suffix; `successor` follows `refusing`.
+struct OverSuffix {
+    refusing: Tenured,
+    named: crate::storage::store::Read<ShardRecord>,
+    behind: crate::storage::store::Read<ShardRecord>,
+    successor: Tenured,
+    /// `stops` counts driver stops during `refusing`.
+    stops: u32,
+    /// `exit` records the gated owner's exit when `refusing` ends bring-up before serving.
+    exit: Option<crate::host::Exit>,
+    setup: Setup,
+}
 
-fn a_tenure_over_a_suffix(
-    suffix: Suffix,
-    fault: Option<crate::soak::Fault>,
-) -> (Tenured, Reads, Tenured) {
+fn a_tenure_over_a_suffix(suffix: Suffix, fault: Option<crate::soak::Fault>) -> OverSuffix {
+    use crate::failover::report::Phase;
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _drivers) = rig(&arena);
@@ -7059,13 +7403,34 @@ fn a_tenure_over_a_suffix(
             *hook.borrow_mut() = Some(Box::new(move || crate::soak::FAULT.set(Some(fault))));
         });
     }
+    let stops_before = rig.stops;
+    super::owner::UNBROUGHT_EXIT.set(None);
+    super::owner::PARKED.set(None);
     let refusing = tenure_of(&mut rig, &mut doubled, &setup, 2);
+    let stops = rig.stops - stops_before;
+    let exit = super::owner::UNBROUGHT_EXIT.take();
+    let (_, last) = super::owner::PARKED
+        .take()
+        .expect("the refusing tenure's incarnation ended");
     super::owner::UNBROUGHT.with(|hook| drop(hook.borrow_mut().take()));
     assert_eq!(
         crate::soak::FAULT.take(),
         None,
         "premise: {fault:?}: the fallback's one attempt reached the scripted call"
     );
+    let phase = match (suffix, fault) {
+        (Suffix::Recorded, _) => None,
+        (Suffix::Unreadable, _) => Some(Some(Phase::Held)),
+        (Suffix::Certified, Some(crate::soak::Fault::WriteRefused)) => Some(None),
+        (Suffix::Certified, _) => Some(Some(Phase::Starting)),
+    };
+    if let Some(phase) = phase {
+        assert_eq!(
+            last.map(|status| status.phase),
+            phase,
+            "{suffix:?}, {fault:?}: the link's cell keeps the held final status only where the bring-up holds; behind a verdict of drop it keeps the Starting status, or nothing once the gated owner took the status that a refused clear hands over"
+        );
+    }
     let behind = shard_read(&setup);
     rig.fault = None;
     let successor = tenure_of(&mut rig, &mut doubled, &setup, 3);
@@ -7089,14 +7454,28 @@ fn a_tenure_over_a_suffix(
         },
         "{suffix:?}, {fault:?}: the fallback's result in the open record: {open}"
     );
-    (refusing, [named, behind], successor)
+    OverSuffix {
+        refusing,
+        named,
+        behind,
+        successor,
+        stops,
+        exit,
+        setup,
+    }
 }
 
 #[test]
 fn a_clear_the_store_committed_whose_watermark_write_failed_is_recorded_as_dropped_with_a_log_error()
  {
     let fault = Some(crate::soak::Fault::RaiseFails);
-    let (refusing, [named, behind], successor) = a_tenure_over_a_suffix(Suffix::Certified, fault);
+    let OverSuffix {
+        refusing,
+        named,
+        behind,
+        successor,
+        ..
+    } = a_tenure_over_a_suffix(Suffix::Certified, fault);
     assert_eq!(
         (refusing.open, refusing.code.as_str(), &refusing.stopped),
         (
@@ -7136,7 +7515,18 @@ fn a_clear_the_store_refuses_is_recorded_as_refused_and_hands_over_the_held_fina
         None,
         "premise: no hand-over on this thread yet"
     );
-    let (refusing, [named, behind], successor) = a_tenure_over_a_suffix(Suffix::Certified, fault);
+    let OverSuffix {
+        refusing,
+        named,
+        behind,
+        successor,
+        exit,
+        ..
+    } = a_tenure_over_a_suffix(Suffix::Certified, fault);
+    assert!(
+        matches!(exit, Some(crate::host::Exit::Held { .. })),
+        "control: a fallback that returns leaves the bring-up's own exit: {exit:?}"
+    );
     assert_eq!(
         (
             refusing.open,
@@ -7253,8 +7643,13 @@ fn a_clear_the_store_committed_and_answered_as_unknown_or_as_a_regression_is_rec
         crate::soak::Fault::WriteUnanswered,
         crate::soak::Fault::WriteRegresses,
     ] {
-        let (refusing, [named, behind], successor) =
-            a_tenure_over_a_suffix(Suffix::Certified, Some(fault));
+        let OverSuffix {
+            refusing,
+            named,
+            behind,
+            successor,
+            ..
+        } = a_tenure_over_a_suffix(Suffix::Certified, Some(fault));
         assert_eq!(
             (
                 refusing.open,
@@ -7455,29 +7850,36 @@ fn a_loss_the_capped_driver_latches_while_a_read_of_the_bring_up_is_delivered_ke
     let mut doubled = Doubled::new();
     let fresh = tenure_of(&mut rig, &mut doubled, &setup, 1);
     assert_eq!(fresh.open, Opened::Cold, "{fresh:?}");
-    let mut prior = *certified_to_its_end(&setup).value();
-    assert!(prior.checkpoint.is_some(), "premise: {prior:?}");
+    let mut prior = certified_to_its_end(&setup);
+    assert!(prior.value().checkpoint.is_some(), "premise: {prior:?}");
     let read = Operation::Read;
     let mut held = Vec::new();
-    let (dropping, reads, cleared, ordinal) = loop {
+    let (dropping, reads, (cleared, requests), ordinal) = loop {
         let nth = held.len() + 1;
         assert!(nth < 4096, "premise: a bring-up ends within 4096 reads");
         latch.set(Some(nth));
         let ordinal = nth as u64 + 1;
+        let requests = crate::soak::SHARD_WRITES.get();
         let tenured = tenure_of(&mut rig, &mut doubled, &setup, ordinal);
+        let requests = crate::soak::SHARD_WRITES.get() - requests;
         let delivered = (driver.borrow().as_ref()).map_or(0, |control| control.delivered(read));
-        let behind = shard_record(&setup);
+        let behind = shard_read(&setup);
         if delivered < nth {
-            break (tenured, delivered, behind, ordinal);
+            break (tenured, delivered, (behind, requests), ordinal);
         }
         let bumped = ShardRecord {
-            attempts: prior.attempts + 1,
-            ..prior
+            attempts: prior.value().attempts + 1,
+            ..*prior.value()
         };
         assert_eq!(
-            (tenured.open, behind),
-            (Opened::Refused, bumped),
-            "a loss latched while read {nth} is delivered leaves the tenure's bump alone: {tenured:?}"
+            (
+                tenured.open,
+                *behind.value(),
+                behind.version().get(),
+                requests
+            ),
+            (Opened::Refused, bumped, prior.version().get() + 1, 1),
+            "a loss latched while read {nth} is delivered leaves the tenure's bump alone, its one write request to the shard record and its one committed write: {tenured:?}"
         );
         let open = record(&setup, &format!("cell-open.{ordinal}"));
         held.push((tenured.code, open["fallback"].clone()));
@@ -7493,19 +7895,26 @@ fn a_loss_the_capped_driver_latches_while_a_read_of_the_bring_up_is_delivered_ke
         "control: the restart whose reads end below its latch refuses the load: {dropping:?}"
     );
     let dropped = ShardRecord {
-        attempts: prior.attempts + 1,
+        attempts: prior.value().attempts + 1,
         checkpoint: None,
         cut: 0,
         ancestry: crate::failover::records::Ancestry::default(),
-        ..prior
+        ..*prior.value()
     };
     assert_eq!(
         (
-            cleared,
+            *cleared.value(),
+            cleared.version().get(),
+            requests,
             &record(&setup, &format!("cell-open.{ordinal}"))["fallback"]
         ),
-        (dropped, &serde_json::json!("dropped")),
-        "control: with no loss the same bring-up clears the checkpoint by its one write"
+        (
+            dropped,
+            prior.version().get() + 2,
+            2,
+            &serde_json::json!("dropped")
+        ),
+        "control: with no loss the same bring-up commits its bump and clears the checkpoint by its one further write, two write requests to the shard record in all"
     );
     let last = held.last().expect("a bring-up delivers a read");
     assert_eq!(
@@ -7516,6 +7925,10 @@ fn a_loss_the_capped_driver_latches_while_a_read_of_the_bring_up_is_delivered_ke
         ),
         "the loss latched while the last of {reads} reads is delivered stops the bootstrap with no outcome, and the fallback holds"
     );
+    assert!(
+        held.iter().all(|(_, fallback)| fallback == "held"),
+        "each restart whose loss was latched holds its fallback ahead of any clear: {held:?}"
+    );
     latch.set(None);
     let successor = tenure_of(&mut rig, &mut doubled, &setup, ordinal + 1);
     assert_eq!(successor.open, Opened::Cold, "{successor:?}");
@@ -7524,36 +7937,30 @@ fn a_loss_the_capped_driver_latches_while_a_read_of_the_bring_up_is_delivered_ke
 #[test]
 fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one_stop_and_its_refused_record()
  {
-    use crate::soak::{FAULT, Fault};
+    use crate::host::{Exit, Rerun};
+    use crate::soak::Fault;
     for (fault, committed) in [(Fault::WriteUnwinds, false), (Fault::RaiseUnwinds, true)] {
-        let setup = owner_setup();
-        let arena = shape().arena(TestPlatform::heap(4096));
-        let (mut rig, _drivers) = rig(&arena);
-        let mut doubled = Doubled::new();
-        let fresh = tenure_of(&mut rig, &mut doubled, &setup, 1);
-        assert_eq!(fresh.open, Opened::Cold, "{fault:?}: {fresh:?}");
-        certified_to_its_end(&setup);
-        let named = shard_read(&setup);
-        let stops = rig.stops;
-        super::owner::UNBROUGHT.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move || FAULT.set(Some(fault))));
-        });
-        let refusing = tenure_of(&mut rig, &mut doubled, &setup, 2);
-        super::owner::UNBROUGHT.with(|hook| drop(hook.borrow_mut().take()));
         assert_eq!(
-            FAULT.take(),
+            super::owner::HANDED.take(),
             None,
-            "premise: {fault:?}: the fallback's one attempt reached the scripted call"
+            "premise: {fault:?}: no hand-over on this thread yet"
         );
-        let behind = shard_read(&setup);
-        let open = record(&setup, "cell-open.2");
+        let OverSuffix {
+            refusing,
+            named,
+            behind,
+            successor,
+            stops,
+            exit,
+            setup,
+        } = a_tenure_over_a_suffix(Suffix::Certified, Some(fault));
         assert_eq!(
             (
                 refusing.open,
                 refusing.code.as_str(),
                 refusing.reason.as_deref(),
                 &refusing.stopped,
-                rig.stops - stops
+                stops
             ),
             (
                 Opened::Refused,
@@ -7565,9 +7972,14 @@ fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one
             "{fault:?}: the tenure ends unwound through its teardown, with its driver stopped once"
         );
         assert_eq!(
-            (&open["open"], &open["fallback"]),
-            (&serde_json::json!("refused"), &serde_json::json!("unknown")),
-            "{fault:?}: the refused open record names the fallback's outcome as unknown: {open}"
+            exit,
+            Some(Exit::Rerun(Rerun::Unwound)),
+            "{fault:?}: the gated owner gives the tenure whose fallback unwound the exit Unwound"
+        );
+        assert_eq!(
+            super::owner::HANDED.take(),
+            None,
+            "{fault:?}: a fallback that unwound hands over no held final status"
         );
         let bumped = ShardRecord {
             attempts: named.value().attempts + 1,
@@ -7585,12 +7997,11 @@ fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one
             (expected, named.version().get() + 1 + u64::from(committed)),
             "{fault:?}: the shard record holds the bump, and the clear where the store committed it, each by one write"
         );
-        let successor = tenure_of(&mut rig, &mut doubled, &setup, 3);
-        let after = shard_read(&setup);
         if committed {
             assert_eq!(successor.open, Opened::Cold, "{fault:?}: {successor:?}");
             continue;
         }
+        let after = shard_read(&setup);
         assert_eq!(
             (
                 successor.open,

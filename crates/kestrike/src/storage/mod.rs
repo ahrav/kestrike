@@ -17,7 +17,7 @@
 //!   - NO-UNINIT-SEND: payload bytes leave only as verified chunks of device-read data; the fill zeroes padding before its submit, and a failed, short or quiesced buffer returns uninspected.
 //!   - COLD-START: a new storage's allocator starts with every payload unit free and its index starts empty; every attach makes its tenure's session durable on both root slots before its first payload write, through a RESET, except that the warm bootstrap writes no root and opens over the guarded slot load under the tenure's acknowledged session, and every read checks the record's session against the slot's record generation, which `bind` sets to that session.
 //!   - ONE-WRITER: a [`Storage`] attaches at most one [`Volume`] over its life; that volume owns the command table and stays on the thread that attached it, which submits every device command, every metadata command included.
-//!   - ONE-QUALIFIED-WRITE-PER-BLOCK: the metadata prefix splits into blocks of the attach-time persistence profile's unit, every one of them qualifying, and each metadata block reaches the device as one write of its whole range (the `recovery` module).
+//!   - ONE-QUALIFIED-WRITE-PER-BLOCK: the metadata prefix splits into blocks of the attach-time persistence profile's unit, every one of them qualifying, and each metadata block reaches the device as one write of its whole range; a checkpoint-unit run writes consecutive units of one reserved slot with one command, which under `Atomic` past the atomic unit is an unqualified write (the `recovery` module).
 //!   - EVIDENCE-ORDER: a metadata write that depends on a block is submitted only after that block's `Persisted`, the evidence a successful write terminal of its qualifying range gives (the `recovery` module).
 //!   - WHOLE-OR-ABSENT: a metadata block decodes only when its magic, version, recorded layout, whole-block crc32c, role, format ID, generation and self-index all match (the `recovery` module).
 //!   - NO-REISSUE: an attach writes under its tenure's session `g·2^32 + a` from the shard record's acknowledged `E` bump, never a value derived from the medium, and refuses a medium holding a valid root at or above it, so no two attaches of one shard write under one session (the `recovery` module).
@@ -536,6 +536,8 @@ mod escrow_model;
 mod extent_census_churn_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod facade_drop_tests;
+#[cfg(all(test, loom, target_os = "linux", target_pointer_width = "64"))]
+mod failed_write_model;
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod fill;
 #[cfg(all(test, loom))]
@@ -705,6 +707,8 @@ mod extent_payload_tests;
 mod extent_return_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod failed_tries_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod failed_writes;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod held_extents_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1103,6 +1107,8 @@ mod writable_revoked_receive_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod writable_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod write_hold_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod write_quota_held_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod write_quota_refused_tests;
@@ -1279,6 +1285,11 @@ pub(crate) use recovery::checkpoint::{
     SEAL_REFUSED as RECOVERY_SEAL_REFUSED, SKIP_UNCLASSIFIED as RECOVERY_SKIP_UNCLASSIFIED,
     WINDOW_PANIC as RECOVERY_WINDOW_PANIC,
 };
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::checkpoint::{
+    LEAST_READ_FORM as CHECKPOINT_LEAST_READ_FORM, READ_FORM as CHECKPOINT_READ_FORM,
+    WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM,
+};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1291,6 +1302,8 @@ pub(crate) use recovery::io_share::NO_RESERVE as NO_RESERVE_SHARE;
 pub(crate) use recovery::suffix::SuffixBacklog;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::SuffixRefusal;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::{
     AreaRefusal, CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, CaptureStarted,
@@ -1298,7 +1311,7 @@ pub use recovery::{
     MetadataOutcome, Session, SessionRefusal, Slot, TileRefusal, guarded_load, load_guard,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::{LSN_LIMIT, Labeled};
+pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{
     next_session, restart_sessions, session_at, session_on, upcoming_session,
@@ -1380,8 +1393,8 @@ pub(crate) use volume::wide_root;
 pub(crate) use volume::write_guard;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
-    AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledReport, RegistrantJudgment,
-    ServingAuthority, ServingClock,
+    AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledRefusal, PolledReport,
+    RegistrantJudgment, ServingAuthority, ServingClock,
 };
 #[cfg(all(
     any(test, feature = "measure"),

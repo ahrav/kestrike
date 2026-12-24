@@ -62,6 +62,7 @@
 //!   the port that holds the claim alone starts, stops and reconfigures the
 //!   driver's queues at that address.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, c_int, c_void};
 use std::fmt;
@@ -74,7 +75,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use spdk_sys as sys;
 
-use super::burst::{Health, Port, Prepared, TxBurst, Unproven};
+use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
 use super::env::{Environment, capture, echo};
 use super::mempool::PacketMempool;
 use super::pci::Function;
@@ -91,6 +92,12 @@ const TX_RING: u16 = 1024;
 /// Segments of the longest chain the burst logic builds.
 const CHAIN_SEGMENTS: u16 = 3;
 const ETHERNET_HEADER: u32 = 14;
+
+/// Whether a receive buffer whose mbuf states `room` bytes of room holds one frame of the port's MTU behind the native headroom. The port's start refuses a receive pool by this predicate, and the hosted configuration reads it ahead of any native step, so the two never differ.
+pub(crate) fn holds_frame(room: u16) -> bool {
+    let headroom = sys::RTE_PKTMBUF_HEADROOM as u16;
+    u32::from(room.saturating_sub(headroom)) >= u32::from(MTU) + ETHERNET_HEADER
+}
 const RX_OFFLOADS: u64 =
     (sys::RTE_ETH_RX_OFFLOAD_IPV4_CKSUM | sys::RTE_ETH_RX_OFFLOAD_UDP_CKSUM) as u64;
 const TX_OFFLOADS: u64 = (sys::RTE_ETH_TX_OFFLOAD_IPV4_CKSUM
@@ -301,6 +308,8 @@ pub struct EnaPort<'e> {
     reset: &'static AtomicBool,
     causes: [u64; RESET_CAUSES.len()],
     seen: [u64; RESET_CAUSES.len()],
+    /// What the port keeps of the lookup of each of [`ALLOWANCES`], for one initialization of the driver: a name is looked up at a read of the allowances until one lookup concludes, and a re-initialization of the driver empties every slot, since its IDs are the earlier initialization's.
+    allowance_ids: Cell<[Lookup; ALLOWANCES.len()]>,
     /// Whether a transmit burst or cleanup ran since the last counter read.
     transmitted: bool,
     cadence: Cadence,
@@ -417,14 +426,79 @@ fn xstat_ids<const N: usize>(id: u16, names: [&CStr; N]) -> Option<[u64; N]> {
     Some(ids)
 }
 
+/// What a port keeps of one statistic name's lookup: `None` while no lookup has concluded, `Some(None)` for a name the port does not list, and `Some(Some(id))` for the ID found.
+pub(crate) type Lookup = Option<Option<u64>>;
+
+/// One lookup of the port's extended statistic `name`. The library answers zero with the ID, and `-EINVAL` where it compared `name` against its table of the port's names and found none equal: both conclude. Every other return says that the lookup failed, of the port's ID, of an allocation or of the table's read, and concludes nothing of the name.
+fn xstat_lookup(id: u16, name: &CStr) -> Lookup {
+    let mut found = 0;
+    // SAFETY: `name` is a C string and `found` a valid output.
+    match unsafe { sys::rte_eth_xstats_get_id_by_name(id, name.as_ptr(), &mut found) } {
+        0 => Some(Some(found)),
+        rc if rc == -libc::EINVAL => Some(None),
+        _ => None,
+    }
+}
+
+/// The IDs found for the slots of `cache`, with one lookup made for each slot that holds no concluded one: `lookup` is given the slot's place and answers as [`xstat_lookup`] does. A hit and a name not listed are kept and asked no more; a lookup that failed leaves its slot as it stood, so the next call asks it again, and that slot's ID reads absent meanwhile.
+pub(crate) fn resolved<const N: usize>(
+    cache: &Cell<[Lookup; N]>,
+    mut lookup: impl FnMut(usize) -> Lookup,
+) -> [Option<u64>; N] {
+    let mut slots = cache.get();
+    for (at, slot) in slots.iter_mut().enumerate() {
+        if slot.is_none() {
+            *slot = lookup(at);
+        }
+    }
+    cache.set(slots);
+    slots.map(Option::flatten)
+}
+
 /// The values of the port's extended statistics `ids`; driver statistics
-/// read by ID allocate nothing.
+/// read by ID allocate nothing. Each of `ids` is a statistic of the
+/// driver's own: with a basic statistic among them the library allocates
+/// a table of every statistic and, where a driver's statistic stands
+/// beside it, fills the table through the driver's other read, which
+/// counts the allowance counters as read behind a failed fetch.
 fn xstats<const N: usize>(id: u16, ids: &[u64; N]) -> Option<[u64; N]> {
+    counted(|values| {
+        // SAFETY: both arrays hold `N` entries.
+        unsafe { sys::rte_eth_xstats_get_by_id(id, ids.as_ptr(), values.as_mut_ptr(), N as u32) }
+    })
+}
+
+/// Returns the values a read by ID wrote where `read` returns `N`, the driver's count once it has read every statistic asked for, and `None` for every other return. A lower count leaves a value unwritten without naming it, a higher one says the table was too small and holds no valid entry, and a negative one is the read's error. Behind a statistics command that failed, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` leaves each allowance counter unwritten and out of its count, so a read of them gives `None`.
+pub(crate) fn counted<const N: usize>(
+    read: impl FnOnce(&mut [u64; N]) -> c_int,
+) -> Option<[u64; N]> {
     let mut values = [0; N];
-    // SAFETY: both arrays hold `N` entries.
-    let n =
-        unsafe { sys::rte_eth_xstats_get_by_id(id, ids.as_ptr(), values.as_mut_ptr(), N as u32) };
+    let n = read(&mut values);
     (usize::try_from(n) == Ok(N)).then_some(values)
+}
+
+/// The values of the statistics `ids`, each by itself: absent where its ID was not found, and every one absent where `read` fails. `read` is given one whole array, in which an ID not found stands as the first ID found, so one call reads every ID found; it is not called where none was found.
+pub(crate) fn each_found<const N: usize>(
+    ids: &[Option<u64>; N],
+    read: impl FnOnce(&[u64; N]) -> Option<[u64; N]>,
+) -> [Option<u64>; N] {
+    let Some(first) = ids.iter().flatten().next() else {
+        return [None; N];
+    };
+    let values = read(&ids.map(|id| id.unwrap_or(*first)));
+    std::array::from_fn(|at| ids[at].and(values.map(|values| values[at])))
+}
+
+/// The values of the statistics `ids`, all or none: none, with `read` not called, where an ID was not found, since no read can then give them all, and else what `read` gives for the whole set in one call.
+pub(crate) fn all_found<const N: usize>(
+    ids: &[Option<u64>; N],
+    read: impl FnOnce(&[u64; N]) -> Option<[u64; N]>,
+) -> Option<[u64; N]> {
+    let mut found = [0; N];
+    for (slot, id) in found.iter_mut().zip(ids) {
+        *slot = (*id)?;
+    }
+    read(&found)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -480,12 +554,28 @@ pub(crate) unsafe extern "C" fn on_reset(
 
 impl<'e> EnaPort<'e> {
     /// Qualifies and configures the ENA port at `bdf`, opening its PCI
-    /// function under `host`'s sysfs at the same address, and leases it from
-    /// `registration`. Descriptors name arena memory only once the port starts.
+    /// function at the same address as `Function::open` judges it under
+    /// `host`, and leases it from `registration`. Descriptors name arena
+    /// memory only once the port starts.
+    ///
+    /// The judged open describes the host at one moment, and the port's
+    /// stop proof rests on it. It takes the calling thread's mount table
+    /// for the kernel's own text, assumes that no mount is made between
+    /// that table's read and the two opens, and takes the regular file of
+    /// sysfs at each path for this function's attribute.
     ///
     /// # Errors
     ///
-    /// [`PortError`] naming the first failed check.
+    /// [`PortError`] naming the first failed check. A refused open of the
+    /// function is [`PortError::Pci`] with the refusal's kind. `Other` where
+    /// the bind module's rule does not show the function's `config` or
+    /// `reset` as the kernel's own under the calling thread's mount table,
+    /// as where a mount covers either or the table lists no whole sysfs at
+    /// the host's `sys`, and where that table cannot be read or does not
+    /// pass that module's check of it. `InvalidInput` where `bdf` is no
+    /// canonical PCI address, and where a descriptor that opened is no
+    /// regular file on sysfs. Otherwise the kind of the I/O error of
+    /// opening or reading `config` or opening `reset`.
     ///
     /// If a live port holds the claim for `bdf`, `attach` returns
     /// [`PortError::State`] before any native call.
@@ -512,7 +602,7 @@ impl<'e> EnaPort<'e> {
         native("mac", unsafe { sys::rte_eth_macaddr_get(id, &mut mac) })?;
         qualify(&info, driver, mac.addr_bytes, config.mac)?;
         let llq = llq(env.probe_log()).ok_or(PortError::Llq)?;
-        let pci = Function::open(&host.pci(bdf)).map_err(|e| PortError::Pci(e.kind()))?;
+        let pci = Function::open(host, bdf).map_err(|e| PortError::Pci(e.kind()))?;
         let flr = pci.flr();
         let mut port = Self {
             id,
@@ -521,6 +611,7 @@ impl<'e> EnaPort<'e> {
             reset: Box::leak(Box::new(AtomicBool::new(false))),
             causes: [0; RESET_CAUSES.len()],
             seen: [0; RESET_CAUSES.len()],
+            allowance_ids: Cell::new([None; ALLOWANCES.len()]),
             transmitted: false,
             cadence: Cadence::START,
             receive: None,
@@ -626,10 +717,7 @@ impl<'e> EnaPort<'e> {
                 .mbuf_data_room_size
         };
         let headroom = sys::RTE_PKTMBUF_HEADROOM as u16;
-        if !registration.is_ready()
-            || lcore >= sys::RTE_MAX_LCORE
-            || u32::from(room.saturating_sub(headroom)) < u32::from(MTU) + ETHERNET_HEADER
-        {
+        if !registration.is_ready() || lcore >= sys::RTE_MAX_LCORE || !holds_frame(room) {
             return Err(PortError::NotReady);
         }
         self.receive = NonNull::new(mp);
@@ -700,9 +788,28 @@ impl<'e> EnaPort<'e> {
     }
 
     /// The ENI's allowance-exceeded counters, in [`ALLOWANCES`]' order,
-    /// where the driver exposes them; each read uses the admin queue.
+    /// where the driver exposes them. A read that holds all five IDs
+    /// fetches them by one command on the device's admin queue, and a
+    /// read whose admin command failed gives `None` where the linked
+    /// native install was built from the patches of
+    /// `crates/spdk-sys/native/patches/`. Where a name's ID is not found
+    /// the read gives `None` and fetches nothing, since no fetch can
+    /// then give all five; a name whose lookup has not concluded is
+    /// looked up again at that read, which is no fetch.
     pub fn allowances(&self) -> Option<[u64; ALLOWANCES.len()]> {
-        xstats(self.id, &xstat_ids(self.id, ALLOWANCES)?)
+        all_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
+    }
+
+    /// The IDs of [`ALLOWANCES`] in this initialization of the driver, as [`resolved`] keeps them: each name is looked up at a read until one lookup concludes, with its ID or with the library's word that the port lists no such name, and is read by that ID from then on. A lookup that fails concludes nothing and is made again at the next read.
+    fn allowance_ids(&self) -> [Option<u64>; ALLOWANCES.len()] {
+        resolved(&self.allowance_ids, |at| {
+            xstat_lookup(self.id, ALLOWANCES[at])
+        })
+    }
+
+    /// The allowance-exceeded counters, in [`ALLOWANCES`]' order, each by itself, as [`each_found`] reads them over [`allowance_ids`](Self::allowance_ids); one call reads every ID found, which costs the device one admin-queue command whatever their number, and no call is made where no ID was found, as where every name is kept as not listed. A name not yet resolved costs a lookup at the read, which is no fetch. Where the device fails that command, the ENA driver of a native install built from the patches of `crates/spdk-sys/native/patches/` counts none of them as read, so the read by ID gives none ([`counted`]) and the IDs found read absent together.
+    fn allowance_counts(&self) -> [Option<u64>; ALLOWANCES.len()] {
+        each_found(&self.allowance_ids(), |ids| xstats(self.id, ids))
     }
 
     /// Why the last restart failed.
@@ -846,6 +953,14 @@ unsafe impl Port for EnaPort<'_> {
         xstats(self.id, &xstat_ids(self.id, [ALLOWANCES[1]])?).map(|[count]| count)
     }
 
+    fn counts(&self) -> PortCounts {
+        PortCounts {
+            allowances: self.allowance_counts(),
+            // This port reads no count of missed frames: it makes no call of the device's basic statistics, and nothing stands in for that count.
+            rx_missed: None,
+        }
+    }
+
     #[inline(always)]
     fn service(&mut self) -> Health {
         if self.cadence.check_due() {
@@ -944,6 +1059,8 @@ impl EnaPort<'_> {
         }
         self.leased_ready()?;
         self.state = State::Restarting;
+        // The allowance IDs are one initialization's: they are let go ahead of the reset, so a reset that fails leaves none of them either.
+        self.allowance_ids.set([None; ALLOWANCES.len()]);
         let (rc, log) = match &mut self.driver {
             // SAFETY: the port is stopped and its function was reset, so no stale queue survives re-initialization.
             Driver::Native => capture(|| unsafe { sys::rte_eth_dev_reset(self.id) }),
@@ -1023,6 +1140,7 @@ impl EnaPort<'_> {
             reset: Box::leak(Box::new(AtomicBool::new(false))),
             causes: [0; RESET_CAUSES.len()],
             seen: [0; RESET_CAUSES.len()],
+            allowance_ids: Cell::new([None; ALLOWANCES.len()]),
             transmitted: false,
             cadence: Cadence::START,
             receive,
@@ -1061,6 +1179,11 @@ impl EnaPort<'_> {
     pub(crate) fn leased(mut self, lease: DeviceLease) -> Self {
         self.lease = Some(lease);
         self
+    }
+
+    /// What the port keeps of its allowance names' lookups, for a case to seed and to read.
+    pub(crate) fn allowance_lookups(&self) -> &Cell<[Lookup; ALLOWANCES.len()]> {
+        &self.allowance_ids
     }
 
     /// Makes the port's driver stop run `stop`, which sees the port's PCI

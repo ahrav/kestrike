@@ -108,7 +108,7 @@ while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EV
 # path. The guard runs before the default summary path and `mkdir -p`. `%q` keeps the refusal on one line.
 guarded=
 case ${1:-} in
-  kani | genmc | miri | sweep | toolchains) guarded=$1 ;;
+  kani | genmc | miri | sweep | toolchains | asan | qemu) guarded=$1 ;;
   summary)
     case ${2:-} in
       '' | *[!abcdefghijklmnopqrstuvwxyz0123456789-]*) guarded=summary ;;
@@ -175,7 +175,9 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   lab_tests::init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner_lock
   lab_tests::init_under_another_instance_or_a_held_lock_fails_with_status_1_and_writes_nothing
   lab_tests::init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
-  lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock)
+  lab_tests::reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_held_lock
+  lab_tests::the_pair_of_this_build_s_two_digests_states_each_in_its_place_and_form
+  lab_tests::the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_digest)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
@@ -190,7 +192,7 @@ LAB_DOC_CASES=("crates/kestrike/src/soak/store.rs - soak::store::lab_client:3"
 LIBRARY_PEAK_MIB=4096
 # The workspace lane requires a separate receipt row for each matched process to verify its peak resident memory
 # against `LIBRARY_PEAK_MIB`.
-UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+')
+UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+' 'cell_unit-[0-9a-f]+')
 # The bound on the peak resident memory of the largest process of one of the workspace lane's build steps, in MiB,
 # where the lane builds on two Cargo jobs, the count the workflow gives the lane's step. That process is the
 # compiler of a test target that holds Kestrike's whole module tree or of the tools crate's library test target,
@@ -201,6 +203,7 @@ UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0
 # 1024 MiB under the maximum, so a step fails here, with its figure, while the compiler still fits a runner, and
 # the growth of a target that passes it asks for the move of another module's unit tests to a target of their own.
 COMPILER_PEAK_MIB=11264
+COMPILER_REMEDY="a target that passes the bound sheds a module tree's unit tests to a test target and a build step of their own"
 # The codegen units of a release build of a test target that holds Kestrike's whole module tree: the
 # library test target, which the `loom` and tag comparison lanes build, and the worker's target, which the fuzz
 # lanes build instrumented. The release profile builds each crate as one unit (the root Cargo.toml). At one unit
@@ -215,7 +218,7 @@ LIBRARY_TEST_UNITS=16
 # schedule uses, whose service gives a job a four-CPU quota and a 12 GiB memory maximum: the lane's seconds from
 # its start to the end of its judgment, which a job's record holds as the seconds of the lane's step. A run that
 # its limit stopped counts at that limit. The lane's allowance, which it counts from its start, holds twice the
-# measure, as a build step's deadline holds twice its build. A tenth above the measure is no margin for this lane:
+# measure. A tenth above the measure is no margin for this lane:
 # one set of cases takes a tenth longer on one night than on another, and each case the profile gains adds its
 # seconds. The lane's `tlc-lane took` line states each run's figure, the lane's seconds from its start to the end of
 # its judgment, beside the allowance; the line `tlc took` above it states the model check's part alone, beside the
@@ -233,7 +236,7 @@ TLC_MEASURED_SECONDS=6300
 # step, which holds the provision's and the listing's deadlines, the total and five minutes.
 KANI_MEASURED_SECONDS=12600
 # The cases of the ordinary suite that mount, one a line and each once. The first hides a process behind a `hidepid`
-# procfs in namespaces of its own, and the six behind it mount a tmpfs, a sysfs or a bind in a user namespace of
+# procfs in namespaces of its own. The remaining eleven tests create tmpfs, ramfs, sysfs, or bind mounts in user namespaces of
 # their own. The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
 # a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
 # without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
@@ -247,6 +250,11 @@ MOUNT_CASE=(
   bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused
   bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode
   soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused
+  soak::receipt::tests::a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_its_bytes
+  soak::receipt::tests::a_store_bound_over_itself_around_the_run_s_first_open_or_behind_the_scan_refuses_the_receipt
+  bind::authority_mounts_tests::both_checks_refuse_a_tmpfs_or_ramfs_state_directory_and_admit_a_disk_directory_outside_run
+  bind::authority_mounts_tests::both_checks_refuse_a_locked_disk_state_directory_that_a_tmpfs_is_mounted_over
+  bind::authority_mounts_tests::a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_and_no_record
 )
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
 # QUINT_UNCHECKED keeps EVIDENCE read-only for the lane, including its failure and signal handlers.
@@ -872,10 +880,8 @@ unheld_kept() {
     || fail "unheld.txt in the evidence holds other bytes than the log the lane read for the run of the cases that mount outside the hold"
 }
 
-# Fails the lane when a process that ran the library's unit tests, `kestrike-<hash>`, `net_unit-<hash>` or
-# `failover_unit-<hash>`, peaked above LIBRARY_PEAK_MIB of resident memory, or when the record holds no row of one
-# of the three, with a
-# message that names the process's largest figure, and adds each process's figure to the summary. The workspace
+# `peak_bound` requires a matching row in peak-rss.txt for each `UNIT_TEST_PROCESSES` pattern and fails the lane
+# if any matching peak exceeds `LIBRARY_PEAK_MIB`. The workspace
 # receipt binds peak-rss.txt, and credit makes the same checks of the bytes it binds, as `peak_gap` of
 # the tool `verify-receipts` does under the patterns and the bound it reads here, in `UNIT_TEST_PROCESSES` and in
 # `LIBRARY_PEAK_MIB`.
@@ -901,6 +907,7 @@ compiler_bound() {
       "the largest process of the $name step,"); then
       :
     elif [ "${CARGO_BUILD_JOBS:-}" = 2 ]; then
+      [[ $verdict != *' above its bound of '* ]] || verdict="$verdict; $COMPILER_REMEDY"
       fail "$verdict"
     else
       verdict="$verdict; the bound is judged on two Cargo jobs, and this build ran on ${CARGO_BUILD_JOBS:-a count Cargo chose}"
@@ -979,21 +986,13 @@ workspace() {
   echo "classify-atomics build took $((SECONDS - began)) s of its 3m deadline"
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
-  step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
+  step clippy deadline 30m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
   # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
   # `true` ended with 0.
   step tool deadline 1m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
-  # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
-  # `failover_unit`, `storage_unit` and the library's test target each compile Kestrike's whole module tree, and
-  # the tools crate's library test target holds that crate's unit tests. Two of those six compilers at once pass
-  # a build runner's memory: the tools library's test compiler beside the compiler of the `tools` test executable
-  # read 12,432 MiB where the kernel ended the step. Separate steps keep the six memory-heavy targets from
-  # compiling together, and `build` then compiles the `tools` test executable and the remaining workspace units,
-  # whose two largest compilers together read 5,304 MiB. `clippy` checks the five whole-tree targets, two of
-  # them at once on two jobs, which passes that memory too: `clippy` uses one job to keep concurrent checks
-  # within runner memory.
+  # link every test binary from an empty target directory.
   # The build steps name the listing's selection, `test --workspace`, so they build the units the listings and
   # the suite run. Listings reuse those artifacts. `--lib` selects the library test target of every member, so
   # `build-library` excludes each member whose absence keeps every unit of the selection a unit of
@@ -1016,24 +1015,22 @@ workspace() {
   # A listing still compiles the workspace's doctests: rustdoc builds a crate's doctests each time it lists
   # them and keeps none, so no earlier step can leave them built. That compile is most of a listing: with the
   # workspace's 168 doctests a listing took 5.3 s and without them 0.5 s on an m8g.4xlarge aarch64 host
-  # (Neoverse V2, 16 CPUs), 5.3 s again pinned to one CPU, at a peak under 0.5 GiB resident. The listing's
-  # deadline holds 22 times that and is a listing's: a listing that passes it hangs. On an aarch64 host
+  # (Neoverse V2, 16 CPUs), 5.3 s again pinned to one CPU, at a peak under 0.5 GiB resident. Each listing has a
+  # 1-minute deadline, about 11 times that runtime; reaching the deadline indicates a hang. On an aarch64 host
   # (Neoverse V2, 16 CPUs) at two Cargo jobs, the workflow's count for this lane's step, from an empty target
   # directory, in a cgroup with a runner service's four-CPU quota and 12 GiB memory maximum, each listing took
   # under 8 s. On an aarch64 host of 32 CPUs at two Cargo jobs, from an empty target directory, in such a cgroup
   # with no swap, `check` took 37 s and `clippy` on its one job 451 s. On such a host and in such a cgroup on
   # 2026-12-11 the seven build steps took 226 s, 444 s, 218 s, 281 s, 532 s, 534 s and 530 s, and their largest
-  # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB. Each build step's deadline holds
-  # twice its build and at most three times it, and the deadlines of `check` and `clippy` hold above four
-  # times theirs: `build-failover` has 8 minutes for its 218 s of 2026-12-11 and `check` 3 for its 37 s.
+  # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB.
   # `lane-supervise` counts each step's deadline on the monotonic clock from the return of its command's start.
   # Each of `same_features`' six listings has 5 s; in the lane's frame each of the three over every edge took
   # at most a second. On such a host
   # and in such a cgroup on 2026-12-11, on four test threads and from built test binaries, the suite took
   # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
   # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
-  # 1,595 s, 1,607 s and 1,633 s in three runs. The suite's 133-minute watchdog allows twice its 3,990-second
-  # runtime. The lane's
+  # 1,595 s, 1,607 s and 1,633 s in three runs.
+  # The lane's
   # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
   # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
   # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s, and with the
@@ -1060,25 +1057,33 @@ workspace() {
   same_features build-library "${library[@]}"
   same_features build-tools-library "${tools_library[@]}"
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
-    "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-tools-library-peak.txt" \
-    "$EVIDENCE/build-peak.txt"
-  step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
-  step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
-  step build-failover deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+    "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-cell-peak.txt" "$EVIDENCE/build-library-peak.txt" \
+    "$EVIDENCE/build-tools-library-peak.txt" "$EVIDENCE/build-peak.txt"
+  step build-worker deadline 9m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
+  compiler_bound build-worker
+  step build-net deadline 14m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
+  compiler_bound build-net
+  step build-failover deadline 12m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  compiler_bound build-failover
   step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
-  step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
+  compiler_bound build-storage
+  step build-cell deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-cell-peak.txt" "${built[@]}" --test cell_unit
+  compiler_bound build-cell
+  step build-library deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
-  step build-tools-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
+  compiler_bound build-library
+  step build-tools-library deadline 19m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
     --lib "${tools_library[@]}"
+  compiler_bound build-tools-library
   step build deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
-  compiler_bound build-worker build-net build-failover build-storage build-library build-tools-library build
+  compiler_bound build
   record=$(bash scripts/tool.sh lane-read build-record "$EVIDENCE/build.txt") \
     || fail "the build step names no build record for the suite: $record; see build.txt in the evidence"
   cp -p --remove-destination "$record" "$EVIDENCE/build-record.d" \
     || fail "the build record $record was not copied into the evidence"
   summary "- the suite's run of \`weaken-orderings check\` on the checkout is given build-record.d in the evidence, a copy that keeps the time of the build record $record"
   record=$EVIDENCE/build-record.d
-  LIST=(deadline 2m "${STABLE_CARGO[@]}" test --locked --workspace)
+  LIST=(deadline 1m "${STABLE_CARGO[@]}" test --locked --workspace)
   listings --cfg ordinary
   unheld_case
   suite_hold
@@ -1094,7 +1099,7 @@ workspace() {
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 133m --cfg ordinary
+  judge 123m --cfg ordinary
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
@@ -1105,7 +1110,7 @@ workspace() {
   # dependencies, the library and the worker, whose source is the crate's module tree under `cfg(test)`. From
   # an empty directory at two Cargo jobs on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs) the step took
   # 275 s, 264 s of them the compile, at a peak of 5.1 GiB resident in its largest process. The step's deadline
-  # holds twice that, as the build's holds twice the build. A run that selects no case exits 0, so the lane
+  # holds twice that. A run that selects no case exits 0, so the lane
   # also requires the case's passing line. The workspace receipt binds contract.txt, and credit requires the
   # same whole line there, as `contract_passed` of the tool `verify-receipts` reads it.
   step contract deadline 10m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
@@ -1150,15 +1155,11 @@ workspace() {
   # package.
   # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
   # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
-  # The deadlines of `lab-clippy` and `lab-test` each hold twice the step's run and at most three times it, as
-  # a build step's holds its build: one minute for the 24 s and three for the 65 s.
   # Behind those two on such a host with no quota, `lab-doc` took 10 s of wall clock and 44 s of CPU time: it
   # builds nothing the two left unbuilt, reads the kernel crate once and compiles its few cases, all but one to
   # their first error, so its minute holds four CPUs' share of that run several times; it is not measured in a
   # runner's
-  # cgroup. Its minute comes from `lab-clippy`, whose one minute still holds twice its 24 s. `build-storage`
-  # keeps its 11 minutes, which hold twice the 325 s that step took behind the steps ahead of it in one target
-  # directory, the figure the guides size it by, so the lane's sum stands at 298 minutes.
+  # cgroup. Its minute comes from `lab-clippy`, whose one minute still holds twice its 24 s.
   # These figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
   # figures these deadlines are judged by: a step whose run there stands under the multiple its deadline
@@ -1181,12 +1182,19 @@ workspace() {
   # under a deadline of one minute. The tool starts the command with its standard output at the null device, copies
   # the command's standard error to the step's log as it arrives, and exits 0 only where the command ended with the
   # status the lane gives and the first line of its standard error that starts with the prefix the lane gives is
-  # the line the lane gives, whole and by its bytes. The tool reads that line from the command's pipe, so its
+  # the line the lane gives, whole and by its bytes, or, behind the word `pair`, is that line with a pair of
+  # digests behind it. The tool reads that line from the command's pipe, so its
   # verdict rests on no file of the evidence. A probe that fails is a step that fails, with the tool's line last
   # in the step's log, and a probe that its deadline stopped leaves 124 in exit.txt, as every stopped step does.
   # `lab-line` starts the binary with an empty environment and no argument, and the lane requires exit status 2
-  # and the lab line, which names the cfg, as the first line of the program's standard error: the prefix is empty,
-  # which takes the first line. Cargo starts it: `run --quiet` under the step's environment finds the build
+  # and the lab line as the first line of the program's standard error: the prefix is empty,
+  # which takes the first line. The lab line is the words the lane gives, which name the cfg and end with one
+  # space and `patches=`, and behind them two digests of the native patch set, the linked install's and the build's,
+  # as `{"install":H,"commit":H}`. The lane gives the tool the word `pair`: the tool holds the words by their bytes
+  # and the pair to its form, with no space, each `H` 64 lowercase hexadecimal digits in double quotes and the
+  # install's `null` where the build handed no digest of its install on, so the lane states no digest and holds
+  # none to a value.
+  # Cargo starts it: `run --quiet` under the step's environment finds the build
   # `lab-owner` made, links the binary at
   # its name again and hands that file to the target runner the command sets, `env -i nice -n 0`. `env -i` empties
   # the environment; `nice -n 0` changes nothing and stands between `env` and the path, since `env` reads a first
@@ -1208,14 +1216,15 @@ workspace() {
   # place. A build whose first
   # error is another one failed elsewhere. The binary is built first: a refused build leaves the kernel library
   # to build again, in this run and for the `lab-owner` of the next run in the directory.
-  # The lane expects the lab line and the guard's message as the sources hold them. It takes the cfg's name from
+  # The lane expects the lab line's words and the guard's message as the sources hold them. It takes the cfg's name from
   # the word behind `--cfg ` at the head of the step's flags and the marker's name from the marker's assignment,
-  # since the source rule and a case of the tools crate admit this script one occurrence of each name; that case
-  # holds the two texts to the owner binary's lab line and to the message in the gate's file.
+  # since the source rule and a case of the tools crate admit this script one occurrence of each name; another
+  # case of that crate, the one of this lane case, holds the two texts to the words of the owner binary's lab line
+  # and to the message in the gate's file.
   # From an empty lab directory, behind `lab-test`, at two Cargo jobs on four CPUs of an aarch64 host (Neoverse
   # V2, 16 CPUs) with no memory maximum, `lab-owner` took 50 s, the middle of 48 to 51 s in five runs, `lab-line`
   # at most 1 s and each refused build at most 3 s. The deadline of `lab-owner` holds twice its build and at most
-  # three times it, as a build step's does, and each of the other four is one minute, the least whole minute that
+  # three times it, and each of the other four is one minute, the least whole minute that
   # holds twice its command's run. Those four were read with each command started under its deadline alone; the
   # tool `lane-probe` now starts it, behind the launcher's check of the built tools, inside the step's minute.
   # These figures are an aarch64 host's as the step's are, and the `took` lines of
@@ -1248,12 +1257,12 @@ workspace() {
   set +o noclobber
   lab_cfg=${lab_flags#--cfg }
   lab_cfg=${lab_cfg%% *}
-  lab_line="kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact"
+  lab_line="kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact patches="
   lab_guard="kestrike lab guard: the cfg $lab_cfg reached this build with no setter named in ${lab_marker%%=*}"
   lab_encoded=${lab_flags// /$'\037'}
   set -o noclobber
   rm -f -- "$EVIDENCE/lab-line.txt" 2> /dev/null || true
-  step lab-line deadline 1m bash scripts/tool.sh lane-probe 2 '' "$lab_line" env "$RUNNER=env -i nice -n 0" "${lab[@]}" run --quiet --locked -p kestrike-aws --bin kestrike-owner
+  step lab-line deadline 1m bash scripts/tool.sh lane-probe pair 2 '' "$lab_line" env "$RUNNER=env -i nice -n 0" "${lab[@]}" run --quiet --locked -p kestrike-aws --bin kestrike-owner
   rm -f -- "$EVIDENCE/lab-refused-flags.txt" 2> /dev/null || true
   step lab-refused-flags deadline 1m bash scripts/tool.sh lane-probe 101 error "error: $lab_guard" env -u "${lab_marker%%=*}" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
   rm -f -- "$EVIDENCE/lab-refused-encoded.txt" 2> /dev/null || true
@@ -1374,6 +1383,10 @@ ASAN_RUN_MINUTES=119
 # installs.
 asan() {
   local sysroot runtime llvm symbolizer version envelope archive sanitized failover storage
+  rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,build.txt,build-net.txt,build-failover.txt,build-storage.txt} \
+    "$EVIDENCE"/{pkg-config.txt,measure.txt,native.txt,native-lineage.txt} \
+    "$EVIDENCE"/{native-archives.txt,native-configure.txt,native-archive-rows.txt}
   [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -1418,7 +1431,7 @@ asan() {
   envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
-    --archives "$NATIVE_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
+    --archives "$NATIVE_ARCHIVES" --archive-rows "$EVIDENCE/native-archive-rows.txt" --archive-rows-sha256 "$SPDK_SYS_ARCHIVES" --lineage "$NATIVE_LINEAGE" --runtime "$runtime" --rustc "$(rustc "+$NIGHTLY" --version)" --llvm "$llvm" \
     --build-minutes "$ASAN_BUILD_MINUTES" --run-minutes "$ASAN_RUN_MINUTES") \
     || fail "the qualified envelope was refused"
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
@@ -1441,10 +1454,13 @@ asan() {
 }
 
 # The ThreadSanitizer run over the library tests of the storage, index and
-# client route modules, on aarch64 alone, and the planted race it must report.
+# client route modules and of the hosted client's handle and runtime, on
+# aarch64 alone, and the planted race it must report.
 # The filters select by substring; the listing check requires, per filter, a
-# test whose ID starts with it.
-TSAN_FILTERS=(storage:: index:: net::client::route)
+# test whose ID starts with it. The hosted client's filter ends in the path
+# separator, so it selects the cases of the modules below native::hosted and
+# none of the client program's, which run a served start in a fresh child.
+TSAN_FILTERS=(storage:: index:: net::client::route native::hosted::)
 TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter
 # The production gate under the control's contention workload; its passing
 # line ties the control's report to the control's Relaxed take.
@@ -1677,7 +1693,8 @@ guest_inputs() {
 # disposable QEMU guest the tool guest-binder (scripts/tool.sh) starts from the provisioned
 # inputs. The lane builds the kestrike library tests at this revision
 # against the portable install the artifact reference names (its install
-# record and archives must be the ones the reference names), with its
+# record and archives must be the ones the reference names, and its archive
+# rows the ones a reference with `archives_sha256` digests), with its
 # rustflags, appends that executable to the provisioned initrd as a newc
 # archive at GUEST_EXECUTABLE, and the guest runs it; the envelope binds the
 # executable's and the combined initrd's digests, and the verifier requires
@@ -1686,26 +1703,34 @@ guest_inputs() {
 # console is the run output the qemu cfg judges, and the harness's
 # guest.json joins the receipt.
 qemu() {
-  local code=0 record install executable overlay initrd envelope size
+  local code=0 record install executable overlay initrd envelope size bound reference refused
   rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
-    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json}
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt}
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
-  install=$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" install) \
+  unset -v QEMU_REFERENCE
+  trap '[ -z "${QEMU_REFERENCE-}" ] || rm -rf "$QEMU_REFERENCE"' EXIT
+  QEMU_REFERENCE=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/guest-reference.XXXXXX") \
+    || fail "mktemp could not make the directory for the lane's copy of the artifact reference"
+  reference=$QEMU_REFERENCE/artifact-reference.json
+  cat -- "$GUEST_ARTIFACT" > "$reference" || fail "copying the artifact reference $GUEST_ARTIFACT failed"
+  install=$(bash scripts/tool.sh json-field "$reference" install) \
     || fail "the artifact reference $GUEST_ARTIFACT names no install"
   export SPDK_PKG_CONFIG_PATH=$install/lib/pkgconfig
   pins
   native_identity
-  [ "$(basename "$NATIVE_RECORD")" = "$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" generated)" ] \
+  [ "$(basename "$NATIVE_RECORD")" = "$(bash scripts/tool.sh json-field "$reference" generated)" ] \
     || fail "the artifact's install selects $NATIVE_RECORD, not the install record its reference names"
-  [ "$NATIVE_ARCHIVES" = "$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" archives)" ] \
+  [ "$NATIVE_ARCHIVES" = "$(bash scripts/tool.sh json-field "$reference" archives)" ] \
     || fail "the artifact's install holds archives $NATIVE_ARCHIVES, not the archives its reference names"
+  bound=$(bash scripts/tool.sh lane-read artifact-rows "$reference" "$EVIDENCE/native-archive-rows.txt" "$SPDK_SYS_ARCHIVES") \
+    || fail "the artifact reference's archives_sha256 was refused: ${bound//"$reference"/"$GUEST_ARTIFACT"}"
   target_dir qemu
   unset CARGO_ENCODED_RUSTFLAGS
-  RUSTFLAGS=$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" rustflags)
+  RUSTFLAGS=$(bash scripts/tool.sh json-field "$reference" rustflags)
   export RUSTFLAGS
-  printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS" \
+  printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS" "$bound" \
     "- guest inputs $KESTRIKE_GUEST_INPUTS; accel $GUEST_ACCEL; memory $GUEST_MEMORY_MIB MiB; cpus $GUEST_CPUS; backing $GUEST_BACKING_MIB MiB" \
     > "$EVIDENCE/pins.txt"
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib)
@@ -1725,12 +1750,14 @@ qemu() {
     (cd "$overlay" && find usr | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible -R 0:0); } > "$initrd" \
     || fail "appending the test executable to the guest initrd failed"
   rm -rf "$overlay"
-  envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$GUEST_ARTIFACT" --compilers "$NATIVE_COMPILERS" \
+  envelope=$(bash scripts/tool.sh qualified-envelope qemu --artifact "$reference" --archive-rows "$EVIDENCE/native-archive-rows.txt" --archive-rows-sha256 "$SPDK_SYS_ARCHIVES" --compilers "$NATIVE_COMPILERS" \
     --configure "$NATIVE_CONFIGURE" --lineage "$NATIVE_LINEAGE" --host-kernel "$(uname -r)" --host-machine "$(uname -m)" --runner "${RUNNER_NAME:-local}" \
     --cpus "$GUEST_CPUS" --memory-mib "$GUEST_MEMORY_MIB" --backing-mib "$GUEST_BACKING_MIB" \
     --accel "$GUEST_ACCEL" --inputs "$KESTRIKE_GUEST_INPUTS" --executable "$executable" --initrd "$initrd" \
     --handshake-minutes "$QEMU_HANDSHAKE_MINUTES" --run-minutes "$QEMU_RUN_MINUTES" 2> "$EVIDENCE/envelope.txt") \
-    || fail "the qualified envelope was refused: $(cat "$EVIDENCE/envelope.txt")"
+    || { refused=$(cat "$EVIDENCE/envelope.txt"); fail "the qualified envelope was refused: ${refused//"$reference"/"$GUEST_ARTIFACT"}"; }
+  rm -rf "$QEMU_REFERENCE"
+  trap - EXIT
   printf '%s\n' "$envelope" > "$EVIDENCE/qualified.json"
   [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") \
     || fail "the guest input KESTRIKE_GUEST_QEMU names no program on PATH"
@@ -2191,13 +2218,17 @@ kani() {
   [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)${stopped:+ ($stopped)}"
 }
 
-# Runs the named harnesses once without the declaration's CBMC arguments and once under them, each with every check
-# exported, records both commands and exit codes, and has the judge compare the two runs. The judge reads
-# compare-without.argv and compare-with.argv, so each record and its run share one array. A harness joins the
-# declaration's `compared` list after this lane passes for it. The tool states each arm's end in compare-<arm>.end.
-# When the supervisor returns 137, `lane-read killed` uses the end file to distinguish the command's own exit 137
-# from SIGKILL of the command or supervisor.
-# Exit codes 125, 129, 130, 137 and 143 end the comparison loop.
+# Runs the named harnesses once without the declaration's CBMC arguments and, where the status `deadline` returns for
+# that run is outside 125, 129, 130, 137 and 143, once under them, each with --export-json for every check. It records
+# the command and that status of each run it starts in compare-<arm>.argv and compare-<arm>.exit. The status can come
+# from the supervisor with no command started, as 125 where it cannot create the end file. It then runs the judge,
+# which checks each run's records in order, the run without the arguments first,
+# and compares the two exports only where both records pass.
+# The judge reads compare-without.argv and compare-with.argv, so each record and its run share one array. A harness
+# joins the declaration's `compared` list after this lane passes for it.
+# The supervisor creates compare-<arm>.end ahead of the command's start and writes the command's end to it once it
+# reaps the command. When the supervisor returns 137, `lane-read killed` reports what that file states; an unreadable
+# file leaves unknown which of the command and the supervisor SIGKILL ended.
 kani_compare() {
   local root jobs cbmc arm argv code name log report reason
   local -a stale

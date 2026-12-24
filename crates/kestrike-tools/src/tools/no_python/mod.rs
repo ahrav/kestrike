@@ -1,7 +1,8 @@
 //! The tool `no-python` fails a tree that holds Python.
 //!
 //! [`judged`] is the one rule: it fails a tree for each tracked path whose name ends in one of
-//! [`ENDINGS`], for each regular file whose first line names a Python interpreter, and for each
+//! [`ENDINGS`], for each regular file whose first line names a Python interpreter, for each
+//! line of a Rust source that [`launches`] takes, and for each
 //! line that starts one in a file [`scanned`] takes, outside the rows of the port list the tree
 //! holds at [`LEFT_PATH`], which [`LEFT`] is in the tree this crate was built from. Each entry
 //! calls it on its own tree: `--staged` on the index, which the pre-commit hook starts,
@@ -30,12 +31,16 @@ use std::process::Stdio;
 
 pub use left::LEFT;
 pub use range::{chain, gained, ranged};
-pub use rule::{ENDINGS, Finding, bounded, faults, findings, listed, scanned, starts};
-use tree::STALL;
+pub use rule::{
+    ENDINGS, Finding, Spent, bounded, faults, faults_within, findings, launches, listed, matched,
+    scanned, source, spread, starts,
+};
+use rule::{LISTED, taken};
 pub use tree::{
     Entry, FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, entered, is_object_id, judged,
     output, output_of, output_within, read, read_within, rows, verdict,
 };
+use tree::{STALL, full};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::git::{caller_environ, git_spawned};
@@ -94,6 +99,14 @@ fn help() -> String {
          start a Python interpreter today: a tree passes with exactly the lines of its own\n\
          list, and fails for each other such line and for each line of the list it lacks. A\n\
          tree with no such file has no verdict.\n\n\
+         A tree fails as well for each line of a file whose name ends in .rs that names a Python\n\
+         interpreter as a program to start, whatever the port list holds: a Command::new whose\n\
+         one argument is a string literal that spells python, alone or with a version, by\n\
+         itself or as the last part of a path, or a constant or static of the file whose value\n\
+         is such a literal; a constant or static whose value is a literal that spells an\n\
+         absolute path to such a name; and a literal that spells a script's text, opening with\n\
+         #! and a word, in which the word behind an exec is such an absolute path. A comment\n\
+         passes, and so does a start the file spells in no such form.\n\n\
          With --since, the tool reads the tree of each commit on COMMIT's first-parent chain\n\
          that BASE does not reach, and COMMIT's own tree where BASE reaches it. Such a commit\n\
          also fails for each row of its port list that the list of its first parent lacks,\n\
@@ -104,9 +117,13 @@ fn help() -> String {
          Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails\n\
          or gives no sign for {} seconds, where a reply of Git has another form than the tool\n\
-         reads, where the rule would hold more than {WHOLE} bytes of one file, where COMMIT\n\
-         or BASE names no single commit, where a ref line has another form than Git writes and\n\
-         where the listing of a pushed id holds ids of another length.\n\n\
+         reads, where the rule would hold more than {WHOLE} bytes of one file, where the rows\n\
+         read from port lists for one tree and the lists made of them take more than\n\
+         {LISTED} bytes, where the fault lines of every tree the run reads take more than\n\
+         {FOUND} bytes together, which can end a range whose files, sources and trees each\n\
+         fit their own bound, where COMMIT or BASE names no single commit, where a ref line\n\
+         has another form than Git writes and where the listing of a pushed id holds ids of\n\
+         another length.\n\n\
          optional arguments:\n  \
          -h, --help       show this help message and exit\n  \
          --staged         read the index\n  \
@@ -185,14 +202,22 @@ fn commit(start: Start<'_>, option: &str, rev: &OsStr) -> Result<String, String>
 }
 
 /// `verdicts` judges each tree of `mode` and returns its label, `the index` or the commit's
-/// full object ID, alongside that tree's faults.
-fn verdicts(start: Start<'_>, mode: &Mode) -> Result<Vec<(String, Vec<String>)>, String> {
-    let tree = |id: String| -> Result<(String, Vec<String>), String> {
-        let faults = judged(start, Tree::Commit(&id))?;
+/// full object ID, alongside that tree's faults. The fault lines of every tree are charged to
+/// `room`.
+fn verdicts(
+    start: Start<'_>,
+    mode: &Mode,
+    room: &mut u64,
+) -> Result<Vec<(String, Vec<String>)>, String> {
+    let mut tree = |id: String| -> Result<(String, Vec<String>), String> {
+        let faults = judged(start, Tree::Commit(&id), room)?;
         Ok((id, faults))
     };
     match mode {
-        Mode::Staged => Ok(vec![("the index".to_owned(), judged(start, Tree::Staged)?)]),
+        Mode::Staged => {
+            let faults = judged(start, Tree::Staged, room)?;
+            Ok(vec![("the index".to_owned(), faults)])
+        }
         Mode::Pushed => {
             let mut input = Vec::new();
             io::stdin()
@@ -205,7 +230,7 @@ fn verdicts(start: Start<'_>, mode: &Mode) -> Result<Vec<(String, Vec<String>)>,
         Mode::Commit(rev, Some(base)) => {
             let head = commit(start, "--commit", rev)?;
             let base = commit(start, "--since", base)?;
-            ranged(start, &head, &base)
+            ranged(start, &head, &base, LISTED, room)
         }
     }
 }
@@ -276,16 +301,22 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             Ok(())
         })
     };
-    let judged = match verdicts(&start, &mode) {
+    // One room holds the fault lines of every tree of the run, each with the words that name
+    // its tree in the text below.
+    let mut room = FOUND;
+    let judged = match verdicts(&start, &mode, &mut room) {
         Ok(judged) => judged,
         Err(sentence) => return refused(&sentence),
     };
     let (mut passed, mut failed) = (String::new(), String::new());
-    for (words, faults) in &judged {
+    for (words, faults) in judged {
         if faults.is_empty() {
             passed.push_str(&format!("{NAME}: {words}: the tree holds no Python\n"));
         }
         for fault in faults {
+            if let Err(spent) = taken(NAME.len() + words.len() + 5, &mut room) {
+                return refused(&full(spent));
+            }
             failed.push_str(&format!("{NAME}: {words}: {fault}\n"));
         }
     }

@@ -220,10 +220,21 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,756 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,775 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
-alone. A run records each completed case in
+alone. The `--fields` form alone adds the member `stepped` to each case: for
+a case that the loss family's generator writes under its `rooted` wrapper, a
+case of the tenure family's reclaim wrapper, a search for which the command
+the detect and route families share passes a step and whose case brings no
+definition of its own and no recipe, or a case of a join projection it states
+the step the runner passes to the checker (`step`), the turns that step
+scripts (`turns`, `count`), the action behind them (`action`), whether the
+search starts at the model's own `init` (`model_init`), whether the runner
+rewrites a definition of a source that the case's mutations do not name, as a
+join row's reduction does (`reduced`), and whether the case declares its
+depth as its own bound plus one (`pinned`); for every other case it is
+`null`. A run records each completed case in
 `results.json` and retains the inputs and log under that case's directory.
 `bash scripts/rust-lane.sh quint` installs the pinned tools and starts the
 runner through the same command. See [the tools guide](../docs/agents/tools.md)
@@ -373,7 +384,9 @@ GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT bash scripts/tool.sh verify-receipt
 
 The judge reads a GitHub run and attempt from those two variables alone. It
 refuses a directory with no `shards/`, which it judges as a single run, and
-shards judged with no run identity or with another run's. With a nonempty path
+shards judged with no run identity or with another run's. A single run or a
+shard of `rust-lane.sh quint` ends at an `EVIDENCE` that holds `shards` and
+writes its refusal into `failure.txt` there. With a nonempty path
 from `prepare`, a shard's `Raw shard evidence` step and a join's `Evidence`
 step each ask for 14 days if `job.status` is `success` at that upload, or
 90 days otherwise. A join whose workflow uploads its `shards` directory includes
@@ -4361,9 +4374,14 @@ regeneration passes it, and a change of those bytes fails it.
 `net::put_replay_tests` replays them against the owner of `net/put.rs`, its
 storage and the simulated disk and links, on one thread. The replay starts
 each trace on a fresh scene, which it takes as the trace's first state, and
-counts `init` itself; of the first state it requires `published` to be 0,
-the model's initial value, and its other checks run from the second state
-on. After every step the replay requires the replies the
+counts `init` itself. Of the first state it requires each field of `st` to
+hold the value that `init` assigns, a `#map` field in any order of its rows,
+`st` to hold no other field, `turn` to be 0, the action label to be `init`,
+and the state to hold no member beside `st`, `turn` and the writer's `#meta`,
+`mbt::actionTaken` and `mbt::nondetPicks`; it names the first field, `turn`
+or label that differs with its value and names alone a field or a member
+that `init` does not assign, and its comparisons with the owner run from
+the second state on. After every step the replay requires the replies the
 owner sent each peer to equal the step's recorded reply. It takes those
 replies from the datagrams on each peer's link: it keeps the ones that
 parse as PUT kinds and drops every other datagram. Each reply's kind,
@@ -4390,13 +4408,15 @@ READY 1 and ACK 1 to peer 0 and one write command; the model's event
 records the ACK 1. At the end of a trace whose model
 published an upload, the replay reads the key back and requires that
 upload's bytes. The model's `stage` and `succ` show through the live and
-outstanding counts, and its `credit`, `data`, `conflict`, `revoked`,
-`bytes`, `sterm`, `repeated` and `cancelled` stay inside the model.
+outstanding counts, and from the second state on its `credit`, `data`,
+`conflict`, `revoked`, `bytes`, `sterm`, `repeated` and `cancelled` stay
+inside the model.
 Together the traces reach every choice of `step`, every reply of a terminal
 (`RESULT`, `Contended`, `DeviceError` and none), `Contended` at a DATA,
 `ConflictingData` at a differing DATA, `Cancelled` at a cancel and the
 successor's `RESULT` and `DeviceError`; the test asserts that set. The
-replay refuses a trace of another model text, one whose `states` or
+replay refuses a trace in which an object names a member twice, a trace of
+another model text, one whose `states` or
 `recipe` is no array, or one that holds no state or whose state count
 differs from its recorded steps plus one, before any state replays. It
 refuses there as well a number in a form the writer does not produce: an
@@ -4430,8 +4450,12 @@ reply, a base, a
 stage, a range, a visibility or an action label altered at one state fails
 at that state, a `ws`, `stage`, `succ` or `published` outside the model's
 values fails by its field at its state, a first state whose `published` is
-other than 0 fails at that state, a repeated terminal of the upload or of
-its successor fails
+other than 0 fails at that state, a first state with another value of any
+field `init` assigns, a field `init` does not assign, a `turn` other than 0,
+a member beside the model's variables, or an action label other than `init`
+or none fails by that field, member or label at state 0, while a first state
+whose maps list their rows in reverse order replays, a repeated terminal of
+the upload or of its successor fails
 at its second state, and a last
 state's published upload altered fails at the read back. One further case
 replays `step_a` with its last state replaced by the model's `differ(1)`
@@ -5138,7 +5162,11 @@ the recovery stages and the buffers a stall saw held, are outside the model.
 The finite instance has one worker, a deadline of 2 ticks and clock advances
 of 0 to 3 ticks. `rearm` is the owner's arm: an expired worker refuses it,
 and otherwise it stamps the clock's reading and wakes the worker. `disarm`
-clears the stamp and reports whether the worker expired; it wakes nothing.
+reads the clock in its own step, as `Rearmable::disarm` does under the lock
+it clears the stamp with: a running deadline that passed on the clock
+expires there, the worker asks to contain before the disarm returns, and the
+disarm reports the expiry. A disarm inside the deadline clears the stamp,
+reports the worker running and wakes nothing.
 `pass` advances the clock in silence. `wake` advances the clock and wakes the
 worker, which then waits without bound while idle, waits for the rest of a
 running deadline, or, once the deadline has passed on the clock, marks the
@@ -5154,12 +5182,18 @@ Abstractions:
   deadline, which `wake` covers.
 - `rearm` is enabled only while no deadline runs or the worker expired, the
   order the recovery watch keeps and a debug build asserts.
-- The drop of the watchdog, a worker thread that cannot start, a containment
-  that unwinds and the join of an expired worker are omitted.
+- The drop of the watchdog, a worker thread that cannot start and a
+  containment that unwinds are omitted. The join of an expired worker is the
+  containment a latching `disarm` counts in its own step.
+- `Rearmable::due`, the owner's reading of the clock under the lock between
+  two stages, has no action. At or past the deadline it latches the expiry
+  as the model's `disarm` does and leaves the stamp in place, and the
+  production worker then contains on the latched flag. The replay's second
+  driver runs `due` ahead of every `disarm` and requires the model's states.
 - `waits` and `wait` are the count of waits the worker entered and the
   timeout of the last, which the scripted timer records. `armedAt`, `arms`,
-  `idleContained`, `early` and `rearmedExpired` are history the invariants
-  and witnesses read; production keeps none of them.
+  `idleContained`, `early`, `rearmedExpired` and `latched` are history the
+  invariants and witnesses read; production keeps none of them.
 
 | Property | Guarantee |
 |---|---|
@@ -5178,13 +5212,16 @@ reachability witnesses, each checked as the inverted invariant
 refused arm, a disarm before and after the expiry, a silent advance, a wake
 that leaves the worker idle, waiting, contained or already ended) and four
 further states: a wait shorter than the deadline, a second honored arm, a
-disarm that arrives with the clock past the deadline and still finds the
-worker running, and an idle wake with the clock past the deadline. Two
+disarm that reaches the lock ahead of the worker with the clock past the
+deadline and reports the expiry by its own reading, and an idle wake with
+the clock past the deadline. Two
 directed runs are checked with `BOUND` set to the recipe's length, each with
 its reachability case: `watchdog-run-idle-then-full-deadline` (an idle wake
 past the deadline, an arm, a partial wait, the expiry, the disarm that
-reports it and the refused arm) and `watchdog-run-disarm-then-rearm` (two
-episodes that disarm in time, the second with the clock past its deadline).
+reports it and the refused arm) and `watchdog-run-disarm-then-rearm` (an
+episode that disarms in time, then a second whose disarm arrives with the
+clock past its deadline, latches the expiry with one containment and leaves
+the worker ended at the next wake).
 Five mutations each break the property that names the case: a worker that
 keeps running after its expiry (`ContainsAtMostOnce`), an idle worker that
 times the clock (`IdleNeverContains`), an arm that stamps reading zero
@@ -5217,7 +5254,10 @@ expiry flag, the containment count, the count of waits the worker entered
 and the timeout of the last with the model's state, so a trace with a
 changed `dt` on a `pass` or `wake`, or a changed clock reading in any state,
 fails at the changed state. Together the traces reach `init`, every choice
-of `step` and every outcome of every action.
+of `step` and every outcome of every action. A second driver replays every
+trace with `Rearmable::due` ahead of each `disarm` and requires the same
+states, so a deadline that `due` latches ends as the model's `disarm` ends
+it.
 
 The replay reads no production stamp: it checks `armed` through the
 timeouts and the expiry the stamp leads to. A wake of an ended worker is
@@ -5502,7 +5542,8 @@ references, which the device reference count shows as their sum, and its
 `issued` and `reissued` history stays inside the model. Together the traces
 reach `init`, every choice of `step`, the refusal `Exhausted` of `acquire`
 and of `post`, and every outcome of `ret` and `view`; the test asserts that
-set. The replay refuses a trace of another model text, one whose `states`
+set. The replay refuses a trace in which an object names a member twice, a
+trace of another model text, one whose `states`
 is no array, or one that holds no state or whose state count differs from
 its recorded steps plus one, before any state replays. It refuses there as
 well a number in a form the writer does not produce: an object that holds
@@ -6156,7 +6197,8 @@ recorded as `NotHeld` goes to the allocator, and the replay compares the
 allocator's refusal with the recorded outcome. The model's `held` set and
 `misplaced` history stay inside the model. Together the traces reach
 `init` and every outcome of both actions; the test asserts that set. The
-replay refuses a trace of another model text, one whose `states` or
+replay refuses a trace in which an object names a member twice, a trace of
+another model text, one whose `states` or
 `recipe` is no array, or one that holds no state or whose state count
 differs from its recorded steps plus one, before any state replays. It
 refuses there as well
@@ -6293,8 +6335,16 @@ Abstractions:
   one, in that record's generation or a later one, whose capturing value
   lies below the observed record's value. The model leaves out four terms
   of that check. A named record above the mark behind an observed named one
-  that names an earlier capture is refused in the model through the adopted
-  floor alone. A record at the marked version and value that names a
+  of its generation that names an earlier capture is refused by the client
+  through its observation. The model's checkpoint check compares such a
+  record with the floor the process holds, which its own write adopted or a
+  restart restored from the log, and with no observation. It refuses the
+  record where that floor's write is of the record's generation and the
+  floor's checkpoint is later than the named capture. It passes the record
+  where the process holds no floor, where the floor's write is of another
+  generation than the record, and where the floor's checkpoint is no later
+  than the named capture; the mark's own checks still judge such a record.
+  A record at the marked version and value that names a
   checkpoint, behind an observed unnamed record or behind an observed record
   that named another checkpoint, follows from no store event of the model.
   The client holds
@@ -6313,6 +6363,15 @@ Abstractions:
   record's cut and suffix are outside the model. The drop's own conditions
   on the tenure and the refused checkpoint are the writer's, outside the
   model.
+- `activated` holds one term of `Session::is_activated` of
+  `crates/kestrike/src/storage/recovery/session.rs`, an attempt counter
+  above zero. That function also refuses a session of generation zero, a
+  session of the last generation, which `Session::activate` refuses, and an
+  epoch that is odd or above the largest activated epoch. A record value
+  of the model is an attempt counter in one of two generations that a
+  tenure can hold, so the model has no value for a session of those three
+  kinds: `cleared` of `failover/flip.rs` refuses a clear of such a
+  session, and no case of the family shows that refusal.
 - A process that only reads adopts nothing, as in the client: the run
   `watermark-run-early-clear-refused` rests on the observed checkpoint, and
   `watermark-run-restarted-reader-holds-no-presence` holds that the next
@@ -6351,7 +6410,7 @@ Abstractions:
 | `NameFollowsUnnamed` | Within one process, an admitted record that names a checkpoint above an observed record that named none names a capture of that record's value or a later one. |
 | `DropClearsActivated` | The record a drop's write appended is a clear of the checkpoint the client held before the call, and the record of another tenure's drop names no checkpoint and is a clear of the checkpoint the version before it named: a tenure activated the capturing session, and the record is of that session's generation with a value above it. It writes the activation and the value comparison out and calls `sameGeneration`, the one helper it shares with the guard. |
 
-[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 133 cases. It checks
+[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 150 cases. It checks
 `safety`, the conjunction of the ten, and each invariant alone, with the
 free scheduler at `BOUND = 9` steps. Thirty-nine reachability witnesses, each
 checked as the inverted invariant `not(witness)`, reach every step choice and
@@ -6384,12 +6443,15 @@ of a capture of value 1 and behind a flip, each at seven versions.
 A drop whose reply is lost while its write stays uncommitted is the second
 outcome: behind a lost bump the client holds a version above the record's,
 `dropTimeoutCommit` ends `Unknown` and the store keeps its versions. No
-witness and no run asks that end.
-Twenty-six directed runs are
+witness asks that end. The run
+`watermark-run-drop-timeout-behind-another-writers-fifth-version` holds it
+at six versions on the other side of the version condition, where the
+record stands one version above the held one.
+Twenty-nine directed runs are
 checked with `BOUND` set to the recipe's length, each with its reachability
 case; `watermark-run-timeout-after-other`, a bump whose reply is lost behind
 another writer's commit, appends nothing and does not meet that witness.
-Nineteen runs hold the fallback: `watermark-run-drop-admitted-after-restart`,
+Twenty-two runs hold the fallback: `watermark-run-drop-admitted-after-restart`,
 in which the client adopts a capture of value 1 by its bump and drops it, and
 the next process admits the cleared record from the log and keeps the dropped
 checkpoint as its floor; `watermark-run-drop-unknown-then-read`, the same
@@ -6452,12 +6514,23 @@ versions, in which the client adopts a capture of value 1 by its bump,
 another writer's replace commits the fifth version, and the client's drop is
 refused for its version while the record keeps its value and its checkpoint: the model's
 cap on versions guards a refused write of the client as it guards a
-committed one, so at five versions no drop is offered behind the fifth; and
+committed one, so at five versions no drop is offered behind the fifth;
+`watermark-run-refused-drop-keeps-the-adopted-floor`, at six versions, the
+same recipe, whose outcome adds to that run's the floor the client's bump
+adopted, the same floor in the log and the observation of the bump's
+record, each as it stood before the refused drop;
+`watermark-run-drop-timeout-behind-another-writers-fifth-version`, at six
+versions, the same recipe with the drop's reply lost, in which the store
+appends nothing behind the other writer's fifth version and the client
+keeps the value it held, its mark, its floor in the process and in the log
+and its observation;
 `watermark-run-clear-of-an-unactivated-capture-refused`, in which the client
 adopts by its bump a capture of value 0, which no tenure activated, the
 record then loses that checkpoint one value above the capturing session's,
 and the next process, which holds the floor and no observation, refuses the
-record. Ten recipe mutations break the checkpoint invariants,
+record; and `watermark-run-clear-of-a-capture-at-the-flips-zero-refused`,
+the same behind a flip, in which the capture is of the flipped record's own
+value, the attempt counter zero of the second generation. Eighteen recipe mutations break the checkpoint invariants,
 each first at the last step of its recipe: `floor-admits-any-clear`, a rule
 that takes every record without a checkpoint as a clear, under which another
 tenure's drop clears a capture at the capturing session's own value, breaks
@@ -6492,6 +6565,34 @@ and breaks `ClearFollowsPresence`; `clears-ignores-the-generation`, a clear
 that asks no generation, at six versions, under which another tenure drops
 behind a flip a capture of value 1 that the flipped record names again,
 breaks `DropClearsActivated`.
+Eight of the eighteen close terms of an invariant that no other mutation
+breaks alone. Six each break one term. The two of `ClearIsAdmitted` each
+rest on a pair of terms: the removal of either term of the pair ends that
+mutation's violation, and its verdict does not say which of the two was
+removed. Of `ClearFollowsPresence`:
+`presence-ignores-activation`, an observation that asks no activation of a
+clear, admits a record one value and two versions above an observed
+capture of value 0 and breaks the term on the first generation's zero;
+`presence-ignores-activation-behind-a-flip`, the same rule over a capture
+of the flipped record's own value, breaks the term on the flip's zero; and
+`presence-ignores-the-capturing-value`, an observation that asks no value
+above the capturing session's, admits a record that lost a capture of value
+1 at that value, two versions up, and breaks the value term. Of
+`ClearIsAdmitted`: `floor-refuses-the-clear-behind-a-restart`, the rule of
+`floor-refuses-the-clear` in a process that holds the floor and no
+observation, refuses a clear of the floor's checkpoint, so the invariant
+fails through its term on a clear of the floor and its term on a process
+with no observation; and `floor-binds-every-generation`, a floor that binds
+results of every generation, refuses the flip's record behind the client's
+adoption of a capture of value 1, so the invariant fails through its two
+terms on a record of another generation, the floor's and the observed
+record's. Of `DropClearsActivated`, each by the client's own acknowledged
+drop: `drop-clears-an-unactivated-capture`, the rule of
+`clears-ignores-activation` over a capture of value 0;
+`drop-clears-a-capture-at-the-flips-zero`, the same rule over a capture of
+the flipped record's own value; and `drop-clears-at-the-capturing-value`, a
+clear that asks no value above the capturing session's, under which the
+client drops a capture of value 1 at that value.
 Twelve free-scheduler mutations each break the invariant the table names for
 them: `raise-floor-without-record` breaks `MarkIsDurable`,
 `drop-bumps-value`, a drop that writes the next attempt, breaks
@@ -6505,7 +6606,7 @@ checkpoint, breaks `DropClearsActivated` by the record it appended;
 `NoAdoptionBelowMark`; `refusal-keeps-serving` breaks `RefusalWithdraws`;
 `withdrawn-issues-request`, a `readPass` that reads the store without the
 withdrawn refusal, breaks `WithdrawnIsSilent`; `raise-without-record` and
-`restart-from-empty-mark` break `MarkIsDurable`. Six more cases check a
+`restart-from-empty-mark` break `MarkIsDurable`. Nine more cases check a
 mutation through the conjunctions the positive cases use:
 `observe-accepts-any-result` through `safety`, `restart-from-empty-mark`
 through the `runSafety` of the run `watermark-run-restart-keeps-the-mark`,
@@ -6520,16 +6621,32 @@ run's outcome holds the floor's; `floor-clears-across-generations`, a
 floor that takes a record of another generation than the capturing
 session's as a clear, through the `runSafety` of the run
 `watermark-run-clear-of-an-earlier-generations-capture-refused`, whose read
-then ends admitted with every invariant held; and
+then ends admitted with every invariant held;
 `floor-ignores-activation`, a floor that takes a record above a capture no
 tenure activated as a clear, through the `runSafety` of the run
 `watermark-run-clear-of-an-unactivated-capture-refused`, whose read then
-ends admitted with every invariant held.
+ends admitted with every invariant held;
+`floor-ignores-the-flips-zero`, a floor that asks of activation a capturing
+value other than 0 and takes the flip's value as activated, through the
+`runSafety` of the run
+`watermark-run-clear-of-a-capture-at-the-flips-zero-refused`, whose read
+then ends admitted with every invariant held;
+`drop-timeout-commits-at-any-version`, a drop with a lost reply that
+commits whatever version the record is at, at six versions, through the
+`runSafety` of the run
+`watermark-run-drop-timeout-behind-another-writers-fifth-version`, where the
+store then holds a sixth version with every invariant held; and
+`refused-drop-loses-the-floor`, a refused drop that sets the floor in the
+process and in the log to none, at six versions, through the `runSafety` of
+the run `watermark-run-refused-drop-keeps-the-adopted-floor`: the two
+floors stay equal, so every invariant holds at the refusal, and the run's
+outcome holds the floor.
 Five runs with their reachability cases and three mutations,
 `clear-erases-floor`, `floor-keys-on-the-capture` and
 `floor-clears-across-generations`, take the seven-version copy of the model,
-two runs with their reachability cases and two mutations,
-`presence-keys-on-the-capture` and `clears-ignores-the-generation`, the
+four runs with their reachability cases and four mutations,
+`presence-keys-on-the-capture`, `clears-ignores-the-generation`,
+`refused-drop-loses-the-floor` and `drop-timeout-commits-at-any-version`, the
 six-version copy,
 and every other case the five versions of the model's text.
 `watermark-uncommitted-timeout-is-unwitnessed` checks the committed-timeout
@@ -7094,7 +7211,7 @@ outcome by construction.
 [The Rust trace declaration](../crates/kestrike-tools/src/quint_check/loss.rs) declares the 118 traces committed under
 `crates/kestrike/src/failover/loss_replay_fixtures`: the recipe of each of
 the nine directed runs of [the loss family](../crates/kestrike-tools/src/quint_check/loss.rs), 49 recipes of its
-own (`REPLAY_RECIPES`), and 60 seeded traces, four for each of the fifteen
+own (`recipes` of [`loss_replay_recipes.rs`](../crates/kestrike-tools/src/quint_check/loss_replay_recipes.rs)), and 60 seeded traces, four for each of the fifteen
 roots of the loss model, each the root's prefix followed by 20 free steps of
 the model's `step` under its seed. From the `issued`, `released` and `failed`
 roots the seed 0x7903 draws the trace of the seed 0x7901, state for state,
@@ -8937,7 +9054,7 @@ It declares 97 traces, committed under
 `crates/kestrike/src/failover/standbys_replay_fixtures`:
 the recipe of every run and recipe case of [the standbys family](../crates/kestrike-tools/src/quint_check/standbys/family.rs)
 in that case's instance but `renewedEntryKeptWhileRecording` (47), eighteen
-recipes of its own (`REPLAY_RECIPES`) that reach the designation's `stale`,
+recipes of its own (the static `REPLAY` of that declaration) that reach the designation's `stale`,
 `asis` and `unenrolled` results, a designation stale by the attempt alone
 and one stale by the generation alone, the candidate filter's exclusion by a
 process that holds a slot, unknown outcomes of the attach record's, the
@@ -9256,6 +9373,11 @@ The model leaves out, and so the replay of its traces does not show:
 - a new entry: no action adds one, so a host's latest entry never moves;
 - the listings of a gone mark: the mark reads the volume record twice and
   writes, and sees no listing;
+- the listing of an end: an end of an entry that binds no instance holds a
+  row for its host or none, and sees no listing. The replay hands
+  `Reconciler::end_attach_bound` that one row and an empty listing, under
+  which the listing's check of the end (BIND-LISTED in `reconcile.rs`)
+  refuses nothing, so no trace holds an end that the listing refuses;
 - a second held write: at most one write is held at a time;
 - a write that changes two entries or appends one: each write of the model
   changes one entry;
@@ -9954,7 +10076,7 @@ label is "exhaustive within the instance".
 
 ### The cases
 
-[The mint family](../crates/kestrike-tools/src/quint_check/mint.rs) declares forty-one cases. `mint-typecheck`
+[The mint family](../crates/kestrike-tools/src/quint_check/mint.rs) declares forty-two cases. `mint-typecheck`
 runs `quint typecheck`; every other case runs `quint verify --backend tlc`.
 
 - `mint-safety` checks `safety`, the conjunction of the two properties
@@ -9995,7 +10117,7 @@ Nine witnesses are each checked as the inverted invariant `not(witness)`:
 | `witnessStaleRefused` | the losing race: a stale-version bump refused with no mint |
 | `witnessLostCommit` | a lost bump, its reply undelivered, that commits behind a restart's read and mints nothing; the place of the sender's stop is left open, and the two three-run cases fix it |
 
-Eighteen mutations each change one line of the model's copy, and each
+Nineteen mutations each change one line of the model's copy, and each
 case must end in the violation of its one invariant. The last column
 names the other invariants the mutant violates, each run once on the
 case's scheduler and recipe; every other invariant held on a completed
@@ -10022,6 +10144,7 @@ states nothing for 28.
 | `mint-mutant-commit-keeps-the-first-binding` | the first commit binds its slot and later commits keep it, which an oracle accepting any committed slot passes | `InDomain` | none |
 | `mint-mutant-commit-keeps-the-value` | a commit moves the version and keeps `E` and the binding | `InDomain` | `NoEpochReuse` |
 | `mint-mutant-write-skips-a-version` | the outside write moves the version by two | `InDomain` | none |
+| `mint-mutant-write-skips-a-version-at-the-write` | the same change, in a directed run of that one action from `E = 1`, which ends at the write; with `InDomain`'s version equation weakened to the range 0 to 4 the free row above still ends in a violation and this row holds, so this row holds the equation against a version above the count at the write | `InDomain`: the version at the write | none |
 | `mint-mutant-write-moves-the-binding` | the outside write binds slot 1, in a directed run of that one action from `E = 1` | `InDomain`: the binding at the initial `E`, an earlier holder | none |
 | `mint-mutant-write-moves-the-fresh-binding` | the same change, in a directed run of that one action from `E = 0` | `InDomain`: the binding at the initial `E`, no incarnation | none |
 | `mint-mutant-epoch-off-the-rule` | mints under `2n + 3` | `InDomain` | `MintAfterBump` |

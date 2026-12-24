@@ -1,5 +1,9 @@
 //! The gated owner runs one cache-owner tenure on a cell rig.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
+}
+
 mod authority;
 mod authority_tests;
 mod check;

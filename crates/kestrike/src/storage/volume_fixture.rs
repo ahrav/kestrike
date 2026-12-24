@@ -134,6 +134,12 @@ pub(crate) fn pools_on<P: super::os::Platform>(
 }
 
 #[cfg(test)]
+thread_local! {
+    pub(crate) static MAINTENANCE_LEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static RECOVERY_ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
+}
+
+#[cfg(test)]
 pub(crate) fn pools_with<P: super::os::Platform>(
     platform: P,
     read: (u32, u32),
@@ -141,6 +147,7 @@ pub(crate) fn pools_with<P: super::os::Platform>(
     maintenance_len: u32,
     reservation: u32,
 ) -> BufferArena<P> {
+    let maintenance_len = maintenance_len.max(MAINTENANCE_LEN.with(std::cell::Cell::get));
     pools_maintained(platform, read, receive, (1, maintenance_len), reservation)
 }
 
@@ -486,6 +493,30 @@ fn config(seed: u64, max_transfer: u32) -> SimConfig {
 #[cfg(test)]
 pub(crate) const MEDIA: u64 = 1 << 22;
 
+/// In the seeded warm fixture, both root slots begin with root magic, and every delta-region unit begins with record magic.
+#[cfg(test)]
+pub(crate) fn seeded_media(seed: u64) -> Media {
+    use super::recovery::unwritten_tests::{led_root, led_unit, seed as fill};
+    use super::warm_sim::{PREFIX, block_unit, region};
+    let store = media(MEDIA);
+    let mut words = super::seeded::SplitMix64::new(seed);
+    let roots = super::recovery::Layout {
+        unit: IO_UNIT as u32,
+        metadata_units: PREFIX,
+    };
+    let mut bytes = store.borrow_mut();
+    fill(&mut words, &mut bytes[..]);
+    for slot in 0..2 {
+        bytes[slot * IO_UNIT..(slot + 1) * IO_UNIT].copy_from_slice(&led_root(&mut words, roots));
+    }
+    for lsn in 0..region() {
+        let at = block_unit(lsn) as usize * IO_UNIT;
+        bytes[at..at + IO_UNIT].copy_from_slice(&led_unit(&mut words)[..]);
+    }
+    drop(bytes);
+    store
+}
+
 /// Attaches `storage`'s volume over a fresh simulated disk.
 #[cfg(test)]
 pub(crate) fn attach<'s, 'a>(
@@ -502,7 +533,9 @@ pub(crate) fn attach_with<'s, 'a>(
     max_transfer: u32,
 ) -> (TestVolume<'s, 'a>, SimControl) {
     let (disk, control) = device_with(7, max_transfer);
-    (attach_disk(storage, arena, disk, &control), control)
+    let clocked = (ScriptedClock::trusted(), record_backed(storage));
+    let volume = attach_clocked(storage, arena, disk, &control, clocked);
+    (volume, control)
 }
 
 /// Attaches `storage`'s volume over a fresh simulated disk of queue depth `depth` and largest transfer `max_transfer`, with a command table of the same depth and tick bursts of that depth, and bootstraps it, or returns attach's refusal.
@@ -961,24 +994,6 @@ pub(crate) fn prefix_layout(storage: &Storage<TestPlatform>) -> crate::failover:
 #[cfg(test)]
 fn record_backed(storage: &Storage<TestPlatform>) -> crate::storage::ServingAuthority {
     crate::storage::ServingAuthority::fixture().laid_out(prefix_layout(storage))
-}
-
-/// `storage`'s volume over `disk`, bootstrapped under [`record_backed`]'s authority.
-#[cfg(test)]
-fn attach_disk<'s, 'a>(
-    storage: &'s Storage<TestPlatform>,
-    arena: &'a BufferArena<TestPlatform>,
-    disk: SimDisk,
-    control: &SimControl,
-) -> TestVolume<'s, 'a> {
-    let authority = record_backed(storage);
-    attach_clocked(
-        storage,
-        arena,
-        disk,
-        control,
-        (ScriptedClock::trusted(), authority),
-    )
 }
 
 /// `storage`'s volume over `disk` reading `clock`, bootstrapped.

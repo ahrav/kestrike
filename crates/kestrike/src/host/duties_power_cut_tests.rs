@@ -10,7 +10,8 @@
 //! - GET: each GET completes, or answers missing with zero bytes.
 //! - COVERED: an object whose INVALIDATE the tenure acknowledged behind its coverage page reads missing.
 //! - OPENS: the restart reaches `Live`.
-//! - HELD: behind a restart short of `Live`, the fallback drops the checkpoint and the next restart reaches `Live`.
+//! - FELL: the fallback that runs on a restart short of `Live` drops the checkpoint.
+//! - HELD: behind that drop the next restart reaches `Live`.
 //! - PATH: a restart that reaches `Live` opens warm where the store record it reads names a checkpoint, and cold
 //!   otherwise.
 //! - PANIC: each restart runs to its return.
@@ -332,7 +333,7 @@ fn state_after(start: &Held, acked: &[Mutation], prefix: usize) -> Held {
     held
 }
 
-fn copied_store(store: &Shared) -> Shared {
+pub(in crate::host::duties) fn copied_store(store: &Shared) -> Shared {
     Shared(Rc::new(RefCell::new(store.0.borrow().clone())))
 }
 
@@ -403,7 +404,7 @@ fn image_of(media: &Media, ranges: &[(u64, u64)]) -> Vec<u8> {
         .collect()
 }
 
-fn copied_media(media: &Media) -> Media {
+pub(in crate::host::duties) fn copied_media(media: &Media) -> Media {
     Rc::new(RefCell::new(media.borrow().clone()))
 }
 
@@ -1032,15 +1033,15 @@ fn restart_falling(
     let (slot, falling) = (Rc::clone(&fell), store.clone());
     let keeps = attempt == 1 && PLANTED.get() == Some(Planted::Kept);
     REFUSED.with(|observer| {
-        observer.replace(Some(Box::new(move |unbrought| {
+        observer.replace(Some(Box::new(move |unbrought, given| {
             let refusal = match &unbrought.custody {
                 Custody::Owner(owner) => owner.open_reason().to_string(),
                 Custody::Driver { .. } | Custody::Volume { .. } => "no owner".to_owned(),
             };
             let mut client = crate::storage::store_tests::client(&falling);
             let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
-            let fall =
-                move || fall_back(&HostGate::qualified(), unbrought, &mut client, &mut status);
+            let gate = HostGate::qualified();
+            let fall = move || fall_back(&gate, unbrought, &mut client, given, &mut status);
             let answer = keeping(keeps, fall);
             slot.replace(Some(Fell {
                 refusal,
@@ -2698,9 +2699,14 @@ fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_
             swept.lines.iter().any(|line| warm(&line)),
             "seed {seed}: no warm open"
         );
-        assert!(
-            swept.lines.iter().any(|line| dropped(&line)),
-            "seed {seed}: no drop"
+        let refused: Vec<&String> = (swept.lines.iter())
+            .filter(|line| line.contains("-> Short"))
+            .collect();
+        assert!(!refused.is_empty(), "seed {seed}: no refused restart");
+        assert_eq!(
+            refused.iter().filter(|line| dropped(line)).count(),
+            refused.len(),
+            "seed {seed}: a refused restart without a drop behind StaleWrite and a cold open: {refused:#?}"
         );
         let floor = |line: &&String| -> Option<usize> {
             let number = line.split(" certified ").nth(1)?.split(' ').next()?;

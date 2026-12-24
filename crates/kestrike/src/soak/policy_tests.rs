@@ -5,7 +5,7 @@ use crate::bind::authority_tests::Setup;
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::records::Reach;
 use crate::failover::single_reach::SingleReachCheck;
-use crate::soak::bound::{OperatorInputError, operator_reservations};
+use crate::soak::bound::{Input, OperatorInputError, operator_reservations};
 use crate::soak::bound_tests::{store_files, store_opened};
 use crate::storage::OpenReason;
 
@@ -40,6 +40,10 @@ pub(in crate::soak) fn mapped(setup: &Setup, kind: DeviceKind, pci: (u16, u16)) 
     };
     mappings.nvme = Some(nvme.clone());
     mappings.write(&setup.state.join("mappings")).unwrap();
+    // The host shows the mapped pair at the function, as a claim of the entry reads it.
+    let function = setup.host().pci(&nvme.bdf);
+    std::fs::write(function.join("vendor"), format!("{:#06x}\n", pci.0)).unwrap();
+    std::fs::write(function.join("device"), format!("{:#06x}\n", pci.1)).unwrap();
     nvme
 }
 
@@ -169,7 +173,7 @@ fn the_reservation_inputs_stay_mandatory_whatever_the_mappings_record() {
         };
         assert_eq!(
             reservation_inputs(three),
-            Err(OperatorInputError::Invalid("KESTRIKE_N_RESV")),
+            Err(OperatorInputError::Invalid(Input::Commands)),
             "{kind}"
         );
     }

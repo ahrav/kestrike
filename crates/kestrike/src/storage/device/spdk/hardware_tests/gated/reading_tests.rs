@@ -2,7 +2,7 @@
 //! behind a tenure the simulated disk's kill cut, with the planted lost write as the control.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -26,7 +26,9 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::check::{READING_TAG, Witness, check_by, filed};
-use super::commands::{Cased, Worded, admitted, counted, recorded, start_under, worded};
+use super::commands::{
+    Cased, Records, Worded, admitted, counted, local_records, recorded, start_under, worded,
+};
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{
     Lingering, Raised, SECOND_BOOT, acts, judge, killed, rebooted, served,
@@ -37,7 +39,7 @@ use super::hold::{
 use super::instant::Instant;
 use super::instants::Given;
 use super::owner::{BOUNDS, Inside, Tenured};
-use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by};
+use super::owner_tests::{Doubled, Run, rig, shape, shard_record, tenured_by, widened};
 use super::reading::{
     self, Beneath, CLASSES, Driven, Failed, Found, Gate, Judged, Medium, Observed, Open, Owed,
     Prebind, READING, Report, Retained, Road, Settled, Start, UNHELD, UNREAD, UNSTORED, Under,
@@ -45,7 +47,7 @@ use super::reading::{
     refusal, replay, replay_within, replayed, standing, standing_within, timed,
 };
 use super::sizing;
-use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::bind::authority_tests::{Setup, owner_records, owner_setup};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ROOT_UNITS, VolumeRecord};
 use crate::storage::device::identify_fixture;
 use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl, Unwind};
@@ -3955,7 +3957,7 @@ fn region(layout: &Layout, start: u64) -> Region {
 /// layout the volume's record states behind the tenure is held to it. The fixture's witness counts the
 /// payload pieces by the recorded layout; a piece of a checkpoint slot or of the delta region is none.
 fn interrupted<'a>(setup: &Setup, rig: &mut Sim<'a>) -> (Vec<Judged>, Doubled) {
-    let sized = sizing::sized(&shape(), counted(&acts()), &BOUNDS).unwrap();
+    let sized = sizing::sized(&widened(&shape()), counted(&acts()), &BOUNDS).unwrap();
     let payload = { sized.layout.units } * UNIT;
     rig.media.borrow_mut()[payload as usize..].fill(OLD);
     tenured(&setup.state, 1);
@@ -5533,10 +5535,10 @@ fn a_retry_start_does_not_enter_the_binder_beside_an_earlier_start_s_reader_that
     }
     let spawned = |role: &str, state: &str, name: &str| {
         let env = [
-            (ADMISSION_DIR, dir.to_str().unwrap()),
-            (ADMISSION_ROLE, role),
-            (ADMISSION_STATE, state),
-            (ADMISSION_MARK, name),
+            (ADMISSION_DIR, dir.as_os_str()),
+            (ADMISSION_ROLE, OsStr::new(role)),
+            (ADMISSION_STATE, OsStr::new(state)),
+            (ADMISSION_MARK, OsStr::new(name)),
         ];
         crate::exact_child::ExactChild::spawn(ADMISSION_CASE, &env).unwrap()
     };
@@ -6359,7 +6361,7 @@ const UNWOUND_MARKS: &str = "KESTRIKE_GATED_READING_MARKS";
 fn a_reading_that_unwinds_under_the_owner_s_guard_ends_the_process_ahead_of_a_second_read() {
     if !crate::exact_child::is_child(UNWOUND) {
         let marks = Scratch::new();
-        let env = [(UNWOUND_MARKS, marks.path().to_str().unwrap())];
+        let env = [(UNWOUND_MARKS, marks.path().as_os_str())];
         let child = crate::exact_child::ExactChild::spawn(UNWOUND, &env).unwrap();
         let outcome = child.finish(std::time::Instant::now() + Duration::from_secs(120));
         let crate::exact_child::Outcome::Crashed { signal, stderr, .. } = &outcome else {
@@ -7970,7 +7972,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
             "the hold runs the tenure through the owner entry: {held}"
         );
         let marks = Scratch::new();
-        let env = [(UNPROVEN_MARKS, marks.path().to_str().unwrap())];
+        let env = [(UNPROVEN_MARKS, marks.path().as_os_str())];
         let child = crate::exact_child::ExactChild::spawn(UNPROVEN_END, &env).unwrap();
         let outcome = child.finish(std::time::Instant::now() + Duration::from_secs(120));
         let crate::exact_child::Outcome::Crashed { signal, stderr, .. } = &outcome else {
@@ -8445,7 +8447,7 @@ fn entries_of(dir: &Path) -> Vec<String> {
 /// tenure's stop under it, so a tenure that held nothing filled whole.
 fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung {
     let acts = acts();
-    let sized = sizing::sized(&shape(), counted(&acts), &BOUNDS).unwrap();
+    let sized = sizing::sized(&widened(&shape()), counted(&acts), &BOUNDS).unwrap();
     rig.media.borrow_mut()[({ sized.layout.units } * UNIT) as usize..].fill(OLD);
     let before = rig.media.borrow().clone();
     tenured(&setup.state, 1);
@@ -8567,7 +8569,7 @@ fn fact_of(dir: &Path, report: &Report) -> Option<&'static str> {
 /// held to the report's facts.
 #[test]
 fn each_state_holds_its_write_behind_its_trip_record_and_reads_as_its_hold_requires() {
-    let sized = sizing::sized(&shape(), counted(&acts()), &BOUNDS).unwrap();
+    let sized = sizing::sized(&widened(&shape()), counted(&acts()), &BOUNDS).unwrap();
     let digests = |bytes: &[u8]| -> Vec<String> { bytes.chunks(PIECE).map(sha256_of).collect() };
     let [old, new, torn] = CLASSES;
     for instant in Instant::ALL {
@@ -8703,7 +8705,7 @@ fn a_skipped_hold_leaves_no_trip_record_and_reads_check_held_unit() {
     assert_eq!(Trip::standing(dir), Ok(None), "no hold, no trip record");
     // The tenure reached the state its instant names: it stated a write into the payload, the first of
     // which the hold would have taken.
-    let sized = sizing::sized(&shape(), counted(&acts()), &BOUNDS).unwrap();
+    let sized = sizing::sized(&widened(&shape()), counted(&acts()), &BOUNDS).unwrap();
     let payload = |line: &Value| {
         let start = line.get("write").and(line["start"].as_u64());
         start.is_some_and(|start| region(&sized.layout, start) == Region::Payload)
@@ -8736,11 +8738,13 @@ fn a_skipped_hold_leaves_no_trip_record_and_reads_check_held_unit() {
 ///
 /// Behind `root-slot-write` the second start opens cold, the cell's judgment passes it, and the check
 /// passes with the held unit read as it stood. Behind `activation-write` the second open is refused as
-/// `local` with the reason `Retained`. That is the cache's own invariant RetainedRefusal, stated at the
-/// head of `failover/fresh.rs`: the fresh sequence lays its retained refusal ahead of the activation
-/// write and releases it on activation, so an interruption at that state leaves it, and the next start
-/// refuses at its local-record step. The cell's rules read a refused open as the failed rule `open`. The
-/// reading still read the held unit as it stood. The retention does not outlive the exercise's wipe.
+/// `local` with the reason `Retained`, read through the local source the cell's commands build
+/// (`commands::local_records`), which demands the stored record's own binding beside its retained marker.
+/// That is the cache's own invariant RetainedRefusal, stated at the head of `failover/fresh.rs`: the fresh
+/// sequence lays its retained refusal ahead of the activation write and releases it on activation, so an
+/// interruption at that state leaves it, and the next start refuses at its local-record step. The cell's
+/// rules read a refused open as the failed rule `open`. The reading still read the held unit as it stood.
+/// The retention does not outlive the exercise's wipe.
 #[test]
 fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_check() {
     for instant in [Instant::RootSlotWrite, Instant::ActivationWrite] {
@@ -8789,8 +8793,14 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
                 retained(&entries_of(&dir)),
                 "the retained refusal stands at the second start"
             );
+            let stood = owner_records(&setup);
+            let records = Records {
+                host: stood.host,
+                metadata: stood.metadata,
+            };
             let run = Run {
                 pattern: counted(&acts()),
+                local: Some(local_records(&setup.lock, &records)),
                 ..Run::of(2)
             };
             let second = tenured_by(&mut rig, &mut doubled, &setup, run);

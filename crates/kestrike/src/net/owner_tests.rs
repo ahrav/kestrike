@@ -85,6 +85,29 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     },
 };
 
+/// [`OWNER`] at the width of 32 PUTs in flight from one principal: a table of 40 request slots, all of them the peer's share, of which each GET reserve keeps 8 from PUTs, under session and serve slots of the table's width.
+pub(crate) const WIDE_OWNER: OwnerConfig = OwnerConfig {
+    caps: Caps {
+        slots: 40,
+        window: 4,
+    },
+    serve: ServeConfig {
+        slots: 40,
+        ..OWNER.serve
+    },
+    request_slots: 40,
+    peer_requests: 40,
+    get_reserve: 8,
+    peer_get_reserve: 8,
+    put: PutConfig {
+        puts: 32,
+        peer_puts: 32,
+        run_waiters: 32,
+        ..OWNER.put
+    },
+    ..OWNER
+};
+
 pub(super) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
@@ -3133,7 +3156,7 @@ fn key_reads(read: KeyRead, gets: usize) -> (Vec<KeyGet>, Vec<u8>) {
     (seen, object)
 }
 
-/// A lookup that finds another key's object through a shared fingerprint ends `Missing` with no byte exposed, counted as a false positive and not a defect. A second GET of the stranger key ends the same way and counts a second false positive.
+/// A lookup that finds another key's object through a shared fingerprint ends `Missing` with no byte exposed, counted among the owner report's `false_positives` and not among its `defects`. A second GET of the stranger key ends the same way and counts a second false positive. The report entry's `read_defects` counts each of the two GETs as one failed read.
 #[test]
 fn a_fingerprint_false_positive_answers_missing() {
     let (gets, _) = key_reads(KeyRead::FirstExtentStranger, 2);
@@ -3319,7 +3342,7 @@ fn same_key_rights_bound_concurrent_reads() {
     drop((lease, reader));
 }
 
-/// A bundle over two storages, a request table larger than the volume's read records, and a read path whose span is below one fragment are each refused with the whole bundle back and the budget unchanged; the returned bundle then starts once.
+/// A bundle over two storages, a request table whose slots past the PUT cap of two number more than the volume's read records, and a read path whose span is below one fragment are each refused with the whole bundle back and the budget unchanged; the returned bundle then starts once.
 #[test]
 fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     let receive = pool();
@@ -3355,14 +3378,15 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     drop(refused);
 
     let storage = storage(8);
-    let buffers = arena(8);
+    // Ten response buffers back the five slots past the PUT cap, so the volume's four read records alone refuse the table.
+    let buffers = arena(10);
     let Device { volume, .. } = Device::new(&storage, &buffers);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
     let (_, end, _) = network(4, 8384, 1, [Faults::default(); 2]);
     let wide = OwnerConfig {
-        request_slots: 5,
-        peer_requests: 5,
+        request_slots: 7,
+        peer_requests: 7,
         ..OWNER
     };
     let refused = Owner::start(
@@ -3382,9 +3406,10 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     assert_eq!(
         refused.error,
         OwnerError::Capacity {
-            slots: 5,
+            slots: 7,
+            puts: 2,
             read_ops: 4,
-            buffers: 8
+            buffers: 10
         }
     );
     assert_eq!(budget.used(), 0);
@@ -3955,12 +3980,13 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
         epoch: 1,
         put: &PRINCIPALS[1..],
     };
-    let object = payload(20_000, 18);
+    // One chunk holds the object, so its read ends within the fixture's steps and only the held chunk's buffer keeps the volume from the owner.
+    let object = payload(2_000, 18);
     let storage = storage(8);
     let buffers = arena(8);
     let mut device = Device::new(&storage, &buffers);
     publish(&storage, &mut device, &key(1), 0, &object);
-    let held = crate::storage::owner_fixture::held_chunk(&storage, &mut device, &key(1));
+    let (_, held) = crate::storage::owner_fixture::held_chunk(&storage, &mut device, &key(1));
     let Device { volume, .. } = device;
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
@@ -4109,6 +4135,50 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
     drop(started);
     let other = storage_and_bundle_charge(charge);
     assert!(matches!(other, OwnerError::Budget(_)), "{other:?}");
+}
+
+/// A volume handed over with a read of its own still in flight is refused `Borrowed` though every response buffer is free. The object spans three chunks, so its read delivers the first and waits for a grant of its second command: with that chunk dropped the read holds a read operation record and no buffer. A start that checked the buffers alone would start over three free records of the fixture's four and hand its serve core a read-backed count of four.
+#[test]
+fn a_volume_handed_over_with_a_read_waiting_for_its_grant_is_refused_with_every_response_buffer_free()
+ {
+    let receive = pool();
+    let keys = Keys {
+        principals: &PRINCIPALS,
+        entries: &entries(),
+        epoch: 1,
+        put: &PRINCIPALS[1..],
+    };
+    let storage = storage(8);
+    let buffers = arena(8);
+    let mut device = Device::new(&storage, &buffers);
+    publish(&storage, &mut device, &key(1), 0, &payload(20_000, 18));
+    let (op, first) = crate::storage::owner_fixture::held_chunk(&storage, &mut device, &key(1));
+    drop(first);
+    let Device { volume, .. } = device;
+    assert!(!volume.read_drained(op), "the read waits for its grant");
+    let pool = buffers.report(crate::storage::PoolKind::ReadResponse);
+    assert_eq!(pool.free, 8, "every response buffer is free");
+
+    let cache = storage.issue_cache().unwrap();
+    let registration = cache.register().unwrap();
+    let bundle = Bundle {
+        cache,
+        registration,
+        volume,
+    };
+    let (_, a, _) = network(4, 8384, 1, [Faults::default(); 2]);
+    let (_, b, _) = network(4, 8384, 2, [Faults::default(); 2]);
+    let mut budget = EngineBudget::new(1 << 26);
+    let ends = Mux::new(vec![a, b]);
+    let refused = Owner::start(OWNER, bundle, keys, ends, &receive, &mut budget)
+        .err()
+        .expect("a volume with a live read starts no owner");
+    assert_eq!(refused.error, OwnerError::Borrowed);
+    assert_eq!(budget.used(), 0);
+    assert!(
+        !refused.bundle.volume.read_drained(op),
+        "the returned volume still holds its read"
+    );
 }
 
 /// `OwnerError::Batch` bounds the batch and the transport's posted receive
@@ -8606,6 +8676,36 @@ fn a_get_reusing_the_wire_slot_of_a_silently_cancelled_get_is_refused_busy() {
     );
 }
 
+/// A fenced owner of the scene that holds one INVALIDATE of `key(1)`: the store, the tenure's store client, which
+/// fenced every page, and the key of the entry's coverage page.
+fn held_entry(
+    scene: &mut super::put_tests::Scene<'_, '_>,
+) -> (
+    crate::storage::store::sim::Shared,
+    crate::storage::store::Client<
+        crate::storage::store::sim::Shared,
+        crate::storage::store::sim::MemLog,
+    >,
+    crate::storage::store::Key,
+) {
+    use super::put_tests::fenced_coverage;
+    use crate::storage::page_coverage::{Interval, page_of};
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{record_under, seeded_under};
+    use crate::storage::{CacheVersion, WorkBudget};
+    let store = seeded_under(scene.owner.tenure());
+    let (fencing, tenure) = fenced_coverage(&store, scene.owner.tenure());
+    scene.owner.install_coverage(fencing).unwrap();
+    let mut budget = WorkBudget::new(1 << 12);
+    let versions = Interval::new(CacheVersion(1), CacheVersion(1)).unwrap();
+    (scene.owner)
+        .invalidate_interval(&key(1), versions, 4, &mut budget)
+        .unwrap();
+    let record = record_under(scene.owner.tenure());
+    let page = Key::Page(record.shard, page_of(&key(1), record.pages));
+    (store, tenure, page)
+}
+
 /// The tenure client observes the newer coverage page version while the owner's fencing retains the earlier
 /// version. This mismatch makes the next conditional page write fail and triggers a reread.
 fn held_entry_under_a_later_page_version(
@@ -8618,22 +8718,9 @@ fn held_entry_under_a_later_page_version(
     >,
     crate::storage::store::Key,
 ) {
-    use super::put_tests::fenced_coverage;
     use crate::failover::records::CoveragePage;
-    use crate::storage::page_coverage::{Interval, page_of};
-    use crate::storage::store::Key;
-    use crate::storage::store_tests::{client, record_under, seeded_under};
-    use crate::storage::{CacheVersion, WorkBudget};
-    let store = seeded_under(scene.owner.tenure());
-    let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
-    scene.owner.install_coverage(fencing).unwrap();
-    let mut budget = WorkBudget::new(1 << 12);
-    let versions = Interval::new(CacheVersion(1), CacheVersion(1)).unwrap();
-    (scene.owner)
-        .invalidate_interval(&key(1), versions, 4, &mut budget)
-        .unwrap();
-    let record = record_under(scene.owner.tenure());
-    let page = Key::Page(record.shard, page_of(&key(1), record.pages));
+    use crate::storage::store_tests::client;
+    let (store, mut tenure, page) = held_entry(scene);
     let mut other = client(&store);
     let read = other.read::<CoveragePage>(page).unwrap();
     let rewritten = read.value().clone();
@@ -8716,6 +8803,86 @@ fn a_store_regression_observed_while_covering_withdraws_the_authority_in_that_ca
             ),
             (State::Withdrawn, Some(Cause::Regression), None, 0),
             "the later call leaves the withdrawal as the first call left it"
+        );
+        scene.polls(4);
+        assert_eq!(
+            scene.owner.report().sent,
+            sent,
+            "nothing is sent after the withdrawal"
+        );
+    });
+}
+
+/// The store shows the held entry's page saturated beside an entry under a fence one below the tenure's session, to
+/// model a lost fence write, and rejects the entry's page write for its size. The fencing reads the page again through
+/// a client that holds no mark of it and answers the regression ahead of the form check. The call returns that
+/// regression as the withdrawal, leaves the authority withdrawn for the regression with peer 0's session ended, drops
+/// the one held entry before it returns, leaves `acknowledged` empty in that call and the next, commits no write of
+/// the page, does not withdraw the client that read and keeps the owner's sent count where it was.
+#[test]
+fn a_reread_below_the_tenures_fence_while_covering_withdraws_the_authority_in_that_call() {
+    use super::put_tests::scene;
+    use crate::failover::records::{CoveragePage, Record};
+    use crate::failover::serving::{Cause, State};
+    use crate::storage::CacheVersion;
+    use crate::storage::page_coverage::{Interval, Withdraw, encode_entries, page_len};
+    use crate::storage::store::{Outcome, Regression, Store, StoreError, Write};
+    use crate::storage::store_tests::client;
+    scene(&PRINCIPALS, |mut scene| {
+        let (store, _, page) = held_entry(&mut scene);
+        let fenced = store.0.borrow().current(&page).cloned().unwrap();
+        let versions = Interval::new(CacheVersion(5), CacheVersion(9)).unwrap();
+        let planted = CoveragePage {
+            fence: scene.owner.tenure().get() - 1,
+            saturated: true,
+            entries: encode_entries(&[(key(1), versions)]),
+        };
+        let write = Write::Exact {
+            expect: fenced.version,
+            value: planted.encode(),
+        };
+        assert!(matches!(
+            store.clone().write(&page, &write),
+            Outcome::Committed(_)
+        ));
+        store.0.borrow_mut().limit = page_len(0);
+        let commits = store.0.borrow().commit_count(&page);
+        let report = scene.owner.authority_report();
+        assert_eq!(
+            (report.state, report.withdrawal),
+            (State::Serving, None),
+            "the owner serves while it holds the entry"
+        );
+        assert!(scene.owner.session_epoch(PeerId(0)).is_some());
+        assert_eq!(scene.owner.held_invalidations(), 1);
+
+        let sent = scene.owner.report().sent;
+        let mut acknowledged = Vec::new();
+        let now = scene.turn * 100;
+        let mut lane = client(&store);
+        let regression = Withdraw::Store(StoreError::Regression(Regression::Value(page)));
+        for (call, answer) in [("the call", Err(regression)), ("the next call", Ok(()))] {
+            let covered = (scene.owner).cover_pending(&mut lane, &mut acknowledged, now);
+            assert_eq!(covered, answer, "the answer of {call}");
+            assert!(!lane.withdrawn(), "the regression is the fencing's");
+            let report = scene.owner.authority_report();
+            assert_eq!(
+                (
+                    report.state,
+                    report.withdrawal,
+                    scene.owner.session_epoch(PeerId(0)),
+                    scene.owner.held_invalidations(),
+                ),
+                (State::Withdrawn, Some(Cause::Regression), None, 0),
+                "behind {call} the authority is withdrawn for the regression, peer 0's session is \
+                 ended and the held entry is dropped"
+            );
+            assert!(acknowledged.is_empty(), "{call} acknowledges nothing");
+        }
+        assert_eq!(
+            store.0.borrow().commit_count(&page),
+            commits,
+            "no write of the page commits"
         );
         scene.polls(4);
         assert_eq!(
@@ -8861,4 +9028,91 @@ fn an_armed_swallow_stays_with_its_multiplexer() {
         before,
         "the armed multiplexer dropped the lease"
     );
+}
+
+/// More runs wait at a turn's start than the one write command the turn allows: two opened by local fills between two polls, or one and two that the volume holds when the owner starts over it. Each fill's two-unit segment fills a run of a two-unit join alone.
+/// Every turn's submitted writes stay within `PutConfig::commands`: each turn submits one run, and the runs behind it wait for the next turn.
+#[test]
+fn a_turn_that_starts_with_more_open_runs_than_its_write_allowance_submits_one_allowance() {
+    for (inherited, runs) in [(false, 2), (true, 1), (true, 2)] {
+        let unit = crate::storage::IO_UNIT as u32;
+        let storage = crate::storage::owner_fixture::storage_joining(2 * unit);
+        let buffers = arena(8);
+        let receive = pool();
+        let (_client_end, owner_end, _net) = network(64, 8384, 33, [Faults::default(); 2]);
+        let config = OwnerConfig {
+            put: PutConfig {
+                commands: 1,
+                ..OWNER.put
+            },
+            ..OWNER
+        };
+        let body = payload(5_000, 41);
+        let mut fills: Vec<_> = (0..runs)
+            .map(|name| reserve(&storage, &key(5 + name as u8), 0, body.len()).expect("a fill"))
+            .collect();
+        let mut device = Device::new(&storage, &buffers);
+        let mut ample = crate::storage::WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        if inherited {
+            for fill in &mut fills {
+                assert_eq!(
+                    fill.receive(&mut device.volume, &body, &mut ample),
+                    Ok(body.len())
+                );
+            }
+            assert_eq!(
+                device.volume.waiting_runs() as usize,
+                runs,
+                "premise: the volume holds {runs} open runs at the owner's start"
+            );
+        }
+        let (mut owner, control) = start_on(
+            config,
+            &storage,
+            device,
+            &receive,
+            Mux::new(vec![owner_end]),
+        );
+        if !inherited {
+            for fill in &mut fills {
+                assert_eq!(owner.receive_fill(fill, &body, &mut ample), Ok(body.len()));
+            }
+        }
+        let before = owner.volume_report().writes_submitted;
+        for (at, fill) in fills.iter().enumerate() {
+            let progress = owner.fill_progress(fill);
+            assert_eq!(
+                (progress.len_units, progress.outstanding_commands),
+                (2, 1),
+                "premise: fill {at}'s segment of the join's size waits in a run, inherited {inherited}, {runs} runs"
+            );
+        }
+        assert_eq!(
+            owner.volume_report().writes_submitted,
+            before,
+            "premise: no run went out ahead of the turn, inherited {inherited}, {runs} runs"
+        );
+        let mut submits = Vec::new();
+        for turn in 0..runs as u64 + 4 {
+            let submitted = owner.volume_report().writes_submitted;
+            control.tick(64);
+            owner.poll(turn * 100);
+            submits.push(owner.volume_report().writes_submitted - submitted);
+        }
+        let mut expected = vec![1; runs];
+        expected.resize(submits.len(), 0);
+        assert_eq!(
+            submits, expected,
+            "each turn submits one run within its allowance of one write command, inherited {inherited}, {runs} runs"
+        );
+        for (at, fill) in fills.iter().enumerate() {
+            assert!(
+                owner.fill_progress(fill).is_ready(),
+                "fill {at} is written, inherited {inherited}, {runs} runs"
+            );
+        }
+        for fill in fills {
+            fill.abort();
+        }
+    }
 }

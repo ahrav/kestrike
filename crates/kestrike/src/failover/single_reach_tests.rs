@@ -480,6 +480,38 @@ fn fresh_bumps_before_its_connect() {
     );
 }
 
+#[test]
+fn a_single_reach_fresh_activation_carries_a_volume_records_layout_that_differs_from_the_fixtures()
+{
+    use crate::failover::records::Layout;
+    let stored = Layout {
+        units: 96,
+        slots: 4,
+        slot_units: 4,
+        entries: 100,
+    };
+    assert_eq!(stored.check_floor(), Ok(()), "premise: a valid layout");
+    let fixture = fresh_fixture::volume_record().layout;
+    assert!(
+        (stored.units != fixture.units && stored.slots != fixture.slots)
+            && (stored.slot_units != fixture.slot_units && stored.entries != fixture.entries),
+        "premise: {fixture:?} differs in every field"
+    );
+    let volume = VolumeRecord {
+        layout: stored,
+        ..fresh_fixture::volume_record()
+    };
+    let record = single(fresh_fixture::shard_record(0), instance());
+    let store = created(record, |shared| fresh_fixture::store(shared, volume));
+    let mut local = Locals::default();
+    let (activated, _) = activated(&store, &mut local, &mut fresh_script()).expect("activates");
+    assert_eq!(
+        activated.layout(),
+        stored,
+        "the capability carries the stored layout"
+    );
+}
+
 pub(crate) fn reaches() -> [Reach; 3] {
     [
         instance(),
@@ -1754,6 +1786,71 @@ fn each_pair_of_reach_and_statement_ends_with_the_sequences_code() {
     }
 }
 
+struct Unmapped<'s>(&'s mut Script);
+
+impl Device for Unmapped<'_> {
+    fn built(&self) -> Statement {
+        self.0.built()
+    }
+
+    fn admit(&mut self, reach: Reach) -> Result<(), Start> {
+        self.0.admit(reach)
+    }
+
+    fn start(&mut self, reach: Reach) -> Result<(), Start> {
+        self.0.start(reach)
+    }
+
+    fn ready(&mut self, own: Pair) -> Result<(Statement, Option<Reach>), Failed> {
+        let (statement, _) = self.0.ready(own)?;
+        Ok((statement, None))
+    }
+
+    fn mint(&self, session: &Session, own: Pair, reach: Reach) -> Option<Fenced> {
+        self.0.mint(session, own, reach)
+    }
+}
+
+#[test]
+fn a_single_reach_statement_that_maps_no_reach_ends_each_sequence_with_neither() {
+    let neither = SingleReachCheck::Statement(Statement::Neither);
+    let record = single(restart_fixture::shard_record(3), instance());
+    let store = restart_store(record);
+    let mut script = restart_script();
+    let refused = restart_for(restart_holder(), instance())
+        .run(
+            &mut client(&store),
+            &restart_fixture::sample(),
+            &mut Unmapped(&mut script),
+        )
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(refused.check, neither);
+    assert_eq!(
+        shard_now(&store),
+        record,
+        "the restart refuses ahead of its bump"
+    );
+    assert_eq!(script.calls(), ["start", "ready"]);
+    let live = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+    let mut script = fresh_script();
+    let refused = fresh_for(instance())
+        .run(
+            &mut client(&live),
+            &mut Locals::default(),
+            &mut Unmapped(&mut script),
+        )
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(refused.check, neither);
+    assert_eq!(
+        shard_now(&live).attempts,
+        1,
+        "the live statement refuses at E = 1"
+    );
+    assert_eq!(script.calls(), ["start", "ready"]);
+}
+
 fn restart_refuses(store: &Shared, local: &impl HoldSource) -> (Refused, Vec<&'static str>) {
     let mut script = restart_script();
     let refused = restart_for(restart_holder(), instance())
@@ -2043,16 +2140,29 @@ fn a_restart_over_a_named_checkpoint_outside_the_volume_layout_refuses_before_it
         assert_eq!(check, SingleReachCheck::Named, "{at}");
         let shared = named(restart_fixture::shard_record(3), slot, units);
         let store = restart_fixture::store(shared, restart_fixture::volume_record());
+        let unwritten = restart_fixture::writes(&store);
         let mut card = restart_fixture::Card::new();
-        let reserved = restart_fixture::restart()
-            .run(&mut client(&store), &restart_fixture::sample(), &mut card)
-            .unwrap_or_else(|refused| panic!("{at}: the reservation restart {refused:?}"));
-        assert_eq!(
-            shard_now(&store).attempts,
-            4,
-            "{at}: the reservation bump ran"
+        let reserved = restart_fixture::restart().run(
+            &mut client(&store),
+            &restart_fixture::sample(),
+            &mut card,
         );
-        assert!(reserved.warm().is_some(), "{at}");
+        assert!(
+            card.log.is_empty(),
+            "{at}: no device command of the reservation restart: {:?}",
+            card.log
+        );
+        assert_eq!(
+            restart_fixture::writes(&store),
+            unwritten,
+            "{at}: no bump of the reservation restart"
+        );
+        let refused = reserved.expect_err(&at);
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (restart::Check::Named, None, None),
+            "{at}"
+        );
     }
     let (slot, units) = (layout.slots - 1, layout.slot_units);
     let store = restart_store(named(base, slot, units));
@@ -3338,11 +3448,12 @@ pub(crate) fn variant(check: &SingleReachCheck) -> usize {
         C::Unconfirmed => 27,
         C::Hold(_) => 28,
         C::Release(_) => 29,
+        C::PastLimit(_) => 30,
     }
 }
 
 /// The count of `SingleReachCheck`'s variants, one above the last position [`variant`] gives.
-pub(crate) const VARIANTS: usize = 30;
+pub(crate) const VARIANTS: usize = 31;
 
 pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
     use crate::storage::page_coverage::{FencingRefusal, Withdraw};
@@ -3354,6 +3465,10 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         ),
         (SingleReachCheck::Deposed, "deposed"),
         (SingleReachCheck::Reach(Reach::Shared), "records"),
+        (
+            SingleReachCheck::PastLimit(restart_fixture::past_limit(3)),
+            "parks",
+        ),
         (SingleReachCheck::Fresh, "records"),
         (SingleReachCheck::Restart, "records"),
         (SingleReachCheck::Volume(Trigger::VolumeState), "parks"),
@@ -4089,6 +4204,132 @@ fn a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_
 }
 
 #[test]
+fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_any_write_or_device_call()
+ {
+    use crate::failover::records::LabelState;
+    use crate::host::{Exit, Role};
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::{FormatId, LSN_LIMIT};
+    let parks = |refused: &Refused, role| {
+        crate::host::recover::single_exit(refused, role).0
+            == Exit::Refused(crate::host::Refusal::SingleReach(refused.check.clone()))
+    };
+
+    let committed = Label {
+        state: LabelState::Committed,
+        id: FormatId([0x5a; 16]),
+    };
+    let restart = ShardRecord {
+        label: Some(committed),
+        ..single(restart_fixture::shard_record(3), instance())
+    };
+    let store = restart_store(restart);
+    let past = ending_at(restart, LSN_LIMIT + 9);
+    plant_chain(&store, &past);
+    let unwritten = restart_fixture::writes(&store);
+    let mut script = restart_script();
+    let refused = restarted(&store, &mut script).map(drop).unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (
+            SingleReachCheck::PastLimit(PastLimit {
+                version: 7,
+                ..restart_fixture::past_limit(3)
+            }),
+            None
+        ),
+        "restart, a chain that ends past the last LSN's successor"
+    );
+    assert!(script.calls().is_empty(), "no device call");
+    assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
+    assert_eq!(shard_now(&store), past, "no bump");
+    assert!(parks(&refused, Role::Restart));
+    let at = ending_at(restart, LSN_LIMIT + 1);
+    plant_chain(&store, &at);
+    let mut script = Script {
+        stop: Some("start"),
+        ..restart_script()
+    };
+    let refused = restarted(&store, &mut script).map(drop).unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Driver(Driver::LiveQueues),
+        "restart, a chain that ends at the last LSN's successor: the record step passes and the connect is next"
+    );
+    assert_eq!(script.calls(), ["start"]);
+
+    let fresh = single(fresh_fixture::shard_record(0), instance());
+    let store = fresh_store(fresh);
+    let past = ending_at(fresh, LSN_LIMIT + 2);
+    plant_chain(&store, &past);
+    let unwritten = restart_fixture::writes(&store);
+    let (mut local, mut script) = (Locals::default(), fresh_script());
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (
+            SingleReachCheck::PastLimit(PastLimit {
+                version: 7,
+                ..restart_fixture::past_limit(0)
+            }),
+            None
+        ),
+        "fresh, a cut past the last LSN's successor"
+    );
+    assert!(script.calls().is_empty(), "no device call");
+    assert_eq!(local.persists, 0, "no host-local record");
+    assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
+    assert_eq!(shard_now(&store), past, "no bump");
+    assert!(parks(&refused, Role::Fresh));
+    plant_chain(&store, &ending_at(fresh, LSN_LIMIT + 1));
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Named,
+        "fresh, a cut at the last LSN's successor: the limit check passes and the named checkpoint refuses"
+    );
+}
+
+#[test]
+fn negative_control_a_single_reach_restart_without_the_limit_check_calls_the_device_and_holds_on_its_bump()
+ {
+    use crate::failover::records::{CodecError, LabelState, UNLIMITED};
+    use crate::storage::store::StoreError;
+    use crate::storage::store_tests::{ending_at, plant_chain};
+    use crate::storage::{FormatId, LSN_LIMIT};
+    let committed = Label {
+        state: LabelState::Committed,
+        id: FormatId([0x5a; 16]),
+    };
+    let restart = ShardRecord {
+        label: Some(committed),
+        ..single(restart_fixture::shard_record(3), instance())
+    };
+    let store = restart_store(restart);
+    plant_chain(&store, &ending_at(restart, LSN_LIMIT + 9));
+    let mut script = restart_script();
+    UNLIMITED.with(|plant| plant.set(true));
+    let refused = restarted(&store, &mut script).map(drop).unwrap_err();
+    UNLIMITED.with(|plant| plant.set(false));
+    assert_eq!(
+        (
+            refused.check,
+            refused.recovery.map(|target| target.attempts)
+        ),
+        (
+            SingleReachCheck::Bump(StoreError::Codec(CodecError::Field)),
+            Some(3)
+        ),
+        "the bump's codec names the state and the restart holds"
+    );
+    assert!(
+        !script.calls().is_empty(),
+        "device calls precede the bump: {:?}",
+        script.calls()
+    );
+}
+
+#[test]
 fn a_host_local_record_bound_to_another_instance_refuses_the_fresh_sequence_before_its_enrollment()
 {
     let record = single(fresh_fixture::shard_record(0), instance());
@@ -4193,4 +4434,50 @@ fn a_final_confirming_write_that_loses_its_version_condition_ends_the_attempt_wi
     assert_eq!(shard_now(&store).attempts, 1);
     assert_eq!(fences(&store), before, "no page fenced");
     assert!(reruns(&refused, crate::host::Role::Fresh));
+}
+
+/// HOLD-UNDER-NAMED-SHARD at step 1 of the single-reach sequences, over one shard record of `Instance` reach and one
+/// volume. A volume record that names another shard refuses `Volume(Trigger::VolumeState)`: the restart at `E > 0`
+/// before any device command and any write, and the fresh acquisition at `E = 0` before the local record, any
+/// device call, the bump and the enrollment write. The same record with no shard named, as a shard's first volume
+/// has it, and with its own shard named reaches the fencing boundary in both sequences.
+#[test]
+fn a_single_reach_sequence_refuses_a_volume_whose_record_names_another_shard_at_step_one() {
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let foreign = SingleReachCheck::Volume(Trigger::VolumeState);
+    for (named, passes) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+        let restarting = single(restart_fixture::shard_record(3), instance());
+        let held = VolumeRecord {
+            shard: named,
+            ..restart_fixture::volume_record()
+        };
+        let first = single(fresh_fixture::shard_record(0), instance());
+        let unactivated = VolumeRecord {
+            shard: named,
+            ..fresh_fixture::volume_record()
+        };
+        if passes {
+            let store = created(restarting, |shared| restart_fixture::store(shared, held));
+            let (restarted, _) = restarted(&store, &mut restart_script())
+                .unwrap_or_else(|refused| panic!("naming {named:?}: {:?}", refused.check));
+            assert_eq!(
+                restarted.session().target(),
+                Target::of(&shard_now(&store)),
+                "naming {named:?}"
+            );
+            let store = created(first, |shared| fresh_fixture::store(shared, unactivated));
+            let (activated, _) = activated(&store, &mut Locals::default(), &mut fresh_script())
+                .unwrap_or_else(|refused| panic!("naming {named:?}: {:?}", refused.check));
+            assert_eq!(
+                activated.session().target(),
+                Target::of(&shard_now(&store)),
+                "naming {named:?}"
+            );
+            continue;
+        }
+        assert_eq!(refused_before_device(restarting, held), foreign);
+        let (check, local) = fresh_refused_with_no_write(first, unactivated, Locals::default());
+        assert_eq!(check, foreign);
+        assert_eq!(local.persists, 0, "no local record");
+    }
 }

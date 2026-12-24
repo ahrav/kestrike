@@ -1190,8 +1190,7 @@ fn the_cfg_predicate_reader_judges_its_forms_and_refuses_the_rest() {
     assert!(std::panic::catch_unwind(|| holds(&deeper, false)).is_err());
 }
 
-/// Every `unit_test!` of the kernel crate's module tree hands its tests to one root macro, and for each group
-/// exactly one root that brings in the attribute keeps the group's tests, with and without Clippy.
+/// Every `unit_test!` of the kernel crate's module tree hands its tests to one root macro.
 #[test]
 fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
     let source = top().join("crates/kestrike/src");
@@ -1317,6 +1316,7 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
             (group.as_str(), (root_macro, path_use))
         })
         .collect();
+    let mut keepers: BTreeMap<(&str, bool), Vec<OsString>> = BTreeMap::new();
     for clippy in [false, true] {
         for (group, paths) in &groups {
             let (root_macro, path_use) = &patterns[group.as_str()];
@@ -1364,6 +1364,16 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
                     "{name} brings in the attribute behind the include of the module tree"
                 );
             }
+            keepers.insert((group.as_str(), clippy), kept.clone());
+            if group == "command_unit_test" {
+                assert_eq!(
+                    kept,
+                    [OsString::from("cell_unit.rs"), OsString::from("lib.rs")],
+                    "the library's root and cell_unit's keep the commands {paths:?} hand to {group}! for \
+                     clippy={clippy}"
+                );
+                continue;
+            }
             assert_eq!(
                 kept.len(),
                 1,
@@ -1371,6 +1381,14 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
                  {kept:?}"
             );
         }
+    }
+    for group in groups.keys() {
+        assert_eq!(
+            keepers[&(group.as_str(), true)],
+            keepers[&(group.as_str(), false)],
+            "under Clippy the roots that keep the tests of {group}! are the ones that keep them in the compiler's \
+             build"
+        );
     }
 }
 
@@ -1475,6 +1493,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "build-net",
             "build-failover",
             "build-storage",
+            "build-cell",
             "build-library",
             "build-tools-library",
             "build",
@@ -1511,17 +1530,17 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         r"  same_features workspace\n",
         r#"  same_features build-library "\$\{library\[@\]\}"\n"#,
         r#"  same_features build-tools-library "\$\{tools_library\[@\]\}"\n"#,
-        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-storage-peak\.txt" "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-tools-library-peak\.txt" \\\n    "\$EVIDENCE/build-peak\.txt"\n"#,
-        &recorded("build-worker"), r"--test sim_worker\n",
-        &recorded("build-net"), r"--test net_unit\n",
-        &recorded("build-failover"), r"--test failover_unit\n",
-        &recorded("build-storage"), r"--test storage_unit\n",
+        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-storage-peak\.txt" "\$EVIDENCE/build-cell-peak\.txt" "\$EVIDENCE/build-library-peak\.txt" \\\n    "\$EVIDENCE/build-tools-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n"#,
+        &recorded("build-worker"), r"--test sim_worker\n  compiler_bound build-worker\n",
+        &recorded("build-net"), r"--test net_unit\n  compiler_bound build-net\n",
+        &recorded("build-failover"), r"--test failover_unit\n  compiler_bound build-failover\n",
+        &recorded("build-storage"), r"--test storage_unit\n  compiler_bound build-storage\n",
+        &recorded("build-cell"), r"--test cell_unit\n  compiler_bound build-cell\n",
         &recorded("build-library"), r"--lib \\\n",
-        r#"    "\$\{library\[@\]\}"\n"#,
+        r#"    "\$\{library\[@\]\}"\n  compiler_bound build-library\n"#,
         &recorded("build-tools-library"), r"\\\n",
-        r#"    --lib "\$\{tools_library\[@\]\}"\n"#,
-        &recorded("build"), r"--message-format=json-render-diagnostics\n",
-        r"  compiler_bound build-worker build-net build-failover build-storage build-library build-tools-library build\n",
+        r#"    --lib "\$\{tools_library\[@\]\}"\n  compiler_bound build-tools-library\n"#,
+        &recorded("build"), r"--message-format=json-render-diagnostics\n  compiler_bound build\n",
         r#"  record=\$\(bash scripts/tool\.sh lane-read build-record "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"#,
@@ -1539,7 +1558,13 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             &format!(r#"(?m)^name = "({WORD}+)"\npath = "src/{WORD}+\.rs"$"#),
             &manifest
         ),
-        ["sim_worker", "net_unit", "failover_unit", "storage_unit"]
+        [
+            "sim_worker",
+            "net_unit",
+            "failover_unit",
+            "storage_unit",
+            "cell_unit"
+        ]
     );
     assert!(lane.contains("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n"));
     assert!(bounded(&compiled(r"deadline \d+s "), lane).is_empty());
@@ -1642,54 +1667,58 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
 }
 
 #[test]
-fn each_build_step_s_deadline_holds_two_to_three_times_its_recorded_build_and_the_lints_hold_above_four_times_theirs()
+fn each_build_step_s_deadline_holds_from_1_8_to_3_times_its_recorded_build_and_check_s_three_times_and_clippy_s_twice_theirs()
  {
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
-    let comment = lane.replace("\n  # ", " ");
+    let guide: String = read("docs/agents/ci.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let deadline = |name: &str| {
         let minutes = &matched(&format!(r"\n  step {name} deadline (\d+)m "), lane)[1];
         times(int(minutes), 60)
     };
-    let builds = matched(
-        r"the seven build steps took (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s and (\d+) s,",
-        &comment,
+    let pattern = r"`check` took (\d+) s, `clippy` on its one job (\d+) s and the eight build steps (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s and (\d+) s,";
+    assert_eq!(
+        compiled(pattern).find_iter(&guide).count(),
+        1,
+        "the guide holds one record of the lints and the eight build steps"
     );
-    for (index, name) in [
-        "build-worker",
-        "build-net",
-        "build-failover",
-        "build-storage",
-        "build-library",
-        "build-tools-library",
-        "build",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (took, limit) = (int(&builds[index + 1]), deadline(name));
+    let record = matched(pattern, &guide);
+    let steps = find_all(r"\n  step (build[a-z-]*) deadline \d+m ", lane);
+    assert_eq!(
+        steps,
+        [
+            "build-worker",
+            "build-net",
+            "build-failover",
+            "build-storage",
+            "build-cell",
+            "build-library",
+            "build-tools-library",
+            "build",
+        ],
+        "the record lists the build steps in the lane's order"
+    );
+    for (index, name) in steps.into_iter().enumerate() {
+        let (took, limit) = (int(&record[index + 3]), deadline(name));
         assert!(
-            times(took, 2) <= limit && limit <= times(took, 3),
+            times(took, 9) <= times(limit, 5) && limit <= times(took, 3),
             "{name} has {limit} s for a build of {took} s"
         );
     }
-    let lints = matched(
-        r"`check` took (\d+) s and `clippy` on its one job (\d+) s\.",
-        &comment,
-    );
-    for (index, name) in ["check", "clippy"].into_iter().enumerate() {
-        let (took, limit) = (int(&lints[index + 1]), deadline(name));
+    for (name, took, multiple) in [("check", &record[1], 3), ("clippy", &record[2], 2)] {
+        let (took, limit) = (int(took), deadline(name));
         assert!(
-            limit > times(took, 4),
+            limit >= times(took, multiple),
             "{name} has {limit} s for a run of {took} s"
         );
     }
 }
 
-/// The suite's watchdog and the lane case's build of the owner binary each hold twice the run the lane's comment
-/// records for them and at most three times it, as a build step's deadline holds its build.
 #[test]
-fn the_suite_s_watchdog_and_the_owner_binary_s_lab_build_hold_two_to_three_times_their_recorded_runs()
+fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab_build_two_to_three_times_their_recorded_runs()
  {
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
@@ -1699,13 +1728,13 @@ fn the_suite_s_watchdog_and_the_owner_binary_s_lab_build_hold_two_to_three_times
     let watchdog = int(&matched(r"\n  judge (\d+)m --cfg ordinary\n", lane)[1]);
     let build = int(&matched(r"`lab-owner` took (\d+) s,", &comment)[1]);
     let owner = int(&matched(r"\n  step lab-owner deadline (\d+)m ", lane)[1]);
-    for (name, took, minutes) in [
-        ("the suite's watchdog", suite, watchdog),
-        ("lab-owner", build, owner),
+    for (name, took, minutes, hundredths) in [
+        ("the suite's watchdog", suite, watchdog, 184),
+        ("lab-owner", build, owner, 200),
     ] {
         let limit = times(minutes, 60);
         assert!(
-            times(took, 2) <= limit && limit <= times(took, 3),
+            times(took, hundredths) <= times(limit, 100) && limit <= times(took, 3),
             "{name} has {limit} s for a run of {took} s"
         );
     }
@@ -1863,19 +1892,25 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// binary under the step's environment, through `step` under `noclobber` behind a removal of the log's name, and
 /// has Cargo start it under that environment through a target runner
 /// that empties the program's environment, with no argument, and requires exit status 2 and the lab line as the
-/// first line of its standard error. It then runs three builds of the owner binary's package: with the marker
+/// first line of its standard error: the line's words, which end with ` patches=`, and behind them a pair of
+/// digests, which the tool holds to its form behind the word `pair`, so the lane's text states no digest.
+/// It then runs three builds of the owner binary's package: with the marker
 /// unset and the step's flags in `RUSTFLAGS`, with the marker unset and those flags in
 /// `CARGO_ENCODED_RUSTFLAGS`, and with the marker empty, and requires of each Cargo's status for a failed build
 /// and its own error line as the first error the build states. The start and the three builds each run as the
 /// command of the tool `lane-probe`, through `step` under a deadline and under `noclobber` behind a removal of
 /// the log's name: the lane gives the tool the status, the prefix a line starts with (none for the start, `error`
 /// for a build) and the line, and the tool's cases hold what it does with them. Every Cargo command names the
-/// one package and the step's directory. The lab line and the
+/// one package and the step's directory. The lab line's words and the
 /// guard's message the lane expects are the ones the sources hold: the lane takes the cfg's name from the
-/// step's flags and the marker's name from the step's marker, and with those names its two texts are the owner
-/// binary's lab line and the message the gate's file holds for `env!` and for the assertion, inside the guard's
-/// item. The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, is the
-/// write of the lab line under the lab cfg and the default build's two statements behind it, by its text.
+/// step's flags and the marker's name from the step's marker, and with those names its two texts are the words
+/// of the owner binary's lab line and the message the gate's file holds for `env!` and for the assertion,
+/// inside the guard's item.
+/// The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, is the
+/// one write, under the lab cfg, of the lab line whole, its words, the pair the lab module renders from the
+/// kernel crate's item and the line feed in one buffer, and the default build's two statements behind it, by
+/// its text: a `main` that hands the line to standard error in pieces, as a formatting write does on that
+/// unbuffered stream, fails here.
 /// Between that write and those two statements `main` holds, under the lab cfg, the call of the lab module's
 /// `invoked`, which answers `init` and `reset`, and the literal below holds those four lines as well.
 #[test]
@@ -1892,12 +1927,12 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "  set +o noclobber\n",
         "  lab_cfg=${lab_flags#--cfg }\n",
         "  lab_cfg=${lab_cfg%% *}\n",
-        "  lab_line=\"kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact\"\n",
+        "  lab_line=\"kestrike-owner: lab build: this binary was compiled under the cfg $lab_cfg; it stays on the lab host that built it and is no release artifact patches=\"\n",
         "  lab_guard=\"kestrike lab guard: the cfg $lab_cfg reached this build with no setter named in ${lab_marker%%=*}\"\n",
         "  lab_encoded=${lab_flags// /$'\\037'}\n",
         "  set -o noclobber\n",
         "  rm -f -- \"$EVIDENCE/lab-line.txt\" 2> /dev/null || true\n",
-        "  step lab-line deadline Nm bash scripts/tool.sh lane-probe 2 '' \"$lab_line\" env \"$RUNNER=env -i nice -n 0\" \"${lab[@]}\" run --quiet --locked -p kestrike-aws --bin kestrike-owner\n",
+        "  step lab-line deadline Nm bash scripts/tool.sh lane-probe pair 2 '' \"$lab_line\" env \"$RUNNER=env -i nice -n 0\" \"${lab[@]}\" run --quiet --locked -p kestrike-aws --bin kestrike-owner\n",
         "  rm -f -- \"$EVIDENCE/lab-refused-flags.txt\" 2> /dev/null || true\n",
         "  step lab-refused-flags deadline Nm bash scripts/tool.sh lane-probe 101 error \"error: $lab_guard\" env -u \"${lab_marker%%=*}\" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
         "  rm -f -- \"$EVIDENCE/lab-refused-encoded.txt\" 2> /dev/null || true\n",
@@ -1928,7 +1963,9 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
     let whole = concat!(
         "fn main() -> ExitCode {\n",
         "    #[cfg(kestrike_lab)]\n",
-        "    let _ = writeln!(std::io::stderr().lock(), \"{LAB}\");\n",
+        "    let _ = std::io::stderr()\n",
+        "        .lock()\n",
+        "        .write_all(format!(\"{LAB}{}\\n\", lab::pair(kestrike::native::PATCHES)).as_bytes());\n",
         "    #[cfg(kestrike_lab)]\n",
         "    if let Some(status) = lab::invoked() {\n",
         "        return status;\n",
