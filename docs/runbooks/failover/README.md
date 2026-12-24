@@ -1008,11 +1008,17 @@ The rules below state what each part shows and where the edit stops:
   tick's. A line at another place is another tick's.
   The clock: the reading of `date`, the counts of `stat` and the document's
   time are readings of one wall clock, and a step of that clock between them
-  is ruled out.
-  Where the line names a failed read, where no line can be read, or where one
-  of the four is not shown, change nothing and escalate the same way, with
-  the line where one was read. If the restore would write `zone_hold` `false`,
-  first follow
+  is ruled out. Where the line reads
+  `a key file must belong to this process's user and grant no group or other permission`,
+  or the file is found readable by its group or others, first follow the case of
+  a readable key file in
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
+  for reporting: its report to `{escalation_security}` and `{key_custodian}` is
+  owed whether or not the four are shown, whatever owner and mode the file shows
+  now, and whether or not a restore follows or succeeds. Where the line names a
+  failed read, where no line can be read, or where one of the four is not shown,
+  change nothing and escalate the same way, with the line where one was read. If
+  the restore would write `zone_hold` `false`, first follow
   [RB-zone-hold step 1's Rollback](RB-zone-hold.md#step-1-set-or-clear-the-flag)
   for the read and what to write. Where that Rollback directs another write or
   none, that stands in place of the previous content below and of nothing else
