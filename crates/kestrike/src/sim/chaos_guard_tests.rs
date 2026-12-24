@@ -2373,6 +2373,14 @@ fn each_attempt_fixture_fails_its_own_rule() {
     // The test-only declarations of a followed file are not read.
     let cases = "#[cfg(test)]\n#[path = \"cases.rs\"]\nmod cases;";
     assert_eq!(leaving(leaves, &[(entry, cases)]), [""; 0]);
+    // A file outside `src` that the walk does not reach is not read at all,
+    // since no build of the crate compiles it. A walk that read it as it
+    // reads an unreached file under `src` would report its first line.
+    let apart = "#!/*\n#[path = \"x.rs\"]\nmod x;";
+    assert_eq!(
+        leaving("", &[("../benches/probe/apart.rs", apart)]),
+        [""; 0]
+    );
     // The closed-gates rule reads the `benches` of this crate and of one
     // other package. A file reached under a third crate's `benches` is a
     // finding: a walk that followed the path in silence would leave a file
