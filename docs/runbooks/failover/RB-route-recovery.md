@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 50 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -315,10 +315,11 @@ and a load whose slot decode withheld an entry reads `unrestorable` with the cau
 [RB-activation step 12](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states the clock's
 prerequisite and its preflight. At this revision the shipped reader reads untrusted on AArch64 with the daemon or
 without it, so on AArch64 every warm load that no earlier refusal ends reads `unrestorable` with the cause
-`clock`, at each start. While an owner's reader reads the clock untrusted, the owner acknowledges and serves each
-FILL, the publication holds no portable expiry pair (`Absent::Untrusted` of `portable` in
-`storage/portable/expiry.rs`), no object written in that span is installed at the next load, and no report row shows
-it: read a load behind an untrusted span as a cold start for the objects written in it.
+`clock`, at each start. While an owner's reader reads the clock untrusted, a FILL that is admitted and published
+takes an absent portable expiry pair (`Absent::Untrusted` of `portable` in `storage/portable/expiry.rs`) and is
+counted in the volume's own clock report (`ClockReport::absent`), no object written in that span is installed at
+the next load, and no report row shows it: read a load behind an untrusted span as a cold start for the objects
+written in it.
 
 A held entry, where one can be obtained, names the deciding cause and, beside the cause `clock`, the class of the
 clock's reason at `entries.clock_class`, and no sub-reason. The warm stage, or the warm install at the pair it
