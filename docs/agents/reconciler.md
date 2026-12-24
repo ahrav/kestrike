@@ -1791,14 +1791,11 @@ of
 [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
 holds: read the unit's holds first, as that step states. A boot starts an
 enabled unit also where a runbook step stopped it, so that step disables
-the unit it holds. The service manager keeps the exit status, the start
-time and the `InvocationID` of a stopped unit's last run while another
-loaded unit refers to the unit, as `multi-user.target` does to an enabled
-unit, and for a unit that ended `failed`. A unit that was started and not
-enabled reads `inactive (dead)` behind a stop with none of the three.
-Enablement at a later read shows nothing of what was kept: a unit that
-was enabled behind its stop reads `enabled` with none of the three, and a
-`disable` behind a stop drops them. The read that shows it is
+the unit it holds. What the service manager keeps of a stopped unit's last
+run is stated under [Exit codes](#exit-codes): enablement at a later read
+shows nothing of it, since a unit that was enabled behind its stop reads
+`enabled` with no exit status, no start time and an empty `InvocationID`,
+and a `disable` behind a stop drops all three. The read that shows it is
 `systemctl show -p ExecMainStatus -p ExecMainStartTimestamp -p InvocationID kestrike-reconciler`,
 whose empty `InvocationID` says that nothing was kept. The runbooks read
 those values of a stopped unit, so enable the unit on each host that runs

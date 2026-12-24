@@ -364,8 +364,8 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   A hold stands from its `hold` line until the `end` line of its run, so a reader finds a hold ended only
   behind the rollback's last enable and start. A file that cannot be read whole, or that holds a line of
   another form, stands as a hold: nothing is enabled and nothing started, a run of this Action writes
-  `unknown` for both values of its `hold` line, and whoever finds it escalates to `{escalation_store}` with the
-  file. A
+  `unknown` for both values of its `hold` line, and whoever finds it escalates with the file, a step of this
+  runbook to `{escalation_store}`. A
   `hold` line that no `held` line of its run follows shows a run that was cut ahead of its stop: whoever
   finds it under the lock makes the disable and the stop below and writes the `held` line of that run.
 
