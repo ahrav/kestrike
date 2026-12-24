@@ -551,7 +551,10 @@ The commands read the key in their own subshell, into a name they unset there
 first, as a name reference and then as a variable, so no value, no attribute
 and no reference to another name that the shell holds under one of their
 names reaches the read: the key enters as data, and the decoder's key check
-reads it as written. Behind the key check the commands print `pk:` and the
+reads it as written. That holds for a key line with no NUL byte: bash drops a
+NUL byte from the line it reads, so a listed key that holds one cannot be read
+by these commands and is recorded as listed and escalated, as a key that spans
+lines is. Behind the key check the commands print `pk:` and the
 key they read, and a decoded record opens with the decoder's `key:` line.
 Compare both lines with the key entered: a reading whose `pk:` line or
 `key:` line names another key is a reading of that other key, and the record
@@ -623,10 +626,13 @@ Six outcomes leave the record unread or undecoded, and a step takes each as
 unknown and never as evidence of what the record holds: a key line that the
 commands do not read whole, a name of theirs, `LC_ALL` among them, that the
 shell holds read-only
-and a key the decoder refuses each print `key refused`, and a decoder that
-does not run, or whose key
-check ends with another status or another message than its refusal of the
-one byte it is given, prints `no decoder`, each ahead of the read; a read that
+and a key check that ends with status 0 or 2 each print `key refused`: 2 is
+the decoder's status for a key it refuses, and its setup ends with 2 as well
+where it fails, so behind that status the word can name a fault of the host
+and none of the key. A decoder that does not run, or whose key
+check ends with a status other than 0, 1 and 2, or with status 1 and another
+message than its refusal of the one byte it is given, prints `no decoder`, each ahead of
+the read; a read that
 fails prints `read failed`; a reply that is not the one line of a
 version, a value and a 16-byte write ID the store writes prints
 `item unreadable`; a value that names another shard, volume or zone than the key
@@ -921,11 +927,20 @@ The rules below state what each part shows and where the edit stops:
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
   makes: each tick rereads the directory file at the path that the unit loaded
   at its start ([the reconciler guide](../../agents/reconciler.md#commands)), and
-  `status.json` prints no path. Where `{config}` changed since the start, or the
-  change cannot be read, stop. Identify the refused file for a restore by the
-  last rule's time comparisons under the lock and the failed check named in that
-  tick's journal line, not by a matching `directory_version` and the shard reads
-  above; the restore takes its `version` from that rule.
+  `status.json` prints no path. Take the unit's state, `InvocationID` and start
+  in one reply first, as that step takes them, read the `directory` of
+  `{config}` behind it, the two change times of `{config}` behind the value, and
+  the same reply again last, behind the read of the document that gives the
+  proof's other parts, and take no earlier reading of the value or of the
+  times: a change of `{config}` between a reading of the times and the read of
+  the value passes the comparison, and so does a change with a restart between
+  the read of the value and the first reading of the start. Where `{config}`
+  changed since the start, or the
+  change or the resolution of its path cannot be shown as that step asks, stop.
+  Identify the refused file for a restore by the expected result's time
+  comparisons under the lock and the failed check named in a journal line that
+  meets its four, not by a matching `directory_version` and the shard reads
+  above; the restore takes its `version` from the repair below.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
   ([the reconciler guide](../../agents/reconciler.md#directory-file)). Parts 3
@@ -969,13 +984,37 @@ The rules below state what each part shows and where the edit stops:
   then release `{directory_lock}`, change nothing, and escalate to the contact
   that the runbook's Escalation row names, with the counts and the last
   document. The document reads the same for a file that the loop could not
-  read, and the journal's line for that tick names the cause: where it names a
-  failed read, or cannot be read, keep the file as it is and escalate the same
-  way. A restore requires the journal to name a check that this file failed. If
-  the restore would write `zone_hold` `false`, first follow
+  read, and the journal's line for that tick names the cause. A line is the
+  line of this file and of that document only where four things are shown.
+  The unit: take `ActiveState` and `InvocationID` in one reply of
+  `systemctl show -p ActiveState -p InvocationID kestrike-reconciler`, ahead
+  of the journal's read and again ahead of the restore. Both replies read
+  `active` and one `InvocationID`; a reply that lacks either value is a reading
+  that failed, and a unit in another state, or under another ID, is classified
+  by [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service)
+  ahead of any repair. The second reply shows the unit active at that read and
+  no later. The journal is read by the recorded ID,
+  `journalctl _SYSTEMD_INVOCATION_ID=<the recorded ID>`.
+  The path: the line prints the path that the loop read, as
+  `directory file <path>: ...`, and that path is `{directory_file}`.
+  The tick: where the document's `tick` reads N, a failed read or a failed
+  check of that tick prints its line ahead of the journal's status line
+  `tick=N` and behind its status line of the tick before, or behind the
+  journal's start for the run's first tick, and a refusal by succession
+  prints its line behind the status line `tick=N` and ahead of the next
+  tick's. A line at another place is another tick's.
+  The clock: the reading of `date`, the counts of `stat` and the document's
+  time are readings of one wall clock, and a step of that clock between them
+  is ruled out.
+  Where the line names a failed read, where no line can be read, or where one
+  of the four is not shown, change nothing and escalate the same way, with
+  the line where one was read. If the restore would write `zone_hold` `false`,
+  first follow
   [RB-zone-hold step 1's Rollback](RB-zone-hold.md#step-1-set-or-clear-the-flag)
-  for the read and what to write. Unless that Rollback directs otherwise,
-  restore the previous content at a version above both and stop.
+  for the read and what to write. Where that Rollback directs another write or
+  none, that stands in place of the previous content below and of nothing else
+  in this rule. Only where a line that meets the four names a check that this
+  file failed, restore the previous content at a version above both and stop.
 - Repair, while the loop refuses this edit's file: leave the unit running. A
   restart admits the file on disk with no comparison, a file that the run
   before it refused by succession among them, and stops on one that fails a

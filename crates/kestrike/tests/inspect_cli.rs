@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+use kestrike::failover::rollout::Family;
+
 /// The record fixture whose 3,000-byte body occupies one 4 KiB chunk.
 const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
@@ -25,6 +27,13 @@ mod scratch;
 
 #[path = "../src/bind/local_fs.rs"]
 mod local_fs;
+
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
 
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
@@ -63,6 +72,67 @@ fn scan(image: &Path) -> Output {
         "--chunk-len".as_ref(),
         "4096".as_ref(),
     ])
+}
+
+#[test]
+fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahead_of_each_command()
+{
+    let formats = [
+        version::reads(Family::RecordHeader),
+        version::reads(Family::Mappings),
+    ];
+    for asked in ["--version", "-V"] {
+        for words in [
+            &[asked][..],
+            &["--image", asked],
+            &["--chunk-len", "x", asked],
+            &["--bogus", asked],
+            &[asked, "--bogus"],
+            &["clock-probe", asked],
+            &["clock-probe", "--scale", asked],
+            &["bind-record", "--state-dir", asked],
+            &["bind-starts", asked],
+            &["version", asked],
+        ] {
+            let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+            version::assert_answer("kestrike-inspect", &formats, &inspect(&args), &args);
+        }
+    }
+    for word in ["version", "--Version", "-v"] {
+        let refused = inspect(&[word.as_ref()]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(status(&refused), Some(2), "{word}: {stderr}");
+        assert!(refused.stdout.is_empty(), "{word}");
+        assert!(
+            stderr.starts_with(&format!(
+                "kestrike-inspect: unknown argument {word}; give --image"
+            )),
+            "{word}: {stderr}"
+        );
+    }
+    let probe = inspect(&["clock-probe".as_ref(), "version".as_ref()]);
+    assert_eq!(status(&probe), Some(2));
+    assert!(probe.stdout.is_empty());
+    let dir = scratch("version-record");
+    let read = kestrike::failover::rollout::FormatSet::current().versions(Family::Mappings);
+    let other = read.reads.1.checked_add(1).unwrap();
+    fs::write(dir.join("mappings"), format!("format={other}\n")).unwrap();
+    let record = inspect(&[
+        "bind-record".as_ref(),
+        "--state-dir".as_ref(),
+        dir.as_os_str(),
+        "--volume".as_ref(),
+        "vol-0123456789abcdef0".as_ref(),
+        "--address".as_ref(),
+        "0000:00:1f.0".as_ref(),
+    ]);
+    assert_eq!(
+        String::from_utf8_lossy(&record.stdout),
+        "record: unread: Version\n",
+        "the word reads the mappings record and refuses one of format {other}: {}",
+        String::from_utf8_lossy(&record.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A verified image at a path whose bytes are not UTF-8 is read through
