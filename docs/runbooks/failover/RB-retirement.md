@@ -884,7 +884,9 @@ status whose count rose.
 
   For `fence-overdue`:
   - An end that is held back: the owner's latest entry reads live, and the standby's report carries the nomination.
-    One of eight things holds the end: the listing shows the owner's instance and omits the standby's; the volume
+    One of eight things holds the end: the listing shows the owner's instance and omits the standby's, which is also
+    the reading where the standby's entry binds no instance and its directory row names another host's instance, listed
+    or not; the volume
     record holds its most entries and none that the fence's mark removes, by the rule that
     [RB-attach-slots step 2](RB-attach-slots.md#step-2-choose-the-stall) states in its case `EntryCap`; the volume
     record's next sequence number is spent (it reads 4294967295); the owner's entry binds no instance and the directory lists
@@ -937,7 +939,9 @@ status whose count rose.
   - An end held back: the owner keeps its attachment, the standby's takeover waits, and the loop sends the end on the
     first tick behind the cause. The standby's instance missing: its attachment is gone while its entry reads live, and
     the loop attaches no enrolled standby again; attaching it is `TBD - BLOCKS EXECUTION`, so escalate to
-    `{escalation_owner}` with the row and the volume record. A full record: go to
+    `{escalation_owner}` with the row and the volume record. A standby whose directory row names another host's
+    instance: escalate to `{escalation_owner}` with that row and the volume record; the end goes on once the row
+    names the standby's own instance and the listing shows it. A full record: go to
     [RB-attach-slots](RB-attach-slots.md), the case `EntryCap`, which states what fills the record and what the
     fence's mark removes from it; an ended entry there whose pair is recorded turns gone only behind the owner's drop
     of that pair, and one of a host that never enrolled has no pair to drop. Where the owner is lost, escalate to
