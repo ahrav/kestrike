@@ -8,6 +8,7 @@ use crate::failover::standbys::Population;
 use crate::failover::standbys::tests::roomy;
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::config::ZoneBounds;
+use crate::failover::zone_loop::evidence::VolumeCondition;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
 use crate::storage::store::sim::{AsReconciler, MemLog, Shared};
@@ -1908,4 +1909,81 @@ fn a_volume_that_stays_lost_across_a_restart_of_the_loop_fires_volume_lost_once_
     assert_eq!((inputs.len(), refused), (12, vec![]));
     let fired = evaluate(&row(&catalog(), "volume-lost"), &inputs, Deltas::ResetAware);
     assert_eq!(fired.len(), 2);
+}
+
+fn lost_counts_across_refused_directories(
+    refused: &[u64],
+    succession: bool,
+    (before, under): (VolumeCondition, VolumeCondition),
+) -> (Vec<u32>, usize) {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::report::status::health_at;
+    use crate::failover::zone_loop::sources::Unreachable;
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    fixture.world.volume(volume(1), before);
+    let mut changed = super::directory::listing(fixture.hosts, fixture.shards);
+    changed.zone_hold = !changed.zone_hold;
+    let mut parts = Vec::new();
+    for step in 0..12 {
+        for number in 1..=fixture.hosts {
+            fixture.publish(number, &[]);
+        }
+        let held = refused.contains(&step);
+        if refused.first() == Some(&step) {
+            fixture.world.volume(volume(1), under);
+        }
+        fixture.listing = (held && succession).then(|| changed.clone());
+        let directory = match held && !succession {
+            true => Err(Unreachable),
+            false => Ok(fixture.directory()),
+        };
+        let now_us = START + (200 + step * 10) * S;
+        let part = (fixture.zone)
+            .tick(directory, &mut fixture.world, now_us)
+            .part;
+        parts.push(part);
+    }
+    let lost = (parts.iter())
+        .map(|part| part.volumes[health_at(Some(Health::Lost))])
+        .collect();
+    (lost, fired_on_parts("volume-lost", &parts))
+}
+
+#[test]
+fn a_volume_that_stays_lost_fires_volume_lost_once_through_ticks_whose_directory_the_loop_refused()
+{
+    let lost = (super::observe::error(), super::observe::error());
+    for succession in [false, true] {
+        for refused in [&[4][..], &[4, 5], &[4, 5, 6]] {
+            let (counts, fired) = lost_counts_across_refused_directories(refused, succession, lost);
+            assert_eq!(
+                fired, 1,
+                "one volume, lost on every tick, refused on {refused:?} (succession {succession}): lost counts \
+                 {counts:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_volume_that_changes_state_under_a_refused_directory_counts_by_the_listings_behind_it() {
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let error = super::observe::error();
+    let warning = super::observe::condition(ListedVolumeState::InUse, VolumeStatus::Warning);
+    for succession in [false, true] {
+        let left = lost_counts_across_refused_directories(&[4, 5], succession, (error, warning));
+        assert_eq!(
+            left,
+            (vec![0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0], 1),
+            "a volume that left state `error` under the refusal (succession {succession})"
+        );
+        let healthy = super::observe::in_use();
+        let turned = lost_counts_across_refused_directories(&[4, 5], succession, (healthy, error));
+        assert_eq!(
+            turned,
+            (vec![0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1], 1),
+            "a volume that turned lost under the refusal (succession {succession})"
+        );
+    }
 }

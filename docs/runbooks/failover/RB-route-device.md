@@ -112,7 +112,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   tick whose `complete.volumes` reads false, and through the first complete listing behind it where the volume
   still shows state `error` and reads impaired or has no health (LOST-CARRIED in
   `failover/report/status/build.rs`), so a volume that stays in state `error` keeps one firing across a run of
-  failed listings and the one complete listing behind it. A failed listing right behind that complete listing
+  failed listings and the one complete listing behind it. A tick that could not read the volume's shard, as one
+  whose directory file the loop refuses, carries the kept volume the same way. A failed listing or such a tick right behind that complete listing
   finds no kept volume, counts none lost, and the row can fire again for the same volume. A new run of the
   reconciler keeps no volume from the run before it and counts the `error` observations from its own first
   complete listing: its first status reads the volume impaired and counts none lost, the row's firing stops at
