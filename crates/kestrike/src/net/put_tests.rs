@@ -27,8 +27,8 @@ use super::link::{Faults, LinkEnd, Net, network};
 use super::observe::Media;
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError, Refused};
 use super::owner_tests::{
-    Mux, OWNER, PRINCIPALS, TestOwner, client_config, configured_client, drive, entries, key, open,
-    payload, pool,
+    Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, TestOwner, client_config, configured_client, drive,
+    entries, key, open, payload, pool,
 };
 use super::packet::PacketPool;
 use super::put::{
@@ -6134,15 +6134,8 @@ fn reused_while_draining(scene: &mut Scene<'_, '_>, held: &[CommandToken], label
 /// fill still holds its write.
 #[test]
 fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
-    let config = OwnerConfig {
-        serve: ServeConfig {
-            replies: 1,
-            ..OWNER.serve
-        },
-        ..OWNER
-    };
     for (remaining_ms, answer) in [(60_000, Status::Cancelled), (30, Status::UnknownOutcome)] {
-        scene_with(config, &PRINCIPALS, |mut scene| {
+        scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
             let object = payload(2 * FRAGMENT_LEN as usize, 64);
             let (at, serial) = upload_at(&mut scene, request(1, 1), &object, remaining_ms);
             let writes = send_all(&mut scene, at, serial, &object, 0..2);
@@ -6163,7 +6156,9 @@ fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
             assert_eq!(scene.owner.serve_report().dropped_replies, dropped + 1);
             assert_eq!(scene.owner.put_report().cancelled, 1);
             if answer == Status::UnknownOutcome {
-                scene.turns((u64::from(remaining_ms) * 1_000 + config.serve.linger_us) / 100 + 20);
+                scene.turns(
+                    (u64::from(remaining_ms) * 1_000 + ONE_REPLY_RING.serve.linger_us) / 100 + 20,
+                );
                 scene.sent(1);
             }
             assert!(
@@ -10995,14 +10990,7 @@ fn a_session_that_holds_a_carried_entry_in_flight_is_acknowledged_by_its_write()
 fn an_invalidated_dropped_by_a_full_reply_ring_is_recovered_by_a_resend() {
     use crate::storage::page_coverage::page_of;
     use crate::storage::store_tests::record;
-    let config = OwnerConfig {
-        serve: ServeConfig {
-            replies: 1,
-            ..OWNER.serve
-        },
-        ..OWNER
-    };
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();

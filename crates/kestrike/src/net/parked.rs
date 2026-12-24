@@ -81,18 +81,25 @@
 //!   once: in [`ParkedReport::answers`] when it queued an answer, in
 //!   [`answers_shared`](ParkedReport::answers_shared) when it found one
 //!   queued, or in [`answers_dropped`](ParkedReport::answers_dropped).
-//! - The reply ring bounds that rule by its width and by its drain, and
-//!   start checks neither. The width: a peer's ring holds at least the
+//! - The reply ring bounds that rule by its width and by its drain. Start
+//!   checks the width against `peer_followers` alone and nothing of the
+//!   drain. The width: a peer's ring holds at least the
 //!   answers of the GETs one peer may park beside the refusals, replays and
 //!   PUT replies that peer's frames in one receive step can draw
-//!   (`ServeConfig::replies` against `peer_followers`). A peer's parked
+//!   (`ServeConfig::replies` against `peer_followers`). With joins on,
+//!   start refuses a ring below `peer_followers`
+//!   ([`OwnerError::ParkedAnswers`](super::OwnerError::ParkedAnswers)): the
+//!   ring queues one answer at most for a request, so a ring that starts
+//!   has an entry for the answer of each GET one peer holds parked at once.
+//!   Start leaves the wider relation, the room for the other replies
+//!   beside those answers. A peer's parked
 //!   GETs that were admitted in one turn resend in one turn. While the
 //!   reader's poll and the owner's receive step cover them and the reader
 //!   sends no other request's frame from a slot between theirs, they
 //!   resend in the same order and the owner takes their frames in one
-//!   receive step. With a narrower ring the entries that come last in the
-//!   step then drop in every round. Where the parked GETs' frames alone
-//!   arrive, those are the same requests' answers, and those GETs end
+//!   receive step. With a ring narrower than that step's replies the
+//!   entries that come last in the step then drop in every round. Where
+//!   those are the same requests' answers, those GETs end
 //!   `OwnerUnavailable` by their reader's wait on a healthy owner, at their
 //!   ladder's end or `attempts` retries and one wait behind the last answer
 //!   they drew; [`ParkedReport::answers_dropped`] counts each such drop. A
@@ -196,7 +203,10 @@ pub struct FollowConfig {
     /// A peer's reply ring (`ServeConfig::replies`) holds at least the
     /// answers of the GETs one peer may park, one PARKED answer each in a
     /// receive step, beside the refusals, replays and PUT replies that
-    /// peer's frames in the step can draw; start does not check this.
+    /// peer's frames in the step can draw. With joins on, start refuses a
+    /// ring below this cap (`OwnerError::ParkedAnswers`), which the parked
+    /// GETs' answers alone overfill; it checks neither the room for those
+    /// other replies nor the ring's drain.
     pub peer_followers: u32,
     /// Visits to parked entries and observations of checked fills one
     /// turn's wake and detach pass makes.
