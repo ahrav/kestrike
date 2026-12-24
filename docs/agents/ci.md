@@ -5387,7 +5387,13 @@ files of other case modules that select no row, a `mod.rs` as its directory,
 with the paths that the row's sentence above names. It fails where the two
 differ and where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
-`crate::` path does not. The library's
+`crate::` path does not. A helper that a game-day case takes from another
+case module selects no row for the game-day cases: they take their limit
+helper from `crates/kestrike-tools/tests/limit_support.rs`, their limited
+start from `crates/kestrike-tools/tests/pre_push_checks/file_size.rs`, the
+checked scratch helper from `crates/kestrike-tools/tests/paths/` and their
+scratch root from `crates/kestrike-tools/tests/scratch_support.rs`. Run the
+game-day row's command by hand for changes to these helpers. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers
 from `crates/kestrike-tools/tests/restart/` and
 `crates/kestrike-tools/tests/stand_in/` and shared token code from
