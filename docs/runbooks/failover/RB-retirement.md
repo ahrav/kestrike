@@ -931,16 +931,22 @@ status whose count rose.
   - `fence-foreign`, a replacement: the replacement volume lists an instance other than its attaching host's, or that
     one twice, or its record reads retired under a receipt at `Created`.
   - `fence-overdue`, an end that is held back: the owner's latest entry reads live, and the named standby's last
-    report holds an entry for the shard whose recovery reads kind `takeover`, outcome `refused` and check
-    `unfenced`. One of five things holds the end: the listing shows the owner's instance and omits the standby's; the
-    volume record holds its most entries with no gone entry the fence can shed; the owner's entry binds no instance
-    and the directory lists none for it that is free; another entry of the record holds the owner's instance; or the
-    listing stays unread.
+    report holds an entry for the shard whose recovery reads kind `takeover`, outcome `refused` and check `unfenced`.
+    One of seven things holds the end: the listing shows the owner's instance and omits the standby's; the volume record
+    holds its most entries and none that the fence's mark removes, by the rule that
+    [RB-attach-slots step 2](RB-attach-slots.md#step-2-choose-the-stall) states in its case `EntryCap`; the volume
+    record's next sequence number is spent (it reads 4294967295); the owner's entry binds no instance and the
+    directory lists none for it that is free; another entry of the record holds the owner's instance; the listing
+    stays unread; or the shard awaits a loss flip, where a receipt is pending at `Created` and the shard record names
+    its volume spare (`flip_awaits` in `failover/zone_loop/plan.rs`).
   - `fence-overdue`, the owner's fence: the owner's latest entry reads ended with no mark behind it, and the listing
     still shows the instance that entry binds, or the volume listing stayed unread. `complete.volumes` of
     `status.json` reads false on a tick with no volume listing.
   - `fence-overdue`, a flip's fence: a receipt is pending, and the active volume still lists an instance that an entry
     of its record binds, or its listing stayed unread.
+  - `fence-overdue`, a flip short of its fence: a receipt is pending and unheld at `Created`, and the replacement has
+    waited past the same bound for its volume, its attaching host or its naming as spare (FENCE-STAGE in
+    `failover/zone_loop/replace.rs`).
   - `fence-overdue`, a marked predecessor: a host with a standing mark whose ended entry's instance the listing shows
     again. The loop counts it on each tick that lists it, with no bound.
 - **Expected invariant:** the shard record names the same owner, standby and active volume, and the receipt the same
@@ -959,11 +965,17 @@ status whose count rose.
   loop sends the end on the first tick behind the cause. The standby's instance missing: its attachment is gone while
   its entry reads live, and the loop attaches no enrolled standby again; attaching it is `TBD - BLOCKS EXECUTION` (no
   production command sends `AttachVolume`), so escalate to `{escalation_owner}` with the listing and the volume
-  record. A full record: go to [RB-attach-slots](RB-attach-slots.md), the case `EntryCap`, whose entries turn gone
-  only behind the owner's drop of their pairs; where the owner is lost, escalate to `{escalation_owner}` with the
-  volume record. No instance to bind: escalate to `{escalation_owner}` with the owner's directory row and the entry
+  record. A full record: go to [RB-attach-slots](RB-attach-slots.md), the case `EntryCap`, which states what fills the
+  record and what the fence's mark removes from it; an ended entry there whose pair is recorded turns gone only behind
+  the owner's drop of that pair, and one of a host that never enrolled has no pair to drop. Where the owner is lost,
+  escalate to `{escalation_owner}` with the volume record. A spent sequence number: no removal frees it; escalate to
+  `{escalation_owner}` with the volume record. No instance to bind: escalate to `{escalation_owner}` with the owner's
+  directory row and the entry
   that binds its instance. A shared instance: the fence cannot part two hosts on one instance; escalate to
-  `{escalation_owner}` with the volume record, and detach nothing. The listing unread: as below. `fence-overdue` with
+  `{escalation_owner}` with the volume record, and detach nothing. The listing unread: as below. A loss flip
+  awaited, or a flip short of its fence: the flip decides the shard's next owner, and the end goes on once the
+  attempt is abandoned; watch the replacement by
+  [RB-correlated-hold step A1](RB-correlated-hold.md#step-a1-watch-the-replacement). `fence-overdue` with
   an instance still listed: the loop has requested its detach and the listing keeps it;
   escalate to `{escalation_provider}` with the listing and the volume record, and leave the instance to the loop's own
   detach. `fence-overdue` with the listing unread: go to
