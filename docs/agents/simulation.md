@@ -949,6 +949,15 @@ profile judges, a harness defect or a panic. A finding without a claim,
 under a `libfuzzer:` or `worker:` key of
 [the key table](../../crates/campaign-supervisor/README.md#findings), is
 a process end that the driver did not judge; read its `stderr.tail`.
+A key `libfuzzer: crash in <place>: <error type>`, or the same form
+under `libfuzzer: timeout`, names the first function of the worker's
+last report outside the runtimes and that report's error type, as the
+key table states: the place is the innermost function of the failing
+stack outside the runtimes, and the defect can lie in one of its
+callers. Two keys with one place
+and two error types are two findings. The report stands in
+`stderr.tail`; step 2's rerun starts the worker with no `PATH`, so its
+own report names no frame.
 The key `worker: input without a claim` is the exception: the worker
 kept the input as a failure and its claim file is missing, and
 `stderr.tail` can hold the worker's line for it.
@@ -1012,7 +1021,8 @@ kept the input as a failure and its claim file is missing, and
    the agreed property it breaks, before you call it a bug. Its fix is a
    separate change.
 
-Read the rerun result of a `libfuzzer: timeout` or `libfuzzer: oom` key as
+Read the rerun result of a `libfuzzer: timeout` key, with a place or
+without, or of a `libfuzzer: oom` key as
 weak evidence. The rerun passes the input alone, so libFuzzer's defaults
 apply in place of the run's `-timeout=60` and `-rss_limit_mb`, which
 `worker` in `record.json` lists (6144 under the default `--memory`): 1,200
