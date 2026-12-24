@@ -1605,7 +1605,18 @@ On a host that takes a zone over from another host, two acts come ahead of
 the install. First stop and disable the unit on that host
 (`systemctl disable --now kestrike-reconciler` there), or show that host
 gone: the state directory's lock holds one process to one directory, and it
-keeps no second host's loop off the zone. Where step R1 of
+keeps no second host's loop off the zone. The unit is one way a loop runs
+on that host. A `run` that a person or another unit started there over a
+configuration of the zone surveys the zone as well, and the stop of the
+unit ends the unit's process alone. Behind the stop, list that host's
+processes with their command lines (`ps -ww -eo pid,user,lstart,args`),
+end each `kestrike-reconciler run` of the zone by its PID and take
+nothing over while one remains. A disabled unit also starts where a
+person starts it or where another unit that starts names it in `Wants=`
+or `Requires=`: `disable` removes the links that the unit's `[Install]`
+section made and holds off no other start.
+`systemctl list-dependencies --reverse kestrike-reconciler` on that host
+lists the units that pull the unit in. Where step R1 of
 `docs/runbooks/failover/RB-store-degraded.md` holds the unit of that host,
 take no zone over until the hold has ended, since the step's rollback
 enables and starts that unit. Then bring that host's `watermark`, as its
@@ -1627,8 +1638,12 @@ host:
 
 ```sh
 install -d -o kestrike-reconciler -g kestrike-reconciler -m 0700 /var/lib/kestrike-reconciler
-sudo -u kestrike-reconciler kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
+sudo -u kestrike-reconciler /usr/local/bin/kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 ```
+
+The `init` line names the executable by its whole path, the file the
+unit's `ExecStart=` names, so the command runs the installed file
+whatever `PATH` the `sudo` policy gives it.
 
 Last, make the service manager read the unit file and enable the unit,
 which also starts it:
@@ -1676,19 +1691,34 @@ The unit sets no `LimitNOFILE=`, `TasksMax=` or `MemoryMax=`. A site that
 adds one keeps it above what a run takes:
 
 - Descriptors. A run that holds one idle connection for each of its three
-  clients holds nine between ticks: its three standard streams, two on the
-  state directory, `watermark` and the three connections. A status publish
-  opens a tenth, each credential refresh in flight one more, and a name
+  clients holds ten between ticks: its three standard streams, three on
+  the state directory, `watermark` and the three connections. Each tick's
+  reread of the directory file opens two more for the read, a status
+  publish opens an eleventh, one staged file at a time, each credential
+  refresh in flight one more, and a name
   lookup in flight opens descriptors of its own. A whole replace of
   `watermark`, which a raise makes where it brings two or more new marks or
   finds no free slot, opens its staging file and its directory on top of
   those. These are counts of the runs measured and no bound of a run. The
   operation that meets a limit names the exit. An open of the state
-  directory's files at a start or at a publish ends the run at exit 4 with
+  directory's files at a start ends the run at exit 4 with
   `Too many open files (os error 24)` on the state directory's line, and
-  the unit leaves exit 4 to an operator: in the runs measured a limit of 8
-  or 9 ended the run so, 10 ran, and 10 ended it so once a credential
-  refresh was in flight. A whole replace that meets the limit fails its
+  so does a status publish on a tick after which the store client reads
+  admitted; a publish that meets the limit on the withdrawing tick is
+  named on standard error and the run exits 3. The unit leaves both exits
+  to an operator. A reread of the directory file that meets the limit
+  ends no run: the tick names the file with
+  `Too many open files (os error 24)` on standard error and its status
+  line reads `shards=0`, and so does each later tick under that limit. The
+  child process of the crate's service cases (`runs::child` in
+  `crates/kestrike-reconciler/tests/service.rs`), which runs the loop over
+  fakes that hold no
+  connection, held seven descriptors, the ten less the three connections:
+  under a limit of 7 it ended at its start with exit 4, under 8 it ran and
+  each tick's reread of the directory file failed so, and under 9 it ran
+  whole. With the three connections held those limits are 10, 11 and 12,
+  and no run of the three clients under a limit stands behind that sum. A
+  whole replace that meets the limit fails its
   raise: the store client withdraws under `Log` and the run exits 3, so
   read the unit's descriptor limit ahead of a repair of the disk behind a
   `Log` withdrawal.
