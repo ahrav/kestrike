@@ -274,6 +274,22 @@ fn a_namespace_mismatch_lists_32_reports_and_counts_the_rest() {
     mixed.extend(strays(33));
     mixed.push("claimed".to_owned());
     assert_eq!(namespace_gaps(&mixed, &ids), got(32, " and 1 more"));
+
+    let many: Vec<Text> = (0..40).map(|at| Text::from(format!("m{at}"))).collect();
+    let expected: Vec<String> = std::iter::once("'namespace tools ready'".to_owned())
+        .chain((0..40).map(|at| format!("'namespace m{at} passed'")))
+        .collect();
+    let gaps = namespace_gaps(&strays(33), &many);
+    let opening = format!(
+        "namespace witnesses differ: expected [{}], got ['namespace stray 0', ",
+        expected.join(", ")
+    );
+    assert!(gaps[0].starts_with(&opening), "{}", gaps[0]);
+    assert!(
+        gaps[0].ends_with("'namespace stray 31'] and 1 more"),
+        "{}",
+        gaps[0]
+    );
 }
 
 /// `over_lines` holds from one line past 1,048,576 on. It counts the lines of `console_lines`, a

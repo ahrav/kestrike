@@ -1442,7 +1442,8 @@ fn a_console_of_namespace_reports_gives_a_mismatch_gap_inside_the_child_s_reply(
     assert!(reply > 32 * 65_000 * 12, "a reason of {reply} bytes");
     let listed = "namespace witnesses differ: expected ['namespace tools ready', \
                   'namespace ns::one passed'], got ['namespace 0 ";
-    assert!(mismatch.starts_with(listed), "{}", &mismatch[..160]);
+    let shown: String = mismatch.chars().take(160).collect();
+    assert!(mismatch.starts_with(listed), "{shown}");
     assert!(mismatch.ends_with("'] and 68 more"));
 }
 

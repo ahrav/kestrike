@@ -375,8 +375,6 @@ fn served(evidence: &str, receipt: Option<&str>, words: &[&str]) -> (Vec<bool>, 
     (bounded, document)
 }
 
-/// A reading child runs no judge, so it opens no committed input of the checkout: no writer
-/// finds a reader at the inventory's FIFO while the child reads its artifact.
 #[test]
 fn a_reading_child_opens_no_inventory_of_the_checkout() {
     let words = [READ, "EVIDENCE", "r1", "unselected", "classify"];
