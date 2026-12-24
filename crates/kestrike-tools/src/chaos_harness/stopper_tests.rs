@@ -251,6 +251,27 @@ fn a_kept_status_reads_as_exit_0_and_a_stop_as_its_negated_signal() {
     ended(&command, Reach::Group).expect("the command is killed and reaped");
 }
 
+#[test]
+fn the_first_sigterm_sets_sigkill_one_stop_wait_ahead_and_a_later_sigterm_keeps_that_instant() {
+    let wait = Duration::from_millis(1200);
+    let interrupt = Interrupt::new();
+    let mut stopper = Stopper::within(&interrupt, &seconds(3600), wait);
+    let command = sleeping("30");
+    let before = Instant::now();
+    let first = stopper.terminate(&command);
+    let (after, set) = (Instant::now(), stopper.kill_at);
+    let second = stopper.terminate(&command);
+    let kept = stopper.kill_at;
+    ended(&command, Reach::Group).expect("the command is killed and reaped");
+    assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+    let set = set.expect("the first SIGTERM sets the instant of SIGKILL");
+    assert!(
+        set >= before + wait && set <= after + wait,
+        "SIGKILL is due {wait:?} behind the first SIGTERM"
+    );
+    assert_eq!(kept, Some(set), "a later SIGTERM keeps that instant");
+}
+
 /// Under an ignored SIGCHLD the frozen script's `Stopper.run` reads exit 0 for a command its
 /// SIGKILL ends, and its `killpg` reaches the group of a command that runs.
 #[test]
