@@ -19,14 +19,13 @@
 //!   takeover or a restart ages out before it counts.
 //! - Every shard outside the served class takes an exception row, and so does a served shard whose standby is past
 //!   its target, so an operator can name each shard with no standby ([`ExceptionRow::admits`]).
-//! - LOST-CARRIED: the [`Memory`] keeps, per shard, the active volume whose judgement last read lost, with a flag.
-//!   A failed volume listing carries the lost count and sets the flag when the shard's records name the kept volume
-//!   as active and its health is unjudged. When the volume listing is complete, the flag is set and the listing shows
-//!   the kept active volume in state `error`, an impaired or unjudged health result for that volume counts as lost
-//!   and clears the shard's entry. A judgement
-//!   that reads the volume lost keeps the entry with its flag clear. A tick that cannot read the shard keeps the
-//!   entry and sets its flag while its volume listing failed or shows the kept volume in state `error`, and drops
-//!   the entry when its complete listing shows that volume in another state.
+//! - LOST-CARRIED: the [`Memory`] keeps, per shard, the active volume whose judgement last read lost. While the
+//!   shard's records name the kept volume active, it counts as lost on a tick whose volume listing failed and left
+//!   its health unjudged, and on a tick whose complete listing shows it in state `error` with an impaired or
+//!   unjudged health. Each tick that counts the volume lost keeps the entry, and every other tick that reads the
+//!   shard drops it. A tick that cannot read the shard keeps the entry while its volume listing failed or shows
+//!   the kept volume in state `error`. A complete listing that omits the volume or lists it in another state
+//!   clears the entry.
 //! - The [`Memory`] keeps, per shard with an exception row, the loop time it was first observed in its class (for a
 //!   served shard, served and past its target), per stale host and shard the loop time it was first observed
 //!   stale, and per shard of ENROLLING-PAST the loop time its run began, and drops every entry the tick left out but
@@ -86,10 +85,8 @@ pub struct Memory {
     /// The run list the last tick replaced. The next builder empties it and fills it with its own runs, so a tick
     /// whose runs fit the list's capacity allocates nothing for them.
     spare: Vec<(Shard, u64)>,
-    /// LOST-CARRIED: per shard, the active volume its last judgement read lost, and whether the shard has passed a
-    /// tick since that judgement whose volume listing failed or that could not read the shard. A tick that could
-    /// not read the shard drops the entry when its complete listing shows the volume out of state `error`.
-    lost: BTreeMap<Shard, (VolumeId, bool)>,
+    /// LOST-CARRIED: per shard, the active volume whose judgement last read lost.
+    lost: BTreeMap<Shard, VolumeId>,
 }
 
 impl Memory {
@@ -164,7 +161,7 @@ pub struct Builder<'a> {
     /// shard, as [`Memory`] keeps it.
     enrolling: Vec<(Shard, u64)>,
     /// These entries replace [`Memory::lost`] at the end of the tick.
-    lost: BTreeMap<Shard, (VolumeId, bool)>,
+    lost: BTreeMap<Shard, VolumeId>,
     errored: BTreeSet<VolumeId>,
     rows: Vec<ExceptionRow>,
     /// The highest attempt counter, generation and next LSN over the shard records read, `None` before the first.
@@ -422,10 +419,10 @@ impl<'a> Builder<'a> {
             });
         }
         let Some(records) = records else {
-            if let Some(&(volume, _)) = self.memory.lost.get(&status.shard)
+            if let Some(&volume) = self.memory.lost.get(&status.shard)
                 && (!self.part.flags.volumes || self.errored.contains(&volume))
             {
-                self.lost.insert(status.shard, (volume, true));
+                self.lost.insert(status.shard, volume);
             }
             return class;
         };
@@ -476,22 +473,20 @@ impl<'a> Builder<'a> {
     fn carried(&mut self, shard: Shard, records: &ShardRecords) -> Option<Health> {
         let read = records.judgement.health;
         let volume = records.record.active;
-        let kept = self.memory.lost.get(&shard).filter(|kept| kept.0 == volume);
-        let failed = kept.map(|kept| kept.1);
+        let kept = self.memory.lost.get(&shard) == Some(&volume);
         let listed = self.part.flags.volumes;
         let errored = self.errored.contains(&volume);
-        let (health, keep) = match (read, failed) {
-            (Some(Health::Lost), _) => (read, Some(false)),
-            (None, Some(_)) if !listed => (Some(Health::Lost), Some(true)),
-            (None | Some(Health::Impaired), Some(true)) if listed && errored => {
-                (Some(Health::Lost), None)
-            }
-            _ => (read, None),
+        let lost = match read {
+            Some(Health::Lost) => true,
+            None if !listed => kept,
+            None | Some(Health::Impaired) if listed && errored => kept,
+            _ => false,
         };
-        if let Some(failed) = keep {
-            self.lost.insert(shard, (volume, failed));
+        if !lost {
+            return read;
         }
-        health
+        self.lost.insert(shard, volume);
+        Some(Health::Lost)
     }
 
     /// ENROLLING-PAST for one shard. A shard that reads `enrolling` with its exposure clock open (`exposed`) keeps the

@@ -2092,3 +2092,114 @@ fn a_volume_a_complete_listing_shows_recovered_under_a_failed_store_read_confirm
     assert_eq!(lost, [0, 1, 0, 0, 1]);
     assert_eq!(fired_on_parts("volume-lost", &parts), 2);
 }
+
+fn lost_counts_across_late_ticks(late: &[u64]) -> (Vec<u32>, usize) {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::report::status::health_at;
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    fixture.world.volume(volume(1), super::observe::error());
+    let mut now_us = START + 200 * S;
+    let mut parts = Vec::new();
+    for step in 0..12 {
+        now_us += if late.contains(&step) { 25 * S } else { 10 * S };
+        parts.push(tick(&mut fixture, now_us).part);
+    }
+    let lost = (parts.iter())
+        .map(|part| part.volumes[health_at(Some(Health::Lost))])
+        .collect();
+    (lost, fired_on_parts("volume-lost", &parts))
+}
+
+#[test]
+fn a_volume_that_stays_lost_fires_volume_lost_once_through_ticks_that_start_outside_the_listing_gap()
+ {
+    let runs: Vec<(Vec<u32>, usize)> = [&[4][..], &[4, 6, 8], &[4, 5, 6]]
+        .iter()
+        .map(|late| lost_counts_across_late_ticks(late))
+        .collect();
+    let fired: Vec<usize> = runs.iter().map(|(_, fired)| *fired).collect();
+    assert_eq!(
+        fired,
+        [1, 1, 1],
+        "one volume, in state `error` on every tick, with late ticks [4], [4, 6, 8] and [4, 5, 6]: the lost \
+         counts and firings read {runs:?}"
+    );
+}
+
+fn lost_counts_across_unreached_ticks(unreached: &[u64]) -> (Vec<u32>, usize) {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::report::status::health_at;
+    use crate::storage::store::sim::Arm;
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    fixture.world.volume(volume(1), super::observe::error());
+    let mut parts = Vec::new();
+    for step in 0..12 {
+        let down = unreached.contains(&step);
+        fixture.world.faults.volumes = down;
+        if down {
+            fixture.store.schedule(Arm::Unavailable);
+        }
+        let part = tick(&mut fixture, START + (200 + step * 10) * S).part;
+        assert_eq!(part.flags.store, !down, "step {step}");
+        assert_eq!(part.flags.volumes, !down, "step {step}");
+        parts.push(part);
+    }
+    let lost = (parts.iter())
+        .map(|part| part.volumes[health_at(Some(Health::Lost))])
+        .collect();
+    (lost, fired_on_parts("volume-lost", &parts))
+}
+
+#[test]
+fn a_volume_that_stays_lost_fires_volume_lost_once_through_ticks_that_read_neither_the_store_nor_the_volumes()
+ {
+    let runs: Vec<(Vec<u32>, usize)> = [&[4][..], &[4, 5, 6], &[4, 7]]
+        .iter()
+        .map(|unreached| lost_counts_across_unreached_ticks(unreached))
+        .collect();
+    let fired: Vec<usize> = runs.iter().map(|(_, fired)| *fired).collect();
+    assert_eq!(
+        fired,
+        [1, 1, 1],
+        "one volume, in state `error` on every tick, with unreached ticks [4], [4, 5, 6] and [4, 7]: the lost \
+         counts and firings read {runs:?}"
+    );
+}
+
+#[test]
+fn the_tick_behind_a_standstill_reads_the_shard_volume_impaired_and_plans_no_replacement_on_the_carried_count()
+ {
+    use crate::failover::report::status::health_at;
+    use crate::failover::zone_loop::plan::Step;
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    fixture.world.volume(volume(1), super::observe::error());
+    let mut now_us = START + 200 * S;
+    let mut read = Vec::new();
+    for step in 0..6 {
+        now_us += if step == 4 { 25 * S } else { 10 * S };
+        let tick = tick(&mut fixture, now_us);
+        let row = &tick.survey.status().shards[0];
+        assert_eq!(row.shard, Shard::new(1).unwrap(), "step {step}");
+        let replaces = (tick.survey.plan().steps.iter())
+            .filter(|step| matches!(step, Step::Replace { .. }))
+            .count();
+        let counted = tick.part.volumes[health_at(Some(Health::Lost))];
+        read.push((row.state == ShardState::VolumeImpaired, replaces, counted));
+    }
+    assert_eq!(
+        read,
+        [
+            (true, 0, 0),
+            (false, 1, 1),
+            (false, 1, 1),
+            (false, 1, 1),
+            (true, 0, 1),
+            (false, 1, 1),
+        ],
+        "(the shard reads `VolumeImpaired`, replacements planned, volumes counted lost) on each tick; tick 4 \
+         starts 25 s behind tick 3"
+    );
+}
