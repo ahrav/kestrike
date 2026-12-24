@@ -85,6 +85,10 @@ pub(super) const ADDRESS: &str = "a run of backticks behind a bare address; a Ma
      word tables read sets white space between an address and a code span, \
      since a page links an address through a backtick that follows it";
 
+pub(super) const SWALLOWED: &str = "a `[` behind a bare address; a Markdown document that the word tables read sets \
+     white space between an address and a `[`, since a page links an address through \
+     a `[` that follows it and shows the parentheses behind them";
+
 pub(super) const UNPAIRED: &str = "a run of backticks that no run of its length follows on the line; a \
      Markdown document that the word tables read opens and closes each \
      code span on one line, so the reader pairs the runs as a page does";
@@ -454,12 +458,7 @@ fn spans(line: &str) -> Result<Vec<Range<usize>>, &'static str> {
                     return Err(LONG);
                 }
                 let from = found.last().map_or(0, |span| span.end);
-                let word = line[from..at]
-                    .rsplit([' ', '\t'])
-                    .next()
-                    .unwrap_or_default();
-                let word = word.to_ascii_lowercase();
-                if ADDRESSES.iter().any(|mark| word.contains(mark)) {
+                if addressed(&line[from..at]) {
                     return Err(ADDRESS);
                 }
                 let Some(close) = closer(bytes, at + length, length) else {
@@ -472,6 +471,12 @@ fn spans(line: &str) -> Result<Vec<Range<usize>>, &'static str> {
         }
     }
     Ok(found)
+}
+
+fn addressed(ahead: &str) -> bool {
+    let word = ahead.rsplit([' ', '\t']).next().unwrap_or_default();
+    let word = word.to_ascii_lowercase();
+    ADDRESSES.iter().any(|mark| word.contains(mark))
 }
 
 fn closer(bytes: &[u8], mut at: usize, length: usize) -> Option<usize> {
@@ -530,7 +535,7 @@ fn prose(
     }
     let mut destinations = Vec::new();
     let mut spans = spans.iter().peekable();
-    let mut at = 0;
+    let (mut at, mut from) = (0, 0);
     while at < bytes.len() {
         while spans.peek().is_some_and(|span| span.end <= at) {
             spans.next();
@@ -539,6 +544,7 @@ fn prose(
             && span.start <= at
         {
             at = span.end;
+            from = at;
             continue;
         }
         match (bytes[at], bytes.get(at + 1)) {
@@ -553,6 +559,9 @@ fn prose(
             }
             (b'|', _) if tabled && separates(bytes, at) => brackets.carried = brackets.open,
             (b'[', _) if !escaped(bytes, at) => {
+                if addressed(&line[from..at]) {
+                    return Err(SWALLOWED);
+                }
                 brackets.fresh |= brackets.dead > 0;
                 brackets.open += 1;
             }

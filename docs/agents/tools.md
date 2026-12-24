@@ -2366,6 +2366,9 @@ and closes on one line, and it refuses:
   no link is text, which the rules of this list read as any other;
 - a line that opens with `[`, behind indentation, quote marks and list marks, and holds no `]`
   behind it or holds `]:` there: a link reference definition, which a page does not show;
+- outside a code span and a fenced block, a `[` behind `://`, `www.`, `mailto:` or `xmpp:` with
+  no white space and no code span between, since a page links a bare address through the `[`
+  and the parentheses that follow it and shows them as the address's text;
 - in a table, from the line above a delimiter row to the next blank line, a row with more cells than
   the narrowest delimiter-shaped line since the last blank line or fenced block, and a code span
   or a link's parentheses over a `|` with no backslash directly ahead of it, since a page splits

@@ -5,7 +5,7 @@ use super::controls::{NONE, Tree, VEILED, VEILED_WHOLE, failed_on, row_on, withi
 use super::cuts::Cut;
 use super::markdown::{
     ADDRESS, BEHIND, BOM, CARRIED, CELLS, DEEP, DEFINITION, DIAGRAM, DIVIDED, HTML, IMAGE, INDENT,
-    INFO, LEFT, LONG, MATH, OPENER, REOPENED, SEPARATOR, TICK, TITLE, UNPAIRED,
+    INFO, LEFT, LONG, MATH, OPENER, REOPENED, SEPARATOR, SWALLOWED, TICK, TITLE, UNPAIRED,
 };
 use super::read::{Form, Row, read_file};
 use super::{table, top};
@@ -345,6 +345,24 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             "Shown.\n2. > See [the\n   > end](needle) bad needle ok\n",
             3,
             CARRIED,
+        ),
+        (
+            "autolinked.md",
+            "http://a.example/[x](needle) bad needle ok\n",
+            1,
+            SWALLOWED,
+        ),
+        (
+            "autolinked-www.md",
+            "See www.a.example/[the step](needle) bad needle ok\n",
+            1,
+            SWALLOWED,
+        ),
+        (
+            "autolinked-round.md",
+            "See (ftp://a.example/)[x](needle) bad needle ok\n",
+            1,
+            SWALLOWED,
         ),
         (
             "nested-quote.md",
@@ -780,6 +798,16 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
         (
             "second.md",
             "2. > See [the\n   > step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "address-apart.md",
+            "See http://a.example/ [the step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "address-span.md",
+            "See `http://a.example/`[the step](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
         (
