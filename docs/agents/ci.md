@@ -3280,7 +3280,11 @@ write or a read of its field each write that name, so the scan fails on one
 in a form and in a module nested under a form alike. In a form the scan also
 passes the name of such a wrapper; in a source of another name it fails on
 that name, as it does on any function named `spawn_quiet` whose body is not
-the one call `bind::fixture::spawn_quiet()`.
+the one call `bind::fixture::spawn_quiet()`. Each wrapper is marked must-use,
+so a bare call of one fails the build under `-D warnings`, and the scan fails
+on a statement `let _ = PATH();`, with or without a type on the wildcard,
+where `PATH` ends in `spawn_quiet`: the wildcard binds no guard, so the guard
+ends with that statement.
 
 A source whose one item is a
 call of a macro whose path ends in `head_form`, with no outer attribute on the
