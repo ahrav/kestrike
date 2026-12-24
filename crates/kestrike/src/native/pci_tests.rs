@@ -283,7 +283,10 @@ fn a_mount_at_reset_is_refused_by_the_rule_of_covers() {
 #[test]
 fn an_unreadable_or_a_malformed_mount_table_is_refused() {
     for (table, said) in [
-        (None, "the mount table is unreadable"),
+        (
+            None,
+            "the mount table is unreadable: No such file or directory (os error 2)",
+        ),
         (
             Some("a record with no separator\n"),
             "the mount table is malformed",
