@@ -3994,6 +3994,21 @@ const MANY_THREADS: &str = "    Finished `test` profile [unoptimized + debuginfo
                             ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5464 \
                             filtered out; finished in 15.80s\n\n";
 
+const RECORDED_TENURE: Family = Family {
+    binds_traces: Traces::Bound(|_| {
+        let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+        let (_, steps, _) = dispatched(core);
+        let traces = steps?.into_iter().flatten().enumerate().map(|(at, steps)| {
+            let mut metadata = Object::new();
+            metadata.insert("steps", Value::Integer(steps));
+            Trace::new(format!("trace-{at}"), "tenure.qnt", metadata)
+        });
+        Declaration::new("traces", "meta", traces.collect::<Result<_, _>>()?)
+    }),
+    ..crate::quint_check::tenure::FAMILY
+};
+const RECORDED_REPLAYS: Dispatch = Dispatch(&[("tenure", &RECORDED_TENURE)]);
+
 #[test]
 fn a_replay_s_credit_holds_each_line_of_libtest_to_the_case_s_test() {
     let session = recorded_session();
@@ -4002,8 +4017,11 @@ fn a_replay_s_credit_holds_each_line_of_libtest_to_the_case_s_test() {
         "the_connect_replay_reaches_every_action",
         "0 failed; 0 ignored",
     );
-    let judged =
-        |row: &Value, log: &str| judge(&DISPATCH, &case(row), log, get(row, "status"), &session);
+    let judged = |row: &Value, log: &str| {
+        let tenure = case(row).fields().family == "tenure";
+        let dispatch = if tenure { &RECORDED_REPLAYS } else { &DISPATCH };
+        judge(dispatch, &case(row), log, get(row, "status"), &session)
+    };
     let foreign = |name: &str, other: &str, own: &str| {
         Err(Refused::Mismatch(format!(
             "{name}: the log holds the line of the test {other}, and the case's test is {own}"
@@ -4324,7 +4342,8 @@ fn a_refusal_cuts_each_number_name_and_label_of_the_log_at_200_characters() {
 fn libtest_s_notice_of_a_slow_test_is_held_to_the_case_s_test() {
     let session = recorded_session();
     let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
-    let judged = |log: &str| judge(&DISPATCH, &case(core), log, get(core, "status"), &session);
+    let status = get(core, "status");
+    let judged = |log: &str| judge(&RECORDED_REPLAYS, &case(core), log, status, &session);
     let recorded = rejudged(core, text(get(core, "log")));
     assert!(recorded.is_ok(), "{recorded:?}");
     let own = "failover::tenure_replay_tests::generated_tenure_traces_replay";
@@ -4356,7 +4375,8 @@ const QUIET: &str = "\nrunning 1 test\ncore replay: traces=22 actions=226 agreem
 fn a_replay_s_log_that_holds_libtest_s_count_of_its_tests_names_the_case_s_test() {
     let session = recorded_session();
     let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
-    let judged = |log: &str| judge(&DISPATCH, &case(core), log, get(core, "status"), &session);
+    let status = get(core, "status");
+    let judged = |log: &str| judge(&RECORDED_REPLAYS, &case(core), log, status, &session);
     let recorded = rejudged(core, text(get(core, "log")));
     assert!(recorded.is_ok(), "{recorded:?}");
     assert!(!text(get(core, "log")).contains("running"));
