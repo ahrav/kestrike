@@ -282,7 +282,9 @@ pub fn parse_summaries(run: &Text) -> Result<Vec<(String, Summary)>, Error> {
         verdict: None,
         overflow: None,
     };
-    for line in run.lines() {
+    for range in run.line_ranges() {
+        let mut line = Text::new();
+        line.push_range(run, range);
         parser.read(&line.strip())?;
     }
     parser.commit();

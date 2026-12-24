@@ -418,20 +418,9 @@ impl Text {
     /// `splitlines` follows Python's `str.splitlines()`: `\r\n` counts as one terminator, and
     /// `is_line_break` identifies the single-code-point terminators. Each line excludes its terminator.
     pub fn splitlines(&self) -> Vec<Self> {
-        self.lines().collect()
-    }
-
-    /// `lines` yields the lines of [`Text::splitlines`] in order, slicing each line on demand.
-    pub(crate) fn lines(&self) -> impl Iterator<Item = Self> + '_ {
         self.line_ranges()
             .map(|line| self.slice(line.start, line.end))
-    }
-
-    /// `lines_within` returns the lines of [`Text::splitlines`] for a text of at most `most` lines and
-    /// `None` for a longer text. It counts up to `most + 1` lines before it slices the first.
-    pub(crate) fn lines_within(&self, most: usize) -> Option<Vec<Self>> {
-        let fits = self.line_ranges().nth(most).is_none();
-        fits.then(|| self.splitlines())
+            .collect()
     }
 
     /// `line_ranges` yields the byte range of each line that [`Text::splitlines`] returns, in order.
