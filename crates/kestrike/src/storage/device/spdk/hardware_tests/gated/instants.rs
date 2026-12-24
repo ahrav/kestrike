@@ -593,10 +593,11 @@ pub(crate) fn ask(dir: &Path, base: &Base, ordinal: u64) -> Result<u64, String> 
 }
 
 /// `ask_for` publishes an ask of the owner of start `ordinal` and returns its number: one above the higher of the
-/// ask that stands and the ask that the owner's record states as answered. The owner answers an ask whose number
-/// is above the last it answered, and the record of a pass instant's hold that follows the answer states that
-/// number too, so a command reads its answer in any record whose `ask` is its number or a higher one, and a
-/// number that a record already answers is not given again where the ask's entry is gone.
+/// ask that stands and the number that the owner's record states, whatever that record's word. The owner
+/// answers an ask whose number is above the last it answered, and the record of a pass instant's hold states the
+/// number of the last ask the owner answered, so that no number is given again where the ask's entry is gone and
+/// a reader sees that the ask was answered. The record is the ask's answer only where its word is [`ASKED`]: a
+/// hold's record states a later turn of its owner, and no reader takes it for the answer by its number.
 ///
 /// The number confirms that the ask was written, and no more. Behind a publication of its record that failed,
 /// the owner tries none again in its tenure: a later ask then gets no answer, and its asker ends at its limit.
@@ -1037,8 +1038,10 @@ pub(crate) struct Watch {
 impl Watch {
     /// `of` builds the watch of start `ordinal` over a pattern of `keys` keys. Where [`earlier`] finds a start the
     /// tenure stands behind, the watch arms no hold, of a held instant or of a pass instant, and takes the ranges
-    /// that start's record of a hold names; an answer to an ask is a snapshot of a tenure that served on and shows
-    /// nothing of how its fill in flight ended, so the watch takes no range from one. `park` runs once, behind the
+    /// that start's record names where it is a parked owner's hold, as [`Record::parks`] reads its word. An
+    /// answer to an ask and a pass instant's hold are each a record of a tenure that served on and show nothing
+    /// of how its fill in flight ended, so the watch takes no range from either, whatever number it states.
+    /// `park` runs once, behind the
     /// attempt of a hold at a held instant to publish its record, whether or not a record stands, and does not
     /// return while the tenure serves: the unit's hook returns only with the process's end, and a case's raises
     /// the tenure's stop before it returns.
