@@ -4432,12 +4432,13 @@ fn reset_stopped_behind_its_first_removal(lock: &mut Held) -> (Result<usize, Str
 /// open takes for a first run beside a local record. The reset refuses the plan instead: it reaches no
 /// removal, every entry of both directories stands, each entry of the store directory with the bytes it
 /// held, its line names the entry, and the open that refused before still refuses, writing nothing. With
-/// the entry removed by hand, as the line says, the reset completes and the next run is a first run.
-fn plan_refused(
+/// the entry taken away by `leaves`, as the line says, the reset completes and the next run is a first run.
+fn plan_refused_then(
     name: &str,
     plant: impl FnOnce(&Path, &Path) -> PathBuf,
     entry: &str,
     (refusal, both): (&str, bool),
+    leaves: impl FnOnce(&Path),
 ) {
     let (state, mut lock) = shardless(name);
     let store = state.join(STORE_DIR);
@@ -4475,7 +4476,7 @@ fn plan_refused(
         "the refused reset left an entry of the store directory with other bytes"
     );
     assert_eq!([names(&store), names(&state)], stood, "no open writes");
-    fs::remove_file(planted).unwrap();
+    leaves(&planted);
     let left = names(&store).len() + names(&state).len() - ["bind.lock", STORE_DIR].len();
     assert_eq!(emptied(&mut lock, &[]), Ok(left), "the reset completes");
     assert_eq!(names(&store), [""; 0]);
@@ -4483,6 +4484,18 @@ fn plan_refused(
     assert_eq!(first.epoch().get(), 2, "a first run behind the reset");
     drop(lock);
     remove(&state);
+}
+
+/// [`plan_refused_then`] with the entry removed by hand.
+fn plan_refused(
+    name: &str,
+    plant: impl FnOnce(&Path, &Path) -> PathBuf,
+    entry: &str,
+    refusal: (&str, bool),
+) {
+    plan_refused_then(name, plant, entry, refusal, |planted| {
+        fs::remove_file(planted).unwrap();
+    });
 }
 
 /// A second name of the watermark's file, for which both opens refuse the store: in the store directory,
@@ -4925,7 +4938,9 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_stagi
 /// with the conversion's own file at the displaced name. The next open converts the watermark, the
 /// conversion refuses over the entry, and both opens refuse the store for that entry alone. The reset's
 /// order removes the entry ahead of the local records, so the reset refuses the plan with nothing removed
-/// and names the displaced name. Beside a watermark of the format this build writes, which no open
+/// and names the displaced name. Its line tells a move of the entry out of the store directory, to a place
+/// the reset does not empty: with the entry moved so, the reset completes, and the moved file holds the
+/// bytes that stood at the displaced name. Beside a watermark of the format this build writes, which no open
 /// converts, the same entry refuses no plan: the reset completes, and the next run is a first run. Where the
 /// look's load of that watermark fails at the lookup of the log's user, the look reads no format and refuses
 /// the plan over the entry, as over a watermark the open converts.
@@ -4935,6 +4950,7 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     use crate::storage::store::OWNER_ERRNO;
 
     let displaced = "the displaced name \"watermark.displaced\" of its watermark";
+    let out = "move that entry out of the store directory, to a place this reset does not empty,";
     let converted = Watermark::default().encode().unwrap();
     let own = converted.clone();
     let interrupted = move |state: &Path, store: &Path| {
@@ -4945,7 +4961,9 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
         staged(&displaced, &own);
         displaced
     };
-    plan_refused(
+    let aside = state("reset-plan-displaced-aside");
+    let saved = aside.join("watermark.displaced");
+    plan_refused_then(
         "reset-plan-displaced",
         interrupted,
         displaced,
@@ -4953,7 +4971,14 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
             "the displaced name \"watermark.displaced\" holds an entry",
             true,
         ),
+        |planted| fs::rename(planted, &saved).unwrap(),
     );
+    assert_eq!(
+        fs::read(&saved).ok().as_ref(),
+        Some(&converted),
+        "the entry moved out of the store directory, behind the reset"
+    );
+    remove(&aside);
     let (state, mut lock) = shardless("reset-plan-displaced-unconverted");
     let store = state.join(STORE_DIR);
     fs::write(state.join("authority"), b"a local record").unwrap();
@@ -4964,7 +4989,7 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     assert_eq!(OWNER_ERRNO.take(), None, "the look's load ran the lookup");
     let ended = ended.unwrap_err();
     assert!(
-        ended.contains(displaced) && ended.contains("so nothing is removed"),
+        ended.contains(displaced) && ended.contains("so nothing is removed") && ended.contains(out),
         "{ended}"
     );
     assert!(!removal, "the refused plan reached no removal");
