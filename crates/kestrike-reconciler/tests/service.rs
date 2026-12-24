@@ -2195,8 +2195,11 @@ mod long_ticks {
     struct Shape {
         read_us: u64,
         publish_us: u64,
+        print_us: u64,
         line_us: u64,
         pause_us: u64,
+        instances_us: u64,
+        instance_wait_us: u64,
         listing_us: u64,
         wait_us: u64,
         fail: bool,
@@ -2261,6 +2264,30 @@ mod long_ticks {
         listings: usize,
         extra: Rc<Cell<u64>>,
         shape: Shape,
+    }
+
+    struct Listed {
+        listings: usize,
+        extra: Rc<Cell<u64>>,
+        shape: Shape,
+    }
+
+    impl Refused for Listed {
+        fn refused(&self) -> Option<String> {
+            None
+        }
+    }
+
+    impl InstanceSource for Listed {
+        fn instances(&mut self, _: Zone) -> Result<Vec<Instance>, Unlisted> {
+            self.listings += 1;
+            let wait_us = match self.listings {
+                2 => self.shape.instance_wait_us,
+                _ => 0,
+            };
+            (self.extra).set(self.extra.get() + self.shape.instances_us + wait_us);
+            Ok(Vec::new())
+        }
     }
 
     impl Refused for Erring {
@@ -2346,7 +2373,11 @@ mod long_ticks {
             extra: extra.clone(),
             shape,
         };
-        let instances = FakeInstances(Log::default(), false);
+        let instances = Listed {
+            listings: 0,
+            extra: extra.clone(),
+            shape,
+        };
         let published = || {
             let document = fs::read(scratch.join("state").join("status.json")).ok()?;
             serde_json::from_slice::<Value>(&document).ok()?["tick"].as_u64()
@@ -2355,10 +2386,17 @@ mod long_ticks {
             let log = fs::read_to_string(scratch.join("stderr")).unwrap();
             log.matches("published and printed").count() as u64
         };
+        let printed = || {
+            let log = fs::read_to_string(scratch.join("stdout")).unwrap();
+            log.lines().filter(|line| line.starts_with("tick=")).count() as u64
+        };
         let clock = || {
             let mut now = reads.get() * shape.read_us + extra.get();
             if shape.publish_us > 0 {
                 now += published().unwrap_or(0) * shape.publish_us + lines() * shape.line_us;
+            }
+            if shape.print_us > 0 {
+                now += printed() * shape.print_us;
             }
             Ok(now)
         };
@@ -2384,6 +2422,7 @@ mod long_ticks {
         let init = command("init", &config);
         assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
         let stderr = fs::File::create(scratch.path().join("stderr")).unwrap();
+        let stdout = fs::File::create(scratch.path().join("stdout")).unwrap();
         let mut command = Command::new("/proc/self/exe");
         command
             .args([
@@ -2395,7 +2434,7 @@ mod long_ticks {
             ])
             .env(CHILD, scratch.path())
             .env(SHAPE, serde_json::to_string(&shape).unwrap())
-            .stdout(Stdio::null())
+            .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr));
         let mut child = ServiceChild(command.spawn().unwrap());
         let code = exit_code(&mut child);
@@ -2525,6 +2564,10 @@ mod long_ticks {
         };
         let bound_us = 2 * DEADLINE_US + TICK_US;
         let waited = |wait_us| Shape { wait_us, ..base };
+        let ahead = Shape {
+            instance_wait_us: bound_us + 1,
+            ..base
+        };
         let late = [
             "VolumeImpaired",
             "VolumeImpaired",
@@ -2534,6 +2577,7 @@ mod long_ticks {
         let shapes = [
             ("wait-hour", waited(3_600_000_000), Some(late)),
             ("wait-past", waited(bound_us + 1), Some(late)),
+            ("wait-instances-past", ahead, Some(late)),
             ("wait-bound", waited(bound_us), None),
             ("wait-9900-ms", waited(9_900_000), None),
         ];
@@ -2547,14 +2591,56 @@ mod long_ticks {
                 continue;
             };
             assert_eq!(states, restarted, "{name}: {log}");
-            let line = format!("tick 2 made no progress for {} {STILL}", shape.wait_us);
+            let wait_us = shape.wait_us + shape.instance_wait_us;
+            let line = format!("tick 2 made no progress for {wait_us} {STILL}");
             assert_eq!(log.matches("made no progress").count(), 1, "{name}: {log}");
             assert!(log.contains(&line), "{name}: {log}");
-            let started_us = 7 * READ_US + shape.wait_us;
+            let started_us = 7 * READ_US + wait_us;
             let gap = format!("tick started {started_us} us after the previous one");
             assert_eq!(log.matches("tick started").count(), 1, "{name}: {log}");
             assert!(log.contains(&gap), "{name}: {log}");
         }
+    }
+
+    #[test]
+    fn two_listings_and_a_publish_and_its_print_each_end_the_time_a_standstill_counts() {
+        let base = Shape {
+            read_us: READ_US,
+            ..Shape::default()
+        };
+        let bound_us = 2 * DEADLINE_US + TICK_US;
+        let half_us = bound_us / 2 + 1;
+        let listings = Shape {
+            instances_us: half_us,
+            listing_us: half_us,
+            ..base
+        };
+        let published = Shape {
+            publish_us: half_us,
+            print_us: half_us,
+            ..base
+        };
+        for (name, shape) in [("marks-listings", listings), ("marks-print", published)] {
+            let (code, log, states) = run(name, 2, TICK_US, shape);
+            assert_eq!(code, Some(0), "{name}: {log}");
+            assert_eq!(states, CONTINUED, "{name}: {log}");
+            assert!(!log.contains("made no progress"), "{name}: {log}");
+            assert!(!log.contains("tick started"), "{name}: {log}");
+        }
+        let print_us = bound_us + 1;
+        let still = Shape { print_us, ..base };
+        let (code, log, states) = run("marks-print-still", 2, TICK_US, still);
+        assert_eq!(code, Some(0), "{log}");
+        assert_eq!(states, ["VolumeImpaired"; LAST_TICK], "{log}");
+        for tick in 1..=LAST_TICK {
+            let line = format!("tick {tick} made no progress for {print_us} {STILL}");
+            assert!(log.contains(&line), "{log}");
+        }
+        let gap = format!(
+            "tick started {} us after the previous one",
+            7 * READ_US + print_us
+        );
+        assert_eq!(log.matches(&gap).count(), LAST_TICK - 1, "{log}");
     }
 
     #[test]
