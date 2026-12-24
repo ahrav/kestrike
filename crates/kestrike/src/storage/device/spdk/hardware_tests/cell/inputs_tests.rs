@@ -1868,3 +1868,73 @@ fn the_stand_s_input_check_refuses_a_workload_with_a_composition_that_the_cell_s
     let admitted = on_low_cpus(|| super::measure::checked(&var).map(drop));
     assert_eq!(admitted, Ok(()), "a workload with no composition");
 }
+
+super::binding::head_form! {
+    const EBS_FULL: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../verification/measurement/targets/workload-ebs-full.json"
+    ));
+
+    fn full_tape([load, open, saturation]: [u64; 3], rate: u64) -> String {
+        use std::fmt::Write;
+        let mut text = format!(
+            "{{\"form\":1,\"kind\":\"ebs\",\"seed\":1,\"workload_sha256\":\"{ZEROS}\"}}\n"
+        );
+        writeln!(text, "{{\"section\":\"load\",\"rows\":{load}}}").unwrap();
+        for key in 0..load {
+            writeln!(text, "[null,\"fill\",{key},{},1]", key % 4).unwrap();
+        }
+        writeln!(text, "{{\"section\":\"open\",\"rows\":{open},\"rate\":{rate}}}").unwrap();
+        let mut misses = 0;
+        for at in 0..open {
+            let offset = u128::from(at) * 1_000_000 / u128::from(rate);
+            let loaded = at * 7919 % load;
+            let (word, key, version) = match (at % 18, at % 100) {
+                (0, _) => {
+                    misses += 1;
+                    ("get", load + misses - 1, 1)
+                }
+                (_, 1) => ("invalidate", loaded, 1),
+                (_, 2) => ("replace", loaded, at + 2),
+                _ => ("get", loaded, 1),
+            };
+            writeln!(text, "[{offset},\"{word}\",{key},{},{version}]", key % 4).unwrap();
+        }
+        writeln!(text, "{{\"section\":\"saturation\",\"rows\":{saturation}}}").unwrap();
+        for key in 0..saturation {
+            writeln!(text, "[null,\"get\",{key},{},1]", key % 4).unwrap();
+        }
+        text
+    }
+
+    #[test]
+    fn the_full_volume_ebs_workload_holds_the_rule_s_largest_population_and_passes_the_input_check_at_its_budget()
+     {
+        use super::owner::Composition;
+        use super::shape::{Arena, held};
+        let workload = Workload::parse(EBS_FULL.as_bytes()).unwrap();
+        let plan = workload.plan("ebs-full", workload.volume_bytes(), u64::MAX);
+        let composition = Composition {
+            retired_units: 531,
+            attach_budget: 1 << 29,
+        };
+        assert_eq!(plan.shape.composition, Some(composition));
+        assert_eq!((plan.shape.bytes, plan.population), (64 << 30, 978_469));
+        assert_eq!(workload.held(&plan.shape), Ok(()));
+        let stated = "\"population_objects\": 978469";
+        assert_eq!(EBS_FULL.matches(stated).count(), 1);
+        let more = EBS_FULL.replacen(stated, "\"population_objects\": 978470", 1);
+        let more = Workload::parse(more.as_bytes()).unwrap();
+        let over = more.plan("ebs-full", more.volume_bytes(), u64::MAX);
+        let refused = more.held(&over.shape).unwrap_err();
+        let named = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 978470 objects charge";
+        assert!(refused.starts_with(named), "{refused}");
+        assert_eq!(held(&plan.shape, composition.attach_budget, Arena::Cell), Ok(()));
+        let rows = workload.tape_rows();
+        assert_eq!(rows, [978_469, 360_000, 978_469]);
+        let tape = Tape::read(full_tape(rows, plan.rate).as_bytes(), rows).unwrap();
+        let sized = workload.sized(&plan, &tape).unwrap();
+        assert_eq!(sized.shape.keys, 978_469 + 20_000);
+        assert_eq!(held(&sized.shape, composition.attach_budget, Arena::Cell), Ok(()));
+    }
+}

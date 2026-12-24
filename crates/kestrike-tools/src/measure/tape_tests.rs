@@ -543,3 +543,46 @@ fn a_tape_with_no_composition_and_one_of_two_zero_shares_hold_gets_at_version_1_
         assert_eq!(text_of(&row[1]), word, "open row {i}");
     }
 }
+
+const EBS_FULL: &str =
+    include_str!("../../../../verification/measurement/targets/workload-ebs-full.json");
+
+#[test]
+fn seed_1_of_the_full_volume_ebs_workload_draws_each_mutation_within_a_tenth_of_its_share_of_the_rows_that_are_no_miss()
+ {
+    let made = Workload::read(EBS_FULL.as_bytes()).expect("the full-volume workload reads");
+    let composition = made.composition().expect("the file holds the member");
+    let population = made.population_objects();
+    let tape = tape(&made, 1);
+    let behind = tape
+        .lines()
+        .skip_while(|line| !line.starts_with("{\"section\":\"open\""));
+    let open = behind.skip(1).take_while(|line| line.starts_with('['));
+    let (mut rows, mut misses) = (0u64, 0u64);
+    let mut words: BTreeMap<&str, u64> = BTreeMap::new();
+    for row in open {
+        let mut columns = row.split(',');
+        let word = columns.nth(1).expect("a row holds its word");
+        let key = columns.next().expect("a row holds its key");
+        let key: u64 = key.parse().expect("a key is a whole number");
+        rows += 1;
+        misses += u64::from(word == "\"get\"" && key >= population);
+        *words.entry(word).or_default() += 1;
+    }
+    assert_eq!(rows, 360_000);
+    let counted: Vec<&str> = words.keys().copied().collect();
+    assert_eq!(counted, ["\"get\"", "\"invalidate\"", "\"replace\""]);
+    let shares = [
+        ("\"invalidate\"", composition.invalidate_share()),
+        ("\"replace\"", composition.replace_share()),
+    ];
+    for (word, share) in shares {
+        let expected = (rows - misses) * share.numerator() / share.denominator();
+        assert!(expected >= 1000, "premise: {word} is due {expected} rows");
+        let drawn = words[word];
+        assert!(
+            drawn.abs_diff(expected) * 10 <= expected,
+            "{word}: {drawn} rows beside {expected}"
+        );
+    }
+}
