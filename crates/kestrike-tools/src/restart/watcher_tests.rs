@@ -470,8 +470,9 @@ fn thread_end_ends_its_sleeper() {
     thread_end_ends_a_sleeper_started_within(BOUND);
 }
 
-/// The case takes the sleeper from its forking thread within `wait`. The kill it asserts stands
-/// behind that wait and keeps [`BOUND`].
+/// The case takes the sleeper from its forking thread within `wait` and then sees it sleep within
+/// `wait` again, both while that thread runs. The kill it asserts stands behind the thread's end
+/// and keeps [`BOUND`].
 fn thread_end_ends_a_sleeper_started_within(wait: Duration) {
     let (started, taken) = mpsc::channel();
     let (release, held) = mpsc::channel::<()>();
@@ -486,7 +487,7 @@ fn thread_end_ends_a_sleeper_started_within(wait: Duration) {
     let begun = Instant::now();
     while !sleeper.sleeps() {
         assert!(
-            begun.elapsed() < BOUND,
+            begun.elapsed() < wait,
             "the sleeper did not sleep while the thread that forked it ran"
         );
         std::thread::sleep(Duration::from_millis(5));
