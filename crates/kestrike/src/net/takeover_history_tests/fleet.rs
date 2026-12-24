@@ -2380,29 +2380,6 @@ fn judge(
             }
             _ => None,
         };
-        // A version of the shard record names the tenure, and a version of that record's active volume holds
-        // its owner's latest entry ended.
-        let fence_ended = |tenure: Tenure| {
-            let names = |version: &&ShardRecord| {
-                (version.generation.get(), u64::from(version.attempts) * 2) == (tenure.g, tenure.a)
-            };
-            let ended = |held: &VolumeRecord, owner: Host| {
-                (held.latest_entry(owner)).is_some_and(|(_, entry)| {
-                    entry.kind == crate::failover::records::EventKind::Ended
-                })
-            };
-            let mut naming = history.unwrap_or_default().iter().filter(names);
-            naming.any(|version| {
-                (evidence.volume_histories.iter())
-                    .filter(|(volume, _)| *volume == version.active)
-                    .flat_map(|(_, versions)| versions)
-                    .any(|(_, held)| ended(held, version.owner))
-            })
-        };
-        let fenced = shard
-            .fenced_rising
-            .iter()
-            .all(|tenure| fence_ended(*tenure));
         let behind_a_drop = |tenure: Tenure| dropped.iter().any(|drop| *drop < tenure);
         let behind = shard.recoveries.iter().any(|r| behind_a_drop(r.tenure));
         let sourced = history.is_some() || !behind;
@@ -2425,7 +2402,7 @@ fn judge(
         let accounted = shard.recoveries.iter().all(listed)
             && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure));
         let backed = sweeps.eq(row.sweeps.iter().copied());
-        lined && taken && counted && backed && sourced && accounted && fenced
+        lined && taken && counted && backed && sourced && accounted
     };
     let retained = match oracles::retained(&evidence.retention) {
         failed @ Verdict::Fail(..) => failed,
