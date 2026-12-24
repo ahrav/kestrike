@@ -154,8 +154,9 @@ table_depth, a read_ahead above the build's limit, a buffer_bytes that is no pow
 than 8 GiB; a
 samples file whose SHA-256 is not its record's samples_sha256, or that lacks its record's header or the five
 phases in order, or holds a line above 4096 bytes, a get under load or refill, an invalidate or a replace outside
-steady and restart, a row under load that is not an acknowledged fill, but for a refused fill of a unit whose
-record states a composition, a load with no acknowledged fill or a row of more than 536870912 bytes, the object limit; a generator of null,
+steady and restart or in a unit whose record states no composition, a row under load that is not an acknowledged
+fill, but for a refused fill of a unit whose record states a composition that an acknowledged fill of its key
+follows in that load, a load with no acknowledged fill or a row of more than 536870912 bytes, the object limit; a generator of null,
 one whose
 share_ppm is not the quotient of its other members or whose span_us and hit_bytes are not the saturation's in
 the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
@@ -176,6 +177,9 @@ run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
 or whose identities differ in bytes;
+units of which some state a composition and some none, or that differ in its retired_units, reserve_units,
+low_units or attach_budget_bytes, read ahead of every unit's rows; a composition whose retired_units is not 1 to
+4294967295 or whose attach_budget_bytes is no power of two from 268435456 to 4294967296;
 units whose loads differ in acknowledged fills or in filled bytes, which one seed and one workload make alike; two
 units of one
 device (a namespace in common, or a serial in common: the same text, or, where either of the two units is of the
@@ -345,7 +349,7 @@ fn quoted(text: &str) -> Option<&str> {
     text.strip_prefix('"')?.strip_suffix('"')
 }
 
-fn row(line: &str) -> Option<(&str, &str, u64)> {
+fn row(line: &str) -> Option<(&str, &str, u64, u64)> {
     let inner = line.strip_prefix('[')?.strip_suffix(']')?;
     let mut split = inner.split(',');
     let mut fields = [""; 7];
@@ -356,16 +360,17 @@ fn row(line: &str) -> Option<(&str, &str, u64)> {
         return None;
     }
     let [intended, start, end, op, key, bytes, outcome] = fields;
-    [intended, start, end, key]
+    [intended, start, end]
         .into_iter()
         .try_for_each(|field| number(field).map(drop))?;
+    let key = number(key)?;
     let (op, outcome, bytes) = (quoted(op)?, quoted(outcome)?, number(bytes)?);
     let known = match op {
         "get" => matches!(outcome, "hit" | "miss" | "refused" | "error" | "mismatched"),
         "fill" | "invalidate" | "replace" => matches!(outcome, "acked" | "refused" | "error"),
         _ => false,
     };
-    (known && bytes > 0).then_some((op, outcome, bytes))
+    (known && bytes > 0).then_some((op, outcome, bytes, key))
 }
 
 fn opening(line: &str, phase: &str) -> Option<(u64, Option<u64>)> {
@@ -421,9 +426,10 @@ pub(crate) fn parts_of(text: &str, header: &str, composed: bool) -> Result<Vec<P
         let (begin_us, command_us) = opening(line, phase).ok_or_else(unread)?;
         let (from, mut rows, mut hit_bytes, mut fill_bytes) = (lines.at, 0u64, 0u64, 0u64);
         let mut acked = 0u64;
+        let mut unanswered: HashSet<u64> = HashSet::new();
         let (until, end_us) = loop {
             let (at, line) = lines.next().ok_or_else(unread)?;
-            let Some((op, outcome, bytes)) = row(line) else {
+            let Some((op, outcome, bytes, key)) = row(line) else {
                 break (at, closing(line, phase).ok_or_else(unread)?);
             };
             if op == "get" && matches!(phase, "load" | "refill") {
@@ -432,7 +438,18 @@ pub(crate) fn parts_of(text: &str, header: &str, composed: bool) -> Result<Vec<P
             if matches!(op, "invalidate" | "replace") && !matches!(phase, "steady" | "restart") {
                 return Err(format!("the samples file holds {op} under {phase}"));
             }
+            if matches!(op, "invalidate" | "replace") && !composed {
+                return Err(format!(
+                    "the samples file holds {op}, and its record states no composition"
+                ));
+            }
             let again = composed && (op, outcome) == ("fill", "refused");
+            if phase == "load" {
+                match again {
+                    true => drop(unanswered.insert(key)),
+                    false => drop(unanswered.remove(&key)),
+                }
+            }
             if phase == "load" && outcome != "acked" && !again {
                 return Err(
                     "the samples file holds a fill under load that is not acknowledged".to_owned(),
@@ -457,6 +474,11 @@ pub(crate) fn parts_of(text: &str, header: &str, composed: bool) -> Result<Vec<P
             }
             rows += 1;
         };
+        if let Some(key) = unanswered.iter().min() {
+            return Err(format!(
+                "the samples file's load holds a refused fill of key {key} and no acknowledged fill of it behind"
+            ));
+        }
         if !(begin_us <= command_us.unwrap_or(begin_us) && command_us.unwrap_or(begin_us) <= end_us)
         {
             return Err(format!("the samples file's {phase} closes before it opens"));
@@ -482,6 +504,7 @@ pub(crate) struct Unit {
     pub(crate) listed: Listed,
     pub(crate) bytes: u64,
     pub(crate) hugepages: Option<(u64, u64)>,
+    pub(crate) composed: bool,
     pub(crate) parts: Vec<Part>,
     text: String,
 }
@@ -554,6 +577,7 @@ struct Figures {
     hugepages: Option<(u64, u64)>,
     span_us: u64,
     hit_bytes: u64,
+    composition: Option<[u64; 4]>,
 }
 
 struct Head {
@@ -788,6 +812,20 @@ struct Composition {
     low_units: u64,
     attach_budget_bytes: u64,
     phases: BTreeMap<String, Keyed<Phased>>,
+}
+
+impl Composition {
+    fn planned(&self) -> Option<[u64; 4]> {
+        let retired = (1..=u64::from(u32::MAX)).contains(&self.retired_units);
+        let budget = self.attach_budget_bytes;
+        let budgeted = (1 << 28..=1 << 32).contains(&budget) && budget.is_power_of_two();
+        (retired && budgeted).then_some([
+            self.retired_units,
+            self.reserve_units,
+            self.low_units,
+            budget,
+        ])
+    }
 }
 
 #[derive(Deserialize)]
@@ -1062,7 +1100,7 @@ impl Merged {
         let states: Vec<&Path> = (self.units.iter())
             .map(|Keyed(unit)| Path::new(&unit.state))
             .collect();
-        let keyed = COMPARED.iter().copied().chain(["bytes"]);
+        let keyed = COMPARED.iter().copied().chain(["bytes", "composition"]);
         let unlikes = (states.iter().enumerate().skip(1))
             .flat_map(|(k, dir)| keyed.clone().map(move |key| named(k, dir)(unlike(key))));
         let loads = (states.iter().enumerate().skip(1))
@@ -1372,6 +1410,10 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
         return Err(format!("{RECORD} reads exit 0 beside a failure"));
     }
     let header = read.header().ok_or_else(|| other(RECORD))?;
+    let composition = match &read.composition {
+        Some(Keyed(stated)) => Some(stated.planned().ok_or_else(|| other(RECORD))?),
+        None => None,
+    };
     let past =
         |why| format!("{RECORD} holds a shape above a byte bound of the merging build: {why}");
     let arena = match &read.shape {
@@ -1425,6 +1467,7 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
         hugepages,
         span_us: generator.span_us,
         hit_bytes: generator.hit_bytes,
+        composition,
     };
     let (file, len) = opened(dir)?;
     Ok(Head {
@@ -1457,7 +1500,7 @@ fn unit(head: Head) -> Result<Unit, String> {
         ));
     }
     let text = String::from_utf8(bytes).map_err(|_| format!("{SAMPLES} is no UTF-8"))?;
-    let composed = !listed.record["composition"].is_null();
+    let composed = figures.composition.is_some();
     let parts = parts_of(&text, &figures.header, composed)?;
     if parts[LOAD].acked == 0 {
         return Err("the samples file's load holds no fill".to_owned());
@@ -1476,6 +1519,7 @@ fn unit(head: Head) -> Result<Unit, String> {
         listed,
         bytes: figures.bytes,
         hugepages: figures.hugepages,
+        composed,
         parts,
         text,
     })
@@ -1514,6 +1558,13 @@ pub(crate) fn read_units(
 ) -> Result<(Vec<OwnerLock>, Vec<Unit>), Refusal> {
     let (locks, heads) = headed(given, limit, built).map_err(unlisted)?;
     if let Err(why) = distinct(&devices(&heads)) {
+        let listed = heads.into_iter().map(|head| head.listed);
+        return Err((why, listed.collect()));
+    }
+    let first = heads.first().and_then(|head| head.figures.composition);
+    let other = |head: &Head| head.figures.composition != first;
+    if let Some(k) = heads.iter().position(other) {
+        let why = named(k, &given.units[k])(unlike("composition"));
         let listed = heads.into_iter().map(|head| head.listed);
         return Err((why, listed.collect()));
     }
@@ -1766,7 +1817,6 @@ pub(crate) fn merged(units: &[Unit], limit: u64) -> Result<String, String> {
 
 pub(crate) fn summed(units: &[Unit]) -> Result<Value, String> {
     let first = units.first().ok_or(NO_UNIT)?;
-    let composed = !first.listed.record["composition"].is_null();
     let mut phases = Vec::with_capacity(PHASES.len());
     for (k, phase) in PHASES.iter().enumerate() {
         let (mut rows, mut hit_bytes, mut fill_bytes) = (0u64, 0u64, 0u64);
@@ -1784,7 +1834,7 @@ pub(crate) fn summed(units: &[Unit]) -> Result<Value, String> {
                 "hit_bytes": part.hit_bytes,
                 "fill_bytes": part.fill_bytes,
             });
-            if composed && k == LOAD {
+            if unit.composed && k == LOAD {
                 entry["acked"] = part.acked.into();
             }
             each.push(entry);

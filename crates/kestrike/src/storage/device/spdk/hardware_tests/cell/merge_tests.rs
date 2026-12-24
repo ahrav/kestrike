@@ -1489,7 +1489,7 @@ fn an_invalidate_and_a_replace_are_rows_of_a_unit_s_samples_with_a_fill_s_three_
     let hit_bytes = |parts: &[Part]| -> u64 { parts.iter().map(|part| part.hit_bytes).sum() };
     for op in ["\"invalidate\"", "\"replace\""] {
         for outcome in ["\"acked\"", "\"refused\"", "\"error\""] {
-            let read = parts(&written(op, outcome), &header()).unwrap();
+            let read = super::merge::parts_of(&written(op, outcome), &header(), true).unwrap();
             assert_eq!(rows(&read), rows(&golden), "{op} {outcome}");
             assert_eq!(
                 hit_bytes(&read),
@@ -1502,7 +1502,95 @@ fn an_invalidate_and_a_replace_are_rows_of_a_unit_s_samples_with_a_fill_s_three_
             let read = parts(&written(op, outcome), &header()).map(drop);
             assert_eq!(read, Err(unread.clone()), "{op} {outcome}");
         }
+        let word = op.trim_matches('"');
+        let plain = format!("the samples file holds {word}, and its record states no composition");
+        let read = parts(&written(op, "\"acked\""), &header()).map(drop);
+        assert_eq!(
+            read,
+            Err(plain),
+            "a unit whose record states no composition"
+        );
     }
+}
+
+#[test]
+fn a_merge_takes_units_that_state_one_composition_or_none_and_names_the_two_that_differ() {
+    let differs = |pair: &Pair| unit_named(pair, 1, "differs from unit 1 in composition");
+    let mut pair = Pair::golden();
+    set(&mut pair, 1, "composition", composition());
+    assert_eq!(
+        refused(&pair, None),
+        differs(&pair),
+        "one of two states one"
+    );
+    let mut other = composition();
+    other["retired_units"] = 532.into();
+    set(&mut pair, 0, "composition", other);
+    assert_eq!(
+        refused(&pair, None),
+        differs(&pair),
+        "two that differ in a member"
+    );
+    let under_load = SAMPLES.replacen("\"fill\"", "\"replace\"", 1);
+    let (dir, record) = pair.unit(1);
+    resampled(dir, record, &under_load);
+    assert_eq!(
+        refused(&pair, None),
+        differs(&pair),
+        "ahead of the unit's rows"
+    );
+    let (dir, record) = pair.unit(1);
+    resampled(dir, record, SAMPLES);
+    let mut counted = composition();
+    counted["phases"]["load"]["evicted"] = 4.into();
+    set(&mut pair, 0, "composition", counted);
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+
+    let form = "cell-record is not of the form the measure command writes";
+    for (member, value) in [
+        ("retired_units", 0u64),
+        ("retired_units", 1 << 32),
+        ("attach_budget_bytes", 1 << 27),
+        ("attach_budget_bytes", 3 << 28),
+        ("attach_budget_bytes", 1 << 33),
+    ] {
+        let mut invalid = composition();
+        invalid[member] = value.into();
+        for unit in [0, 1] {
+            set(&mut pair, unit, "composition", invalid.clone());
+        }
+        let refusal = refused(&pair, None);
+        assert!(refusal.ends_with(form), "{member} {value}: {refusal}");
+    }
+}
+
+#[test]
+fn a_composed_load_s_refused_fill_is_held_to_a_later_acknowledged_fill_of_its_key() {
+    let header = header();
+    let acked = (SAMPLES.lines())
+        .find(|line| line.contains("\"fill\"") && line.ends_with("\"acked\"]"))
+        .expect("a fill of the golden load");
+    let key: u64 = acked.split(',').nth(4).unwrap().parse().unwrap();
+    let refused = acked.replacen("\"acked\"]", "\"refused\"]", 1);
+    let unanswered = Err(format!(
+        "the samples file's load holds a refused fill of key {key} and no acknowledged fill of it behind"
+    ));
+    let read = |text: &str| super::merge::parts_of(text, &header, true).map(drop);
+    let ahead = SAMPLES.replacen(acked, &format!("{refused}\n{refused}\n{acked}"), 1);
+    assert_eq!(
+        read(&ahead),
+        Ok(()),
+        "two refusals ahead of the acknowledgment"
+    );
+    let alone = SAMPLES.replacen(acked, &refused, 1);
+    assert_eq!(read(&alone), unanswered, "no acknowledgment of the key");
+    let behind = SAMPLES.replacen(acked, &format!("{acked}\n{refused}"), 1);
+    assert_eq!(
+        read(&behind),
+        unanswered,
+        "a refusal behind the acknowledgment"
+    );
 }
 
 fn composition() -> Value {
