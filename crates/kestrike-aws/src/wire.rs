@@ -1,7 +1,9 @@
 //! `Wire::send` makes at most one request per call. `Https` implements it
 //! over a ureq agent that connects directly to the request host, returns
 //! redirect statuses as replies, and keeps at most one idle connection,
-//! which a later send reuses while it is younger than `IDLE_AGE`. `Https`
+//! which a later send reuses while it is younger than `IDLE_AGE`. A send
+//! on a reused connection reads the reply to its own request: ureq 3.5.2
+//! pools a connection only after consuming all input. `Https`
 //! accepts a reply body only when the reply frames it with `Content-Length`
 //! or chunked transfer coding, and only up to the request's `body_cap`.
 //! `Https::new` restricts requests to `https`; the test-only `Https::plain`
