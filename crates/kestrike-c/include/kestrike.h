@@ -705,8 +705,9 @@ uint32_t kestrike_version(void);
  * rule. A start that failed behind a native step, a stop that returned and a
  * containment each leave the rule standing.
  *
- * A start whose recorded network interface does not stand on `vfio-pci`,
- * or whose function's `config` refuses its open, is refused as the
+ * A start whose recorded network interface does not stand on `vfio-pci`
+ * or shows another device than an ENA by its PCI id, or whose function's
+ * `config` refuses its open, is refused as the
  * mappings', with KESTRIKE_START_CONFIG_MAPPINGS, ahead of any native step
  * and with nothing written to the function.
  *
@@ -731,8 +732,10 @@ uint32_t kestrike_version(void);
  * the process hands back at its exit, so the process is to stay alive until
  * the host or the
  * device is confirmed contained from outside. The call also does not return
- * where the port's stop itself stays unproven and the hosted client holds
- * its polling thread, which binds the process the same way.
+ * where the hosted client's supervisor contains the start's release: where
+ * the port's stop itself stays unproven, or where a step of the release
+ * passed the teardown watchdog's deadline. That binds the process the same
+ * way.
  *
  * Returns KESTRIKE_REFUSED for a record that holds, beside a count or a
  * length above zero, a null list or path or a list off its element's
@@ -759,10 +762,14 @@ int32_t kestrike_start(const kestrike_config *config,
  * its entries' buffers allocated until the process ends, whatever the
  * report reads. On KESTRIKE_OK the network function is stopped and the
  * process may end; `held` names what the process keeps until then. The
- * call does not return where the hosted client holds the
- * polling thread behind an unproven stop of the port, or where that thread
- * parks because the network function's bus mastering could not be shown
- * off behind a release with no proven stop of the port. A program ends
+ * call does not return in two cases. The first is the supervisor's
+ * containment: the hosted client's supervisor holds the polling thread
+ * behind an unproven stop of the port, or the teardown watchdog's thread
+ * where a step of the release passed its deadline, which can stand behind
+ * a proven stop of the port. The second is the function in reach: the
+ * polling thread parks because the network function's bus mastering could
+ * not be shown off behind a release with no proven stop of the port. A
+ * program ends
  * through this call: the library stops no runtime at
  * the process's exit.
  */

@@ -56,7 +56,8 @@
 //! storage controller. A start refuses mappings that record a controller,
 //! as the inventory of an owner's bind does, and mappings that record no
 //! ENI, with exit 1 and ahead of its first count. A start whose recorded
-//! interface does not stand on `vfio-pci`, or whose function's `config`
+//! interface does not stand on `vfio-pci` or shows another device than an
+//! ENA by its PCI id, or whose function's `config`
 //! does not open, is refused ahead of its environment, as mappings that
 //! are not this boot's are. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step

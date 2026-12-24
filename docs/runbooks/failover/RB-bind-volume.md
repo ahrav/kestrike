@@ -284,7 +284,7 @@ statements, and what does not:
   conditions' rule on a host that runs a client. That a start takes the lock of its mappings'
   directory ahead of its read of the mappings, that a
   start refuses mappings that record a storage controller, that a park follows at most one attempt
-  at its line, that the second line follows an attempt at the `end` record, that a
+  at its line, that the second line follows an attempt at the `end` record where the starter did not unwind, that a
   `kestrike-client` start which returns with its release held ends its process with status 1, that
   the first line does not show a device that failed to prove its stop and that the second does not
   show a broken host are a reading of the program's code. 0 parks were
@@ -928,13 +928,17 @@ What the read does not see:
     publishes no `end` record. The second,
     `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`,
     is the line of a client that ended with no stop of its port proven and could not show its network
-    function's bus mastering off. `kestrike-client` attempts its `end` record ahead of this park, and the park
-    stands also where the record's publication failed. In that record `failed=none` says that the start came
+    function's bus mastering off. `kestrike-client` attempts its `end` record ahead of this park where its
+    starter did not unwind, and the park stands also where the record's publication failed; a starter that
+    unwinds parks with no attempt at the record. So a missing record shows either no attempt or a failed
+    publication, and the custody is the same. In that record `failed=none` says that the start came
     up and `held=none` that the release ran to its end; neither says that the process ended. Each line is a
     reason to keep custody. The first does not show that the device
     failed to prove its stop: the release arms its watchdog behind the port's proven stop, so the first line can
     follow a proven stop. The second does not show a broken host: the start may not have been shown to control
-    the function, and then wrote nothing to it, or a read of the function's command register may have failed.
+    the function, in which case its own check read the function's command register and wrote nothing, though
+    the environment's probe may have written to the function before it, or a read of that register may have
+    failed.
     A release that holds ahead of the undo behind the port's own
     stop, where a pool refuses its release or the watchdog cannot be armed, ends with status 1 and neither line
     where the client's own clear of the function reads back. Where it does not, the client attempts its `end`
