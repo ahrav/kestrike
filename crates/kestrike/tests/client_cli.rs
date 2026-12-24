@@ -703,11 +703,6 @@ fn check_names_the_start_it_judges_on_the_error_stream() {
         refused.stdout.is_empty() && !unsaid.contains("run="),
         "{unsaid}"
     );
-    let unbound_directory = format!(
-        "kestrike-client: the mappings' directory: {:?} names no entry\n",
-        root.join("unbound")
-    );
-    assert_eq!(unsaid, unbound_directory);
     assert_eq!(files(&dir), stood, "the refused start left the records");
     let (line, said) = check_of(&dir);
     let earlier = match met {
@@ -1194,12 +1189,13 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
 
 /// The outcome of one start that cannot run: status 1, nothing on standard
 /// output, and `reason` on the error stream.
-fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) {
+fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) -> String {
     let output = client(&start(step, state, mappings));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
     assert!(stderr.contains(reason), "{step}: {stderr}");
     assert!(output.stdout.is_empty(), "{step}");
+    stderr.into_owned()
 }
 
 /// A start that cannot run ends at 1 ahead of any stage and prints nothing
@@ -1236,17 +1232,21 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
     for step in ["serve", "start-fail"] {
         // The locks are taken and the records removed; the mappings then cannot be read.
         let record = bound.join("mappings");
-        let absent_file =
-            format!("kestrike-client: the mappings: {record:?}: the file cannot be read: ");
+        let absent_file = format!(
+            "kestrike-client: the mappings: {record:?}: the file cannot be read: {}\n",
+            std::io::Error::from_raw_os_error(libc::ENOENT)
+        );
         for planted in [true, false] {
             if planted {
                 plant();
             }
-            refused(step, &state, &record, &absent_file);
+            let said = refused(step, &state, &record, &absent_file);
+            assert_eq!(said, absent_file, "{step}");
             assert_eq!(entries(&state), ["bind.lock"], "{step}");
         }
         // The state directory is the mappings' own: one lock, which the start does not refuse itself.
-        refused(step, &bound, &record, &absent_file);
+        let said = refused(step, &bound, &record, &absent_file);
+        assert_eq!(said, absent_file, "{step}");
         assert_eq!(entries(&bound), ["bind.lock"], "{step}");
         // A mappings file another user can write is refused by its mode, ahead of its read; the same file with that bit clear is read, and here refused as no record.
         written(&record, "no record\n");
@@ -1273,7 +1273,12 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         let stood = plant();
         let left = |what: &str| assert_eq!(files(&state), stood, "{step}: {what}");
         let absent = dir.join("absent/mappings");
-        refused(step, &state, &absent, "the mappings' directory: ");
+        let unbound = format!(
+            "kestrike-client: the mappings' directory: {:?} names no entry\n",
+            dir.join("absent")
+        );
+        let said = refused(step, &state, &absent, &unbound);
+        assert_eq!(said, unbound, "{step}");
         left("an absent mappings' directory");
         let no_state = dir.join("no-state");
         let mappings = bound.join("mappings");

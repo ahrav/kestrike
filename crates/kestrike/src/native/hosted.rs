@@ -1759,11 +1759,9 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
             "the mappings: {file:?}: {written}; `kestrike-bind` writes this file when it binds this host's network device: "
         ));
     }
-    let bound = file.parent().and_then(crate::bind::shell_word);
-    let bound = bound.unwrap_or_else(|| "<bind dir>".to_owned());
     told("boot").then(|| {
         format!(
-            "the mappings: {file:?}: the record was made on an earlier boot of this host: release it with `kestrike-bind --release --state-dir {bound}`, then bind again: "
+            "the mappings: {file:?}: the record names another boot of this host than the present one; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: "
         )
     })
 }
