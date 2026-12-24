@@ -404,16 +404,12 @@ fn a_source_spelled_with_dot_components_past_the_path_limit_gives_the_same_texts
     }
     assert!(spelled.len() > 4096);
     let spelled = Path::new(&spelled);
-    let ordinary = case("detect-typecheck");
-    let short = DISPATCH.inputs(&ordinary, &source()).unwrap();
-    assert_eq!(DISPATCH.inputs(&ordinary, spelled).unwrap(), short);
-    let bound = case("route-replay");
-    let short = DISPATCH.inputs(&bound, &source()).unwrap();
-    assert_eq!(DISPATCH.inputs(&bound, spelled).unwrap(), short);
     let witnessed = case(WITNESS_REPLAY);
     let short = DISPATCH.inputs(&witnessed, &source()).unwrap();
     assert_eq!(DISPATCH.inputs(&witnessed, spelled).unwrap(), short);
     for name in [
+        "detect-typecheck",
+        "route-replay",
         "binder-replay",
         "connect-replay",
         "simulation",

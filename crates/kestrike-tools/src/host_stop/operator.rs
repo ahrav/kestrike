@@ -86,6 +86,7 @@ impl Approval {
 /// bounds that function states.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Operator {
+    path: PathBuf,
     region: Text,
     identity: Text,
     approval: Approval,
@@ -99,6 +100,10 @@ pub struct Operator {
 }
 
 impl Operator {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The AWS region name.
     pub fn region(&self) -> &Text {
         &self.region
@@ -272,6 +277,7 @@ pub fn read_operator(path: &Path, gd2: &Gd2<'_>, limit: u64) -> Result<Operator,
     let snapshot = snapshot.to_str().expect("a plain text has a UTF-8 form");
     let (directory, _) = split(&abspath(path.as_os_str().as_bytes())?);
     Ok(Operator {
+        path: path.to_path_buf(),
         region: region.clone(),
         identity: text_at(o, "identity").clone(),
         approval: Approval {
@@ -292,7 +298,7 @@ pub fn read_operator(path: &Path, gd2: &Gd2<'_>, limit: u64) -> Result<Operator,
 
 /// `path` made absolute against the working directory and normalized lexically, as
 /// `os.path.abspath` makes it; an absolute `path` reads no working directory.
-fn abspath(path: &[u8]) -> Result<Vec<u8>, Refusal> {
+pub(super) fn abspath(path: &[u8]) -> Result<Vec<u8>, Refusal> {
     if path.starts_with(b"/") {
         return Ok(normalize(path));
     }

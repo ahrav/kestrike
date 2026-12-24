@@ -1423,6 +1423,9 @@ pub struct Moving {
     /// [`Gate::host_move`] sets `current` and `read_us` on the tick that records the move. A repeated `HostMove`
     /// that returns `Accepted` preserves `current` and `read_us`.
     pub current: bool,
+    /// The first refusal that a first `HostMove` of `host` would get from `Gate::open` and `Gate::joins` on the
+    /// latest tick's view (`Gate::read_starts`). `None` when that reading admits, and always while `current` is
+    /// false.
     pub refusal: Option<Reason>,
 }
 
@@ -2327,6 +2330,12 @@ impl Gate {
             }
         }
         None
+    }
+
+    #[cfg(test)]
+    pub(crate) fn installed(&self) -> Option<(&Release, &Authorization)> {
+        let started = self.wave.as_ref()?;
+        Some((&started.release, &started.authorization))
     }
 
     #[cfg(test)]

@@ -762,7 +762,7 @@ fn the_overflow_user_id_read_refuses_a_fifo_without_a_writer_at_once_and_bounds_
             returned
         ),
         (
-            Ok(Err(io::ErrorKind::InvalidInput)),
+            Ok(Err(io::ErrorKind::InvalidData)),
             Err((io::ErrorKind::InvalidData, true)),
             Ok(u32::MAX),
             true
@@ -770,6 +770,70 @@ fn the_overflow_user_id_read_refuses_a_fifo_without_a_writer_at_once_and_bounds_
         "(a FIFO without a writer within ten seconds, a file of one MiB of digits as (kind, a message under 4096 \
          bytes), u32::MAX with its line feed, the reader's thread returned within ten seconds of a writer's \
          first open of the FIFO)"
+    );
+}
+
+#[test]
+fn the_overflow_user_id_read_refuses_a_text_one_byte_over_its_bound_and_a_text_that_is_no_utf_8() {
+    let base = scratch("lock-directory-overflow-texts");
+    let path = base.join("text");
+    let rows: [(&str, &[u8]); 4] = [
+        ("the longest valid text", b"4294967295\n"),
+        ("that text and one more line feed", b"4294967295\n\n"),
+        (
+            "eleven digits of the value 1 and a line feed",
+            b"00000000001\n",
+        ),
+        ("a byte that is no UTF-8", b"\xff\n"),
+    ];
+    let seen = rows.map(|(row, text)| {
+        fs::write(&path, text).unwrap();
+        let read = overflow_uid_at(&path).map_err(|error| error.kind());
+        (row, text.len(), read)
+    });
+    fs::remove_dir_all(&base).unwrap();
+    let invalid = Err(io::ErrorKind::InvalidData);
+    assert_eq!(
+        seen,
+        [
+            ("the longest valid text", 11, Ok(u32::MAX)),
+            ("that text and one more line feed", 12, invalid),
+            ("eleven digits of the value 1 and a line feed", 12, invalid),
+            ("a byte that is no UTF-8", 2, invalid),
+        ],
+        "(text, its bytes, the read): a read that kept the first eleven bytes would answer u32::MAX for the \
+         second text, and a bound of twelve bytes would answer 1 for the third"
+    );
+}
+
+#[test]
+fn the_overflow_user_id_read_opens_a_regular_file_and_neither_a_fifo_nor_a_directory() {
+    use super::fixture::data_opened;
+    let base = scratch("lock-directory-overflow-opens");
+    let (file, fifo, directory) = (base.join("file"), base.join("fifo"), base.join("directory"));
+    fs::write(&file, "65534\n").unwrap();
+    super::fixture::make_fifo(&fifo);
+    fs::create_dir(&directory).unwrap();
+    let control = data_opened(&fifo, || {
+        drop(super::host::Host::regular(&fifo));
+    });
+    let seen = [&file, &fifo, &directory].map(|path| {
+        let mut read = None;
+        let opened = data_opened(path, || {
+            read = Some(overflow_uid_at(path).map_err(|error| error.kind()));
+        });
+        (read.unwrap(), opened)
+    });
+    fs::remove_dir_all(&base).unwrap();
+    assert!(
+        control,
+        "the premise: an open of the FIFO for reading raises an event"
+    );
+    let refused = Err(io::ErrorKind::InvalidData);
+    assert_eq!(
+        seen,
+        [(Ok(65534), true), (refused, false), (refused, false)],
+        "(the read, whether it opened the file for data) for [a regular file, a FIFO, a directory]"
     );
 }
 
