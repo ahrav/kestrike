@@ -1469,9 +1469,24 @@ fn a_quoted_prefix_and_an_outcome_behind_an_opening_keep_the_print_and_open_the_
         format!("test {TEST} ... quoted stdout of ok\n| test ok ... FAILED\n| kept\n\n| outside\n");
     assert_eq!(
         unframed(child.as_bytes(), &test, STREAMS[0]),
-        Text::from("\0quoted stdout of \0\n\0\nkept\n\0\n\n| outside\n"),
+        Text::from("\0\n\0\nkept\n\0\n\n| outside\n"),
         "the lines of a child whose ID is an outcome's word are read for that ID"
     );
+    for (behind, wanted) in [
+        ("| quoted stdout of ", "\0\nquoted stdout of "),
+        (
+            "quoted stdout of ",
+            "\0quoted stdout of \0\n\0\nquoted stdout of ",
+        ),
+        ("| | twice", "\0\n| twice"),
+    ] {
+        let output = format!("test {TEST} ... quoted stdout of FAILED\n{behind}");
+        assert_eq!(
+            unframed(output.as_bytes(), &test, STREAMS[0]),
+            Text::from(wanted),
+            "{behind:?}"
+        );
+    }
 }
 
 #[test]

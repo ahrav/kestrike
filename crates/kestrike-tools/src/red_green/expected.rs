@@ -325,6 +325,7 @@ pub fn unframed(output: &[u8], test: &Text, stream: &str) -> Text {
     let nul = Text::from("\0");
     let mut kept = Vec::new();
     let mut backtrace = false;
+    let mut printed_header = None;
     // The output outside every block, then the open blocks, the outermost first.
     let mut open = vec![Level::new(Some(test.clone()), stream == STREAMS[0])];
     for line in output.split(|&byte| byte == b'\n') {
@@ -335,6 +336,11 @@ pub fn unframed(output: &[u8], test: &Text, stream: &str) -> Text {
         {
             line = text;
             quoted += 1;
+        }
+        if let Some(header) = printed_header.take()
+            && quoted == open.len()
+        {
+            kept[header] = nul.clone();
         }
         if quoted < open.len() {
             kept.extend(open.drain(quoted..).map(|_| nul.clone()));
@@ -395,6 +401,9 @@ pub fn unframed(output: &[u8], test: &Text, stream: &str) -> Text {
         } else {
             line
         });
+        if prefixed && !framing {
+            printed_header = Some(kept.len() - 1);
+        }
         let level = &mut open[quoted - 1];
         level.captured |= headed;
         level.uncaptured |= printed;
