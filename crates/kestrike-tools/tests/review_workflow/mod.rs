@@ -397,7 +397,7 @@ fn pinned(workflow: &Workflow) {
     let arguments = workflow.arguments();
     assert_eq!(
         arguments.value("--model"),
-        (Quote::Bare, "claude-opus-5-5"),
+        (Quote::Bare, "claude-opus-5-6"),
         "the whole value of --model"
     );
     assert_eq!(

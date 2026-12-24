@@ -10,7 +10,7 @@ use super::{
     token_writes, unlocked,
 };
 
-const MODEL: &str = "            --model claude-opus-5-5\n";
+const MODEL: &str = "            --model claude-opus-5-6\n";
 const EFFORT: &str = "            --effort xhigh\n";
 const ALLOWED: &str = "            --allowedTools \"Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment\"\n";
 const DENIED: &str = "            --disallowedTools \"Bash,Read(./.git/**),Read(//proc/**)\"\n";
@@ -770,7 +770,7 @@ fn a_widened_value_is_refused() {
     refuses(fenced_reads, &rows);
     let rows: [Row; 4] = [
         (
-            &[(MODEL, "            --model claude-opus-5-5 --add-dir /\n")],
+            &[(MODEL, "            --model claude-opus-5-6 --add-dir /\n")],
             "the whole value of --model",
         ),
         (
