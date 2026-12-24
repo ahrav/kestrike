@@ -484,7 +484,7 @@ fn serialize_before_sample() {
 /// there rather than proved by the `isb`. Under Miri and on other targets
 /// the body is empty.
 #[inline(always)]
-fn serialize_after_sample() {
+pub(crate) fn serialize_after_sample() {
     // SAFETY: as for `serialize_before_sample`.
     #[cfg(all(target_arch = "x86_64", not(miri)))]
     unsafe {
