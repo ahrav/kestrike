@@ -354,6 +354,7 @@ use crate::storage::store::{
 const CONFLICT: ReconcileError = ReconcileError::Conflict;
 const FLIP_ROUNDS: usize = 4;
 const REPLACEMENT_ROUNDS: usize = 4;
+pub(crate) const HOLD_ROUNDS: usize = 4;
 
 /// The volume record of `volume` held `host`'s one attach event, with the volume fresh, when the witness was made.
 #[derive(Debug, PartialEq, Eq)]
@@ -661,6 +662,7 @@ pub struct Deposition {
     standby: Host,
     volume: VolumeId,
     entries: Vec<DeposedEntry>,
+    lapsed: Option<(Request, u32)>,
 }
 
 /// A `DeposedEntry` represents an event for the deposed owner.
@@ -699,6 +701,10 @@ impl Deposition {
 
     pub fn latest(&self) -> Option<&DeposedEntry> {
         self.entries.last()
+    }
+
+    pub(crate) fn behind_lapse(self, lapsed: Option<(Request, u32)>) -> Self {
+        Self { lapsed, ..self }
     }
 
     /// `ended` returns `Some` when an `Ended` entry binds an instance and holds its pair. That entry must be the
@@ -1065,6 +1071,7 @@ pub enum ReconcileError {
     Population(PopulationRefusal),
     /// The replacement receipt is held for an operator (CORRELATED-HOLD).
     Held,
+    HoldLost,
     /// The active volume is lost at the last generation a replacement can activate, so no replacement exists and an
     /// operator diagnoses the shard.
     Exhausted,
@@ -1664,8 +1671,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if tenure.attempts == 0 || tenure.active != volume {
             return Err(ReconcileError::Conflict);
         }
-        if fenced.is_some_and(|fenced| !deposes(tenure, fenced.witness)) {
-            return Err(ReconcileError::Stale);
+        if let Some(fenced) = fenced {
+            if !deposes(tenure, fenced.witness) {
+                return Err(ReconcileError::Stale);
+            }
+            self.stands_down(tenure, fenced.witness.lapsed)?;
         }
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
@@ -2046,7 +2056,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             receipt_version: held.version(),
             ..witness.clone()
         };
-        self.barred_stands(_gate, &barred)?;
+        self.versions_stand(&barred)?;
         Ok(barred)
     }
 
@@ -2055,6 +2065,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         _gate: &StandbyGate,
         witness: &Displacement,
     ) -> Result<(), ReconcileError> {
+        self.versions_stand(witness)?;
+        let displaced = (self.client).read::<VolumeRecord>(Key::Volume(witness.volume))?;
+        match displaced.value().deposed(witness.target.owner) {
+            Some(_) => Err(ReconcileError::Conflict),
+            None => Ok(()),
+        }
+    }
+
+    fn versions_stand(&mut self, witness: &Displacement) -> Result<(), ReconcileError> {
         let receipt = self.receipt(witness.shard)?;
         if receipt.map(|receipt| receipt.version()) != Some(witness.receipt_version) {
             return Err(ReconcileError::Conflict);
@@ -2112,6 +2131,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             standby,
             volume,
             entries: own.map(entry).collect(),
+            lapsed: None,
         })
     }
 
@@ -2146,6 +2166,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if !deposes(record.value(), witness) {
             return Err(ReconcileError::Stale);
         }
+        self.stands_down(record.value(), witness.lapsed)?;
         let ended = witness.ended().ok_or(ReconcileError::Conflict)?;
         let (seq, instance, owner) = (ended.seq, ended.instance, witness.owner());
         let read = self
@@ -2491,7 +2512,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         }
                         let created = matches!(current.phase, Phase::Created(_));
                         if current.held && !current.released && created {
-                            self.hold_barrier(gate, shard)?;
+                            self.bar_hold(gate, request)?;
                         }
                         return Ok(Some(read.clone()));
                     }
@@ -2533,7 +2554,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 None => self.client.create(Key::Replacement(shard), next)?,
             };
             if created && written.value().held {
-                self.hold_barrier(gate, shard)?;
+                self.bar_hold(gate, request)?;
             }
             return Ok(Some(written));
         }
@@ -2603,7 +2624,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 self.client.replace(&read, next)?
             }
         };
-        self.hold_barrier(gate, request.shard)?;
+        self.bar_hold(gate, request)?;
         Ok(latched)
     }
 
@@ -2611,12 +2632,33 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// committed, `Ok(false)` when a competing commit refused it.
     pub(crate) fn hold_barrier(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         shard: Shard,
     ) -> Result<bool, ReconcileError> {
         let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        self.write_back(gate, &read)
+    }
+
+    fn bar_hold(&mut self, gate: &StandbyGate, request: Request) -> Result<(), ReconcileError> {
+        for _ in 0..HOLD_ROUNDS {
+            let read = self.client.read::<ShardRecord>(Key::Shard(request.shard))?;
+            if read.value().generation >= request.generation {
+                return Err(ReconcileError::HoldLost);
+            }
+            if self.write_back(gate, &read)? {
+                return Ok(());
+            }
+        }
+        Err(ReconcileError::Retry)
+    }
+
+    fn write_back(
+        &mut self,
+        _gate: &StandbyGate,
+        read: &Read<ShardRecord>,
+    ) -> Result<bool, ReconcileError> {
         shared(read.value())?;
-        match self.client.replace(&read, *read.value()) {
+        match self.client.replace(read, *read.value()) {
             Ok(_) => Ok(true),
             Err(StoreError::Refused(Refusal::Condition)) => Ok(false),
             Err(error) => Err(error.into()),
@@ -2735,7 +2777,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if current.held {
             if !current.released && matches!(current.phase, Phase::Created(_)) {
                 *wrote = true;
-                self.hold_barrier(gate, shard)?;
+                self.bar_hold(gate, current.request)?;
             }
             return Err(ReconcileError::Held);
         }
@@ -2747,7 +2789,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             };
             self.client.replace(&read, next)?;
             if matches!(current.phase, Phase::Created(_)) {
-                self.hold_barrier(gate, shard)?;
+                self.bar_hold(gate, current.request)?;
             }
             return Err(ReconcileError::Held);
         }
@@ -3092,7 +3134,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(Unflipped::ahead(ReconcileError::Stale));
         }
         let named = record.spare == Some(witness.spare);
-        if record.active != witness.volume || !named || !fenced(&fence) {
+        if witness.deposed || record.active != witness.volume || !named || !fenced(&fence) {
             return Err(Unflipped::ahead(ReconcileError::Conflict));
         }
         shared(record).map_err(Unflipped::ahead)?;
@@ -3379,14 +3421,28 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// generation names no flip of this tenure. The caller reads `tenure` before `spare_pending` reads the
     /// replacement receipt. The two reads can observe different shard states.
     pub(crate) fn spare_pending(&mut self, tenure: &ShardRecord) -> Result<bool, ReconcileError> {
-        let Some((spare, _)) = tenure.spare else {
+        if tenure.spare.is_none() {
             return Ok(false);
-        };
+        }
         let receipt = self.receipt(tenure.shard)?;
-        Ok(receipt.is_some_and(|held| {
-            let held = held.value();
-            held.phase == Phase::Created(spare) && next_generation(tenure, held.request)
-        }))
+        Ok(receipt.is_some_and(|receipt| flip_pends(tenure, receipt.value())))
+    }
+
+    fn stands_down(
+        &mut self,
+        tenure: &ShardRecord,
+        lapsed: Option<(Request, u32)>,
+    ) -> Result<(), ReconcileError> {
+        if tenure.spare.is_none() {
+            return Ok(());
+        }
+        let receipt = self.receipt(tenure.shard)?;
+        let stands = receipt.is_some_and(|receipt| {
+            let receipt = receipt.value();
+            let own = lapsed == Some((receipt.request, receipt.attempt));
+            flip_pends(tenure, receipt) && !(own && receipt.fence.is_none())
+        });
+        (!stands).then_some(()).ok_or(ReconcileError::Conflict)
     }
 
     /// Refuses [`ReconcileError::Held`] while the shard's replacement receipt holds `volume` as the volume its create
@@ -3822,6 +3878,11 @@ fn origin_intact(held: &VolumeRecord) -> bool {
 /// Whether `request` names the generation after `record`'s, the one a replacement of its active volume activates at.
 fn next_generation(record: &ShardRecord, request: Request) -> bool {
     record.generation.get().checked_add(1) == Some(request.generation.get())
+}
+
+pub(crate) fn flip_pends(tenure: &ShardRecord, receipt: &Receipt) -> bool {
+    let named = |(spare, _)| receipt.phase == Phase::Created(spare);
+    tenure.spare.is_some_and(named) && next_generation(tenure, receipt.request)
 }
 
 /// The receipt at the attempt after `current`'s, held while `others` other volumes of the AZ are impaired or lost and
@@ -4336,8 +4397,18 @@ pub(crate) fn standby_listed(
     let shows = |instance: Option<InstanceId>| {
         instance.is_some_and(|instance| listing.iter().any(|id| id == instance.as_str()))
     };
+    let of_other = |instance: &InstanceId| {
+        let mut entries = held.events.iter().filter(|event| event.host != standby);
+        let binds = |event: &AttachmentEvent| {
+            matches!(event.kind, EventKind::Attach | EventKind::Ended)
+                && event.instance == Some(*instance)
+        };
+        let names = |peer: &Peer| peer.host != standby && peer.instance == *instance;
+        entries.any(binds) || peers.iter().any(names)
+    };
+    let looked_up = || row_of(peers, standby).filter(|instance| !of_other(instance));
     let read = listing.iter().all(|id| InstanceId::new(id).is_some());
-    read && (shows(bound.or_else(|| row_of(peers, standby))) || !shows(own))
+    read && (shows(bound.or_else(looked_up)) || !shows(own))
 }
 
 /// `UNREAD` represents a failed listing read. Its single empty string makes [`omits`] return `false` for every
