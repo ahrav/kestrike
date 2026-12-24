@@ -26,10 +26,10 @@ fn identity(meta: &Metadata) -> Identity {
     (meta.dev(), meta.ino())
 }
 
-/// The levels of directories that a listing reads below the state directory, 4: a directory at a kept name of the state directory is the first level, and a directory at a fifth refuses the listing. The directories the cell keeps there, the soak stores and the handoff directory, hold files and no tree that deep.
+/// The levels of directories that a listing reads, 4: a directory at a kept name of the state directory, or one that a soak store's name resolves to, is the first level, and a directory at a fifth refuses the listing. The directories the cell keeps there, the soak stores and the handoff directory, hold files and no tree that deep.
 pub(super) const DEPTH: usize = 4;
 
-/// The most entries one listing reads, 4096: the state directory's own, kept and free, and those below the directories it keeps.
+/// The most entries one listing reads, 4096: the state directory's own, kept and free, those below the directories it keeps, and those below a directory that a soak store's name resolves to and that the listing had not reserved. All count against the one bound.
 pub(super) const ENTRIES: usize = 4096;
 
 /// A case's step inside [`Kept::read`], which is handed the name of an entry of the state directory.
@@ -68,9 +68,9 @@ pub(super) fn directory(path: &Path) -> io::Result<File> {
 /// Why [`Kept::read`] gives no listing of a state directory. Its text names the bound that the directory passes, for the command's refusal of the state directory.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Unlisted {
-    /// The directory holds more than [`ENTRIES`] entries, its own and those below the directories it keeps.
+    /// The listing read more than [`ENTRIES`] entries: the directory's own, those below the directories it keeps, and those below a directory that one of the soak store's names resolves to.
     Entries,
-    /// A directory at a kept name holds a tree deeper than [`DEPTH`] levels of directories.
+    /// A directory at a kept name, or one that a soak store's name resolves to, inside the state directory or outside it, holds a tree deeper than [`DEPTH`] levels of directories.
     Depth,
     /// The directory, an entry of it or a lookup in it gave an error of this kind. A kept directory that another directory replaced between its listing and its open gives `InvalidData`, and so does a directory that one of the soak store's names resolved to and that another replaced between the lookup and its open.
     Unread(io::ErrorKind),
@@ -110,13 +110,13 @@ pub(super) struct Kept {
 impl Kept {
     /// `read` lists the state directory that `dir` holds and reserves the device and inode of each entry whose name [`kept_name`] accepts, read with no link followed. Below such an entry that is a directory it reserves every entry, and descends each directory among them, to [`DEPTH`] levels of directories, 4, the entry itself being the first. It reads at most [`ENTRIES`] entries, 4096, in all.
     ///
-    /// `acted` are the names at which the command, or a step of the cell that it calls, removes or replaces an entry, each with the word whether it is one of the soak store's names. Each is also looked up in the directory through any link at it, and the file it resolves to is reserved: a directory that folds case resolves such a name to an entry it lists under another spelling, which the comparison of bytes in [`kept_name`] passes.
+    /// `acted` are the names at which the command, or a step of the cell that it calls, removes or replaces an entry, each with the word whether it is one of the soak store's names. Each is also looked up in the directory through any link at it, and the file it resolves to is reserved: a directory that folds case resolves such a name to an entry it lists under another spelling, which the comparison of bytes in [`kept_name`] passes where the two spellings differ in what it compares: anywhere in a fixed name, and in the prefix of a name that it keeps by a prefix.
     ///
     /// Where one of the store's names resolves to a directory that is not reserved by then, `read` reserves every entry below it as it does below a kept directory that it lists: each entry read with no link followed, the directory being the first of the [`DEPTH`] levels, inside the one count of [`ENTRIES`], and the directory it lists held to the device and inode that the lookup read. A directory that is reserved by then was listed with the entries below it, since the store's names are looked up ahead of the other names. The lookup of another name reserves the one file it resolves to and nothing below it.
     ///
     /// # Errors
     ///
-    /// [`Unlisted::Entries`] and [`Unlisted::Depth`] where the listing passes a bound, and [`Unlisted::Unread`] with the kind of the error of the directory's read, of an entry's or of a lookup's. An entry that the directory's read gave and that is gone by the time its device and inode are read is `Unread` with `NotFound` where the listing would reserve it, at a kept name of the state directory or below a directory it keeps: such an entry moved aside inside the listing and put back behind it would stand unreserved. At a free name of the state directory an entry that is gone is no entry, and a name of `acted` that resolves to none adds none.
+    /// [`Unlisted::Entries`] and [`Unlisted::Depth`] where the listing passes a bound, and [`Unlisted::Unread`] with the kind of the error of the directory's read, of an entry's or of a lookup's. An entry that the directory's read gave and that is gone by the time its device and inode are read is `Unread` with `NotFound` where the listing would reserve it, at a kept name of the state directory, below a directory it keeps or below a directory that one of the store's names resolves to: such an entry moved aside inside the listing and put back behind it would stand unreserved. At a free name of the state directory an entry that is gone is no entry, and a name of `acted` that resolves to none adds none.
     pub(super) fn read(dir: &File, acted: &[(String, bool)]) -> Result<Self, Unlisted> {
         let own = identity(&dir.metadata()?);
         let mut kept = Self {
@@ -147,7 +147,7 @@ impl Kept {
         Ok(kept)
     }
 
-    /// Reserves the entries of `dir`: of the state directory, at `level` 1, those of a kept name, and of a directory below it, or of one that a store's name resolves to, every entry. A directory among the reserved entries is the `level`th level of directories below the state directory, and is listed in turn. `left` counts the entries the listing may still read.
+    /// Reserves the entries of `dir`: of the state directory, at `level` 1, those of a kept name, and of a directory below it, or of one that a store's name resolves to, every entry. A directory among the reserved entries is the `level`th level of directories of the listing, a directory at a kept name of the state directory or one that a store's name resolves to being the first, and is listed in turn. `left` counts the entries the listing may still read.
     fn listed(&mut self, dir: &File, level: usize, left: &mut usize) -> Result<(), Unlisted> {
         for listed in std::fs::read_dir(within(dir))? {
             let listed = listed?;

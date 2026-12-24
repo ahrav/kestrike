@@ -15,7 +15,7 @@ use super::super::cell::device::{Bound, Sessions, no_iommu_allowed};
 use super::super::cell::measure::{
     Claim, Left, Reads, Steps, Stopped, Tenures, Untenured, ebs, kind_gate, tenure_dir, tenures,
 };
-use super::super::cell::measure_tests::{on_low_cpus, unread_affinity};
+use super::super::cell::measure_tests::{filter_premise, on_low_cpus, unread_affinity};
 use super::super::cell::owner::{Cpus, Cut, Opened, Refused};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
@@ -94,13 +94,19 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     crate::exact_child::run(id, Duration::from_secs(60), || on_low_cpus(refusals));
 }
 
-/// A refused read of the thread's CPUs exits 2 ahead of the first variable. The case runs in a child of its own, as the case of a variable's refusal does. The child runs the command on a thread whose every read of its permitted CPUs fails, over variables that `given` takes whole: the command returns 2 under the read's own reason, asks for no variable and no binder, and the state directory is not made. A refusal of `startable` leaves by the same arm, whose place ahead of `given` the text case of the command holds.
+/// A refused read of the thread's CPUs exits 2 ahead of the first variable. The case runs in a child of its own, as the case of a variable's refusal does. The child runs the command on a thread whose every read of its permitted CPUs fails, over variables that `given` takes whole: the command returns 2 under the read's own reason, asks for no variable and no binder, and the state directory is not made. A refusal of `startable` leaves by the same arm, whose place ahead of `given` the text case of the command holds. The read fails under the cell's affinity filter, so the parent holds the cell's premise ahead of the child: on a host that refuses a seccomp filter the case starts no child and reports as not run.
 #[test]
 fn a_refused_read_of_the_thread_s_cpus_exits_2_ahead_of_the_first_variable() {
     let id = concat!(
         "storage::device::spdk::hardware_tests::batch::measure_tests::",
         "a_refused_read_of_the_thread_s_cpus_exits_2_ahead_of_the_first_variable",
     );
+    if !crate::exact_child::is_child(id)
+        && let Err(premise) = filter_premise(Duration::from_secs(60))
+    {
+        eprintln!("skipped: {premise}");
+        return;
+    }
     assert_eq!(children_awaited(), Ok(()));
     let unread = || {
         let inputs = Inputs::new("ebs");
@@ -453,7 +459,7 @@ fn the_command_holds_the_log_ahead_of_the_run() {
     assert_eq!(OWN.matches("bound(var, host, ").count(), 1, "one call");
 }
 
-/// The command binds as the cell's measure command does and ends as it does: the gate under the kind word of the workload file, the manifest's read, the state directory, the admission under the state directory's lifecycle lock, the checks ahead of the bind, the bind, the cell's frame over the standing frame's inputs, the release behind the close, the unwinding of a refused bind, the hold behind an unproven stop and the parting stand in both commands in one order. Both keep the lifecycle lock until the tenure's run holds the owner lock, where the run's first act drops it, and drop it behind the conclusion where no tenure ran; both hand the frame the device and inode of the admitted directory, and both advance the store past the last session an open took, which the frame does for them. The record is published once, behind the release, from the line that `sealed` gives a whole run alone, and the command's status is the publication's. The command starts neither the tape, the tools image nor the judge.
+/// The command binds as the cell's measure command does and ends as it does: the gate under the kind word of the workload file, the manifest's read, the state directory, the admission under the state directory's lifecycle lock, the checks ahead of the bind, the bind, the cell's frame over the standing frame's inputs, the release behind the close, the unwinding of a refused bind, the hold behind an unproven stop and the parting stand in both commands in one order. Both keep the lifecycle lock until the tenure's run holds the owner lock, where the run's first act drops it, and drop it behind the conclusion where no tenure ran; both hand the frame the device and inode of the admitted directory, and both advance the store past the last session an open took, which the frame does for them. The record is published once, behind the release, from the line that `sealed` gives a whole run alone, and the command's status is the publication's. The command starts neither the tape, the tools image nor the judge. The compared text holds no literal, so the claim's refusal is also held as the source writes it: the state directory's variable and the words the command says under it stand there once. The claim is made once in `bound`, and its name stands there five times, in its statement and in the two reads of its device and inode: a second claim, a drop of the claim or a move of it changes a count. The counts read the source's tokens and observe no descriptor.
 #[test]
 fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     let end = "\n}\n";
@@ -542,6 +548,12 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
             "parted(sealing,unstopped);exit",
         ],
     );
+    let refused = "let (name, kind) = (Reader::name(\"STATE\"), error.kind());";
+    assert_eq!(OWN.matches(refused).count(), 1, "{refused}");
+    let words = "\"{name}: the directory the admission lock holds: {kind:?}\"";
+    assert_eq!(OWN.matches(words).count(), 1, "{words}");
+    assert_eq!(own.matches("Claim::of(").count(), 1, "one claim");
+    assert_eq!(own.matches("claim").count(), 5, "the claim's uses: {own}");
     assert_eq!(OWN.matches("install_run()").count(), 1);
     assert!(own.ends_with("parted(sealing,unstopped);exit"), "{own}");
     let recorded = body(OWN, "\npub(super) fn recorded(", end);

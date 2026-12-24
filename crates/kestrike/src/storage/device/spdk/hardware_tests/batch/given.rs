@@ -78,8 +78,9 @@ name. The soak store's three names (soak-store, soak-store.kept and soak-store.r
 name, are looked up the same way, and an input below a directory that one of them resolves to is refused: the
 entries below that directory are listed as those below a directory the state directory keeps, inside the same
 bounds. Every other name the state directory keeps by a prefix, cell-batch. and the soak store's further names,
-its two markers among them, is compared as it is spelled: in a state directory that folds case, an input stored
-under another spelling of such a name is not refused, so name a state directory that folds no case.
+its two markers among them, is known by that prefix as it is spelled, and a name that differs behind the prefix
+alone is still kept: in a state directory that folds case, an input stored under another spelling of the prefix
+can pass, so name a state directory that folds no case.
 Behind its admission and ahead of its first removal the command walks both paths again, against the directory
 its admission lock holds, and compares devices and inodes: an input whose path is gone, or leads to another
 file than the one the first walk opened, is refused there. The second walk reads no byte again. The command
@@ -159,7 +160,7 @@ fn acted(base: &Base) -> Vec<(String, bool)> {
 ///
 /// # Errors
 ///
-/// The name of the state directory's variable, the state directory's path as `base` spells it, and the reason of [`kept::Unlisted`]: the bound of [`Kept::read`] that the directory passes, or the kind of the error that kept the directory or an entry of it from being read.
+/// The name of the state directory's variable, the state directory's path as `base` spells it, and the reason of [`kept::Unlisted`]: the bound of [`Kept::read`] that the listing passes, or the kind of the error that kept the directory, an entry of it or an entry below a directory that one of the soak store's names resolves to from being read.
 fn listed(dir: &Path, base: &Base, made: bool) -> Result<Kept, String> {
     let acted = acted(base);
     let read = match kept::directory(dir) {
