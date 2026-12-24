@@ -5,7 +5,7 @@
 //! - ONE LOCK: every read and write of the table runs under the one mutex. A section is bounded by the table's entries, copies no object byte, since a buffer moves with its request, and makes no blocking call but a wait on a condition of this module, which releases the lock. No method takes a callback, so no driver turn and no stop runs under it.
 //! - NO LOST WAKE: a call that queues a request, hands a start back, cancels a request or closes admission signals the polling condition where the polling thread is parked, and a call that writes, takes or discards a request's terminal signals the waiters parked on its entry. Each waiter checks its condition under the lock ahead of each wait.
 //! - A SIGNAL GOES WHERE A THREAD IS PARKED: the lock counts its sleepers under the mutex: whether the polling thread is parked in its idle, and for each entry the callers parked in a wait. A sleeper marks itself with the table locked, ahead of its wait, which releases the lock, and unmarks itself with the table relocked behind it. A call that would signal a condition reads the mark inside the section that changed the table, and signals only where it read a sleeper, so a call that finds none makes no system call for a wake. NO LOST WAKE holds as before: a sleeper that marked itself ahead of a section is signalled behind it, and a thread that comes behind the section reads the changed table ahead of its wait and does not park. The marks are atomic words for the shared fields' sake alone: the mutex orders every read and write of them, and no read of one stands outside it.
-//! - AN EMPTY TURN TAKES NO LOCK: the lock keeps one word beside the table, whether the table has work for the polling side: a cancel, a queued request or the close of admission. Each section that can give the table such work, and the turn's own section, which takes it, writes the word from the table ahead of its release. A section that can only take such work away, a take or a wait that ends a queued request at its deadline and a publication that retires a request whose cancel no turn took, writes it false where the table went from work to none, and touches no line of it otherwise. So the word's last store is the table's own answer at each release. The polling thread reads the word with no lock, twice in a turn that takes none: ahead of its read of the clock and behind it. A turn that reads it false both times takes no work, starts no request and answers with that time, as the turn's section would have done ahead of the section that wrote the word true, and a later turn takes that work; a turn that reads it true at either read takes its section. A turn with no report takes no lock to publish none, and an idle whose time has come returns ahead of the lock. Every store of the word and the turn's second read are sequentially consistent, so they stand in one order, which for the stores is the order of their sections. A second read that is false read the last store ahead of it in that order, a section's that left the table no work, or the word's first value where no store stands ahead of it. So the store of each section that gave the table work since, the close's among them, stands behind that read, and so behind the read of the turn's time. The first read is relaxed: it chooses the turn's path and nothing rests on it. No ordering sets those reads and stores against a clock. That is the platform's: a sequentially consistent store that has returned is read by every such read that begins behind it, and a clock read behind another reads no less. On it rest the rule's two bounds. A turn that answers open read its time ahead of the release of every section whose store it did not read. And a turn whose second read begins behind a section's release reads that section's store or a later one, so the turn under way at the release is the one turn that takes no work behind it; the language bounds no count of turns there. The word and the timer, which such a turn reads, stand apart from the mutex and the table on cache lines of their own, so a section that leaves the word, a lend and its return among them, takes no line from the turn, and the turn none from it. The polling thread parks in its idle alone, behind a read of the table itself under the lock, so NO LOST WAKE reads no word of this rule.
+//! - AN EMPTY TURN TAKES NO LOCK: the lock keeps one word beside the table, whether the table has work for the polling side: a cancel, a queued request or the close of admission. A section that can change that answer writes the word where it changed it, ahead of its release, and touches no line of the word otherwise: one that queues a request, cancels one or hands a start back, and one that can only take such work away, a take or a wait that ends a queued request at its deadline and a publication that retires a request whose cancel no turn took. So a call the table refused, a take and a wait leave the word's line to the turn. The close, the stop and the turn's own section, which takes the work, write the word from the table whatever it was. So the word's last store is the table's own answer at each release. The polling thread reads the word with no lock, twice in a turn that takes none: ahead of its read of the clock and behind it. A turn that reads it false both times takes no work, starts no request and answers with that time, as the turn's section would have done ahead of the section that wrote the word true, and a later turn takes that work; a turn that reads it true at either read takes its section. A turn with no report takes no lock to publish none, and an idle whose time has come returns ahead of the lock. Every store of the word and the turn's second read are sequentially consistent, so they stand in one order, which for the stores is the order of their sections. A second read that is false read the last store ahead of it in that order, a section's that left the table no work, or the word's first value where no store stands ahead of it. So each store that tells of work the table was given since, the close's among them, stands behind that read, and so behind the read of the turn's time. The first read is relaxed: it chooses the turn's path and nothing rests on it. No ordering sets those reads and stores against a clock. That is the platform's: a sequentially consistent store that has returned is read by every such read that begins behind it, and a clock read behind another reads no less. On it rest the rule's two bounds. A turn that answers open read its time ahead of the release of every section whose store it did not read. And a turn whose second read begins behind a section's release reads the word as that section left it, or as a later one did, so the turn under way at the release is the one turn that takes no work behind it; the language bounds no count of turns there. The word and the timer, which such a turn reads, stand apart from the mutex and the table on cache lines of their own, so a section that leaves the word, a lend and its return among them, takes no line from the turn, and the turn none from it. The polling thread parks in its idle alone, behind a read of the table itself under the lock, so NO LOST WAKE reads no word of this rule.
 //! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
 //! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts; a turn that reads the word false starts none, and reads its time with no lock, ahead of every section whose store of the word it did not read. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it.
 //! - THE START'S WORD: [`Tell`] holds a started thread's one word and whether that thread's closure has ended, under a mutex that no section of the table's lock takes and that is held for those two writes, the starter's reads and its take of the word alone. NO LOST WAKE holds for it by the same rule: the thread writes its word, and the drop of the closure's [`Ending`] the end, under that mutex and signals behind the write, and the starter checks both under the mutex ahead of each wait. The closure owns its `Ending`, so the drop runs behind every frame of the closure's body, by a return or by an unwind, and with a closure that is dropped uncalled. So a starter returns where the thread told and where the closure ended with no word. The wait is a condition's: the standard library's on Linux parks on the condition's own word, asks the Rust runtime for no handle of the waiting thread and allocates nothing, so it keeps nothing for that thread behind its return.
@@ -275,15 +275,16 @@ impl<T: Timer> Shared<T> {
         self.parked[entry as usize].load(Relaxed) > 0
     }
 
-    /// AN EMPTY TURN TAKES NO LOCK: writes the word from the table, inside a section that can give the table work for the polling side or that took it, ahead of the section's release: `locked` is the proof. The store is sequentially consistent, as the read behind a turn's time is.
+    /// AN EMPTY TURN TAKES NO LOCK: writes the word from the table, inside the close's, the stop's and the turn's own section, ahead of the section's release: `locked` is the proof. The store is sequentially consistent, as the read behind a turn's time is.
     fn note_waiting(&self, locked: &MutexGuard<'_, Table>) {
         self.waiting.store(locked.waiting(), SeqCst);
     }
 
-    /// AN EMPTY TURN TAKES NO LOCK: writes the word false inside a section that can only take work away from the polling side, where the table had such work at the section's start, `had`, and has none now. A section that changed nothing of it makes no store, so a take and a wait leave the word's line to the turn.
-    fn note_removed(&self, locked: &MutexGuard<'_, Table>, had: bool) {
-        if had && !locked.waiting() {
-            self.waiting.store(false, SeqCst);
+    /// AN EMPTY TURN TAKES NO LOCK: writes the word inside a section where that section changed the table's answer, from `had`, the answer at the section's start, ahead of the section's release. A section that changed nothing of it makes no store and no read of the word, so a call the table refused, a take and a wait leave the word's line to the turn.
+    fn note_changed(&self, locked: &MutexGuard<'_, Table>, had: bool) {
+        let has = locked.waiting();
+        if has != had {
+            self.waiting.store(has, SeqCst);
         }
     }
 
@@ -351,8 +352,9 @@ impl<T: Timer> Shared<T> {
     ) -> Result<Submitted, Refused> {
         let (attempted_us, now_us) = (lent.attempted_us(), self.timer.now_us());
         let mut table = self.lock();
+        let had = table.waiting();
         let queued = table.put(lent, key, request, intended_us, deadline_us, now_us);
-        self.note_waiting(&table);
+        self.note_changed(&table, had);
         let parked = self.polling_parked(&table);
         drop(table);
         self.queued(queued, attempted_us, parked)
@@ -372,8 +374,9 @@ impl<T: Timer> Shared<T> {
     ) -> Result<Submitted, Refused> {
         let attempted_us = self.timer.now_us();
         let mut table = self.lock();
+        let had = table.waiting();
         let queued = table.submit(key, request, intended_us, deadline_us, attempted_us);
-        self.note_waiting(&table);
+        self.note_changed(&table, had);
         let parked = self.polling_parked(&table);
         drop(table);
         self.queued(queued, attempted_us, parked)
@@ -404,7 +407,7 @@ impl<T: Timer> Shared<T> {
         let mut table = self.lock();
         let had = table.waiting();
         let taken = table.take(ticket, self.timer.now_us());
-        self.note_removed(&table, had);
+        self.note_changed(&table, had);
         let parked = matches!(taken, Taken::Done(_)) && self.entry_parked(&table, ticket.entry);
         drop(table);
         self.taken(ticket, taken, parked)
@@ -420,7 +423,7 @@ impl<T: Timer> Shared<T> {
                     table = self.park(table, ticket.entry, deadline_us);
                 }
                 taken => {
-                    self.note_removed(&table, had);
+                    self.note_changed(&table, had);
                     let done = matches!(taken, Taken::Done(_));
                     let parked = done && self.entry_parked(&table, ticket.entry);
                     drop(table);
@@ -446,8 +449,9 @@ impl<T: Timer> Shared<T> {
     /// Cancels `ticket`'s request, as [`Table::cancel`] does, waking its waiters and the polling thread.
     pub(crate) fn cancel(&self, ticket: Ticket) -> bool {
         let mut table = self.lock();
+        let had = table.waiting();
         let cancelled = table.cancel(ticket);
-        self.note_waiting(&table);
+        self.note_changed(&table, had);
         let waiters = cancelled && self.entry_parked(&table, ticket.entry);
         let polling = cancelled && self.polling_parked(&table);
         drop(table);
@@ -543,7 +547,7 @@ impl<T: Timer> Shared<T> {
                 refused += 1;
             }
         }
-        self.note_removed(&table, had);
+        self.note_changed(&table, had);
         // NO LOST WAKE behind the release: a caller the section read as parked is signalled here, and one that comes behind the section reads its terminal ahead of its wait.
         unlock(table);
         for note in &reports[refused..refused + noted] {
@@ -563,8 +567,9 @@ impl<T: Timer> Shared<T> {
     /// `submit` itself, whole, where the table refuses it: nothing changed, and the start stays with the polling thread.
     pub(crate) fn unstarted(&self, started: Started, submit: Submit) -> Result<(), Submit> {
         let mut table = self.lock();
+        let had = table.waiting();
         let returned = table.unstarted(started, submit);
-        self.note_waiting(&table);
+        self.note_changed(&table, had);
         let parked = returned.is_ok() && self.polling_parked(&table);
         drop(table);
         if parked {
