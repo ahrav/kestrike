@@ -512,8 +512,23 @@ of the ENI than its default route and the kernel's entries of its
 link-local address also
 refuses with `routes`; an IPv4 or IPv6 rule
 naming the ENI, one of its altnames or one of its addresses refuses with
-`rules`. Remove those routes and rules before binding, and keep them
-from returning.
+`rules`. Behind the first line of `Eni(Management)`, `routes` and `rules`
+a bind prints three classes of the ENI's entries as the `ip` listings of
+that run read them: its default routes of the main table; its routes
+that list another table, without the kernel's own entries of its
+addresses; and the rules of which a word is its name, one of its
+altnames or one of its addresses. A network service that configures the
+ENI writes such entries. The classes do not choose the refusal: an IPv6
+default route refuses with `Eni(Management)` in whatever table it
+lists. A class prints its entries, at most eight with the count of the
+rest, and `and the rest unread` behind them where the run read it in
+part; `none` where the run read it whole and found no entry; and
+`unread` where it found none and did not read it whole. The act is the
+escalation, which RB-bind-volume step 3 states for a bind of an `ebs`
+volume: a bind takes the ENI only while no class holds an entry, and
+what keeps a network service from writing the routes and the rule again
+is not yet shown. Where all three classes read `none`, no class explains
+the refusal, and the act is the same escalation.
 
 Release replays the recorded MTU, link state, addresses and main-table
 routes. Between the addresses and the routes it reads the host's IPv4
@@ -655,7 +670,8 @@ UTF-8, owned by another user than root or writable by others, or whose line
 the parser refuses, while another error of its open, `fstat` or read
 prints `Manifest("file")` alone; a module file that is absent or unreadable, owned by
 another user than root or writable by others; `Wc(Kernel)`,
-`Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`; `Request` for more
+`Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
+`Request` for more
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
 no directory (`Mappings(Format("state directory"))`); a record of another
@@ -665,11 +681,13 @@ another instance or of another boot at a release (`Mappings(Instance)`,
 `Mappings(Boot)`); the identity codes
 `not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
-`Eni(NotFound)`, `Eni(Primary)` and `Eni(NextHop(..))`. Every other
+`Eni(NotFound)`, `Eni(Primary)`, `Eni(NextHop(..))`, `Eni(Management)`
+and `Eni(Unverifiable(..))`, the last with the condition its word stands
+for. Every other
 refusal prints its first line alone. The exit status is the code's with
 the two lines or without them, and, as for the first line, whether or not
 standard error takes each of them. A remedy names no removal of a record
-by hand and no
+by hand, of a route or of a rule, and no
 change of an entry another user could have written: it names another
 `--state-dir`, a file the approving deployment installs again, the
 release of a binding that its owner has confirmed, the release that
@@ -685,7 +703,8 @@ as it stands, so a text that holds a line feed runs onto a further line
 with no such start. Ahead of a bind or a release the tool prints these
 lines:
 
-- `<slip>; give --wc-manifest <file> ...`, the usage line, with exit 2.
+- `<slip>; give --wc-manifest <file> ...`, the usage line, with exit 2,
+  which ends `; --help prints the usage and requirements`.
   `<slip>` is `unknown argument <text>`, `<option> needs a value`,
   `<option> needs UTF-8`, `<option> needs` with the grammar of its value,
   `<option> given twice`, `choose one action`,
@@ -866,6 +885,44 @@ holds other PCI IDs, sits on another driver or on none, as one bound to
 `vfio-pci` again does, or whose driver link could not be read. For a
 device, the cause line names it with the PCI IDs and the driver the
 release read and the original driver the record names.
+
+Beside the bind's record the state directory holds three files that
+`kestrike-bind` neither reads nor writes. An owner's fresh attach of the
+bound volume and a workload run of `kestrike-soak` need all three, and
+read each as a regular file of the directory's owner whose permission
+bits are 0600:
+
+- `host.key`: the 32-byte key under which the host's assignment
+  verifies.
+- `assignment`: the host's assignment of 658 bytes, which names the
+  instance, the volume and the attachment the host serves.
+- `authority`: the local record of 512 bytes, which binds that
+  instance, volume and attachment to the host's ID and key.
+
+No default build of a shipped program writes `host.key` or `assignment`,
+so both reach the directory from the deployment; a lab build of
+`kestrike-owner` writes them for a lab host with `init`. An owner writes
+`authority`, on its fresh path and at a standby's enrollment, and can
+leave two records of its own beside it, `authority-refused-<digest>` and
+`authority-unconfirmed-<digest>`. Remove, rename and edit neither.
+
+The device acceptance mode of `kestrike-soak` attaches the bound volume
+from the bind's record, reads none of the three files, and prints a
+device line with `verdict=accepted` or `verdict=refused`. The verdict
+reaches this far for each kind a bind takes:
+
+- `ebs`: it judges S1, that a completed write is durable, and S2, that
+  a write of the atomic unit lands whole or not at all. It judges
+  neither S3, whose line prints `reservations=` where the controller's
+  Identify data decodes, nor S4, which holds no reading at attach. The attach itself refuses a controller without
+  extended host identifiers or without room for its reservation share,
+  and prints no S3 line beside that refusal.
+- `nvme` and `hdd`: it judges S1, S2 and, of S3, `shared_namespace=`.
+  S4 refuses for want of a mechanism in every shipped build, so no
+  attach of these kinds reads `accepted`.
+
+On no kind does the verdict judge the shape of a workload's run, its
+queue depth and its largest transfer.
 
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: a release that restores devices applies
