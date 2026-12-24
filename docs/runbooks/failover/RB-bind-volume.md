@@ -237,7 +237,10 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
   into an absent `soak-store`. A run refused behind its store's open has spent an attempt, so its copy is the
   last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
-  bind a replacement volume into a new state directory, or escalate.
+  bind a replacement volume into a new state directory, or escalate. A line
+  `kestrike-soak: soak watermark <path>: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the log stands as it was written`
+  names a whole watermark log that another build wrote, and no damage: restore nothing over it, bind no
+  replacement volume for it, and run the binary that wrote the log, which reads it with every mark.
 - One host and one state directory serve a volume, as the crate's registrant table models it; no run on a
   controller has shown it. A second start's Register can end the first soak. A run that passed its gate
   leaves its registration holding a type-2 reservation, at exit 0 as at exit 1, and a run whose Acquire the
