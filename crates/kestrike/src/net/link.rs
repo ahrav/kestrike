@@ -282,17 +282,17 @@ impl Piece<'_> {
     }
 }
 
-/// The `pieces` of one datagram in order, in a buffer reserved once at their summed length and filled a slice at a time.
-fn joined<'b>(pieces: impl Iterator<Item = &'b [u8]> + Clone) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(pieces.clone().map(<[u8]>::len).sum());
-    pieces.for_each(|piece| bytes.extend_from_slice(piece));
-    bytes
+/// A piece borrows as its bytes, so the standard `concat` joins a datagram's pieces in order: one buffer reserved at their summed length, each piece copied as a slice.
+impl std::borrow::Borrow<[u8]> for Piece<'_> {
+    fn borrow(&self) -> &[u8] {
+        self.bytes()
+    }
 }
 
 impl Entry<'_> {
     /// The datagram's bytes as the device reads them now.
     fn bytes(&self) -> Vec<u8> {
-        joined(self.pieces.iter().map(Piece::bytes))
+        self.pieces.concat()
     }
 
     /// Bytes the link copied for this datagram.
@@ -705,9 +705,8 @@ impl<'a> Net<'a> {
         } else if self.chance(Draw::Loss, to, faults.loss) {
             base.drop = Some(Dropped::Fault);
         }
-        let bytes = joined(
-            std::iter::once(datagram.header).chain(datagram.payload.iter().map(Payload::bytes)),
-        );
+        let [first, second] = &datagram.payload;
+        let bytes = [datagram.header, first.bytes(), second.bytes()].concat();
         let message = Message::decode(self.actor, to, ordinal, &bytes);
         let key = message.header.as_ref().map(ResendKey::of);
         let keys = &mut self.directions[to].resend_keys;
@@ -860,7 +859,7 @@ impl<'a> Net<'a> {
         if due > self.now {
             self.outcome(to, Class::Injected, Reason::Delayed);
         }
-        let sent = joined(pieces.iter().map(Piece::bytes));
+        let sent = pieces.concat();
         self.directions[to].queue.insert(
             at,
             Entry {
