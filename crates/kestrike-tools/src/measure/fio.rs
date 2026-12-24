@@ -292,15 +292,14 @@ fn jobs(workload: &Workload) -> Vec<Job> {
     let total: u128 = workload.weights().iter().map(|&w| u128::from(w)).sum();
     let large_rate = at_least_one(rate * large_weight(workload), total);
     let depth = workload.concurrency().to_string();
+    let depth_of = |flush: bool| match flush && workload.raw_flush() {
+        true => "1".to_owned(),
+        false => depth.clone(),
+    };
     let digest = format!("workload_sha256={}", workload.sha256());
     let job = |name: &str, place: Place, seconds: Option<u64>, flush: bool, rest: Pairs| {
         let mut options = framed(place, &digest, seconds, rest);
         if flush && workload.raw_flush() {
-            for (key, value) in options.iter_mut() {
-                if *key == "iodepth" {
-                    *value = "1".to_owned();
-                }
-            }
             let added = flushed(&options);
             options.extend(added);
         }
@@ -308,7 +307,7 @@ fn jobs(workload: &Workload) -> Vec<Job> {
         Job { name, options }
     };
     let span = u128::from(workload.volume_gib()) << 30;
-    let sized = |rw: &str, rate: Option<u128>| {
+    let sized = |rw: &str, rate: Option<u128>, flush: bool| {
         let mut options = vec![("rw", rw.to_owned())];
         if rw == "randread" {
             options.extend(random(span, smallest));
@@ -321,11 +320,11 @@ fn jobs(workload: &Workload) -> Vec<Job> {
             options.push(("bs_unaligned", "1".to_owned()));
         }
         options.extend(rate.map(|rate| ("rate", byte_rate(&split, rate).to_string())));
-        options.push(("iodepth", depth.clone()));
+        options.push(("iodepth", depth_of(flush)));
         options
     };
     let (steady, saturation) = (Some(workload.steady_s()), Some(workload.saturation_s()));
-    let fixed = |rw: &str, size: u128, pace: &'static str, rate: u128| {
+    let fixed = |rw: &str, size: u128, pace: &'static str, rate: u128, flush: bool| {
         let mut options = vec![("rw", rw.to_owned())];
         if rw == "randread" {
             options.extend(random(span, size));
@@ -333,7 +332,7 @@ fn jobs(workload: &Workload) -> Vec<Job> {
         options.extend([
             ("bs", size.to_string()),
             (pace, rate.to_string()),
-            ("iodepth", depth.clone()),
+            ("iodepth", depth_of(flush)),
         ]);
         options
     };
@@ -344,7 +343,7 @@ fn jobs(workload: &Workload) -> Vec<Job> {
                 Place::First,
                 steady,
                 flush,
-                sized(rw, Some(cap)),
+                sized(rw, Some(cap), flush),
             )];
         }
         let sizes = split.iter().enumerate();
@@ -352,7 +351,7 @@ fn jobs(workload: &Workload) -> Vec<Job> {
             .map(|(at, &(size, percent))| {
                 let mut options = vec![("group_reporting", "1".to_owned())];
                 let bytes = byte_rate(&[(size, percent)], cap);
-                options.extend(fixed(rw, size, "rate", bytes));
+                options.extend(fixed(rw, size, "rate", bytes, flush));
                 let (name, place) = match at {
                     0 => (section.to_owned(), Place::First),
                     _ => (format!("{section}-{size}"), Place::Joined),
@@ -361,7 +360,7 @@ fn jobs(workload: &Workload) -> Vec<Job> {
             })
             .collect()
     };
-    let large_options = fixed("randread", rounded(large), "rate_iops", large_rate);
+    let large_options = fixed("randread", rounded(large), "rate_iops", large_rate, false);
     let prefill = vec![("rw", "write".to_owned()), ("bs", "1048576".to_owned())];
     let mut jobs = vec![job("prefill", Place::First, None, false, prefill)];
     jobs.extend(paced("read", "randread", rate, false));
@@ -378,7 +377,7 @@ fn jobs(workload: &Workload) -> Vec<Job> {
         ("write-rate", "write", true),
     ];
     for (section, rw, flush) in rates {
-        let options = sized(rw, None);
+        let options = sized(rw, None, flush);
         jobs.push(job(section, Place::First, saturation, flush, options));
     }
     jobs
