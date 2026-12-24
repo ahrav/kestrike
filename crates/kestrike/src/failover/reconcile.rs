@@ -2884,13 +2884,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let shard = read.value().shard;
         match self.client.replace(read, *read.value()) {
             Ok(_) => Err(ReconcileError::Retry),
-            Err(StoreError::Refused(Refusal::Condition)) => {
+            Err(refused @ (StoreError::Refused(Refusal::Condition) | StoreError::Codec(_))) => {
                 let moved = self.client.read::<ShardRecord>(Key::Shard(shard)).map_err(
                     |error| match error {
                         StoreError::Unavailable => StoreError::Unknown,
                         other => other,
                     },
                 )?;
+                if matches!(refused, StoreError::Codec(_)) && moved == *read {
+                    return Err(StoreError::Unknown.into());
+                }
                 match successor.started(moved.value()) {
                     true => self.create_successor(shard, successor),
                     false => outrun(moved.value(), evidence),
