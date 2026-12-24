@@ -2951,7 +2951,7 @@ failed inventory read print the lines of no `pins.txt`.
 | --- | --- | --- |
 | 0 | The summary is printed, a red one included | The lines on standard output |
 | 1 | The tool `select-tests` gives no inventory | The red heading with the reason on standard output |
-| 1 | A file or a document has another form than the lane's lines read, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback. A `failure.txt` the tool refuses or an `EVIDENCE` that names no directory, as the differences below state. A command that cannot start, or whose output cannot be collected or is no UTF-8; the differences below state where the program started one | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
+| 1 | A file or a document has another form than the lane's lines read, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback. An evidence file the tool refuses or an `EVIDENCE` that names no directory, as the differences below state. A command that cannot start, or whose output cannot be collected or is no UTF-8; the differences below state where the program started one | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
 | 2 | A command line of another form | The usage on standard error |
 | 101 | On a host that starts a command through `fork`, a start whose forked child reports an error where SIGCHLD carries `SA_NOCLDWAIT` and is not ignored: the standard library's wait for that child panics | No summary on standard output, and the panic's message on standard error with no `lane-summary:` line |
 | 120 | A write to standard output or standard error fails | What the stream took |
@@ -2959,7 +2959,7 @@ failed inventory read print the lines of no `pins.txt`.
 The case `tools::lane_summary::tests::each_recorded_lane_summary_prints_the_program_s_lines` compares
 the word's standard output and exit code with 299 rows of `report_recorded.json`, recorded from the
 lane's inline program under Python 3.9.25 over evidence directories, inventories and stand-ins for
-`git`, `cargo` and the launcher. Six differences stand beside those of
+`git`, `cargo` and the launcher. Eight differences stand beside those of
 [The lane's reads](#the-lanes-reads). The tool reads `failure.txt` through one open that fails on a
 symbolic link at the name and returns at once for a FIFO, and it takes a reason of at most 65,536 bytes:
 a `failure.txt` that is a symbolic link, a FIFO or another entry that is no regular file, or that holds
@@ -2967,7 +2967,20 @@ more bytes, ends the summary with exit 1, where the program read a link's target
 dangling or looping link as no failure, waited on a FIFO and read a file of any length. Where that open
 finds no entry, the tool reads no failure only in an evidence directory that stands with no entry at the
 name, and an `EVIDENCE` that names no directory ends the summary with exit 1, where the program printed
-the summary of a lane with no failure. A witness or bound pattern is read by the test selection's
+the summary of a lane with no failure. The tool reads each other file of the evidence that the
+lane's summary reads through that open as well, up to 1,073,741,824 bytes, the receipt verifier's
+`READ_LIMIT`; a file the lane's lines do not read is not opened. A `pins.txt`, a
+`controls.txt` or a `run.txt` that is a symbolic link, a FIFO, a device or a directory, or that holds
+more bytes, ends the summary with exit 1 behind the lines it printed, where the program printed a
+link's target, read a dangling link as no file, waited on a FIFO and read a file of any length. A
+`report.json`, `selection.json`, `fuzz.json`, `qualified.json` or `guest.json` that is a symbolic
+link, a FIFO, a device or a socket, or that holds more bytes, ends the summary with exit 1, where the
+program read a link's target, waited on a FIFO and read a dangling link or an empty device as no
+document; a document that is absent, a directory, a regular file whose open or read fails, bytes
+outside UTF-8 or no JSON reads as no document, as under the program. The Loom sources and
+`verification/genmc/expected.json` are files of the checkout: the tool reads each through the same
+open with a link followed, up to the same limit, so a FIFO or a device at such a name ends the
+summary with exit 1, where the program waited on the FIFO. A witness or bound pattern is read by the test selection's
 matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose grammar the check
 `select-tests check` holds the inventory to; a pattern outside that grammar is refused, where Python's
 `re` took every pattern it compiles. The search of one pattern in one line of `run.txt` takes at most
@@ -3867,8 +3880,9 @@ The ends:
   of a signal that found the command gone, a failed state reading, the reading ahead of the `TERM`
   among them, a command still unreaped 10
   seconds behind its `KILL`, or a member of the group that a pass still finds running 10 seconds
-  behind the `KILL`, where a pass that still fails counts as such a member; the tool reaps the
-  command ahead of that exit. The 125 stands in place of the command's status behind a drain, of 124
+  behind the `KILL`, where a pass that still fails counts as such a member; the tool makes its reap
+  of the command ahead of that exit, but for a stop whose wait behind the `KILL` did not read the
+  command's end. The 125 stands in place of the command's status behind a drain, of 124
   at the limit and of 128 plus the signal's number at a signal, and the tool's line names the step
   that failed. The lane's Kani loop breaks on 124, 125, 129, 130, 137 and 143, and `kani-compare` ends
   behind an arm that exits 125, 129, 130, 137 or 143. Both loops read the code alone, so a command's
@@ -3912,7 +3926,16 @@ The ends:
 
 A caller that names no end file cannot tell the tool's 124, 125, 126 and 127 from a command's own exit
 of the same number, and the launcher's own 126 and 127 read as the command's. An end file holds
-`exit <that number>` for a command's own exit of it, and no line where the tool started no command.
+`exit <that number>` for a command's own exit of it, and no line where the tool started no command, so
+it tells the tool's 126 and 127 from a command's own. Of 124 and 125 a file that this run created
+leaves one case open: the whole line `exit 124` beside 124, or `exit 125` beside 125. Such a line is
+the status the reap read, and it stands behind a command's own exit of that number and behind the
+tool's own code alike. With an end file the tool gives 124 for a stop at the limit only where the reap
+read a status and the write and the close of the file passed, and that status can itself be
+`exit 124`. It gives 125 beside the line `exit 125` behind a drain or a stop that did not complete, or
+behind a close that failed behind the write, where the reap read that status and the write passed.
+In such a file, beside 124 every other whole line, and beside 125 every other whole line or no whole
+line, shows the tool's own code.
 
 Each state reading is `waitid` with `WNOHANG | WNOWAIT` on the child's ID (`answered` of
 `crates/kestrike-tools/src/process.rs`), called again while a signal interrupts it, up to 32 calls;
@@ -4224,7 +4247,9 @@ removes nothing:
 
 - `installs` and `outputs` are directories and no links.
 - Each entry of `installs`, a dot name among them, is a regular file and no link. The word opens
-  it once, without a wait at a FIFO, and reads its type and its bytes from that descriptor. It
+  it once, without a wait at a FIFO, and reads its type and its bytes from that descriptor, at
+  most 1 MiB of them: a longer entry is the refusal of a failed read, with
+  `it holds more than 1048576 bytes` as its error. It
   holds one line that opens with `Output: `, with 16 lowercase hexadecimal digits behind it, and
   a carriage return only directly ahead of a line feed. The word counts the lines and reads
   bytes: an empty second `Output: ` line and a NUL among the digits are refusals.
@@ -4253,7 +4278,7 @@ programs that take it.
 ``native-install: RECORD is no install record: a record holds one `Output: ` line of 16 lowercase hexadecimal digits and a carriage return only before a line feed``
 at a file of another form, with `native-install: RECORD is no regular file` at a link or an entry
 of another type, and with `native-install: reading RECORD failed: <error>` at a failed open or
-read. `record` gives it the copy it took of the install record.
+read and at a record of more than 1 MiB. `record` gives it the copy it took of the install record.
 
 `build` configures, installs, measures and records under PREFIX as spelled where each component of
 the spelling is a plain name, through every link the spelling holds, and under the printed path where
