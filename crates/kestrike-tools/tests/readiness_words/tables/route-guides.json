@@ -3249,5 +3249,5 @@
   {"case": "the_committed_device_hold_runbook_says_that_no_hold_at_a_device_check_has_an_entry_on_this_tree",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"row": "Revision"}],
-   "equals": "45"}
+   "equals": "46"}
 ]}
