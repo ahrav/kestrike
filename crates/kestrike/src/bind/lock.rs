@@ -98,6 +98,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use super::behind_open::Opened;
 use super::held_directory::HeldDirectory;
 use super::mappings::{
     Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
@@ -223,15 +224,6 @@ impl OwnerLock {
     ///   link on a `nosymfollow` mount.
     /// - `PermissionDenied` where the held directory's own descriptor reads a file system type that
     ///   `local_fs::local` refuses, or where that read fails, ahead of any `bind.lock` entry.
-    /// - The error of the opened directory's metadata read. Then the error of the read of
-    ///   `/proc/sys/kernel/overflowuid`, which keeps the read's kind and names the path, `InvalidData` for
-    ///   text there other than decimal digits and one line feed, and `PermissionDenied` that carries
-    ///   [`OverflowUserRefusal`] for a directory whose owner reads as that ID; each stands ahead of the lock
-    ///   entry's open. Then, where the directory holds no `bind.lock`
-    ///   entry: the error of the read of `/proc/thread-self`, whose owner is the calling thread's effective
-    ///   user; `PermissionDenied`, with no file made, for a caller that is another user than the directory's
-    ///   owner; and the create's error. A create that finds an entry another acquisition made meanwhile
-    ///   opens that entry, with the errors of the open below.
     /// - `WouldBlock` while another holder has the lock, `PermissionDenied` for an opened non-regular lock
     ///   entry such as a FIFO with a reader, and the entry's open error otherwise; a FIFO without a reader
     ///   fails the open with `ENXIO`. Ahead of the lock's attempt: the error of the entry's metadata read, then,
@@ -479,6 +471,13 @@ impl OwnerLock {
         &self.directory
     }
 
+    /// The kernel releases the file lock when the last descriptor held by the `OwnerLock` or its shares closes.
+    pub(crate) fn share(&self) -> io::Result<OwnerLockShare> {
+        self._file
+            .try_clone()
+            .map(|file| OwnerLockShare { _file: file })
+    }
+
     /// `take_kept` returns the staging entries the acquisition sweep retained, and leaves the lock holding none.
     pub(crate) fn take_kept(&mut self) -> Vec<KeptStaging> {
         std::mem::take(&mut self.kept)
@@ -508,6 +507,11 @@ impl OwnerLock {
     ) -> Result<Mappings, MappingsError> {
         Mappings::read_in_where(&self.directory, OsStr::new(MAPPINGS_NAME), accept)
     }
+}
+
+#[derive(Debug)]
+pub(crate) struct OwnerLockShare {
+    _file: File,
 }
 
 /// The refusal of an owner lock whose file another user owns than the directory it stands in, which
@@ -572,8 +576,6 @@ impl DeviceLock {
     ///   `/proc` or the kernel predates Linux 3.17.
     /// - `InvalidInput` when `bdf` is not a canonical PCI address: `dddd:bb:dd.f` in lowercase hexadecimal with the
     ///   device below 32 and the function below 8.
-    /// - If reading `/proc/sys/kernel/overflowuid` fails, `acquire` returns an error that preserves the read error's
-    ///   kind and names the path.
     /// - `InvalidData` when `/proc/sys/kernel/overflowuid` holds text other than decimal digits and one line feed.
     /// - `PermissionDenied` when the expected owner is the kernel's overflow user ID. Every check above runs before
     ///   `dir` is touched.
@@ -678,9 +680,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// A regular file at `path` must contain ASCII decimal digits representing a `u32`, followed by one line feed. The
-/// function reports `InvalidData` for input longer than [`OVERFLOW_BYTES`] bytes. A failed open or read keeps its
-/// kind, and every error's message names `path`.
 pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
     let unread = |error: io::Error| {
         OverflowUserRefusal::error(
@@ -696,8 +695,11 @@ pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
             format!("{} reads {shown}", path.display()),
         )
     };
-    let bytes = super::host::Host::regular(path)
-        .and_then(|file| super::host::Host::bytes_within(file, OVERFLOW_BYTES))
+    let bytes = HeldDirectory::regular_at(path, false)
+        .and_then(|file| {
+            let read = || super::host::Host::bytes_within(file, OVERFLOW_BYTES);
+            Opened::Named(path.as_os_str()).read("read", read)
+        })
         .map_err(unread)?
         .ok_or_else(|| malformed(format!("more than {OVERFLOW_BYTES} bytes")))?;
     let text = String::from_utf8(bytes).map_err(|error| malformed(format!("{error}")))?;

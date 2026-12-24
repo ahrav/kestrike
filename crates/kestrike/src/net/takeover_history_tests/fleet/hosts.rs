@@ -412,7 +412,7 @@ pub(crate) const HANDOFF_CELL: usize = 5;
 /// The cell [`Scenario::PlannedHandoff`] hands over: shard 3, one of the three shards H0 owns, with H5 its named
 /// standby.
 pub(crate) const HANDED: usize = 2;
-pub(crate) const STALL_ROUNDS: u64 = 160;
+pub(crate) const STALL_ROUNDS: u64 = 159;
 pub(crate) const BRIEF_ROUNDS: u64 = 2;
 pub(crate) const IMPAIRED_ROUNDS: u64 = 40;
 /// The period, in host rounds, at which each running host of [`Scenario::ImpairedReread`] reads its zone's shard
@@ -6478,6 +6478,12 @@ impl<'c> Fleet<'c> {
         }
     }
 
+    /// `whole` is the value of `swept_whole` before the sweep sends its GET for `n`.
+    pub(super) fn stale_hit(&mut self, at: usize, n: u8, whole: u32) {
+        let invalidated = self.cells[at].invalidated.contains(&n);
+        self.log.stale_hits += u32::from(invalidated && self.swept_whole > whole);
+    }
+
     /// Sweeps cell `at`'s recovered tenure and records its recovery and its charge, and once the hosts started, the
     /// sweep's row (`HostLog::sweeps`). `after_loss` arms the plants of a recovery after a crash or a host loss;
     /// `lost_tenure` records whether that fault dropped a live tenure.
@@ -6504,7 +6510,10 @@ impl<'c> Fleet<'c> {
             && self.config.planted_at(Plant::RestoredEntryMiss, at)
             && let Some(n) = first
         {
-            self.planted |= super::drop_from_ram(serving, n);
+            let mut turn = super::cell_turn(&mut self.flights, at);
+            let world = &mut self.cells[at].world;
+            let dropped = super::drop_from_ram(serving, n, &mut |serving| turn(world, serving));
+            self.planted |= dropped;
         }
         let member = self.cells[at].holder;
         self.cells[at].attempt(member);
@@ -6523,6 +6532,7 @@ impl<'c> Fleet<'c> {
             let filled = self.cells[at].activated_capture(tenure, fill);
             let mut eligible = 0;
             self.swept = 0;
+            self.swept_whole = 0;
             let cold = self.cells[at].dropped && !self.cells[at].activated_warm(tenure);
             let mut unanswered = false;
             let from = self.round - self.host_start;
@@ -6533,12 +6543,12 @@ impl<'c> Fleet<'c> {
                     && !cell.invalidated.contains(&n);
                 eligible += u32::from(counted);
                 let (before, missing) = (self.swept, self.swept_missing);
+                let whole = self.swept_whole;
                 self.send(live, at, n, Purpose::Sweep);
                 self.drain(live)?;
                 unanswered |= cold && self.swept == before && self.swept_missing == missing;
                 if !counted {
-                    let invalidated = self.cells[at].invalidated.contains(&n);
-                    self.log.stale_hits += u32::from(invalidated && self.swept > before);
+                    self.stale_hit(at, n, whole);
                     if !cold {
                         self.swept = before;
                     }
