@@ -3755,6 +3755,12 @@ fn declined_by_the_owner(scene: &Scene<'_, '_>) -> u64 {
     report.dropped_by[declined] + report.packed_dropped_by[declined]
 }
 
+/// The publications the owner's PUT core refused so far, by its own report.
+fn refused_publications(scene: &Scene<'_, '_>) -> u64 {
+    let owner = scene.owner.as_ref().expect("the scene's owner stands");
+    owner.put_report().failed_publish
+}
+
 /// The owner has no answer for an INVALIDATE whose removal its log cannot record: it drops the frame as declined, and the driver sends an INVALIDATE once. The log stands required and closed for 3 ms, thirty rounds of this link, and is free from then on. The invalidate of a resident key that left inside the 3 ms gets no INVALIDATED in them or behind them and ends `Expired` at its deadline, 17 ms after the owner could have removed the key. A get of the key behind the lift is a hit. An invalidate of the same key and interval that the caller submitted beside the first stands unsent while the first is pending; it leaves in the turn that ends the first, and the owner acknowledges it.
 #[test]
 fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline() {
@@ -3826,6 +3832,7 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
     scene(0x34B, |mut scene| {
         scene.open(1);
         hold_log(&scene, true);
+        let refusals = refused_publications(&scene);
         let refused = scene.submit(key(2), put, &sent, 80_000);
         let mut seen = Vec::new();
         let terminal = end_noting(&mut scene, refused, 700, &mut seen);
@@ -3833,6 +3840,11 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
             (terminal.outcome, terminal.status, terminal.endpoint),
             (Outcome::Failed, Some(Status::ObjectPressure), Some(0)),
             "a log that cannot record the publication reads as a full index"
+        );
+        assert_eq!(
+            refused_publications(&scene) - refusals,
+            1,
+            "the owner refused the put at its publication"
         );
         // The one PUT BEGIN the driver sent so far carries the refused put's request field; the frames read below name that request and the put's key.
         let request = scene.begins.first().copied();
