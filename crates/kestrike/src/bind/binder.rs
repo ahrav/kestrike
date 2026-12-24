@@ -1511,12 +1511,13 @@ impl<K: Kernel> Binder<K> {
     /// holds it from ahead of the route read to its return, behind its last
     /// route command, so no replay of another owner on the host makes its
     /// route read or runs a route command in between, while each replay's
-    /// process runs to its return. The caller holds its
-    /// owner lock and the ENI's device lock by then, and the replay acquires
-    /// no lock under this one. The lock waits for its holder. An
-    /// acquisition that fails, as on a lock directory that no longer passes
-    /// its checks, fails the step behind the addresses and ahead of the
-    /// route read, with an error that names the lock and its directory.
+    /// process runs to its return with every `ip` it started reaped. The
+    /// caller holds its owner lock and the ENI's device lock by then, and
+    /// the replay acquires no lock under this one. The lock waits for its
+    /// holder. An acquisition that fails, as on a lock directory that no
+    /// longer passes its checks, fails the step behind the addresses and
+    /// ahead of the route read, with an error that names the lock and its
+    /// directory.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| BindError::Step {
             step: "network",

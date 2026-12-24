@@ -111,11 +111,13 @@
 //!   (`LIMITS` in `tool.rs`), and the kernel frees it when its holder's
 //!   process ends, also where an `ip` that process started still runs:
 //!   that `ip` runs the route commands it has left outside the lock, and
-//!   the next holder can make its route read ahead of them. The
-//!   acquisition holds the directory to the device locks' checks and opens
-//!   its entry through the checked descriptor, as [`DeviceLock::acquire`]
-//!   does, so two holders share one lock only where they share the device
-//!   lock directory.
+//!   the next holder can make its route read ahead of them. So can an
+//!   `ip` that the tool runner killed at its deadline and gave up with
+//!   its reap incomplete: its replay fails and returns, which frees the
+//!   lock. The acquisition holds the directory to the device locks'
+//!   checks and opens its entry through the checked descriptor, as
+//!   [`DeviceLock::acquire`] does, so two holders share one lock only
+//!   where they share the device lock directory.
 
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
