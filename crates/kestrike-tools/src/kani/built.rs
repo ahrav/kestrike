@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::evidence::{Entry, Evidence};
 use super::judge::decode_error;
@@ -33,6 +33,9 @@ pub fn is_batch_record(name: &str) -> bool {
             })
     })
 }
+
+/// The byte length above which [`Built::read`] refuses a record.
+pub const BOUND: usize = 16 << 20;
 
 /// The library's root file, below the checkout's top.
 const ROOT: [&str; 2] = [COMPILED[0], "src/lib.rs"];
@@ -62,6 +65,9 @@ impl Built {
             Entry::Digest { .. } => return Err(refused("was taken".to_owned())),
             Entry::File { bytes, .. } => bytes,
         };
+        if bytes.len() > BOUND {
+            return Err(refused(format!("is larger than {BOUND} bytes")));
+        }
         let text = std::str::from_utf8(bytes)
             .map_err(|error| refused(format!("is not UTF-8: {}", decode_error(bytes, &error))))?;
         let paths = named(text).map_err(refused)?;
@@ -124,27 +130,45 @@ impl Built {
             )));
         };
         let mut below = BTreeSet::new();
-        for (path, written, folded) in &placed {
-            let Ok(relative) = folded.strip_prefix(lane) else {
-                continue;
-            };
-            if *written != folded.as_path() {
-                let Ok(written) = written.strip_prefix(lane) else {
+        for (path, written, placed) in &placed {
+            let relative = match written.strip_prefix(lane) {
+                Ok(inside) => {
+                    let Some(relative) = folded(inside) else {
+                        return Err(refused(format!(
+                            "names {}, which steps above the checkout's top from below it, so \
+                             the judge cannot place the file",
+                            shown(path)
+                        )));
+                    };
+                    if inside != relative.as_path() {
+                        if let Some(link) = linked(top, inside) {
+                            return Err(refused(format!(
+                                "names {}, which passes through the symbolic link {}, so the \
+                                 judge cannot place the file",
+                                shown(path),
+                                link.display()
+                            )));
+                        }
+                        if let Some(plain) = stepped(top, inside) {
+                            return Err(refused(format!(
+                                "names {}, which steps up from {}, no directory of the \
+                                 checkout, so the judge cannot place the file",
+                                shown(path),
+                                plain.display()
+                            )));
+                        }
+                    }
+                    relative
+                }
+                Err(_) if placed.starts_with(lane) => {
                     return Err(refused(format!(
                         "names {}, which reaches the checkout through a step outside it, so the \
                          judge cannot place the file",
                         shown(path)
                     )));
-                };
-                if let Some(link) = linked(top, written) {
-                    return Err(refused(format!(
-                        "names {}, which passes through the symbolic link {}, so the judge \
-                         cannot place the file",
-                        shown(path),
-                        link.display()
-                    )));
                 }
-            }
+                Err(_) => continue,
+            };
             below.insert(relative.to_string_lossy().into_owned());
         }
         Ok(below.into_iter().collect())
@@ -163,7 +187,14 @@ fn named(text: &str) -> Result<Vec<String>, String> {
             );
         }
     };
-    let mut words = parted(rule).into_iter();
+    if rule.contains("\\ /") {
+        return Err(
+            "holds a backslash, a space and a slash in a row, which one name with a space \
+             and two names both spell"
+                .to_owned(),
+        );
+    }
+    let mut words = parted(rule);
     let library = words.next().unwrap_or_default();
     if library.len() < 2 || !library.ends_with(':') {
         return Err(format!(
@@ -201,21 +232,43 @@ fn named(text: &str) -> Result<Vec<String>, String> {
 
 /// `parted` treats a backslash immediately followed by a space as one literal space. All other
 /// spaces separate words, and `parted` preserves every other backslash.
-fn parted(rule: &str) -> Vec<String> {
-    let mut words = vec![String::new()];
+fn parted(rule: &str) -> impl Iterator<Item = String> + '_ {
     let mut characters = rule.chars().peekable();
-    while let Some(character) = characters.next() {
-        let word = words.last_mut().expect("the list opens with a word");
-        match character {
-            '\\' if characters.peek() == Some(&' ') => {
-                characters.next();
-                word.push(' ');
-            }
-            ' ' => words.push(String::new()),
-            other => word.push(other),
+    let mut ended = false;
+    std::iter::from_fn(move || {
+        if ended {
+            return None;
         }
+        let mut word = String::new();
+        loop {
+            match characters.next() {
+                None => {
+                    ended = true;
+                    return Some(word);
+                }
+                Some('\\') if characters.peek() == Some(&' ') => {
+                    characters.next();
+                    word.push(' ');
+                }
+                Some(' ') => return Some(word),
+                Some(other) => word.push(other),
+            }
+        }
+    })
+}
+
+fn stepped(top: &Path, written: &Path) -> Option<PathBuf> {
+    let mut prefix = PathBuf::new();
+    for component in written.components() {
+        if component == Component::ParentDir {
+            let held = std::fs::symlink_metadata(top.join(&prefix));
+            if !held.is_ok_and(|entry| entry.is_dir()) {
+                return Some(prefix);
+            }
+        }
+        prefix.push(component);
     }
-    words
+    None
 }
 
 #[cfg(test)]

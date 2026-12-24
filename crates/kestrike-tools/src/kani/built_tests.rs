@@ -122,10 +122,11 @@ fn below(paths: &[&str], top: &Path) -> Result<Vec<String>, Error> {
     record(&format!("/t/l.rlib: {}\n", paths.join(" "))).below(top)
 }
 
-/// The judge's top is an empty directory, so the names come from the record alone.
+/// The judge requires `crates/spdk-sys` to exist before it can resolve the first path's `..` step.
 #[test]
 fn the_paths_below_the_top_come_back_folded_sorted_and_once_and_the_others_stay_out() {
     let scratch = Scratch::new("kani-built");
+    std::fs::create_dir_all(scratch.0.join("crates/spdk-sys")).expect("the directory is made");
     let named = [
         "/w/top/crates/spdk-sys/../kestrike-tools/src/x.rs",
         "/usr/local/lib/libspdk_log.a",
@@ -211,4 +212,75 @@ fn a_batch_record_is_named_by_its_batch_stem_and_the_listing_record_is_none() {
     ] {
         assert!(!is_batch_record(name), "{name}");
     }
+}
+
+#[test]
+fn a_path_written_below_the_top_that_steps_above_it_refuses_whether_it_returns_or_not() {
+    let scratch = Scratch::new("kani-built");
+    for stepped in [
+        "/w/top/../top/crates/kestrike/src/a.rs",
+        "/w/top/crates/../../top/x.rs",
+        "/w/top/crates/../../other/x.rs",
+        "/w/top/..",
+    ] {
+        assert_eq!(
+            refused(below(&[ROOT, stepped], &scratch.0)),
+            format!(
+                "kani-list.d names '{stepped}', which steps above the checkout's top from below \
+                 it, so the judge cannot place the file"
+            )
+        );
+    }
+    let kept = [
+        ROOT,
+        "/w/other/x.rs",
+        "/w/top/crates/./kestrike/../spdk-sys/y.rs",
+    ];
+    let plain = "kani-list.d names '/w/top/crates/./kestrike/../spdk-sys/y.rs', which steps up \
+                 from crates/kestrike, no directory of the checkout, so the judge cannot place \
+                 the file";
+    assert_eq!(refused(below(&kept, &scratch.0)), plain, "a missing name");
+    std::fs::create_dir(scratch.0.join("crates")).expect("the directory is made");
+    std::fs::write(scratch.0.join("crates/kestrike"), b"").expect("the file is written");
+    assert_eq!(refused(below(&kept, &scratch.0)), plain, "a regular file");
+    std::fs::remove_file(scratch.0.join("crates/kestrike")).expect("the file is removed");
+    std::fs::create_dir(scratch.0.join("crates/kestrike")).expect("the directory is made");
+    assert_eq!(
+        below(&kept, &scratch.0).expect("the steps stay below the top"),
+        ["crates/kestrike/src/lib.rs", "crates/spdk-sys/y.rs"]
+    );
+}
+
+#[test]
+fn a_backslash_a_space_and_a_slash_in_a_row_refuse_as_two_readings() {
+    let words = "holds a backslash, a space and a slash in a row, which one name with a space \
+                 and two names both spell";
+    for text in [
+        "/l: /outside/a\\ /w/top/crates/kestrike/src/lib.rs\n",
+        "/l: /w/c\\ /d.rs\n",
+    ] {
+        assert_eq!(
+            refused(read(text.as_bytes())),
+            format!("kani-list.d {words}")
+        );
+    }
+    assert_eq!(
+        record("/l: /w/c\\ d.rs /w/g\\\\ h\n").paths(),
+        ["/w/c d.rs", "/w/g\\ h"]
+    );
+}
+
+#[test]
+fn a_record_above_sixteen_mebibytes_refuses_by_its_size() {
+    let mut text = String::from("/l:");
+    let name = "x".repeat(1 << 16);
+    while text.len() <= 16 << 20 {
+        text.push_str(" /a/");
+        text.push_str(&name);
+    }
+    text.push('\n');
+    assert_eq!(
+        refused(read(text.as_bytes())),
+        "kani-list.d is larger than 16777216 bytes"
+    );
 }
