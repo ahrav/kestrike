@@ -63,9 +63,12 @@
 //! plan's and the bare names', stands in the record's line of
 //! the archive's name, and no such line names a bare name's archive that
 //! does not stand. With the variable unset the build names the install's prefix
-//! as a rerun input, so an entry made, removed or exchanged in the library
+//! and its library directory
+//! as rerun inputs, so an entry made, removed or exchanged in the library
 //! directory, in `share` or in the prefix itself reruns the script at the
-//! next build. On a host other than Linux on AArch64 or x86-64 the build
+//! next build; the library directory has a line of its own, since Cargo
+//! reads a prefix that the build's user may search and not list by the
+//! prefix's own time. On a host other than Linux on AArch64 or x86-64 the build
 //! opens no file beneath a directory, and an install gives no digest. The prefix
 //! is resolved once, ahead of the record's read, and the directory at the
 //! resolved path is opened and held: the record's file is
@@ -321,17 +324,21 @@ fn main() {
     // Where the lane states no measure, no changed value reruns the script for a change of the
     // library directory, which the check above reads at this run
     // alone, nor for `share` or the record's directory switched to a tree of older files. So the
-    // prefix is named to Cargo there, which scans it whole, or the library directory for an install
-    // of another layout: a directory's own time moves when an entry in it is made, removed or
-    // exchanged, whatever the entry's time, and the next build reruns the script. Where the lane
+    // prefix is named to Cargo there, which scans it whole, and the library directory by itself:
+    // a directory's own time moves when an entry in it is made, removed or
+    // exchanged, whatever the entry's time, and the next build reruns the script. Cargo reads a
+    // prefix that the build's user may search and not list by the prefix's own time, which an
+    // entry made in the library directory does not move, so that directory has its own line; an
+    // install of another layout has that line alone. Where the lane
     // states its measure neither is named, and an archive replaced by an older file reruns no check
     // of a warm build until the measure changes.
     if !stated {
         let prefix = record
             .as_deref()
             .and_then(|held| Path::new(held).ancestors().nth(2));
-        let whole = prefix.unwrap_or(libdir.as_path());
-        println!("cargo::rerun-if-changed={}", whole.display());
+        for whole in prefix.into_iter().chain([libdir.as_path()]) {
+            println!("cargo::rerun-if-changed={}", whole.display());
+        }
     }
     // Under either, the archive of a bare name that stands in the library directory as a regular
     // file is a rerun input whatever this run makes of it, so one that is refused and then

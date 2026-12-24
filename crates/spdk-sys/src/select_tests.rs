@@ -5529,12 +5529,16 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
 /// third build runs the script again, whose lines hold no digest, and a fourth with nothing
 /// changed runs none. With the link removed, the fifth runs the script once more and hands on the
 /// record's digest. A link that leads nowhere under that name then gives no digest at the sixth
-/// build, and the digest again at the seventh, with the link removed. A build script that named no
+/// build, and the digest again at the seventh, with the link removed. The prefix then takes a
+/// mode under which the build's user may search it and not list it, a build settles under it,
+/// and the link that leads out stands in `lib` again: the next build runs the script, whose
+/// lines hold no digest and name the library directory as a rerun input of its own. A build script that named no
 /// rerun input for such an archive, or one that
 /// Cargo holds unchanged for a file of an older time, keeps the first build's digest over a link
 /// that takes the outside file; one that named the archive's missing path, which Cargo reruns at
 /// every build, fails at the second build; one that named nothing for an archive that stands
-/// fails at the fifth.
+/// fails at the fifth; one that named the prefix alone, which Cargo reads by its own time where
+/// it may not list it, runs no script at the last build.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn an_archive_of_a_bare_name_that_appears_in_the_libdir_reruns_the_script_with_no_digest() {
@@ -5601,6 +5605,27 @@ fn an_archive_of_a_bare_name_that_appears_in_the_libdir_reruns_the_script_with_n
     let (seventh, absent) = built();
     assert_ne!(absent, nowhere, "the link that was removed ran no script");
     assert!(handed(&seventh, APPLIED), "{seventh}");
+    // The build's user may then search the prefix and not list it: Cargo reads such a prefix by
+    // its own time, which an entry made in `lib` does not move, and the library directory by its
+    // own line. A user who may list any directory reruns by the prefix's line as well, so the
+    // library directory's line is held beside the rerun. The mode is put back ahead of a
+    // failure's report, so a failed run leaves a prefix that its owner can remove.
+    let prefix = warm.lib.parent().unwrap();
+    let listed = mode_of(prefix);
+    set_mode(prefix, 0o111);
+    let searched = std::panic::AssertUnwindSafe(|| {
+        let settled = built().1;
+        std::os::unix::fs::symlink(&outside, &bare).unwrap();
+        let (ninth, appeared) = built();
+        assert_ne!(appeared, settled, "under a prefix that is not listed");
+        assert!(handed(&ninth, ""), "{ninth}");
+        ninth
+    });
+    let searched = std::panic::catch_unwind(searched);
+    set_mode(prefix, listed);
+    let lines = searched.unwrap_or_else(|failed| std::panic::resume_unwind(failed));
+    let named = std::format!("cargo::rerun-if-changed={}", warm.lib.display());
+    assert!(lines.lines().any(|line| line == named), "{lines}");
 }
 
 /// With no measure stated, `share` switched to a tree outside the prefix and back reruns the build
