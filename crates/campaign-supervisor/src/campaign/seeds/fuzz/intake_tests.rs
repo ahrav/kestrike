@@ -5504,19 +5504,26 @@ fn a_crash_with_no_frame_in_its_output_keeps_libfuzzer_crash() {
 }
 
 #[test]
-fn a_place_key_is_cut_at_the_key_bound() {
+fn a_place_key_cuts_its_place_and_keeps_its_error_type() {
     session!(case, plan, worker, session);
     let long = format!("in kestrike::{}::first /src/a.rs:606:22", "a".repeat(300));
-    let filed = crashed(
-        &session,
-        "w0",
-        "crash-1",
-        Some(&reported(OVERREAD, &[&long])),
-    );
-    let cut = format!("libfuzzer: crash in kestrike::{}", "a".repeat(226));
-    assert_eq!(filed.key, cut);
-    assert_eq!(count(&plan.root, &cut), Some(1));
-    assert_eq!(keys(&plan.root), [cut]);
+    let over = reported(OVERREAD, &[&long]);
+    let used = reported(USED, &[&long]);
+    let over = crashed(&session, "w0", "crash-1", Some(&over));
+    let used = crashed(&session, "w1", "crash-2", Some(&used));
+    let cut = |kept: usize, error: &str| {
+        let place = "a".repeat(kept);
+        format!("libfuzzer: crash in kestrike::{place}: AddressSanitizer: {error}")
+    };
+    let keyed = [
+        cut(186, "heap-buffer-overflow"),
+        cut(187, "heap-use-after-free"),
+    ];
+    assert_eq!([over.key, used.key], keyed);
+    assert_eq!(keyed.each_ref().map(String::len), [256, 256]);
+    assert_eq!(keys(&plan.root), keyed);
+    assert_eq!(input(&plan.root, &keyed[0]), "w0");
+    assert_eq!(input(&plan.root, &keyed[1]), "w1");
 }
 
 #[test]

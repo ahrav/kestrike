@@ -46,7 +46,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use super::super::pen::Pen;
-use super::super::{Error, KEYS, OTHER, held, key};
+use super::super::{Error, KEY_BOUND, KEYS, OTHER, escaped, held, key};
 use super::{BOUNDS, Ended, Filing, Job, Session, Slot, entry, form, opening, store, tail_of};
 use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
@@ -325,6 +325,15 @@ impl Evidence {
         }
         let own = self.input.as_deref();
         if let Some((place, error)) = own.and_then(|input| failure.reported(input)) {
+            let fixed = format!("{} in : {error}", self.key);
+            let mut room = KEY_BOUND.saturating_sub(fixed.chars().map(escaped).sum());
+            let fits = |character: &char| {
+                let taken = escaped(*character);
+                let fits = taken <= room;
+                room = room.saturating_sub(taken);
+                fits
+            };
+            let place: String = place.chars().take_while(fits).collect();
             self.key = key(&format!("{} in {place}: {error}", self.key)).to_owned();
         }
     }
