@@ -2080,7 +2080,26 @@ enum Signalled {
 /// ended; a leader that still runs stays unreaped with its caller. `stop_group` returns the error
 /// that led to the cleanup, whatever the cleanup's own calls return.
 pub(crate) fn stop_group(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<GroupStopped> {
-    stop_opened(child, stop, &mut pidfd)
+    stop_opened(child, stop, &mut pidfd).map_err(io::Error::from)
+}
+
+/// `Unstopped` distinguishes an identity refusal ahead of every signal and reaping wait from a
+/// failure that can follow either.
+#[derive(Debug)]
+pub(crate) enum Unstopped {
+    /// [`Identity::of`] returned [`Unheld::Refused`]: the stop sent zero signals and made zero
+    /// reaping waits, and `child` stays as its caller held it.
+    Refused(io::Error),
+    /// Every other error of [`stop_group`]: a signal or a reaping wait can precede it.
+    Failed(io::Error),
+}
+
+impl From<Unstopped> for io::Error {
+    fn from(unstopped: Unstopped) -> Self {
+        match unstopped {
+            Unstopped::Refused(error) | Unstopped::Failed(error) => error,
+        }
+    }
 }
 
 /// `stop_opened` is [`stop_group`] with `open` opening the process descriptor of the leader's
@@ -2091,16 +2110,16 @@ pub(crate) fn stop_opened(
     child: &mut Child,
     stop: &GroupStop<'_>,
     open: &mut dyn FnMut(u32) -> io::Result<OwnedFd>,
-) -> io::Result<GroupStopped> {
+) -> Result<GroupStopped, Unstopped> {
     let pid = child.id();
     let leader = match Identity::of(pid, open) {
         Ok(leader) => leader,
-        Err(Unheld::Refused(error)) => return Err(error),
+        Err(Unheld::Refused(error)) => return Err(Unstopped::Refused(error)),
         Err(Unheld::Scarce(error)) => {
             let bounds = admitted(stop.grace).and_then(|()| stop.reap.map_or(Ok(()), admitted));
             let (held, kill) = (held(pid), &mut Child::kill);
             let unheld = stop_by_id(child, stop, &error, held, &mut signal_group, kill);
-            return Err(bounds.err().unwrap_or(unheld));
+            return Err(Unstopped::Failed(bounds.err().unwrap_or(unheld)));
         }
     };
     stop_with(
@@ -2111,6 +2130,7 @@ pub(crate) fn stop_opened(
         &mut |asked| leader.state(asked),
         &mut || leader.kill(),
     )
+    .map_err(Unstopped::Failed)
 }
 
 #[cfg(test)]

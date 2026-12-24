@@ -5285,6 +5285,11 @@ fn a_stop_whose_open_finds_no_descriptor_or_memory_kills_the_group_by_the_id() {
             .spawn();
         let mut member = Held::new(member.expect("a child in this process's group starts"));
         let unled = super::stop_opened(&mut member, &brief, &mut |_| Err(refusal(libc::EMFILE)));
+        assert!(
+            matches!(unled, Err(super::Unstopped::Failed(_))),
+            "{grace:?}"
+        );
+        let unled = unled.map_err(std::io::Error::from);
         assert_eq!(unled.map_err(|error| error.kind()), Err(kind), "{grace:?}");
         assert!(
             member.pinned.reaped(),
@@ -5303,6 +5308,11 @@ fn a_stop_whose_open_finds_no_descriptor_or_memory_kills_the_group_by_the_id() {
         let mut second = beside(&child);
         let pid = child.id();
         let stopped = super::stop_opened(&mut child, &stop, &mut |_| Err(refusal(code)));
+        assert!(
+            matches!(stopped, Err(super::Unstopped::Failed(_))),
+            "{code}"
+        );
+        let stopped = stopped.map_err(std::io::Error::from);
         let cause = refusal(code);
         let words = format!(
             "the leader {pid} could not be held by a process descriptor, so the stop requested SIGKILL \
@@ -5377,6 +5387,11 @@ fn a_stop_whose_open_is_refused_ends_before_any_signal() {
             None => Ok(OwnedFd::from(std::fs::File::open("/dev/null")?)),
         };
         let stopped = super::stop_opened(&mut child, &stop, &mut opened);
+        assert!(
+            matches!(stopped, Err(super::Unstopped::Refused(_))),
+            "{code:?}"
+        );
+        let stopped = stopped.map_err(std::io::Error::from);
         let cause = refusal(code.unwrap_or(libc::EBADF));
         let words =
             format!("the group of the leader {pid} was not stopped: {call}: {cause}{named}");

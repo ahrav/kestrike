@@ -1231,6 +1231,67 @@ fn a_refused_stop_ends_the_group_of_a_leader_that_has_ended() {
     assert!(status.success(), "{status}");
 }
 
+/// The leader exits with status 0 and remains unreaped while its group member runs. The stop's
+/// open returns a descriptor for `/dev/null`, so the stop's first `waitid` on that descriptor
+/// fails. The group member exits within 10 seconds, and `stopped` returns the stop's error.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_whose_descriptor_cannot_be_read_ends_the_group_of_a_leader_that_has_ended() {
+    use super::super::quint::stopped;
+    use crate::process::{self, Held};
+
+    let scratch = Scratch::new("pool-unread-ended");
+    let quint = scratch.0.join("quint");
+    let token = format!("unread-ended-{}", std::process::id());
+    let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
+    super::super::tests::script(&quint, &grouped(&token, rest));
+    let mut child = leader(&quint, &scratch.0);
+    let pinned = member(&scratch.0.join("member"), &token);
+    fs::write(scratch.0.join("go"), "").expect("the case releases the leader");
+    let begun = std::time::Instant::now();
+    while process::held(child.id()).ok() == Some(Held::Running)
+        && begun.elapsed() < Duration::from_secs(10)
+    {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let ended = process::held(child.id()).ok();
+    let mut opens = 0;
+    let mut unreadable = |_: u32| {
+        opens += 1;
+        fs::File::open("/dev/null").map(std::os::fd::OwnedFd::from)
+    };
+    let outcome = stopped(&mut child, &mut unreadable);
+    let member_ended = pinned
+        .as_ref()
+        .is_ok_and(|pinned| ends_within(pinned, Duration::from_secs(10)));
+    let left = child.try_wait();
+    let _ = child.kill();
+    let _ = child.wait();
+    let pinned = pinned.expect("the member is pinned while the leader runs");
+    assert_eq!(
+        ended,
+        Some(Held::Ended(0)),
+        "the leader ended ahead of the stop"
+    );
+    assert_eq!(opens, 1, "the stop opens its descriptor once");
+    assert!(
+        member_ended,
+        "the member {} outlived the stop whose descriptor cannot be read: {outcome:?}",
+        pinned.pid
+    );
+    let error = outcome.expect_err("the stop's refusal is the result");
+    assert!(
+        error
+            .to_string()
+            .contains("waitid on the leader's descriptor"),
+        "{error}"
+    );
+    let status = left
+        .expect("the handle reads")
+        .expect("the stop left the leader unreaped");
+    assert!(status.success(), "{status}");
+}
+
 /// `piped` is a pipe whose ends close at an `execve`: its read end and its write end.
 #[cfg(target_os = "linux")]
 fn piped() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {

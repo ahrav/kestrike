@@ -528,10 +528,8 @@ pub(super) fn led(
 /// of an unreaped leader names it and the group it leads. The read depends on what the stop
 /// did:
 ///
-/// - `open` failed with an error other than `EMFILE`, `ENFILE` and `ENOMEM`. The stop then made
-///   no wait and sent no signal, so the leader is as the caller held it, and `stopped` reads it
-///   through `process::held`, which leaves it unreaped: a leader that runs and one that has
-///   ended both have their group ended.
+/// - `process::Unstopped::Refused` preserves the caller's hold on the leader. `process::held`
+///   checks that hold without reaping the leader, and a failed check counts as a held leader.
 /// - Every other failure can stand behind a wait of the stop, so `stopped` reads the handle,
 ///   whose answer is the leader's own: a leader that runs has its group ended.
 ///
@@ -545,43 +543,27 @@ pub(super) fn stopped(
     child: &mut std::process::Child,
     open: &mut dyn FnMut(u32) -> io::Result<std::os::fd::OwnedFd>,
 ) -> io::Result<Option<ExitStatus>> {
-    use crate::process::{self, GroupStopped, Held};
-    let mut untouched = false;
-    let mut opened = |pid: u32| {
-        let opened = open(pid);
-        untouched = opened.as_ref().is_err_and(|error| {
-            !matches!(
-                error.raw_os_error(),
-                Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM)
-            )
-        });
-        opened
-    };
-    match process::stop_opened(child, &job_stop(), &mut opened) {
-        Ok(GroupStopped::Reaped(status)) => Ok(Some(status)),
-        Ok(GroupStopped::Running) => child.try_wait(),
+    use crate::process::{self, GroupStopped, Held, Unstopped};
+    let (error, unreaped) = match process::stop_opened(child, &job_stop(), open) {
+        Ok(GroupStopped::Reaped(status)) => return Ok(Some(status)),
+        Ok(GroupStopped::Running) => return child.try_wait(),
         Ok(GroupStopped::ReapedElsewhere) => {
-            Err(io::Error::other("another waiter reaped the job's leader"))
+            return Err(io::Error::other("another waiter reaped the job's leader"));
         }
-        Err(error) => {
-            let unreaped = if untouched {
-                matches!(
-                    process::held(child.id()),
-                    Ok(Held::Running | Held::Ended(_))
-                )
-            } else {
-                matches!(child.try_wait(), Ok(None))
-            };
-            if unreaped {
-                let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
-                // SAFETY: `killpg` takes two integers and touches no memory of the caller.
-                unsafe { libc::killpg(group, libc::SIGKILL) };
-                let _ = child.kill();
-                let _ = observed(REAP_LIMIT, || child.try_wait());
-            }
-            Err(error)
+        Err(Unstopped::Refused(error)) => {
+            let held = process::held(child.id());
+            (error, !matches!(held, Ok(Held::Gone)))
         }
+        Err(Unstopped::Failed(error)) => (error, matches!(child.try_wait(), Ok(None))),
+    };
+    if unreaped {
+        let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        // SAFETY: `killpg` takes two integers and touches no memory of the caller.
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+        let _ = child.kill();
+        let _ = observed(REAP_LIMIT, || child.try_wait());
     }
+    Err(error)
 }
 
 #[cfg(target_os = "linux")]
