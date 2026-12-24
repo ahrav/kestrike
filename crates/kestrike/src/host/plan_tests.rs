@@ -244,7 +244,9 @@ fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
 /// A registrant bound whose report passes the storage driver's largest command is refused in the plan's
 /// words, with the key the reservation pool is sized from and ahead of the arena. A report takes 64 bytes for
 /// each registrant and two rows more: 4,094 registrants take 262,144 bytes, the driver's 256 KiB to the byte,
-/// and are planned with a buffer of that length; 4,095 take 262,208 bytes and are refused.
+/// and are planned with a buffer of that length; 4,095 take 262,208 bytes and are refused. 32,767 take
+/// 2,097,216 bytes, 64 past one 2 MiB hugepage, a pool the arena's constructor refuses too: the refusal is
+/// the plan's, so the plan's stands ahead of the arena's.
 #[test]
 fn a_report_above_the_drivers_largest_command_is_refused_with_the_registrant_key() {
     let limits = |registrants| {
@@ -267,6 +269,13 @@ fn a_report_above_the_drivers_largest_command_is_refused_with_the_registrant_key
     let words = "the reservation report of 262208 bytes passes the storage driver's largest command of \
         262144 bytes";
     assert_eq!(refusal(&past), (vec!["registrant_max"], words.to_owned()));
+    let both = Config {
+        limits: limits(32_767),
+        ..configured()
+    };
+    let words = "the reservation report of 2097216 bytes passes the storage driver's largest command of \
+        262144 bytes";
+    assert_eq!(refusal(&both), (vec!["registrant_max"], words.to_owned()));
 }
 
 /// A sizing value its constructor refuses is refused with the three sizing keys and that constructor's
