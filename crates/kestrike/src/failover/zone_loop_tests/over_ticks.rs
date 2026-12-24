@@ -74,7 +74,18 @@ struct Fence {
 }
 
 fn fence(warm_us: u64, pattern: &[u64], owner_is: Owner, surveys: usize) -> Fence {
-    let (mut cell, owner) = fenced_cell();
+    let (cell, owner) = fenced_cell();
+    fence_in(cell, owner, warm_us, pattern, owner_is, surveys)
+}
+
+fn fence_in(
+    mut cell: Cell,
+    owner: Host,
+    warm_us: u64,
+    pattern: &[u64],
+    owner_is: Owner,
+    surveys: usize,
+) -> Fence {
     let standby = cell.shard(1).standby.unwrap();
     for at in 0..WARM {
         let (survey, _) = spaced(&mut cell, warm_us, Cell::tick);
@@ -330,5 +341,50 @@ fn a_lost_standby_gets_a_successor_up_to_two_tick_periods_and_past_them_behind_i
         assert_eq!(seen.labels, unknown, "{spacing_us}");
         let (first, last, _) = succeeded(spacing_us, Standby::Retired);
         assert_eq!((first, last), (Some(1), Some(4)), "retired, {spacing_us}");
+    }
+}
+
+fn cell_at(tick_us: u64) -> (Cell, Host) {
+    let mut config = super::config::config_of(8);
+    config.tick_us = tick_us;
+    config.report_period_us = tick_us;
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
+    let enrolled = |cell: &Cell| {
+        let named = cell.shard(1).standby;
+        named.is_some_and(|named| cell.volume(1).enrolled(named).is_some())
+    };
+    for _ in 0..80 {
+        spaced(&mut cell, tick_us, Cell::tick);
+        if enrolled(&cell) {
+            break;
+        }
+    }
+    assert!(enrolled(&cell), "the bring-up at a tick of {tick_us}");
+    let owner = cell.shard(1).owner;
+    (cell, owner)
+}
+
+#[test]
+fn the_bound_stands_at_twice_the_configured_tick_and_report_period() {
+    for (tick_us, marks) in [(10 * S, [63, 33]), (15 * S, [43, 23]), (30 * S, [23, 13])] {
+        for (spacing_us, mark) in [tick_us, 2 * tick_us].into_iter().zip(marks) {
+            let (cell, owner) = cell_at(tick_us);
+            let seen = fence_in(cell, owner, spacing_us, &[spacing_us], Owner::Lost, 90);
+            println!("   fence tick_us={tick_us} spacing_us={spacing_us} {seen:?}");
+            let fenced = [Some(1), Some(1), Some(2), Some(mark)];
+            assert_eq!(steps(&seen), fenced, "{tick_us}, {spacing_us}");
+        }
+        for spacing_us in [2 * tick_us + 1, 3 * tick_us] {
+            let (cell, owner) = cell_at(tick_us);
+            let seen = fence_in(cell, owner, spacing_us, &[spacing_us], Owner::Lost, 90);
+            println!("   fence tick_us={tick_us} spacing_us={spacing_us} {seen:?}");
+            assert_eq!(steps(&seen), [None; 4], "{tick_us}, {spacing_us}");
+            assert_eq!(
+                (seen.measured, seen.live),
+                (0, 90),
+                "{tick_us}, {spacing_us}"
+            );
+        }
     }
 }
