@@ -11,7 +11,9 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::NotSole;
 use crate::failover::fresh::tests::{holder, registrant};
 use crate::failover::reconcile::LISTING_HOLD_US;
-use crate::failover::records::{ERA, EventKind, Host, Record, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{
+    AttachmentEvent, ERA, EventKind, Host, Record, ShardRecord, VolumeId, VolumeRecord,
+};
 use crate::failover::report::Enumeration;
 use crate::failover::restart::tests::{own, shard_now, volume_id};
 use crate::failover::retire::Target;
@@ -21,10 +23,11 @@ use crate::failover::takeover::tests::{
     with_c_and_b,
 };
 use crate::failover::withhold::{W_US, Withhold};
+use crate::failover::zone_loop::config::DETACH_SETTLE_US;
 use crate::host::fencer_tests::fencer_of;
 use crate::host::lane::tests::bounds;
 use crate::host::lane::{Lane, Plane};
-use crate::host::serve::loop_tests::{Stage, staged, staged_ahead, staged_over};
+use crate::host::serve::loop_tests::{ROUND_US, Stage, staged, staged_ahead, staged_over};
 use crate::host::serve::tests::{host_over, warm_volume_certified};
 use crate::host::{Exit, HostGate, Rerun};
 use crate::storage::gate_fixture::Ticking;
@@ -507,7 +510,7 @@ fn a_foreign_listing_after_a_planned_withdrawal_ends_the_tenure_withdrawn_with_n
                 let captured = (duties.viewing.as_ref()).is_some_and(|(_, listed, _)| {
                     listed
                         .as_ref()
-                        .is_some_and(|(listed, _)| listed.iter().any(|i| i == FOREIGN))
+                        .is_some_and(|(listed, ..)| listed.iter().any(|i| i == FOREIGN))
                 });
                 let inline = duties.lane.inline_mut();
                 if !captured || adopted.is_some() {
@@ -629,6 +632,279 @@ fn a_listing_past_its_deadline_counts_as_unread() {
         assert_eq!(served.exit, Exit::Stopped);
         assert_eq!(late, Some(true), "the late listing counts as unread");
     });
+}
+
+/// The duties read a kept listing's age once, where they submit the view that carries it: a view submitted at most
+/// one listing period after the listing's adoption carries it, and a later view carries none. Here no later
+/// listing is requested, so every view past that period polls with no listing.
+#[test]
+fn a_view_submitted_a_listing_period_behind_the_adoption_carries_no_listing() {
+    staged(|mut stage| {
+        let listing = Listing::new(&Events::default());
+        let (mut duties, _) = view_duties(&stage, Some(listing));
+        let listing_us = duties.periods.listing_us;
+        let mut adopted = None;
+        let mut seen = 0;
+        let (mut carried, mut bare) = (0, 0);
+        let mut misjudged = Vec::new();
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if bare >= 3 {
+                    return Some(Exit::Stopped);
+                }
+                let exit = duties.turn(owner, now);
+                if adopted.is_none()
+                    && duties.open == Open::Opened
+                    && let Some((_, at, _)) = duties.listed.as_ref()
+                {
+                    adopted = Some(*at);
+                    duties.listing_at = u64::MAX;
+                }
+                if let (Some(at), Some((_, listed, stamp))) = (adopted, duties.viewing.as_ref())
+                    && *stamp != seen
+                {
+                    seen = *stamp;
+                    let within = now.saturating_sub(at) <= listing_us;
+                    if within != listed.is_some() {
+                        misjudged.push((now - at, listed.is_some()));
+                    }
+                    carried += u32::from(within);
+                    bare += u32::from(!within);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(carried >= 1, "a view inside the period carries the listing");
+        assert_eq!(bare, 3, "three views past the period");
+        assert_eq!(
+            misjudged,
+            [],
+            "each view carries the listing exactly while it is at most one period old"
+        );
+    });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    AheadOfRead,
+    AtRead,
+    BehindRead,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stall {
+    OwnerTurnsRun,
+    OwnerTurnsStop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stalled {
+    exit: Exit,
+    cause: Option<Cause>,
+    stalled_views_listing: Enumeration,
+    views_behind: u64,
+}
+
+fn b_entry(store: &Shared, kind: EventKind) {
+    rewrite_volume(store, |record| {
+        let held = record
+            .events
+            .iter_mut()
+            .rfind(|event| event.host == b_host());
+        match held {
+            Some(entry) => entry.kind = kind,
+            None => {
+                record.events.push(AttachmentEvent {
+                    seq: record.next,
+                    kind,
+                    host: b_host(),
+                    era: ERA,
+                    instance: Some(instance_of(b_host())),
+                });
+                record.next += 1;
+            }
+        }
+    });
+}
+
+fn stalled_view(age_us: u64, mark: Mark, stall: Stall, lists_again: bool, bump: bool) -> Stalled {
+    let (store, media) = warm_volume_certified(1);
+    b_entry(&store, EventKind::Attach);
+    staged_over((store, media), |mut stage| {
+        let listing = Listing::new(&Events::default());
+        let mut listed = clean_listing();
+        listed.push(instance_of(b_host()).as_str().to_owned());
+        listing.set(Ok(listed));
+        let (mut duties, _) = view_duties(&stage, Some(listing));
+        let (store, registry, disks) = (
+            stage.store.clone(),
+            stage.registry.clone(),
+            stage.media.clone(),
+        );
+        let judged_at = Cell::new(None::<u64>);
+        let stalling = Cell::new(false);
+        let mut landed = None::<(u64, Enumeration)>;
+        let mut cause = None;
+        let (served, _) = stage.serve_until(
+            |rounds, turn, _| {
+                let (Some(at), true) = (judged_at.get(), stalling.get()) else {
+                    return;
+                };
+                let left = at.saturating_sub(turn * ROUND_US + rounds.skip.get());
+                let jump = match stall {
+                    Stall::OwnerTurnsRun => left.min(age_us / 40),
+                    Stall::OwnerTurnsStop => left,
+                };
+                rounds.skip.set(rounds.skip.get() + jump);
+            },
+            |owner, now| {
+                if landed.is_some_and(|(views, _)| duties.views >= views + 4) {
+                    return Some(Exit::Stopped);
+                }
+                let idle = duties.open == Open::Opened && duties.viewing.is_none();
+                if judged_at.get().is_none()
+                    && idle
+                    && let Some((_, adopted_at, _)) = duties.listed
+                {
+                    judged_at.set(Some(adopted_at + age_us));
+                    duties.listing_at = u64::MAX;
+                    duties.view_at = now;
+                    duties.lane.inline_mut().defer();
+                    if mark != Mark::Never {
+                        b_entry(&store, EventKind::Ended);
+                    }
+                }
+                if stalling.get() && mark == Mark::BehindRead {
+                    b_entry(&store, EventKind::Gone);
+                }
+                if stalling.get() && judged_at.get().is_some_and(|at| now >= at) {
+                    if mark == Mark::AtRead {
+                        b_entry(&store, EventKind::Gone);
+                    }
+                    if bump {
+                        let (disk, _control) = host_over(&registry, &disks, c_pair());
+                        let (arena, clock) = (arena_with(16, 9), Ticking::default());
+                        let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
+                        takeover_of(&store, c_host())
+                            .run(&mut store_client(&store), &stored_c(), &mut fencer)
+                            .expect("C's takeover");
+                    }
+                    assert!(duties.lane.inline_mut().release_deferred());
+                    if mark == Mark::AheadOfRead {
+                        b_entry(&store, EventKind::Gone);
+                    }
+                    stalling.set(false);
+                    let exit = duties.turn(owner, now);
+                    assert!(duties.viewing.is_none(), "the stalled view landed");
+                    landed = Some((duties.views, duties.enumeration));
+                    cause = owner.authority_report().withdrawal;
+                    if lists_again {
+                        duties.listing_at = now;
+                    }
+                    return exit;
+                }
+                let exit = duties.turn(owner, now);
+                if landed.is_some() {
+                    while duties.lane.inline_mut().release_deferred() {}
+                    cause = owner.authority_report().withdrawal;
+                } else if judged_at.get().is_some() && duties.viewing.is_some() {
+                    stalling.set(true);
+                }
+                exit
+            },
+        );
+        let (views, stalled_views_listing) = landed.expect("the stalled view landed");
+        Stalled {
+            exit: served.exit,
+            cause,
+            stalled_views_listing,
+            views_behind: duties.views - views,
+        }
+    })
+}
+
+const TEST_HOLD_US: u64 = LISTING_HOLD_US - 1_000;
+
+const STALLS: [Stall; 2] = [Stall::OwnerTurnsRun, Stall::OwnerTurnsStop];
+
+#[test]
+fn a_view_that_lands_the_hold_behind_its_listing_s_adoption_leaves_that_listing_unjudged() {
+    for (stall, mark) in STALLS
+        .into_iter()
+        .flat_map(|stall| [(stall, Mark::AtRead), (stall, Mark::BehindRead)])
+    {
+        let inside = stalled_view(TEST_HOLD_US - 1, mark, stall, false, false);
+        assert!(
+            matches!(inside.exit, Exit::Retire(_)),
+            "{stall:?} {mark:?}: {inside:?}"
+        );
+        assert_eq!(
+            (inside.cause, inside.stalled_views_listing),
+            (Some(Cause::Attachment), Enumeration::Foreign),
+            "{stall:?} {mark:?}: a listing one microsecond inside the hold is judged"
+        );
+        for age_us in [TEST_HOLD_US, LISTING_HOLD_US, DETACH_SETTLE_US] {
+            let row = stalled_view(age_us, mark, stall, false, false);
+            assert_eq!(
+                (row.exit, row.cause, row.stalled_views_listing),
+                (Exit::Stopped, None, Enumeration::Unavailable),
+                "{stall:?} {mark:?} at {age_us}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_stalled_view_that_reads_an_ended_entry_retires_nothing_at_any_age() {
+    for (stall, age_us) in STALLS
+        .into_iter()
+        .flat_map(|stall| [(stall, TEST_HOLD_US - 1), (stall, DETACH_SETTLE_US)])
+    {
+        let row = stalled_view(age_us, Mark::AheadOfRead, stall, false, false);
+        let listing = match age_us < TEST_HOLD_US {
+            true => Enumeration::Matches,
+            false => Enumeration::Unavailable,
+        };
+        assert_eq!(
+            (row.exit, row.cause, row.stalled_views_listing),
+            (Exit::Stopped, None, listing),
+            "{stall:?} at {age_us}"
+        );
+    }
+}
+
+#[test]
+fn an_instance_that_lists_again_behind_a_stalled_view_retires_the_owner_at_the_view_that_carries_it()
+ {
+    for (stall, mark) in STALLS
+        .into_iter()
+        .flat_map(|stall| [(stall, Mark::AtRead), (stall, Mark::AheadOfRead)])
+    {
+        let row = stalled_view(DETACH_SETTLE_US, mark, stall, true, false);
+        assert!(
+            matches!(row.exit, Exit::Retire(_)),
+            "{stall:?} {mark:?}: {row:?}"
+        );
+        assert_eq!(
+            (row.cause, row.stalled_views_listing, row.views_behind),
+            (Some(Cause::Attachment), Enumeration::Unavailable, 2),
+            "{stall:?} {mark:?}: the listing due with the first view runs behind it"
+        );
+    }
+}
+
+#[test]
+fn a_later_tenure_s_bump_inside_the_stall_ends_the_incarnation_deposed() {
+    for (stall, age_us) in STALLS
+        .into_iter()
+        .flat_map(|stall| [(stall, TEST_HOLD_US - 1), (stall, DETACH_SETTLE_US)])
+    {
+        let row = stalled_view(age_us, Mark::Never, stall, false, true);
+        assert_eq!(row.exit, Exit::Deposed, "{stall:?} at {age_us}");
+    }
 }
 
 #[test]
@@ -867,7 +1143,7 @@ fn serves_an_older_listing_through_failed_volume_reads(
                     && *stamp != seen
                 {
                     seen = *stamp;
-                    judged += usize::from(listed.as_ref().is_some_and(|(l, _)| l.contains(&c)));
+                    judged += usize::from(listed.as_ref().is_some_and(|(l, ..)| l.contains(&c)));
                 }
                 withdrawal = withdrawal.or(owner.authority_report().withdrawal);
                 exit
@@ -957,6 +1233,9 @@ fn bind_c(store: &Shared, kind: EventKind) {
             .unwrap();
         entry.kind = kind;
         entry.instance = Some(instance_of(c_host()));
+        if kind == EventKind::Gone {
+            record.pairs.retain(|recorded| recorded.host != c_host());
+        }
     });
     assert!(!volume_now(store).bound_by_lookup(c_host()));
 }
@@ -1368,7 +1647,7 @@ fn attached_after_the_binding(unbounded: bool) -> (Exit, Option<Cause>, usize) {
                     && *stamp != seen
                 {
                     seen = *stamp;
-                    judged += usize::from(listed.as_ref().is_some_and(|(l, _)| l.contains(&b)));
+                    judged += usize::from(listed.as_ref().is_some_and(|(l, ..)| l.contains(&b)));
                 }
                 withdrawal = withdrawal.or(owner.authority_report().withdrawal);
                 exit

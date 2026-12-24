@@ -346,6 +346,10 @@ impl Periods {
         periods.within(bounds).map(|()| periods)
     }
 
+    fn hold_us(&self) -> u64 {
+        LISTING_HOLD_US - self.listing_deadline_us
+    }
+
     /// Whether these periods keep POLL-WITHIN-WINDOW under `bounds`, the last check of [`Periods::new`]. Periods
     /// are validated under one [`Bounds`] and may serve a tenure whose inputs hold another, so the code that
     /// pairs the two checks the periods against the bounds that serve.
@@ -402,10 +406,10 @@ pub struct Records<'l> {
 type Stamped<T> = (T, u64);
 
 /// The Report and the listing a view's poll judges, both taken when the duties submit the view, and the view's
-/// stamp. The listing carries the stamp of its adoption.
+/// stamp. The listing carries its adoption time and the stamp of its adoption.
 type Snapshot = (
     Result<PolledReport, NotSole>,
-    Option<Stamped<Vec<String>>>,
+    Option<(Vec<String>, u64, u64)>,
     u64,
 );
 
@@ -777,7 +781,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let listed = (self.listed.as_ref())
             .filter(|(_, at, _)| now.saturating_sub(*at) <= self.periods.listing_us)
-            .map(|(listed, _, stamp)| (listed.clone(), *stamp));
+            .cloned();
         let unlisted = listed.is_none() && self.listing_returned;
         let stamp = self.stamp + 1;
         let snapshot = (owner.poll_report(), listed, stamp);
@@ -1013,6 +1017,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let mut pairs = Vec::new();
         if let Some((polled, listed, stamp)) = snapshot {
+            let hold_us = self.periods.hold_us();
+            let listed = listed
+                .filter(|(_, adopted_at, _)| now.saturating_sub(*adopted_at) < hold_us)
+                .map(|(listed, _, adopted)| (listed, adopted));
             // A deadline sample records a clock fault. The snapshot's Report is evidence for the poll, the reclaim
             // step and the withdrawal cause when it was submitted after the last fault recorded before this filter;
             // `act` applies the verdict and the cause judged here, also through an event whose own sample records a
