@@ -1604,6 +1604,25 @@ fn help_as_the_one_word_prints_the_program_s_text_on_standard_output_and_exits_z
     }
 }
 
+/// The help names each reason code as the program writes it, behind `check:`: the eight of `check`, the six
+/// of `check requests`, of which five are also a failed step's own, the two of a line the service runs no
+/// step for, and the loaded stop's seven, of which `put` and `get` stand in the six. The codes are listed
+/// here by hand, from the lines the program's steps write. A text that names a loaded stop's code with no
+/// `check:` ahead of it, or that leaves out `check:words`, fails here: a reader who searches the text for
+/// the code a line shows finds none.
+#[test]
+fn the_help_names_each_reason_code_as_the_program_writes_it() {
+    let check = [
+        "state", "running", "count", "record", "first", "unequal", "release", "start",
+    ];
+    let requests = ["status", "fill", "put", "get", "miss", "concurrent"];
+    let unrun = ["frame", "words"];
+    let loaded = ["prepared", "sent", "held", "freed", "end"];
+    for code in check.iter().chain(&requests).chain(&unrun).chain(&loaded) {
+        assert!(HELP.contains(&format!("check:{code}`")), "check:{code}");
+    }
+}
+
 /// The request words of a served start and the checker beside them, each against a scripted service.
 mod words {
     use super::*;

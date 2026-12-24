@@ -320,6 +320,12 @@ which a status reaches near the 35th put of a start whose `get` read
 each of them. Once the puts a start keeps fill such a frame by
 themselves, a further `put` is refused with that same line ahead of
 its submit, so what a start keeps of its puts has that bound.
+A line that names no request word, or whose words the step's reader
+refuses, is answered `failed code=check:words` and runs no step. A word
+reads its own words by that reader ahead of its send, so the line of a
+word of the service's own build is not answered so. A step that ran and
+did not pass names its own fact: `check:fill`, `check:put`, `check:get`,
+`check:miss` or `check:concurrent`.
 An accept that a signal cut, or whose connection was lost ahead of it,
 is tried again. A listener that fails otherwise ends the service at
 that error, though such an error might have passed, and with it the
@@ -390,7 +396,8 @@ is the deadline of each request of the step, from the step's start.
   the first at each of the first count's page sizes,
   and the `end` record stands with its verdict of `ok`; the code names
   the first that fails,
-  `prepared`, `put`, `get`, `sent`, `held`, `freed` or `end`. The
+  `check:prepared`, `check:put`, `check:get`, `check:sent`, `check:held`,
+  `check:freed` or `check:end`. The
   environment keeps up to its share of pages to the process's exit, so
   a third count inside that band does not say that
   every page is free: that is the count behind the exit alone, which
