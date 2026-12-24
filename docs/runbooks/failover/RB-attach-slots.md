@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -22,7 +22,9 @@
 
 A volume holds at most `MAX_ATTACHED` (3) live attaches: the owner and two standbys (`failover/records.rs`). The
 loop reclaims slots itself (SLOT-RECLAMATION in `failover/standbys.rs`, `failover/zone_loop/reclaim.rs`): it ends
-the attach of a host outside the owner and standby roles that reads lost, draining, retired or stuck; the serving
+the attach of a host outside the owner and standby roles that reads lost, draining, retired or stuck, and an attach
+whose enrolled pair the record holds only once the record's owner serves (`end_deferred` in
+`failover/zone_loop/plan.rs`), since that owner's restart may still have to preempt the pair; the serving
 owner drops the ended pair once a Report it submitted past its fencing boundary shows the pair's key absent; the
 loop detaches the entry once its latest entry is ended with no pair, and marks it gone after two settled listings
 without its instance, `detach_settle_us` (300 s) apart; a full record sheds a gone entry at the next standby
@@ -44,7 +46,11 @@ an in-flight unit under `enroll_inflight_max`, since a waiting slot takes no att
 while `holds.operator` or `holds.zone_host` reads true
 in `status.json`, since either hold withholds the new attach the end serves: [RB-zone-hold](RB-zone-hold.md) for
 the operator hold, and the `fresh-held-zone-host` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)
-for the zone host hold. The loop's other ends, and its detach and release of an ended entry, read no hold and
+for the zone host hold. That end waits for no owner's service, but it counts the place of the ended pair only where
+the owner serves, since no other owner drops a pair. So at the pair cap, beside an owner that does not serve, the plan
+ends no attach and the shard stays `Closed` until the owner serves ([stall 1](#stall-1-the-pair-cap-is-reached)).
+The tickets `no-standby-past-target` and `attach-closed` fire for it, with `shard-silent` where the owner's report
+holds no entry for the shard, and no row pages. The loop's other ends, and its detach and release of an ended entry, read no hold and
 run under both (`Zone::ends`, `Zone::unwinds`). While `holds.warm_up` reads true the plan holds no step, so none
 of them is planned (`plan`). Either end takes an attach that `end_ready` admits (`failover/reconcile.rs`):
 the host's latest event is an attach bound to an instance, and the pair the record pins to it, if any, carries
@@ -227,7 +233,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     - one of them is an attach bound to an instance, and its pair, if the record holds one, carries its own
       entry's key or a spent key (`end_ready` in `failover/reconcile.rs`): the loop ends that attach once the
       gate opens. Where the host reads lost, is draining or retired, or holds a stuck entry, the end runs under
-      both holds (`Zone::ends`). Where it does not, the plan ends the attach only to free the slot for a
+      both holds (`Zone::ends`), once the record's owner serves where the record holds that attach's enrolled pair. Where it does not, the plan ends the attach only to free the slot for a
       candidate's new attach (`Zone::crowded`): it ends it only while `holds.operator` and `holds.zone_host`
       read false in `status.json` ([RB-zone-hold](RB-zone-hold.md) for the operator hold), the tick judged the
       volume's health, and a candidate would take a new attach on the record with that attach ended, and it

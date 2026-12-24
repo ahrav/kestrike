@@ -91,7 +91,7 @@
   {"case": "a_committed_drain_gives_the_draining_host_no_standby_role_on_a_later_tick",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
    "region": [],
-   "in": ["retiring(view, host) && (volume.live(host).is_none() || unended)",
+   "in": ["retiring(view, host) && (volume.live(host).is_none() || unended())",
           "|| drained(self.view, records, host)",
           "let failed = |host| self.slot_failed(records, host) || ends.contains(&host);"]},
   {"case": "a_committed_handoff_runbook_reads_handoff_due_as_a_bound_and_gives_no_owner_a_roll_it_starts_not",
