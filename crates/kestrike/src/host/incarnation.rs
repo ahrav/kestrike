@@ -124,7 +124,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::cause::Cause;
-use super::duties::{Duties, Linked, Periods, Records, STATUS_US};
+use super::duties::{CaptureRefusal, Duties, Linked, Periods, Records, STATUS_US};
 use super::exit::{Exit, Refusal, Rerun};
 use super::fallback::{Fallback, fall_back};
 use super::fencer::{Connect, Fencer, Release};
@@ -142,6 +142,7 @@ use super::serve::{
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId};
+use crate::failover::bounds::Bounds;
 use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::fresh::Refusals;
 use crate::failover::identity::Key as ReservationKey;
@@ -1016,6 +1017,29 @@ type Building<'b, 'l, S, L, P> = (
     &'b mut Option<Duties<'l, S, L, P>>,
 );
 
+fn unserved(
+    serving: &Serving,
+    bounds: &Bounds,
+    mut engine: EngineBudget,
+    arena: bool,
+) -> Option<Exit> {
+    if serving.periods.within(bounds).is_err() {
+        return Some(Exit::Fault(UNWINDOWED.to_owned()));
+    }
+    if let Err(refused) = serving.bounds.admitted() {
+        return Some(Exit::Fault(format!("suffix {refused:?}")));
+    }
+    let (config, headroom) = serving.capture?;
+    match CapturePolicy::new(config, 0, &mut engine) {
+        Ok(policy) => CaptureRefusal::of(&policy, headroom, arena).map(uncaptured),
+        Err(refused) => Some(uncaptured(refused)),
+    }
+}
+
+fn uncaptured(refused: impl fmt::Debug) -> Exit {
+    Exit::Fault(format!("capture {refused:?}"))
+}
+
 /// Builds the duties of one serving tenure over the lane `started` holds into `built`, through [`Duties::over`]
 /// and each builder `serving` holds inputs for (FOUR-BUILDERS). The link builder takes the incarnation's link, run
 /// and recovery status. `budget` is the engine budget the capture policy's side list is charged to, and `now_us`
@@ -1025,10 +1049,6 @@ type Building<'b, 'l, S, L, P> = (
 /// unwinds, like one that refuses, leaves the lane started in one of the two places: in `started` until the
 /// duties took it, and from then on inside the duties in `built`, as far as they stand. The caller ends that lane
 /// behind its stop, so the lane's client returns.
-///
-/// # Errors
-///
-/// [`Exit::Fault`] for a capture configuration the policy refuses and for a policy the duties refuse.
 fn dutied<'l, S, L, P>(
     gates: (&HostGate, StandbyGate),
     (started, built): Building<'_, 'l, S, L, P>,
@@ -1055,11 +1075,9 @@ where
         gates, started, records, plane, bounds, periods,
     ));
     if let Some((config, headroom)) = capture {
-        let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), budget)
-            .map_err(|error| Exit::Fault(format!("capture {error:?}")))?;
-        duties
-            .set_capturing(policy, headroom)
-            .map_err(|cause| Exit::Fault(format!("capture {cause:?}")))?;
+        let policy =
+            CapturePolicy::new(config, now_us.saturating_mul(1_000), budget).map_err(uncaptured)?;
+        duties.set_capturing(policy, headroom).map_err(uncaptured)?;
     }
     if let Some(deadline) = roll {
         duties.set_rolling(deadline);
@@ -1556,8 +1574,8 @@ where
         // bounds of its inputs, so periods that pass that window start no incarnation: no status is published,
         // no store request is issued and nothing connects; the refused open's line is offered and its caller
         // told at the common end, and the client and the transport return.
-        if serving.periods.within(&inputs.bounds()).is_err() {
-            let fault = Exit::Fault(UNWINDOWED.to_owned());
+        let arena = attachment.storage.has_sequence_arena();
+        if let Some(fault) = unserved(&serving, &inputs.bounds(), *budget, arena) {
             // No phase takes the serving clock of periods that were refused, and none builds a fencer over the
             // device's connect: the clock and then the connect, never called, drop here through `discarded`,
             // each inside an unwind boundary of its own, beside the uncalled step, and an unwind of any of the

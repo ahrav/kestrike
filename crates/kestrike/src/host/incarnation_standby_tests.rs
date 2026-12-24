@@ -1780,3 +1780,141 @@ fn a_standby_s_stopped_wait_keeps_its_cause_beside_a_connector_whose_drop_unwind
         assert!(commands.is_empty(), "{unwinds:?}: {commands:?}");
     }
 }
+
+#[test]
+fn serving_inputs_refused_from_the_inputs_alone_end_a_nominated_standby_beside_an_owner_that_serves_on()
+ {
+    use crate::failover::restart::tests::writes;
+    use crate::host::duties::tests::records;
+    use crate::host::serve::loop_tests::staged_over;
+    use crate::host::serve::tests::warm_volume_certified;
+    use crate::net::{Outcome as Fetched, SessionState};
+    for (text, refused, served) in refused_serving() {
+        let plain = Drive::plain().storage;
+        for ((serving, storage), refuses) in [(refused, true), ((served, plain), false)] {
+            let volume = warm_volume_certified(0);
+            let store = volume.0.clone();
+            staged_over(volume, |mut stage| {
+                let world = World {
+                    store: store.clone(),
+                    registry: stage.registry.clone(),
+                    media: Some(stage.media.clone()),
+                    standby: true,
+                    unenrolled: false,
+                };
+                let client = Client::open(store.clone(), MemLog::default()).unwrap();
+                let gates = (&HostGate::qualified(), StandbyGate::qualified());
+                let (lane, bounds) = (
+                    Lane::inline(client, stage.storage),
+                    crate::host::lane::tests::bounds(),
+                );
+                let mut duties = Duties::new(gates, lane, records(), None, bounds, periods());
+                let link = Link::default();
+                let (asked, answers) = (RefCell::new(None), RefCell::new(Vec::new()));
+                let mut standby = Some(serving);
+                let ended = RefCell::new(None);
+                let (owner, _) = stage.serve_until(
+                    |rounds, _, stop| {
+                        let mut asked = asked.borrow_mut();
+                        let mut answers = answers.borrow_mut();
+                        let active = rounds.client.borrow().state() == SessionState::Active;
+                        let due = answers.len() == usize::from(ended.borrow().is_some());
+                        if active && asked.is_none() && due {
+                            *asked = Some((rounds.get(1), Vec::new()));
+                        }
+                        if let Some((id, bytes)) = asked.as_mut()
+                            && let Some(outcome) = rounds.fetched(*id, bytes)
+                        {
+                            answers.push((outcome, std::mem::take(bytes)));
+                            *asked = None;
+                        }
+                        stop.store(answers.len() == 2, Ordering::Release);
+                    },
+                    |owner, now| {
+                        let exit = duties.turn(owner, now);
+                        if answers.borrow().len() == 1
+                            && let Some(serving) = standby.take()
+                        {
+                            let witness = witness_of(&store);
+                            assert!(link.inbox.deliver(Inbound::Nominate(witness)));
+                            let logged = commands(&world.registry).len();
+                            let before = (shard_now(&store), writes(&store));
+                            let connected = Rc::new(Cell::new(false));
+                            let connecting = Rc::clone(&connected);
+                            let mut idle = || {};
+                            let drive = Drive {
+                                serving,
+                                storage,
+                                connecting: Box::new(move || connecting.set(true)),
+                                ..nominated(&mut idle)
+                            };
+                            let ran = incarnation(&world, &link, drive);
+                            let after = (shard_now(&store), writes(&store));
+                            let issued = commands(&world.registry).split_off(logged);
+                            *ended.borrow_mut() =
+                                Some((ran, before, after, issued, connected.get()));
+                        }
+                        exit
+                    },
+                );
+                let (ran, (before, written), (after, wrote), issued, connected) =
+                    ended.into_inner().expect("the standby's incarnation ran");
+                let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+                let ending = ran.ending.expect("a standby's incarnation ends");
+                let answers = answers.into_inner();
+                if !refuses {
+                    assert_eq!(
+                        (after.owner, after.standby, after.attempts),
+                        (c_host(), None, before.attempts + 1),
+                        "{text}: the control takes the shard over"
+                    );
+                    assert!(
+                        connected && issued.contains(&"lineage"),
+                        "{text}: {issued:?}"
+                    );
+                    assert_eq!(ending.exit, Exit::Stopped, "{text}: the control serves");
+                    assert_eq!(owner.exit, Exit::Deposed, "{text}: the control deposes");
+                    assert_eq!(answers.len(), 1, "{text}: {answers:?}");
+                    return;
+                }
+                assert_eq!(
+                    (before.owner, before.standby),
+                    (crate::failover::restart::tests::host(), Some(c_host())),
+                    "{text}: the owner and its named standby ahead of the incarnation"
+                );
+                assert_eq!(named(&after), named(&before), "{text}: the shard record");
+                assert_eq!(after, before, "{text}: the shard record");
+                assert_eq!(wrote, written, "{text}: no store write");
+                assert!(issued.is_empty(), "{text}: reservation commands {issued:?}");
+                let fault = Exit::Fault(text.to_owned());
+                let line = format!(
+                    "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Fault {text}"
+                );
+                assert_eq!(lines, [line]);
+                assert_eq!(ending.open, Opening::Refused(Cause::Exit(fault.clone())));
+                assert_eq!(ran.opened, Some(ending.open));
+                assert_eq!(
+                    (ending.exit, ending.stopped, ending.left),
+                    (fault, Stopped::Nothing(()), None),
+                    "{text}"
+                );
+                assert_eq!(ran.events, ["told"], "{text}: no park, no stop, no lane");
+                assert!(ran.opening.is_empty(), "{text}: the lane did not start");
+                assert_eq!(link.status.take(), None, "{text}: no Starting status");
+                let requests = ran.recorder.take();
+                assert!(requests.is_empty(), "{text}: store requests {requests:?}");
+                assert!(!connected, "{text}: no connect");
+                assert!(link.inbox.nomination().is_some(), "{text}: the nomination");
+                assert_eq!(
+                    owner.exit,
+                    Exit::Stopped,
+                    "{text}: the owner serves to its stop"
+                );
+                assert_eq!(answers.len(), 2, "{text}: {answers:?}");
+                assert_eq!(answers[0].0, Fetched::Complete, "{text}");
+                assert!(!answers[0].1.is_empty(), "{text}: the object's bytes");
+                assert_eq!(answers[1], answers[0], "{text}: the GET behind the refusal");
+            });
+        }
+    }
+}
