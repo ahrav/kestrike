@@ -502,7 +502,9 @@ environment that its command line names, with the block's text in a file:
 It hands the block the calling shell's `TMPDIR`, or `/tmp` where that shell holds none or an empty one: the
 cell's cases make their scratch directories under it, and `Scratch::new` takes an absolute value as given and
 resolves a relative one against the test process's working directory, so an empty value, which the form
-replaces with `/tmp`, puts a case's scratch directory in that working directory itself.
+replaces with `/tmp`, puts a case's scratch directory in that working directory itself. The scratch path is
+UTF-8 text: the start tree's cases hand a child's environment entries to the start commit's launcher as text,
+through `child_env` of the binding file, and a case panics there on an entry outside UTF-8.
 The form passes no `CARGO_HOME`, `RUSTUP_HOME` or `RUSTUP_TOOLCHAIN`: under it Cargo's home is `$HOME/.cargo`,
 whose configuration file is the one the operator keeps empty, rustup's home is `$HOME/.rustup`, and the
 toolchain is the one rustup selects there.
