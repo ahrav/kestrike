@@ -8,7 +8,8 @@
 //! - UNKNOWN-DELIVERY: a delivery error or timeout leaves the action and its slot in the gate. `Deploy::resend`
 //!   names the action again once the resend interval has passed since that delivery, with the record still at the
 //!   admitted tenure and no entry of the owner's report for the action's shard naming the operation; `Deploy::send`
-//!   then delivers the same operation under a new sequence. A delivery the transport accepted is final. The gate's
+//!   then delivers the same operation under a new sequence. Transport acceptance still permits `Deploy::resend`
+//!   to repeat that operation. The gate's
 //!   progress bound runs from the action's admission. `open_deploy` admits only bounds that hold one resend tick
 //!   inside it for a first copy sent on the tick after the admission. A first copy that a hold delays, or that a
 //!   successor sends for a rebuilt row, takes what is left of the bound: past it the gate halts `ProgressUnverified`
@@ -128,7 +129,9 @@ use crate::failover::zone_loop::plan::{
     owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
-use crate::failover::zone_loop::sources::{Delivery, RequestSink};
+#[cfg(test)]
+use crate::failover::zone_loop::sources::Delivery;
+use crate::failover::zone_loop::sources::RequestSink;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Alarm, Store, WatermarkLog};
@@ -143,7 +146,7 @@ pub struct Deploy {
     deadline_us: NonZeroU32,
     resend_us: u64,
     commands: Vec<Command>,
-    sent: BTreeMap<[u8; 16], (u64, Delivery)>,
+    sent: BTreeMap<[u8; 16], u64>,
     last: Option<TickOutcome>,
 }
 
@@ -205,21 +208,20 @@ impl Deploy {
         };
         let delivery = sink.deliver(action.host, &encode(&request, &key));
         self.gate.sent(action.id);
+        #[cfg(not(test))]
+        let _ = delivery;
         #[cfg(test)]
         if delivery == Delivery::Unknown
             && super::tests::deploy::planted(super::tests::deploy::Plant::TimeoutFreesSlot)
         {
             self.commands.push(Command::Abandon { id: action.id });
         }
-        self.sent.insert(action.id.bytes(), (now_us, delivery));
+        self.sent.insert(action.id.bytes(), now_us);
     }
 
     fn resend(&self, action: &Action, view: &ZoneView, now_us: u64) -> bool {
-        let due = match self.sent.get(&action.id.bytes()) {
-            None => true,
-            Some(&(_, Delivery::Delivered)) => false,
-            Some(&(at_us, Delivery::Unknown)) => now_us.saturating_sub(at_us) >= self.resend_us,
-        };
+        let sent = self.sent.get(&action.id.bytes());
+        let due = sent.is_none_or(|&at_us| now_us.saturating_sub(at_us) >= self.resend_us);
         if !due {
             return false;
         }

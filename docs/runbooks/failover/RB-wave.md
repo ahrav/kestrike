@@ -878,7 +878,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the check below of the halt that lost gate held lets it, and rebuilds it from its action log, its standing moves, its record of the gate's kept owners and the whole last `ZoneLoop::handover` reading, every member complete or owed, every canary, every abandoned action and every reading against an unreleased action, passed unfiltered (`ZoneLoop::open_deploy`, then `ZoneLoop::rebuild_deploy` until it succeeds or the rebuild rule below ends the replay of its log), and sends a command or moves a host outside the gate only behind a rebuild whose success its record holds; where the rebuild rule ends the replay with no such success, it sends neither and escalates. The controller passes that open a `started_s` strictly
   above every one an earlier loop of the zone opened with (SEQUENCE in the loop's deploy phase): an owner that
   outlives the earlier loop refuses a request at or below the sequence it has seen `LowSequence`, and a
-  delivered copy is not sent again. Where the controller cannot establish such a value, as behind a clock that
+  copy that the phase sends again carries a higher counter under the same `started_s` (`Deploy::send`), which that owner refuses the same way. Where the controller cannot establish such a value, as behind a clock that
   went back, it leaves the successor's phase closed and escalates to `{escalation_owner}`. The controller makes that choice from its own record of
   the open it sent to this process of the loop, and from no published status: a status published ahead of an
   open still reads no `gate`, and one an earlier process published still reads that process's gate. It sends no
@@ -1334,7 +1334,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   delivery that the gate withheld `store` beside a move outside the gate ends at the same halt (step 4), so for
   every `progress-unverified` read `Gate::host_moves` as well: a standing move shows that the gate withheld each
   copy it had yet to send while its view held no verified inventory, and shows nothing of a copy sent before the
-  move stood),
+  move stood; an owner that refuses a copy, `Busy` under a roll, `NotServing` or `LowSequence`, leaves no entry of it in its report, and the deploy phase sends the operation again under a new sequence once the resend interval has passed, while the record stands at the admitted tenure, no entry of the owner's report names the operation and the gate reads the action deliverable (`Deploy::resend`), so an action whose owner refused one copy halts here only where no later copy was accepted inside the bound),
   `resumed-twice`.
 - **Expected invariant:** a halted gate admits nothing; the actions already in flight stay until their evidence or
   an `Abandon`.

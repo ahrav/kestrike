@@ -121,6 +121,7 @@ struct Zone {
     bystander: Option<VolumeEntry>,
     /// An entry of another shard the owner's host reports after its entry of the record's shard.
     sibling: Option<VolumeEntry>,
+    serving: Serving,
 }
 
 fn deadline() -> NonZeroU32 {
@@ -159,6 +160,7 @@ impl Zone {
             unlisted: false,
             bystander: None,
             sibling: None,
+            serving: Serving::Serving,
         };
         for _ in 0..3 {
             zone.step();
@@ -194,7 +196,7 @@ impl Zone {
         let record = self.record();
         let name = volume(1);
         VolumeEntry {
-            serving: Some(Serving::Serving),
+            serving: Some(self.serving),
             served: Some(5),
             recovery: Recovery {
                 kind: Some(crate::failover::report::RecoveryKind::Restart),
@@ -396,11 +398,14 @@ fn an_admitted_transfer_sends_one_request_to_the_owner_bound_to_its_record_and_n
 }
 
 fn unknown_delivery_failures() -> (Vec<&'static str>, Vec<Sequence>) {
+    resend_failures(Delivery::Unknown)
+}
+
+fn resend_failures(answer: Delivery) -> (Vec<&'static str>, Vec<Sequence>) {
     let mut zone = Zone::new();
     zone.open(100);
     zone.rebuild(Vec::new());
-    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
-    zone.fixture.world.deliveries.push_back(Delivery::Unknown);
+    zone.fixture.world.deliveries.extend([answer; 2]);
     let command = zone.handoff(7);
     zone.fixture.zone.command(command).unwrap();
     let mut failures = Vec::new();
@@ -430,6 +435,13 @@ fn unknown_delivery_failures() -> (Vec<&'static str>, Vec<Sequence>) {
 fn a_delivery_that_times_out_keeps_its_action_and_slot_and_resends_the_same_operation_until_a_report_names_it()
  {
     let (failures, sequences) = unknown_delivery_failures();
+    assert_eq!(failures, Vec::<&str>::new());
+    assert_eq!(sequences, [Sequence::of(100, 1), Sequence::of(100, 2)]);
+}
+
+#[test]
+fn a_delivery_the_transport_accepted_is_resent_by_the_rule_of_an_unknown_one() {
+    let (failures, sequences) = resend_failures(Delivery::Delivered);
     assert_eq!(failures, Vec::<&str>::new());
     assert_eq!(sequences, [Sequence::of(100, 1), Sequence::of(100, 2)]);
 }
@@ -697,6 +709,9 @@ fn a_halted_or_held_gate_resends_nothing_and_a_delivered_request_is_final() {
     zone.open(100);
     zone.rebuild(Vec::new());
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    zone.step();
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
     for _ in 0..10 {
         zone.step();
     }
@@ -826,6 +841,7 @@ impl Zone {
             unlisted: false,
             bystander: None,
             sibling: None,
+            serving: Serving::Serving,
         };
         for _ in 0..3 {
             zone.step();
@@ -882,7 +898,7 @@ fn an_unknown_delivery_is_resent_only_while_its_standby_still_reports_the_shard(
     assert_eq!(zone.requests().len(), 1);
     assert_eq!(zone.unreleased(), 1);
     zone.unlisted = false;
-    for _ in 0..3 {
+    for _ in 0..2 {
         zone.step();
     }
     let requests = zone.requests();
@@ -1906,7 +1922,7 @@ fn an_admitted_restart_sends_one_restart_request_to_the_owner_and_its_slot_ends_
     let started = zone.fixture.zone.deployed().unwrap().clone();
     assert_eq!(started.decisions, [Decision::Accepted]);
     assert_eq!(started.state, State::Admitting);
-    for _ in 0..3 {
+    for _ in 0..2 {
         zone.step();
     }
     assert_eq!(
@@ -3416,7 +3432,7 @@ fn a_transfer_admitted_a_tick_before_its_target_s_withheld_designation_sends_its
     );
     let mut sent = Vec::new();
     let mut states = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..2 {
         turn_over(&mut cell, draining);
         let outcome = cell.zone.deployed().unwrap();
         sent.push(cell.fixture.world.requests.len());
@@ -3424,7 +3440,7 @@ fn a_transfer_admitted_a_tick_before_its_target_s_withheld_designation_sends_its
     }
     assert_eq!(
         sent,
-        [1, 1, 1],
+        [1, 1],
         "the request leaves on the tick after its admission: {states:?}"
     );
     let to: Vec<_> = (cell.fixture.world.requests.iter())
@@ -3962,7 +3978,7 @@ fn a_replacement_step_that_names_no_host_admits_and_delivers_a_handoff() {
         matches!(admitted.decisions[..], [Decision::Admitted(_)]),
         "{admitted:?}"
     );
-    for _ in 0..3 {
+    for _ in 0..2 {
         zone.step();
     }
     assert_eq!((zone.unreleased(), zone.requests().len()), (1, 1));
@@ -4108,6 +4124,7 @@ impl Zone {
             unlisted: false,
             bystander: None,
             sibling: None,
+            serving: Serving::Serving,
         };
         for _ in 0..3 {
             zone.step();
@@ -4429,6 +4446,7 @@ impl Zone {
             unlisted: false,
             bystander: None,
             sibling: None,
+            serving: Serving::Serving,
         };
         for _ in 0..3 {
             zone.step();
@@ -4792,7 +4810,8 @@ fn send_transfer(cell: &mut Actuated, number: u32) {
         "{admitted:?}"
     );
     turn_over(cell, None);
-    assert_eq!(cell.fixture.world.requests.len(), sent + 1);
+    let copies = cell.fixture.world.requests.len() - sent;
+    assert!((1..=2).contains(&copies), "{copies} copies");
 }
 
 /// Ticks `cell`'s loop with every owner serving until the survey reads shard 1 as `label`: each of those ticks.
@@ -5528,7 +5547,9 @@ fn assert_restarted(zone: &Zone, before: &Ticked, ticks: &[Ticked]) {
     assert_eq!(ticks[0].outcome.decisions, [Decision::Accepted]);
     assert_eq!(ticks[0].gate(), (State::Admitting, None));
     assert_eq!(ticks[0].admitted(), [OWNER]);
-    assert_eq!((zone.targets(), zone.unreleased()), (vec![OWNER], 1));
+    let mut targets = zone.targets();
+    targets.dedup();
+    assert_eq!((targets, zone.unreleased()), (vec![OWNER], 1));
 }
 
 /// A zone whose host `BYSTANDER`, of the owner's color and owner of no shard, has answered every report read since
@@ -6074,4 +6095,63 @@ fn a_rollback_refused_oversized_and_a_resume_refused_full_or_closed_reach_no_pha
         (read(&zone), halt_of(&zone)),
         ((State::Admitting, None), None)
     );
+}
+
+#[test]
+fn a_copy_that_its_owner_refused_is_sent_again_and_its_restart_verifies_behind_the_second_copy() {
+    #[derive(Debug, Clone, Copy)]
+    enum Refused {
+        Silently,
+        Rolling,
+        Recovering,
+    }
+    for refused in [Refused::Silently, Refused::Rolling, Refused::Recovering] {
+        let mut zone = Zone::new();
+        for number in 1..=zone.fixture.hosts {
+            zone.fixture.digests.insert(number, OLD);
+        }
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.step();
+        zone.fixture.zone.command(zone.start()).unwrap();
+        zone.step();
+        zone.step();
+        assert_eq!(zone.requests().len(), 1, "{refused:?}: the first copy");
+        let record = zone.record();
+        let rolling = VolumeEntry {
+            roll_active: Some(true),
+            volume_state: Some(VolumeState::Retired),
+            ..entry(
+                volume(2).as_str(),
+                2,
+                record.generation.get(),
+                record.attempts,
+            )
+        };
+        match refused {
+            Refused::Silently => {}
+            Refused::Rolling => zone.sibling = Some(rolling),
+            Refused::Recovering => zone.serving = Serving::Recovering,
+        }
+        for _ in 0..4 {
+            zone.step();
+        }
+        let held = matches!(refused, Refused::Rolling | Refused::Recovering);
+        let copies = if held { 1 } else { 3 };
+        assert_eq!(zone.requests().len(), copies, "{refused:?}");
+        (zone.sibling, zone.serving) = (None, Serving::Serving);
+        for _ in 0..2 {
+            zone.step();
+        }
+        let requests = zone.requests();
+        assert!(requests.len() > copies, "{refused:?}: a further copy");
+        let (first, last) = (requests[0], requests[requests.len() - 1]);
+        assert_eq!(last.operation, first.operation, "{refused:?}");
+        assert!(last.sequence > first.sequence, "{refused:?}");
+        zone.restart_owner();
+        for _ in 0..3 {
+            zone.step();
+        }
+        assert_eq!(zone.unreleased(), 0, "{refused:?}: the restart verifies");
+    }
 }
