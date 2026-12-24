@@ -15374,6 +15374,25 @@ fn an_interrupted_get_behind_its_whole_object_stamps_its_tenure_s_admission() {
     assert_eq!(judged(vec![0, fence]), late);
 }
 
+fn settled_fleet(
+    config: &Config,
+    case: impl for<'w> FnOnce(&mut Fleet<'_>, &mut Live<'w>, &mut Slots<'w>) -> Result<(), Stopped>,
+) -> Result<Report, Stopped> {
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        fleet.drain(live)?;
+        case(fleet, live, slots)
+    })
+}
+
 fn cut_behind_its_data(
     fleet: &mut Fleet<'_>,
     live: &mut Live<'_>,
@@ -15448,18 +15467,9 @@ fn a_get_whose_owner_withdraws_behind_its_data_joins_the_history_as_a_read_cut_s
     use super::super::{Answer, Event, content, first};
     let (at, n) = (1, 6);
     let config = Config::lost_alone(10);
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let mut fleet = seeded.expect("a recorded topology");
-    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
-    fleet.alarms.scripted = true;
-    let _inline = Inline::set();
     let whole = content(n, first(n));
     let mut met = None;
-    let ran = fleet.play_script_with(draws, |fleet, live, _| {
-        for _ in 0..hosts::TAIL_ROUNDS {
-            fleet.turn(live);
-        }
+    let ran = settled_fleet(&config, |fleet, live, _| {
         let events = fleet.cells[at].world.events.len();
         let settled = fleet.neighbours.len();
         let (tenure, _) = cut_behind_its_data(fleet, live, (at, n))?;
@@ -15498,17 +15508,8 @@ fn a_cut_get_the_loop_settles_stamps_its_tenure_s_hit_with_the_page_counts_of_it
     let (at, n) = (1, 6);
     let config = Config::zone_loss(1);
     assert!(config.zoned(), "premise: a zoned fleet stamps admissions");
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let mut fleet = seeded.expect("a recorded topology");
-    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
-    fleet.alarms.scripted = true;
-    let _inline = Inline::set();
     let mut met = None;
-    let ran = fleet.play_script_with(draws, |fleet, live, _| {
-        for _ in 0..hosts::TAIL_ROUNDS {
-            fleet.turn(live);
-        }
+    let ran = settled_fleet(&config, |fleet, live, _| {
         fleet.admissions.clear();
         let settled = fleet.neighbours.len();
         let (tenure, pages) = cut_behind_its_data(fleet, live, (at, n))?;
@@ -15538,19 +15539,10 @@ fn a_whole_read_that_ends_failed_stamps_its_tenure_s_admission_and_settles_unser
     use crate::net::frame::Status;
     let (at, n) = (1, 6);
     let config = Config::zone_loss(1);
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let mut fleet = seeded.expect("a recorded topology");
-    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
-    fleet.alarms.scripted = true;
-    let _inline = Inline::set();
     let whole = content(n, first(n));
     let boundary = "a failed read exposed bytes past a verified chunk boundary";
     let mut met = false;
-    let ran = fleet.play_script_with(draws, |fleet, live, _| {
-        for _ in 0..hosts::TAIL_ROUNDS {
-            fleet.turn(live);
-        }
+    let ran = settled_fleet(&config, |fleet, live, _| {
         fleet.admissions.clear();
         let serving = live[at].as_ref().expect("the boot tenure");
         let mut flight = flight_to(fleet, serving, (at, n), Purpose::Neighbour);
@@ -15609,17 +15601,8 @@ fn a_sweep_get_cut_behind_an_invalidated_object_s_whole_bytes_counts_a_stale_hit
     use crate::net::frame::Status;
     let at = 1;
     let config = Config::lost_alone(10);
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let mut fleet = seeded.expect("a recorded topology");
-    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
-    fleet.alarms.scripted = true;
-    let _inline = Inline::set();
     let mut met = false;
-    let ran = fleet.play_script_with(draws, |fleet, live, _| {
-        for _ in 0..hosts::TAIL_ROUNDS {
-            fleet.turn(live);
-        }
+    let ran = settled_fleet(&config, |fleet, live, _| {
         let invalidated = |fleet: &Fleet<'_>, n: u8| fleet.cells[at].invalidated.contains(&n);
         assert!(
             invalidated(fleet, 1) && !invalidated(fleet, 6),
@@ -15675,19 +15658,10 @@ fn a_later_fragment_accepted_under_a_route_above_its_tenure_is_judged_where_it_s
     use crate::oracle::{Obligation, check_clients};
     let (at, n) = (1, 6);
     let config = Config::lost_alone(10);
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let mut fleet = seeded.expect("a recorded topology");
-    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
-    fleet.alarms.scripted = true;
-    let _inline = Inline::set();
     let whole = content(n, first(n));
     let below = "a client accepted a response tagged below its high-water";
     let mut met = false;
-    let ran = fleet.play_script_with(draws, |fleet, live, _| {
-        for _ in 0..hosts::TAIL_ROUNDS {
-            fleet.turn(live);
-        }
+    let ran = settled_fleet(&config, |fleet, live, _| {
         let serving = live[at].as_ref().expect("the boot tenure");
         let tenure = serving.tenure;
         let later = Tenure {
@@ -15815,20 +15789,10 @@ fn deposed_reply_behind_a_refused_frame(reply: Reply) -> Judged {
     use crate::net::frame::Kind;
     let (at, other, n) = (1, 5, 6);
     let config = Config::zone_loss(1);
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let mut fleet = seeded.expect("a recorded topology");
-    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
-    fleet.alarms.scripted = true;
-    let _inline = Inline::set();
     let whole = content(n, first(n));
     let check_routes = |checked: bool| NO_ROUTE_CHECK.with(|plant| plant.set(!checked));
     let mut met = false;
-    let ran = fleet.play_script_with(draws, |fleet, live, _| {
-        for _ in 0..hosts::TAIL_ROUNDS {
-            fleet.turn(live);
-        }
-        fleet.drain(live)?;
+    let ran = settled_fleet(&config, |fleet, live, _| {
         fleet.admissions.clear();
         let later = fleet.cells[at].world.outrank();
         fleet.turn(live);
@@ -15980,18 +15944,8 @@ fn a_background_get_that_drops_behind_an_admitted_start_joins_the_history_at_its
     let below = "a client accepted a response tagged below its high-water";
     for deposed in [false, true] {
         let config = Config::large(1);
-        let mut draws = Draws::record(config.root);
-        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-        let mut fleet = seeded.expect("a recorded topology");
-        fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
-        fleet.alarms.scripted = true;
-        let _inline = Inline::set();
         let mut met = false;
-        let ran = fleet.play_script_with(draws, |fleet, live, _| {
-            for _ in 0..hosts::TAIL_ROUNDS {
-                fleet.turn(live);
-            }
-            fleet.drain(live)?;
+        let ran = settled_fleet(&config, |fleet, live, _| {
             let tenure = live[at].as_ref().expect("the boot tenure").tenure;
             let route = match deposed {
                 true => fleet.cells[at].world.outrank(),
@@ -16070,17 +16024,8 @@ fn a_sweep_get_its_owner_answers_missing_counts_a_miss_behind_a_refused_frame_of
     use crate::net::fetch::Decider;
     let (at, n) = (1, 6);
     let config = Config::lost_alone(10);
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let mut fleet = seeded.expect("a recorded topology");
-    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
-    fleet.alarms.scripted = true;
-    let _inline = Inline::set();
     let mut met = false;
-    let ran = fleet.play_script_with(draws, |fleet, live, _| {
-        for _ in 0..hosts::TAIL_ROUNDS {
-            fleet.turn(live);
-        }
+    let ran = settled_fleet(&config, |fleet, live, _| {
         let serving = live[at].as_mut().expect("the boot tenure");
         let flight = flight_to(fleet, serving, (at, n), Purpose::Sweep);
         serving.unrouted += 1;
@@ -16113,19 +16058,9 @@ fn a_background_get_whose_client_holds_its_outcome_at_the_drop_settles_by_that_o
     let (at, n) = (1, 6);
     let config = Config::large(1);
     assert_eq!(config.scenario, Scenario::Cycles);
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let mut fleet = seeded.expect("a recorded topology");
-    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
-    fleet.alarms.scripted = true;
-    let _inline = Inline::set();
     let whole = content(n, first(n));
     let mut met = 0;
-    let ran = fleet.play_script_with(draws, |fleet, live, _| {
-        for _ in 0..hosts::TAIL_ROUNDS {
-            fleet.turn(live);
-        }
-        fleet.drain(live)?;
+    let ran = settled_fleet(&config, |fleet, live, _| {
         for read_ahead in [false, true] {
             fleet.admissions.clear();
             let pages = fleet.page_counts(at);
@@ -16216,19 +16151,9 @@ fn a_background_get_whose_record_holds_its_end_settles_by_it_once_its_tenure_lef
     use crate::net::frame::Status;
     let (at, n) = (1, 6);
     let config = Config::large(1);
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let mut fleet = seeded.expect("a recorded topology");
-    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
-    fleet.alarms.scripted = true;
-    let _inline = Inline::set();
     let whole = content(n, first(n));
     let mut met = 0;
-    let ran = fleet.play_script_with(draws, |fleet, live, _| {
-        for _ in 0..hosts::TAIL_ROUNDS {
-            fleet.turn(live);
-        }
-        fleet.drain(live)?;
+    let ran = settled_fleet(&config, |fleet, live, _| {
         let ends = [
             (Fetched::Complete, Decider::Owner),
             (Fetched::Incomplete(Status::OwnerUnavailable), Decider::Wait),
@@ -16326,18 +16251,8 @@ fn a_get_whose_tenure_left_its_slot_is_dropped_and_read_through_no_other_client(
     use super::super::{Answer, Event, first};
     let (at, asked, stray) = (1, 5, 6);
     let config = Config::zone_loss(1);
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let mut fleet = seeded.expect("a recorded topology");
-    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
-    fleet.alarms.scripted = true;
-    let _inline = Inline::set();
     let mut met = false;
-    let ran = fleet.play_script_with(draws, |fleet, live, _| {
-        for _ in 0..hosts::TAIL_ROUNDS {
-            fleet.turn(live);
-        }
-        fleet.drain(live)?;
+    let ran = settled_fleet(&config, |fleet, live, _| {
         fleet.send(live, at, asked, Purpose::Neighbour);
         let serving = live[at].as_ref().expect("the boot tenure");
         let tenure = serving.tenure;
@@ -16388,18 +16303,8 @@ fn a_get_in_flight_is_read_through_each_round_of_a_driver_that_steps_its_cell() 
     use super::super::{Answer, Event, first};
     let (at, n) = (1, 6);
     let config = Config::zone_loss(1);
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let mut fleet = seeded.expect("a recorded topology");
-    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
-    fleet.alarms.scripted = true;
-    let _inline = Inline::set();
     let mut met = false;
-    let ran = fleet.play_script_with(draws, |fleet, live, _| {
-        for _ in 0..hosts::TAIL_ROUNDS {
-            fleet.turn(live);
-        }
-        fleet.drain(live)?;
+    let ran = settled_fleet(&config, |fleet, live, _| {
         let (events, settled) = (fleet.cells[at].world.events.len(), fleet.neighbours.len());
         fleet.send(live, at, n, Purpose::Neighbour);
         let polls = live[at].as_ref().expect("the boot tenure").polls;
