@@ -118,8 +118,8 @@
 //!   follows finds a joinable fill of the key. While it is parked it holds
 //!   one place in each of the three follower counts, which a wake that
 //!   acquires its read or a visit that detaches its ended request's
-//!   follower releases. Its request-table entry, its slot of the session's
-//!   wire slots and one request of its peer's share last until the request
+//!   follower releases. Its request-table entry and one request of its
+//!   peer's share last until the request
 //!   drains, so a peer whose parked GETs fill its share has its next GET or
 //!   PUT refused `RequestPressure` until one of them has ended and drained.
 //!   An ended request drains once the ERROR it ends with, if any, has left
