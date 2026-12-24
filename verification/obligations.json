@@ -23564,8 +23564,8 @@
     {
       "id": "tenure-admission-trace-correspondence",
       "property": "tenure-trace-correspondence-serving-authority-admission; NoWriteBeforeFB; DetectedLossWithdraws; OwnBumpBeforeFB",
-      "transition": "committed ITF traces of quint/tenure.qnt, the 23 recipes of the Rust tenure writer, three from init and twenty from reclaimInit, 269 steps, replayed against ServingAuthority::admit: each model process is an attempt whose sequence, Fresh::run, Restart::run or Takeover::run over a Fencer of its own (tenure-fencer-trace-correspondence), issues its own bump or takeover write, which the store applies under the write's condition at the model's decide, and returns the value of its fencing boundary; the authority built from that value by ServingAuthority::restarted or ServingAuthority::activated, its gate crossed on the value it carries and its window opened by an own-holder Report submitted at the turn's reading; Event::Withdraw of the recorded cause at observe; a trace from reclaimInit starts with the first host serving on its own acknowledged bump and a boundary value minted from a Report of its pair as the one holder; the model's fenceEnd and fenceMark are answered on the store the attempts share by Reconciler::deposition of the stored record's owner and standby, then Reconciler::end_deposed with the owner's instance as its lookup, or Reconciler::mark_deposed over two settled listings that omit that instance",
-      "invariant": "on every committed trace, after every step, the initial state included: the stored shard record's owner, E and standby equal the model's rec, on a trace from init the owner and E; on a trace from reclaimInit, each host's latest entry of the stored volume record, read behind any mark, is live, ended or gone as the model's newest entry of that host is, and the takeover fence's mark stands behind it (VolumeRecord::deposed) exactly where the model's entry is ended, keeps its pair and its attach request reads deposed; the attempts are the model's processes; ServingAuthority::admit, for a device read, a fill and a reply under the attempt's token on a serving-clock reading that is the trace's turn, answers Ok for exactly the processes the model has active and in fb, the guard of the model's command, and the three operations agree; for a first acquisition the comparison holds from its first freshWrite on, the step at which Fresh::run returns its boundary value; at command and freshWrite the Ok is required at the step; each write commits exactly when the model's store committed it; an authority refuses a device read, a fill and a reply under its crossing's token behind the crossing and behind each of the two readiness events, until its window's Report; a reply with no decision before it and an effect of an attempt with no boundary value fail the replay; the committed traces start from both roots; every step's event is one that the action its trace's recipe names for the step records, decide for decideAny and for decideOf, restartDeviceFail or restartLineagePreemptFailed for restartDeviceFail, and its own name for every other action, and the entry's arguments are the state's: a process number is the event's process, the host of start, restartRecords and takeoverStart is the host of the process the step starts, the host of nameStandby is the record's standby, the cause of observe is the observation the step records, fenceEnd and fenceMark name no argument, and the flag of restartPreempt is what the registrants show where the preempt's own key was registered and holding before the step; the recipes the committed traces record name each of the 26 actions the tenure declaration in `crates/kestrike-tools/src/quint_check/tenure/replay.rs` admits in a recipe, and the traces reach each of the 26 events those actions record",
+      "transition": "committed ITF traces of quint/tenure.qnt, the 21 recipes of the Rust tenure writer, three from init and eighteen from reclaimInit, 264 steps, replayed against ServingAuthority::admit: each model process is an attempt whose sequence, Fresh::run, Restart::run or Takeover::run over a Fencer of its own (tenure-fencer-trace-correspondence), issues its own bump or takeover write, which the store applies under the write's condition at the model's decide, and returns the value of its fencing boundary; the authority built from that value by ServingAuthority::restarted or ServingAuthority::activated, its gate crossed on the value it carries and its window opened by an own-holder Report submitted at the turn's reading; Event::Withdraw of the recorded cause at observe; a trace from reclaimInit starts with the first host serving on its own acknowledged bump and a boundary value minted from a Report of its pair as the one holder; the model's fenceEnd and fenceMark of a host, the record-named owner or another host of the set, are answered on the store the attempts share by Reconciler::deposition of the stored record's standby and that host, then Reconciler::end_deposed with that host's instance as its lookup, or Reconciler::mark_deposed over two settled listings that omit that instance",
+      "invariant": "on every committed trace, after every step, the initial state included: the stored shard record's owner, E and standby equal the model's rec, on a trace from init the owner and E; on a trace from reclaimInit, each host's latest entry of the stored volume record, read behind any mark, is live, ended or gone as the model's newest entry of that host is, and the takeover fence's mark stands behind it (VolumeRecord::deposed) exactly where the model's entry is ended, keeps its pair and its attach request reads deposed; the attempts are the model's processes; ServingAuthority::admit, for a device read, a fill and a reply under the attempt's token on a serving-clock reading that is the trace's turn, answers Ok for exactly the processes the model has active and in fb, the guard of the model's command, and the three operations agree; for a first acquisition the comparison holds from its first freshWrite on, the step at which Fresh::run returns its boundary value; at command and freshWrite the Ok is required at the step; each write commits exactly when the model's store committed it; an authority refuses a device read, a fill and a reply under its crossing's token behind the crossing and behind each of the two readiness events, until its window's Report; a reply with no decision before it and an effect of an attempt with no boundary value fail the replay; the committed traces start from both roots; every step's event is one that the action its trace's recipe names for the step records, decide for decideAny and for decideOf, restartDeviceFail or restartLineagePreemptFailed for restartDeviceFail, and its own name for every other action, and the entry's arguments are the state's: a process number is the event's process, the host of start, restartRecords and takeoverStart is the host of the process the step starts, the host of nameStandby is the record's standby, the cause of observe is the observation the step records, the host of fenceEnd and fenceMark is the host of the attach entry the event numbers, and the flag of restartPreempt is what the registrants show where the preempt's own key was registered and holding before the step; the recipes the committed traces record name each of the 26 actions the tenure declaration in `crates/kestrike-tools/src/quint_check/tenure/replay.rs` admits in a recipe, and the traces reach each of the 26 events those actions record",
       "job": "workspace",
       "tests": [
         "failover::tenure_replay_tests::committed_tenure_traces_replay_and_reach_every_mapped_action",
@@ -23574,11 +23574,11 @@
       "controls": [
         {
           "test": "failover::tenure_replay_tests::negative_control_a_trace_with_a_step_dropped_fails_the_tenure_replay",
-          "violation": "reply at 4: the reply precedes the decision"
+          "violation": "reply at 6: the reply precedes the decision"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_a_trace_with_a_step_dropped_fails_the_tenure_replay",
-          "violation": "command at 8: attempt 2's effect is refused: no boundary value"
+          "violation": "command at 10: attempt 2's effect is refused: no boundary value"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_a_trace_with_a_step_dropped_fails_the_tenure_replay",
@@ -23586,27 +23586,27 @@
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "reply at 5: the store holds "
+          "violation": "reply at 7: the store holds "
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "decide at 4: the store's write commits true, the model commits false"
+          "violation": "decide at 6: the store's write commits true, the model commits false"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "command at 9: attempt 2 is admitted, the model has it withdrawn, fb true"
+          "violation": "command at 11: attempt 2 is admitted, the model has it withdrawn, fb true"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "reportPoll at 8: the replay maps no Rust call to reportPoll"
+          "violation": "reportPoll at 10: the replay maps no Rust call to reportPoll"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "observe at 11: the step records no observation"
+          "violation": "observe at 13: the step records no observation"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "observe at 11: the replay maps no cause to unknown"
+          "violation": "observe at 13: the replay maps no cause to unknown"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
@@ -23618,7 +23618,7 @@
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_observation_that_withdraws_nothing_fails_at_the_observation",
-          "violation": "observe at 11: attempt 1 is admitted, the model has it withdrawn, fb true"
+          "violation": "observe at 13: attempt 1 is admitted, the model has it withdrawn, fb true"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
@@ -23634,19 +23634,19 @@
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "decide at 4: the recipe names reply(2)"
+          "violation": "decide at 6: the recipe names reply(2)"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "reply at 5: the recipe names reply(1)"
+          "violation": "reply at 7: the recipe names reply(1)"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "takeoverStart at 3: the recipe names takeoverStart(\\\"h3\\\")"
+          "violation": "takeoverStart at 5: the recipe names takeoverStart(\\\"h3\\\")"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "observe at 11: the recipe names observe(1, \\\"flipped\\\")"
+          "violation": "observe at 13: the recipe names observe(1, \\\"flipped\\\")"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
@@ -23666,18 +23666,34 @@
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "fenceEnd at 1: the recipe names fenceMark"
+          "violation": "fenceEnd at 1: the recipe names fenceMark(\\\"h1\\\")"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_a_trace_with_a_step_dropped_fails_the_tenure_replay",
-          "violation": "takeoverStart at 2: the volume record's entries are "
+          "violation": "fenceEnd at 2: the volume record's entries are "
+        },
+        {
+          "test": "failover::tenure_replay_tests::negative_control_a_trace_with_a_step_dropped_fails_the_tenure_replay",
+          "violation": "takeoverStart at 4: the volume record's entries are "
+        },
+        {
+          "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
+          "violation": "fenceEnd at 3: the volume record's entries are "
+        },
+        {
+          "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
+          "violation": "fenceMark at 4: the volume record's entries are "
+        },
+        {
+          "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
+          "violation": "fenceEnd at 3: the recipe names fenceEnd(\\\"h1\\\")"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_a_fence_with_its_mark_skipped_fails_at_the_mark",
           "violation": "fenceMark at 2: the volume record's entries are "
         }
       ],
-      "reference": "sampled model-to-code agreement: the schedules of the committed traces alone, which start at the model's init and reclaimInit; the model has no clock, so each attempt's serving clock reads the trace's turn, its window opens at the turn of its boundary and never ends, and the link shows that admit judges on a reading taken for the effect only where that reading and the authority's stored sample lie on two sides of the window's start, an effect admitted on a stale sample inside a window a fresh reading has left being the subject of storage::volume::effect_clock_tests; the gate's crossing, the readiness events and the window's Report between the boundary and the first effect are delivered by the replay at the boundary's step, which says nothing about a volume's bootstrap; each Report a sequence judges shows the model's table, which no production code computes; the session and the boundary value are the sequence's own (tenure-fencer-trace-correspondence), a first acquisition's value returns at its first freshWrite, and no admission is compared for it between freshReport and that step; Fresh::run mints the value, writes the activation record through its Device under that value (Fresh::activate) and returns behind that write, so the Ok the replay requires at freshWrite stands for no production admit call, and of that write the link compares the fencer's medium admission alone (tenure-fencer-trace-correspondence); the model's reportPoll, statusDeposition, poll, reclaim and handoff actions, the withdrawals the serving Report's judgment and the owner's poll produce, and midTenure, land and landQueued are in no committed trace and no recipe may name them; record versions are the store's, where the model conditions on fields, so the model admits an order the code refuses: a restart's bump submitted ahead of the takeover fence's end commits behind that end in the model, and the store refuses it, since the end's write-back of the shard record moved the version the bump expects; no committed trace holds that order, restart_wins_the_race commits the bump ahead of the fence, and failover::reconcile_deposition_tests::a_restart_bump_submitted_ahead_of_the_owners_end_is_refused_behind_it holds the refusal; a pass establishes nothing about schedules outside the committed traces, the real store, or any field the comparison does not read; the tenure-replay case of the Quint lane regenerates the traces (tenure-trace-regeneration); the kernel replay keeps its own list of 26 actions in ACTIONS of failover::tenure_replay_tests; the replay drives the fence's two record writes and leaves out the zone loop's planning of the fence, its detector judgment and its control-plane detach and listings, and Takeover::run's Unfenced refusal, which has no model step; the model's fenceEnd, fenceMark and the deposed guard on takeoverStart order the takeover's write behind the mark, and no Report, Register, preempt or tenure command of the model reads the mark, so the fence's model closes no clause of I3 by itself; that no command of an instance reaches the volume once two settled listings omit it is the provider's premise (takeover-reservation-provider-premises), which the model does not assume and this replay does not read"
+      "reference": "sampled model-to-code agreement: the schedules of the committed traces alone, which start at the model's init and reclaimInit; the model has no clock, so each attempt's serving clock reads the trace's turn, its window opens at the turn of its boundary and never ends, and the link shows that admit judges on a reading taken for the effect only where that reading and the authority's stored sample lie on two sides of the window's start, an effect admitted on a stale sample inside a window a fresh reading has left being the subject of storage::volume::effect_clock_tests; the gate's crossing, the readiness events and the window's Report between the boundary and the first effect are delivered by the replay at the boundary's step, which says nothing about a volume's bootstrap; each Report a sequence judges shows the model's table, which no production code computes; the session and the boundary value are the sequence's own (tenure-fencer-trace-correspondence), a first acquisition's value returns at its first freshWrite, and no admission is compared for it between freshReport and that step; Fresh::run mints the value, writes the activation record through its Device under that value (Fresh::activate) and returns behind that write, so the Ok the replay requires at freshWrite stands for no production admit call, and of that write the link compares the fencer's medium admission alone (tenure-fencer-trace-correspondence); the model's reportPoll, statusDeposition, poll, reclaim and handoff actions, the withdrawals the serving Report's judgment and the owner's poll produce, and midTenure, land and landQueued are in no committed trace and no recipe may name them; record versions are the store's, where the model conditions on fields, so the model admits an order the code refuses: a restart's bump submitted ahead of the takeover fence's end commits behind that end in the model, and the store refuses it, since the end's write-back of the shard record moved the version the bump expects; no committed trace holds that order, restart_wins_the_race commits the bump ahead of the fence, and failover::reconcile_deposition_tests::a_restart_bump_submitted_ahead_of_the_owners_end_is_refused_behind_it holds the refusal; a pass establishes nothing about schedules outside the committed traces, the real store, or any field the comparison does not read; the tenure-replay case of the Quint lane regenerates the traces (tenure-trace-regeneration); the kernel replay keeps its own list of 26 actions in ACTIONS of failover::tenure_replay_tests; the replay drives the fence's two record writes and leaves out the zone loop's planning of the fence, its detector judgment and its control-plane detach and listings, and Takeover::run's Unfenced refusal, which has no model step; the model's fenceEnd and fenceMark of each host of the set and the guard on takeoverStart, which asks the owner's mark and of every other host with an entry a gone newest entry or an ended one behind the mark, order the takeover's write behind the set's marks, and no Report, Register or tenure command of the model reads a mark, so the fence's model closes no clause of I3 by itself; every takeover of a committed trace fences both other hosts, so no committed trace holds a second takeover or a designation that moves behind a submitted CAS, and takeover_after_redesignation moves the designation ahead of the fence; that no command of an instance reaches the volume once two settled listings omit it is the provider's premise (takeover-reservation-provider-premises), which the model does not assume and this replay does not read"
     },
     {
       "id": "tenure-admitted-set-poll-model",
@@ -24304,39 +24320,39 @@
       "controls": [
         {
           "test": "failover::tenure_replay_tests::negative_control_a_trace_with_a_step_dropped_fails_the_tenure_replay",
-          "violation": "restartReport2 at 7: stands at its device's lineage, the step calls report"
+          "violation": "restartReport2 at 9: stands at its device's lineage, the step calls report"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "takeoverReport1 at 6: attempt 2's fencer connected: true, and the model differs"
+          "violation": "takeoverReport1 at 8: attempt 2's fencer connected: true, and the model differs"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "takeoverPreempt at 7: attempt 2 issued a fencing command the model's fencing lacks"
+          "violation": "takeoverPreempt at 9: attempt 2 issued a fencing command the model's fencing lacks"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "restartReport2 at 8: the replay maps no stand to Takeover active"
+          "violation": "restartReport2 at 10: the replay maps no stand to Takeover active"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "restartReport2 at 8: attempt 2 stands at fb, the model's refused at ["
+          "violation": "restartReport2 at 10: attempt 2 stands at fb, the model's refused at ["
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "takeoverReport1 at 6: attempt 2 stands at refused, the model's reported at ["
+          "violation": "takeoverReport1 at 8: attempt 2 stands at refused, the model's reported at ["
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "restartReport2 at 8: attempt 2 stands at refused, the model's active at ["
+          "violation": "restartReport2 at 10: attempt 2 stands at refused, the model's active at ["
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "restartReread at 8: attempt 2 stands at report, the model's active at ["
+          "violation": "restartReread at 10: attempt 2 stands at report, the model's active at ["
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_altered_tenure_trace_fails_at_the_altered_state",
-          "violation": "takeoverReport1 at 6: stands at serving"
+          "violation": "takeoverReport1 at 8: stands at serving"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_a_fencer_that_connects_before_its_records_fails_the_tenure_replay",
@@ -24344,7 +24360,7 @@
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_a_fencer_that_connects_before_its_records_fails_the_tenure_replay",
-          "violation": "reply at 6: attempt 2's device events are ["
+          "violation": "timeout at 7: attempt 2's device events are ["
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_a_restart_that_starts_before_its_records_fails_the_tenure_replay",
@@ -24352,7 +24368,7 @@
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_arm_that_registers_before_its_bump_fails_the_tenure_replay",
-          "violation": "restartReport1 at 8: attempt 3 stands at register, the model's reportedHolder at ["
+          "violation": "restartReport1 at 10: attempt 3 stands at register, the model's reportedHolder at ["
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_a_release_that_keeps_a_command_fails_at_the_fencing_boundary",
@@ -24360,30 +24376,30 @@
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_a_register_the_model_places_elsewhere_fails_the_tenure_replay",
-          "violation": "reply at 13: attempt 3 stands at read, the model's bumped at ["
+          "violation": "reply at 15: attempt 3 stands at read, the model's bumped at ["
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_a_register_the_model_places_elsewhere_fails_the_tenure_replay",
-          "violation": "reply at 12: attempt 3 stands at register, the model's bumped at ["
+          "violation": "reply at 14: attempt 3 stands at register, the model's bumped at ["
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_a_register_the_model_places_elsewhere_fails_the_tenure_replay",
-          "violation": "restartRegister at 14: the model's fencing holds attempt 3, which issued no fencing command"
+          "violation": "restartRegister at 16: the model's fencing holds attempt 3, which issued no fencing command"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_a_register_the_model_places_elsewhere_fails_the_tenure_replay",
-          "violation": "restartRegister at 13: attempt 3 issued a fencing command the model's fencing lacks"
+          "violation": "restartRegister at 15: attempt 3 issued a fencing command the model's fencing lacks"
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_arm_that_rereads_its_shard_record_first_fails_the_tenure_replay",
-          "violation": "reply at 13: attempt 3 stands at read in the model's bumped and the operation reads Shard(Shard(7)), the stored record names Volume("
+          "violation": "reply at 15: attempt 3 stands at read in the model's bumped and the operation reads Shard(Shard(7)), the stored record names Volume("
         },
         {
           "test": "failover::tenure_replay_tests::negative_control_an_arm_that_rereads_its_shard_record_first_fails_the_tenure_replay",
-          "violation": "restartRegister at 13: attempt 3 stands at read in the model's registered and the operation reads Shard(Shard(7)), the stored record names Volume("
+          "violation": "restartRegister at 15: attempt 3 stands at read in the model's registered and the operation reads Shard(Shard(7)), the stored record names Volume("
         }
       ],
-      "reference": "sampled model-to-code agreement: the schedules of the committed traces alone; the reservation table is the model's, shown to each Report and taken by each command's double before it executes, and the table the code's commands leave is compared with the model's at no step; the model's restartRegister and Restart::run register only where the restart's Report #1 listed no registration of the own key, and takeover_crash_registered_then_arm is the one committed trace whose Report #1 lists it; the model's takeoverReport1 registers, reports and checks the tenure in one step where Takeover::run reports, rereads the volume record, registers after an admitted Report #1 that listed no registration of the own key and then reads the shard record, and no committed trace refuses a takeover at its Report #1 before the Register or starts a takeover whose own key is registered; Fresh::run returns its boundary value at the first freshWrite, after its activation write, Confirm and coverage fence, and no admission is compared for that attempt between freshReport and that step; the volume rereads after each Report, the shard reads of the tenure checks, the fresh path's enrollment write and Confirm and the coverage pages' requests have no model step and are answered where the code issues them; the wait for an ended incarnation's writes is the contract of restart::Device::ready, kept by the connect closure and the driver, and midTenure, land and landQueued are in no trace, so of NoPredecessorEffectAfterFB the link shows the order of the fencer's own calls and its release alone; a failed call completes with a status, so a release with a command outstanding is reached only by the control's KEEPS_COMMAND; a device call ahead of the record reads is planted in Restart::run alone (Plant::StartBeforeRecords), and for a takeover and a first acquisition the same check stands with no control of its own; the key of the read an attempt waits at is compared at the lineage arm's volume reread alone, against the volume the stored shard record holds as active, at five states of four committed traces (takeover_crash_registered_then_arm at its reply 13 and its restartRegister 14, arm_preempt_fails at its restartRegister 12, takeover_crash_then_arm at its restartRegister 13 and takeover_reply_lost_then_arm at its restartRegister 12), and the hosts of the replay share one volume, which the stored record holds as active at every state, so the committed traces and the control show the comparison refusing a read of another record and never a read of another volume; the traces and the control cannot distinguish a comparison with the stored active volume from one with the fixture constant or one that accepts any volume key; the reads answered at restartReread behind the one the arm waits at are compared by no key and none is required, so an arm that issues no shard reread replays as conforming; the model's restartReread is one step with no store key, so the order of the arm's two rereads is Restart::run's alone, and the shard reread ahead of the volume reread is planted there (Plant::ShardRereadBeforeVolume); Report #1's branches with nobody holding, an unrecorded holder and a recorded pair of the host's own earlier attach, a self preempt that unregisters its caller, a preempt the device refuses, an arm's reread that refuses, restartRetire, reportPoll, statusDeposition, the reclaim and the handoff are reached by no committed trace; a pass establishes nothing about schedules outside the committed traces, the real store, the real device, the SPDK connect, or any field the comparison does not read; the tenure-replay case of the Quint lane regenerates the traces (tenure-trace-regeneration)"
+      "reference": "sampled model-to-code agreement: the schedules of the committed traces alone; the reservation table is the model's, shown to each Report and taken by each command's double before it executes, and the table the code's commands leave is compared with the model's at no step; the model's restartRegister and Restart::run register only where the restart's Report #1 listed no registration of the own key, and takeover_crash_registered_then_arm is the one committed trace whose Report #1 lists it; the model's takeoverReport1 registers, reports and checks the tenure in one step where Takeover::run reports, rereads the volume record, registers after an admitted Report #1 that listed no registration of the own key and then reads the shard record, and no committed trace refuses a takeover at its Report #1 before the Register or starts a takeover whose own key is registered; Fresh::run returns its boundary value at the first freshWrite, after its activation write, Confirm and coverage fence, and no admission is compared for that attempt between freshReport and that step; the volume rereads after each Report, the shard reads of the tenure checks, the fresh path's enrollment write and Confirm and the coverage pages' requests have no model step and are answered where the code issues them; the wait for an ended incarnation's writes is the contract of restart::Device::ready, kept by the connect closure and the driver, and midTenure, land and landQueued are in no trace, so of NoPredecessorEffectAfterFB the link shows the order of the fencer's own calls and its release alone; a failed call completes with a status, so a release with a command outstanding is reached only by the control's KEEPS_COMMAND; a device call ahead of the record reads is planted in Restart::run alone (Plant::StartBeforeRecords), and for a takeover and a first acquisition the same check stands with no control of its own; the key of the read an attempt waits at is compared at the lineage arm's volume reread alone, against the volume the stored shard record holds as active, at five states of four committed traces (takeover_crash_registered_then_arm at its reply 15 and its restartRegister 16, arm_preempt_fails at its restartRegister 14, takeover_crash_then_arm at its restartRegister 15 and takeover_reply_lost_then_arm at its restartRegister 14), and the hosts of the replay share one volume, which the stored record holds as active at every state, so the committed traces and the control show the comparison refusing a read of another record and never a read of another volume; the traces and the control cannot distinguish a comparison with the stored active volume from one with the fixture constant or one that accepts any volume key; the reads answered at restartReread behind the one the arm waits at are compared by no key and none is required, so an arm that issues no shard reread replays as conforming; the model's restartReread is one step with no store key, so the order of the arm's two rereads is Restart::run's alone, and the shard reread ahead of the volume reread is planted there (Plant::ShardRereadBeforeVolume); Report #1's branches with nobody holding, an unrecorded holder and a recorded pair of the host's own earlier attach, a self preempt that unregisters its caller, a preempt the device refuses, an arm's reread that refuses, restartRetire, reportPoll, statusDeposition, the reclaim and the handoff are reached by no committed trace; a pass establishes nothing about schedules outside the committed traces, the real store, the real device, the SPDK connect, or any field the comparison does not read; the tenure-replay case of the Quint lane regenerates the traces (tenure-trace-regeneration)"
     },
     {
       "id": "tenure-fresh-no-write-before-fb-model",
