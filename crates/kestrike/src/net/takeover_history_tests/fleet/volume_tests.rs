@@ -865,6 +865,9 @@ fn control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_st
     );
 }
 
+/// `MARK_ROUNDS` bounds the delay from the fence's mark of the deposed owner to the standby's takeover.
+const MARK_ROUNDS: u64 = 200;
+
 /// The checks of the test above on one root; the scheduled case runs root 2.
 fn control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_stalled_shard_twice_on(
     root: u64,
@@ -874,6 +877,27 @@ fn control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_st
     let config = Config::stall(root).hostile(Plant::EnrollBack, FAULTED as u32);
     let report = run(&config).expect("a run inside the limits");
     assert!(report.planted);
+    // The test treats the last advanced `ReleaseAttach` for the shard and deposed owner at or before takeover as
+    // the fence's mark.
+    let retaken: Vec<(u32, u64, u64)> = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.refused.is_none())
+        .filter_map(|attempt| {
+            let owner = attempt.consumed?.nomination.3.owner;
+            let mut marks = (report.recon.outcomes.iter()).filter(|row| {
+                row.advanced()
+                    && row.round <= attempt.round
+                    && matches!(row.step, Step::ReleaseAttach { shard, host }
+                        if shard.get() == attempt.shard && host == owner)
+            });
+            Some((attempt.shard, marks.next_back()?.round, attempt.round))
+        })
+        .collect();
+    assert!(
+        retaken.len() >= 3
+            && (retaken.iter()).all(|&(_, marked, taken)| taken - marked <= MARK_ROUNDS),
+        "a standby retries its takeover at the fence's mark and takes the shard within {MARK_ROUNDS} rounds of \
+         it, as (shard, mark, takeover): {retaken:?}"
+    );
     let named: Vec<_> = (report.recon.designations.iter())
         .filter(|d| d.shard == S3)
         .map(|d| (d.host, d.round))
