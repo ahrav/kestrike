@@ -939,8 +939,11 @@ The rules below state what each part shows and where the edit stops:
   change or the resolution of its path cannot be shown as that step asks, stop.
   Identify the refused file for a restore by the expected result's time
   comparisons under the lock and the failed check named in a journal line that
-  meets its four, not by a matching `directory_version` and the shard reads
-  above; the restore takes its content and its `version` from the repair below.
+  meets its four, in place of the matching `directory_version` and the shard
+  reads above; a document later by those comparisons that reads this file's
+  `version` as `directory_version` shows the admission of that version and no
+  refusal. The restore takes its content and its `version` from the repair
+  below.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
   ([the reconciler guide](../../agents/reconciler.md#directory-file)). Parts 3
@@ -1013,8 +1016,17 @@ The rules below state what each part shows and where the edit stops:
   [RB-zone-hold step 1's Rollback](RB-zone-hold.md#step-1-set-or-clear-the-flag)
   for the read and what to write. Where that Rollback directs another write or
   none, that stands in place of the previous content below and of nothing else
-  in this rule. Only where a line that meets the four names a check that this
-  file failed, restore the previous content at a version above both and stop.
+  in this rule. Read the refusal afresh as the last act ahead of the restore's
+  `mv`, behind every read that the calling step asks ahead of a restore: read
+  `date -u +%s` again, and go on only where a document whose whole seconds read
+  above that reading still shows the refusal and a line that meets the four
+  still names a check that this file failed. Where that document reads this
+  file's `version` as `directory_version`, restore nothing; where neither is
+  shown within a wait of the same length from that reading, change nothing and
+  escalate the same way. Behind the `mv`, count the restore as made only on a
+  document that reads its `version` as `directory_version`. Only where a line
+  that meets the four names a check that this file failed, restore the previous
+  content at a version above both and stop.
 - Repair, while the loop refuses this edit's file: leave the unit running. A
   restart admits the file on disk with no comparison, a file that the run
   before it refused by succession among them, and stops on one that fails a
