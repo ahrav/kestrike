@@ -109,6 +109,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   unless this run is still the run that set it.
   Once a fresh admitted sample reads `holds.operator` true without calling for another read under the lock,
   repeat step 2 before the next start or clearing.
+  Before step 5 clears the hold or records completion, repeat that step's full precondition behind that sample,
+  also where it had already passed.
 - **Expected invariant:** a fresh admitted sample reads `holds.operator` true without calling for another read
   under the lock.
   After this run sets the hold, expect one repeat of this step on the first sample at the raised version.
