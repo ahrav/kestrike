@@ -192,7 +192,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 5, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 6, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
@@ -787,14 +787,13 @@ fn a_link_at_a_staged_name_keeps_its_target_bytes() {
     }
 }
 
-/// The deploy gate renders its state and reason under their variant names, a gate with no reason writes `null` for
-/// the reason, and a tick with no gate writes `null`.
 #[test]
-fn the_gate_renders_its_state_and_reason_and_null_without_one() {
-    use kestrike::failover::rollout::{Reading, Reason, State};
-    let reading = |state, reason| Reading {
-        state,
-        reason,
+fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
+    use kestrike::failover::report::ExitOperation;
+    use kestrike::failover::rollout::{Abandoned, Installed, Reading, Reason, State};
+    let idle = Reading {
+        state: State::Idle,
+        reason: None,
         hold_alarm: false,
         unreleased: 0,
         moves: 0,
@@ -804,16 +803,58 @@ fn the_gate_renders_its_state_and_reason_and_null_without_one() {
         abandoned_omitted: 0,
         release: None,
     };
+    let row = |byte: u8, exiting| Abandoned {
+        id: ExitOperation::new([byte; 16]).unwrap(),
+        host: Host::new(2).unwrap(),
+        shard: Shard::new(7).unwrap(),
+        generation: ShardGeneration::new(3).unwrap(),
+        attempts: 4,
+        exiting,
+    };
+    let held = Reading {
+        state: State::Held,
+        reason: Some(Reason::Rebuilding),
+        hold_alarm: true,
+        unreleased: 2,
+        moves: 1,
+        rebuilt: false,
+        halt: Some(Reason::Takeover),
+        abandoned: vec![row(0xAB, Some(true)), row(0x01, None)],
+        abandoned_omitted: 5,
+        release: Some(Installed {
+            release: 9,
+            target: [0x1E; 32],
+            until_us: u64::MAX,
+            on_target: None,
+            canary_released: true,
+        }),
+    };
+    let abandoned = |id: &str, exiting: Value| json!({ "id": id, "host": 2, "shard": 7, "generation": 3, "attempts": 4, "exiting": exiting });
     let mut status = status();
     for (gate, rendered) in [
         (None, Value::Null),
         (
-            Some(reading(State::Idle, None)),
-            json!({ "state": "Idle", "reason": null }),
+            Some(idle),
+            json!({
+                "state": "Idle", "reason": null, "hold_alarm": false, "unreleased": 0, "moves": 0,
+                "rebuilt": true, "halt": null, "abandoned": [], "abandoned_omitted": 0, "release": null,
+            }),
         ),
         (
-            Some(reading(State::Halted, Some(Reason::ProgressUnverified))),
-            json!({ "state": "Halted", "reason": "ProgressUnverified" }),
+            Some(held),
+            json!({
+                "state": "Held", "reason": "Rebuilding", "hold_alarm": true, "unreleased": 2, "moves": 1,
+                "rebuilt": false, "halt": "Takeover",
+                "abandoned": [
+                    abandoned("abababababababababababababababab", json!(true)),
+                    abandoned("01010101010101010101010101010101", Value::Null),
+                ],
+                "abandoned_omitted": 5,
+                "release": {
+                    "id": 9, "target": "1e".repeat(32), "until_us": 18_446_744_073_709_551_615_u64,
+                    "on_target": null, "canary_released": true,
+                },
+            }),
         ),
     ] {
         status.gate = gate.clone();

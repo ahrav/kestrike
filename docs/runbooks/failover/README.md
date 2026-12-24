@@ -522,6 +522,29 @@ run, by the unit's `InvocationID` as
 reads it; a count that fell is a new run's count and shows nothing of the
 events between.
 
+`gate` holds one tick's reading of the deploy gate, or `null` while the loop
+holds no open deploy phase. From `"format": 6` on it carries, beside `state`
+and `reason`: `hold_alarm`, `unreleased`, `moves`, `rebuilt`, `halt`,
+`abandoned` with `abandoned_omitted`, and `release` with its `id`, `target`,
+`until_us`, `on_target` and `canary_released`, each as
+[the reconciler guide](../../agents/reconciler.md#status-output) defines it.
+Every member is of the tick that gave `state`. Four rules bound what a
+member shows. A document below format 6 holds `state` and `reason` alone:
+read `format` first, and record each other member as unread, never as
+zero, false or empty. `release.on_target` and an operation's `exiting` read
+`null` where the tick read no zone or holds no fresh report of the host,
+which is unknown and neither zero nor false. `abandoned` lists at most 32
+operations: where `abandoned_omitted` is above zero the list is cut, and
+the operations it leaves out are read from the controller's action log.
+`abandoned` holds the abandons of the gate that published it: a gate that a
+new process or a reopen over an unhalted gate built holds of an earlier
+gate's abandons an abandoned canary alone, so the controller's action log
+stays the record of each earlier abandon.
+
+```sh
+sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '{format, zone, tick, observed_us, gate}'
+```
+
 ### Reading a host report
 
 A host report entry carries the fields of

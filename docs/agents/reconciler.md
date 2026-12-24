@@ -609,7 +609,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 5`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 6`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -623,8 +623,8 @@ The files:
   host verdicts), `complete`, `unnamed_volumes` (the count of listed
   volumes that read impaired or lost, hold a record short of retired and
   are named by no shard the tick read, `null` when the tick holds no
-  count), `gate` (the deploy gate's `state` and `reason` under their
-  variant names in `crates/kestrike/src/failover/rollout/gate.rs`,
+  count), `gate` (the deploy gate's reading at the loop's last deploy
+  phase, whose members the paragraph on `gate` below lists,
   `null` while the loop's deploy phase is not open, which this service never
   opens), and `client` with `store_alarm`. Per shard:
   `shard`, `state` with its fields (`need`, `phase`, `host` for
@@ -682,6 +682,45 @@ The files:
   - A tick that admitted no directory, or that read no zone listing,
     writes the part that tick built: the flags of the sources it left
     unread read false, and the gauges it could not form read `null`.
+
+  The member `gate` holds one deploy phase's reading of the gate (`Reading`
+  in `crates/kestrike/src/failover/rollout/gate/reading.rs`). Every member
+  is of the tick that gave `state`: the loop keeps the reading it took
+  behind that tick, so a rebuild or a command that reaches the gate
+  between two ticks shows from the next deploy phase on. Its members:
+  - `state` and `reason`, under their variant names in
+    `crates/kestrike/src/failover/rollout/gate.rs`.
+  - `hold_alarm`: true once a hold has stood for the gate's hold-alarm
+    bound.
+  - `unreleased`: the count of the gate's unreleased actions.
+  - `moves`: the count of standing moves outside the gate.
+  - `rebuilt`: whether the gate has taken a rebuild.
+  - `halt`: the halt reason the gate holds latched, or `null`. A gate
+    ahead of its rebuild publishes `Held` with `Rebuilding` and holds its
+    halt here.
+  - `abandoned`: at most 32 abandoned operations whose request can still
+    run, the last ones in admission order. Each holds its `id` (32
+    hexadecimal digits, the form of `entries.exit.operation` in a host
+    report), `host`, `shard`, `generation`, `attempts` and `exiting`:
+    whether a fresh report of the host shows that operation's exit in
+    progress on its entry of the shard, `null` where the tick holds no
+    fresh report of the host. An operation leaves the list once a tick
+    reads its shard's record at a later tenure than the operation's.
+  - `abandoned_omitted`: the count of such operations the list leaves out.
+  - `release`: `null` while the gate holds no installed release. Else the
+    release's `id`, its `target` digest (64 hexadecimal digits),
+    `until_us` (the end of the authorization the gate holds, on the
+    loop's clock, as `observed_us` is), `on_target` (the count of zone
+    hosts whose fresh report names the target digest) and
+    `canary_released` (true once the release's canary read its evidence or
+    an `Abandon` ended it).
+
+  A tick that read no zone publishes `on_target` and each `exiting` as
+  `null`: the tick read no report, so the two are unknown and not zero or
+  false. A document carries these members from format 6 on. A document of
+  a lower format holds `state` and `reason` alone, and a reader that
+  requires another member refuses it by its `format` and reads the next
+  tick's document.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`
