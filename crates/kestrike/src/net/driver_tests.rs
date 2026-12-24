@@ -3707,10 +3707,13 @@ fn one_client_holds_thirty_two_puts_in_flight_while_a_get_completes_and_each_put
     });
 }
 
-/// Adds to `seen` the header of each frame that stands on the link toward the driver. What the owner sends in a round is in flight toward the driver until the next round's turn, so a call behind each round notes every frame the owner sent, and a frame that stands on the link for several rounds is noted once a round.
+/// Adds to `seen` the header of each frame that stands on the link toward the driver, and fails where a datagram there has no header that parses, so a note that is missing means that no frame stood there. What the owner sends in a round is in flight toward the driver until the next round's turn, so a call behind each round notes every frame the owner sent, and a frame that stands on the link for several rounds is noted once a round.
 fn sent_by_the_owner(scene: &Scene<'_, '_>, seen: &mut Vec<super::frame::Header>) {
     scene.net.borrow_mut().retain(0, |bytes| {
-        seen.extend(Message::decode(0, 0, 0, bytes).header);
+        let header = Message::decode(0, 0, 0, bytes).header;
+        seen.push(
+            header.expect("each datagram that stands toward the driver has a header that parses"),
+        );
         true
     });
 }
