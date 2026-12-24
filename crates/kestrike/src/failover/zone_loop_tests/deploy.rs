@@ -6323,11 +6323,94 @@ fn a_copy_that_its_owner_refused_is_sent_again_and_its_restart_verifies_behind_t
         let (first, last) = (requests[0], requests[requests.len() - 1]);
         assert_eq!(last.operation, first.operation, "{refused:?}");
         assert!(last.sequence > first.sequence, "{refused:?}");
+        let admitted = (
+            Kind::Restart,
+            host(OWNER),
+            record.shard,
+            record.generation,
+            record.attempts,
+        );
+        for (copy, request) in requests.iter().enumerate() {
+            let bound = (
+                request.kind,
+                request.owner,
+                request.shard,
+                request.generation,
+                request.attempts,
+            );
+            assert_eq!(
+                bound, admitted,
+                "{refused:?}: copy {copy} names the admitted restart of the owner's tenure"
+            );
+        }
         zone.restart_owner();
         for _ in 0..3 {
             zone.step();
         }
         assert_eq!(zone.unreleased(), 0, "{refused:?}: the restart verifies");
+    }
+}
+
+#[test]
+fn a_resume_that_the_gate_has_read_ends_the_resend_of_its_operation_on_that_gate_and_its_successor()
+{
+    let operation = ExitOperation::new([7; 16]).unwrap();
+    let copies = |zone: &Zone| {
+        let requests = zone.requests();
+        let named = requests.iter().filter(|copy| copy.operation == operation);
+        named.count()
+    };
+    let held = |zone: &Zone| {
+        let outcome = zone.fixture.zone.deployed().unwrap();
+        (outcome.state, outcome.reason)
+    };
+    let resumed = (State::Held, Some(Reason::Resumed));
+    let patient = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 400 * S, 0).unwrap();
+    let gate = StandbyGate::qualified();
+    let mut zone = Zone::new();
+    let opened = (zone.fixture.zone).open_served(&gate, patient, deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    zone.step();
+    assert_eq!(copies(&zone), 1, "the first copy");
+    zone.exit = Some(operation);
+    zone.exit_status = ExitStatus::Resumed(Resume::Deadline);
+    zone.step();
+    assert_eq!(held(&zone), resumed);
+    zone.exit = None;
+    for tick in 0..8 {
+        zone.step();
+        assert_eq!(
+            (copies(&zone), held(&zone), zone.unreleased()),
+            (1, resumed, 1),
+            "tick {tick} behind the resume: the owner's report names the operation no longer"
+        );
+    }
+    let phase = zone.fixture.zone.gate().unwrap();
+    let log: Vec<_> = phase.unreleased().copied().collect();
+    let kept: Vec<_> = phase.kept().collect();
+    let handed = zone.fixture.zone.handover().unwrap();
+    assert_eq!(
+        handed
+            .readings
+            .iter()
+            .map(|reading| reading.resumed)
+            .collect::<Vec<_>>(),
+        [true]
+    );
+    let opened = (zone.fixture.zone).open_served(&gate, patient, deadline(), 101);
+    assert_eq!(opened, Ok(()));
+    let rebuilt = (zone.fixture.zone).rebuild_deploy(log, Vec::new(), kept, handed, zone.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    for tick in 0..8 {
+        zone.step();
+        assert_eq!(
+            (copies(&zone), held(&zone), zone.unreleased()),
+            (1, resumed, 1),
+            "tick {tick} of the successor, which took the resume from the handover"
+        );
     }
 }
 

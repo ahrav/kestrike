@@ -9,7 +9,8 @@
 //!   names the action again once the resend interval has passed since that delivery, with the record still at the
 //!   admitted tenure and no entry of the owner's report for the action's shard naming the operation; `Deploy::send`
 //!   then delivers the same operation under a new sequence. Transport acceptance still permits `Deploy::resend`
-//!   to repeat that operation. The gate's
+//!   to repeat that operation. When [`Gate::resumed`] returns `true` for `action.id`, `Deploy::resend`
+//!   suppresses further copies of the operation. The gate's
 //!   progress bound runs from the action's admission. `open_deploy` admits only bounds that hold one resend tick
 //!   inside it for a first copy sent on the tick after the admission. A first copy that a hold delays, or that a
 //!   successor sends for a rebuilt row, takes what is left of the bound: past it the gate halts `ProgressUnverified`
@@ -225,7 +226,7 @@ impl Deploy {
     fn resend(&self, action: &Action, view: &ZoneView, now_us: u64) -> bool {
         let sent = self.sent.get(&action.id.bytes());
         let due = sent.is_none_or(|&at_us| now_us.saturating_sub(at_us) >= self.resend_us);
-        if !due {
+        if !due || self.gate.resumed(action.id) {
             return false;
         }
         let (shard, generation, attempts) = action.shard;
