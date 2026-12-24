@@ -1839,6 +1839,8 @@
     }
    ],
    "alarms": [
+    "fence-foreign",
+    "fence-overdue",
     "retirement-parked-fresh",
     "retirement-requested"
    ],
@@ -1929,6 +1931,7 @@
    "alarms": [
     "instances-unread",
     "sources-unread",
+    "volumes-unread",
     "warm-up-unended"
    ],
    "status": "DRAFT",
