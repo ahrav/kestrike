@@ -648,12 +648,20 @@ fn a_zero_patience_is_a_configuration_error_before_native_setup() {
 
 #[test]
 fn a_pressure_at_or_past_the_capacity_is_a_configuration_error() {
-    let config = SoakConfig {
-        pressure: SMOKE.capacity,
-        ..SMOKE
-    };
-    let error = admit(&config, &SMOKE_BOUND).expect_err("a pressure at the capacity is refused");
-    assert!(error.contains("pressure"), "{error}");
+    let pressure = SMOKE.pressure;
+    for capacity in [pressure, pressure - 1] {
+        let config = SoakConfig {
+            pressure,
+            capacity,
+            ..SMOKE
+        };
+        assert_eq!(
+            admit(&config, &SMOKE_BOUND),
+            Err(format!(
+                "pressure: {pressure} at or past the ledger capacity {capacity}"
+            ))
+        );
+    }
 }
 
 #[test]
