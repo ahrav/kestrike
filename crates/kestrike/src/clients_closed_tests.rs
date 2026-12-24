@@ -1114,6 +1114,27 @@ fn a_file_reached_by_a_path_attribute_alone_is_read_as_a_binary_source() {
         adapter_findings(&by_name, &[PLANTED]),
         [format!("{beside} names the mutating adapter {PLANTED}")]
     );
+    // A `[[bin]]` table can name its root under the crate's `benches`, and
+    // the walk reads that file as a root. A walk that kept such a path as a
+    // source the guard does not read, or that took its roots from the `src`
+    // trees alone, reads no name there.
+    let root = "crates/kestrike-aws/benches/planted/root.rs";
+    let table = "\n[[bin]]\nname = \"planted\"\npath = \"benches/planted/root.rs\"\n";
+    let rooted = edited(
+        planted(
+            walk_files(),
+            &[
+                ("crates/kestrike-aws/src/planted.rs", &declaration),
+                (root, &uses),
+            ],
+        ),
+        "crates/kestrike-aws/Cargo.toml",
+        |text| format!("{text}{table}"),
+    );
+    assert_eq!(
+        adapter_findings(&rooted, &[PLANTED]),
+        [format!("{root} names the mutating adapter {PLANTED}")]
+    );
 
     // The closed-gates rule's map holds the `benches` of its two packages alone, and that
     // rule drops the walk's findings. A chain through another crate's `benches` would end
