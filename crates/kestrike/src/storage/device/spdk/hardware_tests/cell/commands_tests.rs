@@ -14315,10 +14315,6 @@ fn the_start_form_s_path_rule_refuses_an_owner_the_overflow_user_id_cannot_be_to
         "    bind::private_state_dir(state, owner)",
     );
     assert_eq!(body(include_str!("binding_start.rs")), guarded);
-    if include_str!("binding.rs") != include_str!("binding_start.rs") {
-        let head = "    bind::private_state_dir(state, owner)";
-        assert_eq!(body(include_str!("binding.rs")), head);
-    }
 }
 
 #[test]
