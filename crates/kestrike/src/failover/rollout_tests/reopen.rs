@@ -3491,3 +3491,47 @@ fn a_handoff_that_a_rebuild_ended_and_that_reads_complete_takes_no_place_of_the_
         on_reopened.decisions
     );
 }
+
+#[test]
+fn a_handoff_that_a_rebuild_ended_verifies_only_beside_a_standby_that_writes_the_record_s_format() {
+    use crate::storage::store_tests::ending_at;
+    for wide in [false, true] {
+        let mut world = World::new();
+        let mut replaced = gate();
+        let command = handoff(&world, 1, 7);
+        let moved = tick(&mut replaced, &mut world, vec![command]).admitted;
+        assert_eq!(
+            pairs(&moved),
+            [(1, 1)],
+            "tick 1: the handoff of shard 1 from host 1 to host 3 is admitted and sent"
+        );
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let halted = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(read(&halted), ALARMED, "tick 2: the store alarm latches");
+        world.inputs.store_alarm = false;
+        let mut gate = Gate::succeeding(bounds(), &replaced);
+        assert_eq!(gate.rebuild([], [], [], None, world.now_us), Ok(()));
+        completed(&mut world, &moved[0], ExitStatus::Exited);
+        if wide {
+            let record = world.records.get_mut(&shard(1)).unwrap();
+            *record = ending_at(*record, 0x1_0000_0000);
+        }
+        world.later(20);
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        let expected = match wide {
+            true => TAKEOVER,
+            false => (State::Idle, Some(Reason::NoWave)),
+        };
+        assert_eq!(
+            read(&resumed),
+            expected,
+            "wide {wide}: tick 3, the first tick behind a rebuild whose log leaves the handoff out, reads \
+             the handoff complete with host 1 as the standby. Where wide holds, the record is stored in \
+             a format past the write range of host 1's build, so the ended handoff does not verify and \
+             host 3 reads as a takeover. Tick 4: a resume"
+        );
+    }
+}
