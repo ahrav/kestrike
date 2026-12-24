@@ -650,14 +650,14 @@ impl Tool {
         }
         let mut sent = match &self.process {
             Process::Confirmed(descriptor) => signal(descriptor),
-            Process::Refused(_) => kill_by_pid(&mut self.child),
+            Process::Refused(_) => kill_by_pid(&self.child),
             Process::Unwaited(error) => return Err(again(error)),
             Process::Reaped(_) | Process::Released(_) => return Ok(()),
         };
         if matches!(self.process, Process::Confirmed(_)) && refused(&sent) {
             self.settle_if_exited();
             sent = match &self.process {
-                Process::Confirmed(_) => kill_by_pid(&mut self.child),
+                Process::Confirmed(_) => kill_by_pid(&self.child),
                 Process::Unwaited(error) => return Err(again(error)),
                 _ => return Ok(()),
             };
@@ -1015,15 +1015,18 @@ fn poll<const N: usize>(
     // nonnegative descriptor is owned by the `Input`, a `Pipe` or an
     // `OwnedFd` the caller holds across the call; `poll` skips a negative
     // one.
-    let count = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, millis) };
-    if count < 0 {
-        let error = io::Error::last_os_error();
-        return match error.kind() {
-            io::ErrorKind::Interrupted => Ok([false; N]),
-            _ => Err(error),
-        };
+    // `poll` returns a count of ready entries, and `wrapped` takes 0 as
+    // success: `min(0)` maps each count to 0 and keeps a negative result.
+    let count = kept_threads::descriptor::wrapped("poll", || unsafe {
+        libc::c_long::from(
+            libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, millis).min(0),
+        )
+    });
+    match count {
+        Ok(()) => Ok(polled.map(|fd| fd.fd >= 0 && fd.revents != 0)),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok([false; N]),
+        Err(error) => Err(error),
     }
-    Ok(polled.map(|fd| fd.fd >= 0 && fd.revents != 0))
 }
 
 /// `confirm` calls [`pidfd`], then performs one nonblocking wait by PID.
@@ -1150,7 +1153,7 @@ pub(super) fn signal(descriptor: &OwnedFd) -> io::Result<()> {
     // descriptor, the signal, a null `info` pointer, which it reads as
     // absent, and zero flags. The borrow keeps `descriptor` open across the
     // call, and the signal goes to the process `descriptor` names.
-    let sent = unsafe {
+    kept_threads::descriptor::wrapped("pidfd_send_signal", || unsafe {
         raw(
             libc::SYS_pidfd_send_signal,
             [
@@ -1162,11 +1165,7 @@ pub(super) fn signal(descriptor: &OwnedFd) -> io::Result<()> {
                 0,
             ],
         )
-    };
-    if sent < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    })
 }
 
 fn wait(
@@ -1217,9 +1216,10 @@ fn exited(
         // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call, and
         // `waitid` writes only to it. A descriptor in `id` is one the caller
         // owns across the call.
-        let waited = unsafe { libc::waitid(kind, id, info.as_mut_ptr(), options) };
-        if waited < 0 {
-            let error = io::Error::last_os_error();
+        let waited = kept_threads::descriptor::wrapped("waitid", || unsafe {
+            libc::c_long::from(libc::waitid(kind, id, info.as_mut_ptr(), options))
+        });
+        if let Err(error) = waited {
             if block && error.raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
@@ -1266,10 +1266,13 @@ fn children_stay_waitable() -> io::Result<bool> {
     let mut found: libc::sigaction = unsafe { std::mem::zeroed() };
     // SAFETY: a null new action leaves the disposition as it is, and
     // `found` is storage for one `sigaction` that outlives the call.
-    let read = unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut found) };
-    if read != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    kept_threads::descriptor::wrapped("sigaction", || unsafe {
+        libc::c_long::from(libc::sigaction(
+            libc::SIGCHLD,
+            std::ptr::null(),
+            &raw mut found,
+        ))
+    })?;
     Ok(found.sa_sigaction != libc::SIG_IGN && found.sa_flags & libc::SA_NOCLDWAIT == 0)
 }
 
@@ -1304,13 +1307,26 @@ const UNWAITABLE: &str = "SIGCHLD is ignored or set with SA_NOCLDWAIT, so the to
 /// `SIGCHLD` ignored or set with `SA_NOCLDWAIT`. It returns the
 /// `sigaction` error before signaling if the read fails, and the `kill`
 /// error if the signal fails.
-fn kill_by_pid(child: &mut Child) -> io::Result<()> {
-    if !children_stay_waitable()? {
+fn kill_by_pid(child: &Child) -> io::Result<()> {
+    let waitable = children_stay_waitable().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("read the SIGCHLD disposition: {error}"),
+        )
+    })?;
+    if !waitable {
         return Err(io::Error::new(io::ErrorKind::Unsupported, UNWAITABLE));
     }
+    let pid = libc::pid_t::try_from(child.id())
+        .ok()
+        .filter(|pid| *pid > 0)
+        .ok_or_else(|| io::Error::other("the tool's PID names no one process"))?;
     #[cfg(test)]
     record(Act::Signal(By::Pid));
-    child.kill()
+    // SAFETY: `kill` takes the PID and the signal by value.
+    kept_threads::descriptor::wrapped("kill", || unsafe {
+        libc::c_long::from(libc::kill(pid, libc::SIGKILL))
+    })
 }
 
 fn again(error: &io::Error) -> io::Error {
