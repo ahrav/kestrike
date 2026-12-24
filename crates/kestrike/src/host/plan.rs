@@ -13,7 +13,7 @@
 //!   configuration again, so the bring-up starts on no port the plan did not judge.
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
 //!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan itself
-//!   refuses, the words are the plan's: a configuration that lists its host as one without an IOMMU and, in
+//!   refuses, the words are the plan's: a configuration that puts its host on the no-IOMMU allowlist and, in
 //!   the plan's joining arithmetic, a value that passes its type, a prefix that leaves the volume no payload
 //!   unit for the allocator's bound, a warm load's guard above the plan's own limit, and a reservation report
 //!   above the storage driver's largest command.
@@ -36,7 +36,7 @@
 //! 4 KiB, and on a host of another page size the storage's initialization refuses. The plan turns back every
 //! configuration that sets `no_iommu`, since the DMA policy it builds admits no host without an IOMMU. That
 //! takes a listed host that has an IOMMU with it. The refusal is lifted in the change that carries the rule of
-//! the boot's mark into the owner's start path.
+//! the boot's mark, which `docs/agents/hosted-client.md` states ahead of its code, into the owner's start path.
 //! [`Plan::of`] judges the storage's initialization charge against the engine budget and not the warm attach's
 //! charge. The terms of that charge that follow from the plan's sizing, its entry cap and its payload units,
 //! are bounded with them by the engine budget and the guard's limit, below the start's budget by arithmetic
@@ -99,7 +99,7 @@ const RESERVATIONS: [&str; 1] = ["registrant_max"];
 const WIRE: [&str; 2] = ["port", "client"];
 /// The key the endpoint's peers are counted from, a peer for each `client.<n>`.
 const CLIENTS: [&str; 1] = ["client"];
-/// The key that lists the host as one without an IOMMU.
+/// The key that puts the host on the no-IOMMU allowlist.
 const NO_IOMMU: [&str; 1] = ["no_iommu"];
 
 /// The inclusive metadata length cap of an object.
@@ -171,8 +171,9 @@ const FEED: FeedContract = FeedContract {
     contract: 1,
 };
 
-/// A value of the plan that its constructor refused: the configuration keys whose values the plan handed that
-/// constructor, and the refusal in the constructor's words (KEYS-NAMED).
+/// A refusal of the plan: the configuration keys it names and its words (KEYS-NAMED). Where a constructor
+/// refused, the keys are those whose values the plan handed it and the words are that constructor's; where the
+/// plan itself refused, the words are the plan's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
     pub keys: &'static [&'static str],
@@ -354,7 +355,7 @@ impl Plan {
     /// refuses.
     pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
         // The DMA policy of `dataplane` admits no host without an IOMMU, so the plan turns back the
-        // configuration that lists its host as one, and keeps nothing of the key.
+        // configuration that puts its host on the no-IOMMU allowlist, and keeps nothing of the key.
         if config.no_iommu {
             let words = "no host without an IOMMU is admitted yet";
             return Err(refused(&NO_IOMMU)(words.to_owned()));
