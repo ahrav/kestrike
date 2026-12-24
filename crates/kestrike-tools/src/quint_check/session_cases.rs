@@ -65,7 +65,7 @@ pub(super) fn reach_action(case: &Case) -> Option<(&str, &'static str)> {
 
 /// `cases` returns the family's cases for the witness declarations of `model`. A reach case's `after` is
 /// its witness's count in [`LEAST`] less one, so the judge refuses a violation's trace of fewer states
-/// than that count and passes a longer one.
+/// than that count.
 ///
 /// # Errors
 ///
