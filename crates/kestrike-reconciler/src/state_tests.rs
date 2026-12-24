@@ -90,6 +90,17 @@ fn noted(notes: &mut PipeReader) -> Result<char, ErrorKind> {
     Ok(char::from(note[0]))
 }
 
+/// The exit status of the child that the thread `spawner` spawned, or a text where no status stands: the
+/// spawn's error or a panic of the thread.
+fn joined(spawner: JoinHandle<io::Result<Output>>) -> Result<ExitStatus, String> {
+    match spawner.join() {
+        Ok(output) => output
+            .map(|output| output.status)
+            .map_err(|error| error.to_string()),
+        Err(_) => Err("the spawning thread panicked".to_owned()),
+    }
+}
+
 /// The gate of the case below and the thread that spawns its child. The child stands at its hook until it
 /// reads a byte of the gate. [`Gated::ended`] writes that byte and joins the thread, whose spawn reaps the
 /// child, and the drop calls it with a byte other than [`GO`] where the case has not: the drop runs on the
@@ -110,12 +121,7 @@ impl Gated {
             return Err("no thread spawned a child".to_owned());
         };
         let _ = self.go.write_all(&[word]);
-        match spawner.join() {
-            Ok(output) => output
-                .map(|output| output.status)
-                .map_err(|error| error.to_string()),
-            Err(_) => Err("the spawning thread panicked".to_owned()),
-        }
+        joined(spawner)
     }
 }
 
@@ -197,6 +203,35 @@ fn a_child_started_beside_a_hold_of_a_state_lock_is_forked_behind_it_and_holds_n
         (Ok('c'), Ok(true)),
         "left: the note behind the hold, where `c` is the child at its hook, and whether the child ran `true` \
          to its end once the gate let it go"
+    );
+}
+
+/// A spawn that waits for another spawn's end notes its wait ahead of it. The case holds a [`Counted`] and reads,
+/// under that hold, the note of a spawn that waits for the hold and then of one that waits for the first. With
+/// no second note a cycle stands: the case waits for the note, the second spawn for the first, that for the hold.
+#[test]
+fn a_spawn_that_waits_for_another_spawn_s_end_notes_its_wait_ahead_of_it() {
+    let noting = || {
+        let (notes, note) = io::pipe().unwrap();
+        let spawner = thread::spawn(move || {
+            spawned_noting(&mut Command::new("true"), || {
+                (&note).write_all(b"w").unwrap()
+            })
+        });
+        (notes, spawner)
+    };
+    let scratch = Counted::new("beside-two-spawns");
+    let (mut for_the_hold, first) = noting();
+    let first_note = noted(&mut for_the_hold);
+    let (mut for_the_first, second) = noting();
+    let second_note = noted(&mut for_the_first);
+    drop(scratch);
+    let ran = [first, second].map(|spawner| joined(spawner).map(|status| status.success()));
+    assert_eq!(
+        (first_note, second_note, ran),
+        (Ok('w'), Ok('w'), [Ok(true), Ok(true)]),
+        "left: the notes of the two spawns, each read under the hold, and whether each spawn ran `true` to its \
+         end; a first spawn that panicked met its 60 s premise while the second noted nothing"
     );
 }
 
