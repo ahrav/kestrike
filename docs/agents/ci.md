@@ -3613,9 +3613,11 @@ The obligation catalog,
 order of their ids, each member and each item on a line of its own with two
 spaces a level, a record's members in the order the record holds them, each
 code point above U+007E as an escape, and one final line feed. It holds
-texts, lists, maps, `true`, `false` and `null`, and no number.
+texts, lists, maps, `true`, `false` and `null`, and no number. The form is the writing of
+`json::indented_in_order` of `crates/kestrike-tools/src/json.rs` for the file's document.
 
-`check` holds the order and the layout byte for byte:
+`check` holds the order and the layout byte for byte, by its rule `catalog_form` of
+`crates/kestrike-tools/src/selector/catalog_form.rs`:
 it names the first record out of order or the first line that differs, and
 its refusal prints one line of `jq`,
 `LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json`.
@@ -3625,7 +3627,8 @@ exited 0, never onto its own input and with no option that sorts keys, and
 run `check` again behind the replacement. Where `check` refuses a value
 with no line (a member that a record holds twice, a number, or a lone
 surrogate), repair it by hand in the changed text and run no `jq` on it:
-`jq` keeps the last of two members of one name and exits 0. Beyond such a
+`jq` keeps a number as the file spells it, writes a lone surrogate as another character, keeps the
+last of two members of one name and exits 0. Beyond such a
 repair, lay no part of the file out by hand.
 
 That rule runs `check` as well for a list of further changes. In the next
@@ -5107,7 +5110,15 @@ files of other case modules that select no row, a `mod.rs` as its directory,
 with the paths that the row's sentence above names. It fails where the two
 differ and where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
-`crate::` path does not. The library's
+`crate::` path does not. The cases of three more rows reach the checked scratch helper in
+`crates/kestrike-tools/tests/paths/`: the judges' row, the game-day row and the TLC row. No row's
+lists name that directory, and it is no input of the tools build, so on a ref line with a
+comparison base a change of `tests/paths/scratch.rs` alone runs none of the five rows (these
+three, the links row and the host stop row) at a push, nor the contract check. After such a change
+run by hand `cargo test -p kestrike-tools --lib -- paths::tests:: chaos_`, the `paths::` cases of
+the `tools` executable and those rows' commands. The case above lists the helper's module file,
+`tests/paths/mod.rs`, for the links row and the host stop row among the files it finds unselected,
+and asserts that the helper's text, `tests/paths/scratch.rs`, selects neither row. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers
 from `crates/kestrike-tools/tests/restart/` and
 `crates/kestrike-tools/tests/stand_in/` and shared token code from
@@ -5143,8 +5154,10 @@ are historical inputs. To regenerate a historical recording, find the runner blo
 its `recorded` header and run that command from the revision that holds the named inputs. The
 judge's replay document, `crates/kestrike-tools/src/judge_tlc/replay_recorded.json`, is the
 exception: its header names a recorder case that the tree no longer holds, and no code records
-the document again, so a row of it that must change takes an expectation worked by hand, and
-that change states the difference. At the
+the document again, so no change writes a new expectation into a row's recorded output fields. A
+row's stated `difference` names the output fields that the replay leaves uncompared for that row
+and holds no value in their place, so an output that the replay must hold stands in a case of its
+own. At the
 current revision, the Rust tests replay the retained rows and use made inputs for the live runner.
 A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` checks that
