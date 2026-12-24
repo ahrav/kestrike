@@ -23,18 +23,35 @@ modifies the committed specification.
 
 ## Running and retaining evidence
 
-Install a JDK and `tla2tools.jar` from the
-[TLA+ releases](https://github.com/tlaplus/tlaplus/releases). From the repository
-root:
+Install a JDK and `tla2tools.jar`, the asset of `v1.8.0` among the
+[TLA+ releases](https://github.com/tlaplus/tlaplus/releases). Each case
+declares its outcome as the line the lane's pinned build of `v1.8.0` prints
+for it. The `v1.7.4` jar prints a violated temporal property without the
+property's name, so under it the four temporal-property controls fail with
+`unexpected TLC outcome or exit 13`, `stalled-supplier` first, and the runner
+stops at the first case that fails. The runner checks neither the jar's build
+nor the JDK's version and records both in `results.json`;
+[Profiles](#profiles) states the build and the JDK that the lane pins.
+`scripts/tool.sh` needs `rustup` and the stable toolchain that
+`.github/workflows/agent-checks.yml` pins. Its first call builds the tools
+binary and prints nothing while it builds. From the repository root:
 
 ```sh
 bash scripts/tool.sh tla-check --jar /absolute/path/to/tla2tools.jar
 ```
 
 `TLA_TOOLS_JAR` can supply the jar path. `--workers` defaults to `8`;
-`--case put` selects a case and can be repeated. `--output` selects a
-new evidence directory. Larger cases take minutes and use substantial disk
-space; the default suite includes them.
+`--case put` selects a case and can be repeated, and
+`bash scripts/tool.sh tla-check cases` prints each case's name with the
+outcome it declares, in the order a run takes them. `--output` selects a
+new evidence directory. Without it the runner makes one under a temporary
+directory, `TMPDIR` first and `/tmp` where no variable names one, as
+[the tools guide](../docs/agents/tools.md#the-tlc-runner) states, and prints
+its path first. Larger cases take minutes and use substantial disk
+space; the default suite, a run without `--case`, includes them. A case
+prints no line between its `RUN` and its `PASS`: TLC's progress lines stand
+in the case's `tlc.log` under the evidence directory. A run that a signal
+ends keeps there what TLC wrote of the case's `states` directory.
 
 The runner retains exact module and configuration copies, SANY and TLC logs,
 coverage, input hashes, jar hash and manifest, runtime version, date, commands,
