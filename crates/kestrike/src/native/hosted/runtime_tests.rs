@@ -109,7 +109,7 @@ pub(crate) struct Gate {
     returns: AtomicU64,
     /// Whether the driver's transport has one header buffer: a send takes one frame with it, and takes the next only behind a cleanup, where the device returns the buffer.
     one_header: AtomicBool,
-    /// Whether the driver's transport fails each call ahead of the link: a receive with the platform's `EIO`, a send with its `ESTALE`, so a poll's last failure tells which of the two came last.
+    /// Whether the driver's transport fails each call ahead of the link: a receive with the platform's `EIO`, a send with its `ESTALE`, so a poll's last failure tells which of the two came last. It wins over every other switch of the gate: a send it fails reaches neither the set-aside frame, the one header nor the uncertain post, and leaves an armed uncertain post armed.
     failing: AtomicBool,
     /// The receives the driver's transport failed while it was failing.
     failed_receives: AtomicUsize,

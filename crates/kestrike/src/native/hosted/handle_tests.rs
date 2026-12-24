@@ -5,9 +5,10 @@
 use std::sync::Arc;
 
 use super::handle::{
-    Completion, Handle, Lent, Recoveries, Refusal, Shell, Submitted, Taken, Ticket,
+    Completion, Handle, Lent, PortRead, Recoveries, Refusal, Shell, Submitted, Taken, Ticket,
 };
 use super::lock::Report;
+use crate::native::PortCounts;
 use crate::net::driver::table::{Started, Table, Work};
 use crate::net::driver::{self, Limits, Object, Outcome, Request, Submit, Terminal};
 use crate::net::{AdmissionRefusals, FetchReport, Status};
@@ -746,7 +747,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     drop(lent);
 }
 
-/// Each of the four members behind the port's seven is absent until the write that carries it, and no other write carries it. A shell no turn has reported to reads all four absent. The count of refused reports takes none of them: behind it all four are absent still, and behind both writes it leaves all four as they stand. A turn's report carries the driver's two, its count of failed polls and its last failure, and leaves the port's two absent, as they stay over a transport with no port. A look's write carries the port's two and leaves the driver's two as the report wrote them.
+/// Each of the four members behind the port's seven is absent until the write that carries it, and no other write carries it. A shell no turn has reported to reads all four absent. The count of refused reports takes none of them: behind it all four are absent still, and behind both writes it leaves all four as they stand. A turn's report carries the driver's two, its count of failed polls and its last failure, and leaves the port's two absent, as they stay over a transport with no port. A look's write carries the port's two and leaves the driver's two as the report wrote them. A look's write of the two alone leaves the seven as the read before wrote them, each count and the instant. A last failure numbered zero reads `Some(Some(0))`, the reading of a refused prepare whose number is zero, and neither absent nor `Some(None)`.
 #[test]
 fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carries_it() {
     let shell = shell(1);
@@ -757,6 +758,18 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
             (counters.failed_polls, counters.last_failure),
             (counters.port_resets, counters.port_recoveries),
         )
+    };
+    let seven = || {
+        let counters = handle.counters();
+        [
+            counters.bw_in_allowance_exceeded,
+            counters.bw_out_allowance_exceeded,
+            counters.pps_allowance_exceeded,
+            counters.conntrack_allowance_exceeded,
+            counters.linklocal_allowance_exceeded,
+            counters.rx_missed,
+            counters.port_read_us,
+        ]
     };
     assert_eq!(four(), ((None, None), (None, None)), "no turn has finished");
     shell.refused(2);
@@ -778,15 +791,45 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
     shell.report(finished, 0);
     let failed = (Some(3), Some(Some(libc::ESTALE)));
     assert_eq!(four(), (failed, (None, None)), "a turn's report");
+    let read = PortRead {
+        counts: PortCounts {
+            allowances: [Some(11), Some(22), Some(33), Some(44), Some(55)],
+            rx_missed: Some(66),
+        },
+        read_us: Some(77),
+    };
+    let none = Recoveries {
+        begun: 0,
+        left_up: 0,
+    };
+    shell.port(Some(read), none);
+    let written = [11, 22, 33, 44, 55, 66, 77].map(Some);
+    assert_eq!(
+        (four(), seven()),
+        ((failed, (Some(0), Some(0))), written),
+        "a look's write of a read"
+    );
     let recoveries = Recoveries {
         begun: 2,
         left_up: 1,
     };
     shell.port(None, recoveries);
     let both = (failed, (Some(2), Some(1)));
-    assert_eq!(four(), both, "a look's write");
+    assert_eq!(four(), both, "a look's write of the two alone");
+    assert_eq!(seven(), written, "which leaves the seven as the read wrote");
     shell.refused(1);
     assert_eq!(four(), both, "a refused report behind both writes");
+    let zero = driver::Counters {
+        failed_polls: 4,
+        last_failure: Some(Some(0)),
+        ..finished
+    };
+    shell.report(zero, 0);
+    assert_eq!(
+        four(),
+        ((Some(4), Some(Some(0))), (Some(2), Some(1))),
+        "a failure numbered zero"
+    );
 }
 
 /// Two runtimes' shells, each with one get at entry 0: the first shell's entry was used once before, so its ticket names generation 2, and the second shell's names generation 1, a table's first.

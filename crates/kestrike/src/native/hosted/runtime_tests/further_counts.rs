@@ -2,24 +2,27 @@
 //!
 //! Each of the two decision cases compares the whole snapshots of two runs that differ in one cause: a link that fails the client's calls beside an owner that stays silent, and a port that recovers beside one that stands. A service tells the two causes of a pair apart only where their snapshots differ. Each other case holds the sentences of the contract on the four that its comment names: one sentence, or the sentences that one run shows, in sequence where the case names its turns.
 //!
-//! The cases over the mock port run the runtime's body on the case's own thread, so each names the turn whose look wrote what it reads. The cases over the simulated link and over the transport that no datagram crosses start a polling thread, and the ones that name a turn hold that thread at the gate and step it.
+//! The cases over the mock port run the runtime's body on the case's own thread, so each names the turn whose look wrote what it reads. The cases over the simulated link and over the transport that no datagram crosses start a polling thread, and the ones that name a turn hold that thread at the gate and step it. The case of the stop starts a polling thread whose body writes the port's two through the shell itself.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use super::super::handle::{Counters, Handle};
-use super::port_counts::{Recovery, SIX, over_mock_port, over_watched_mock_port};
+use super::super::handle::{Counters, Handle, Recoveries, Shell};
+use super::super::runtime::spawn;
+use super::port_counts::{Recovery, SIX, clock, over_mock_port, over_watched_mock_port};
 use super::{
-    Custody, Gate, KEY, PROMPT, Scripted, dark_start, get, link_config, link_heard, link_up, put,
-    two_invalidates_meet_a_frame_set_aside,
+    Custody, Gate, KEY, PROMPT, Scripted, WORD_ONLY, dark_start, get, link_config, link_heard,
+    link_up, put, two_invalidates_meet_a_frame_set_aside,
 };
+use crate::native::bringup::{ReleaseReport, ReleaseStage};
 use crate::native::mock::{self, Counted, MockPort};
 use crate::native::{Link, RecoveryWatch};
 use crate::net::FRAGMENT_LEN;
 use crate::net::driver::Outcome;
+use crate::net::driver::table::Table;
 
 /// The four members behind the port's seven, in the contract's order: the failed polls, the last failure, the port's recoveries begun and the ones that left its link up.
 type Four = (Option<u64>, Option<Option<i32>>, Option<u64>, Option<u64>);
@@ -32,17 +35,6 @@ fn four(counters: &Counters) -> Four {
         counters.port_resets,
         counters.port_recoveries,
     )
-}
-
-/// `counters` with the four of `other` in their place: it equals `other` where the two snapshots differ in the four alone.
-fn with_the_four_of(counters: Counters, other: &Counters) -> Counters {
-    Counters {
-        failed_polls: other.failed_polls,
-        last_failure: other.last_failure,
-        port_resets: other.port_resets,
-        port_recoveries: other.port_recoveries,
-        ..counters
-    }
 }
 
 /// The snapshot of a runtime over the simulated link whose session stands open and which was given no request, behind nine further turns under `quiet`: what the case does to the gate once the owner's READY came in. Neither the start nor the wait submits a request, so the engine's two reports hold what a session's opening leaves.
@@ -72,17 +64,20 @@ fn a_link_that_fails_the_client_s_calls_reads_otherwise_than_an_owner_that_stays
         "the snapshot of a link that fails each call beside the one of a silent owner"
     );
     assert_eq!(four(&silent), (Some(0), None, None, None));
-    let (failed, last, resets, recoveries) = four(&failing);
+    let (failed, last, ..) = four(&failing);
     assert!(failed >= Some(8), "{failed:?} failed polls in nine turns");
     assert!(
         matches!(last, Some(Some(libc::EIO | libc::ESTALE))),
         "the last failure reads {last:?}"
     );
-    assert_eq!((resets, recoveries), (None, None), "the link has no port");
+    let counted = Counters {
+        failed_polls: failed,
+        last_failure: last,
+        ..silent
+    };
     assert_eq!(
-        with_the_four_of(failing, &silent),
-        silent,
-        "the two snapshots differ in the four alone"
+        failing, counted,
+        "the two snapshots differ in the driver's two alone"
     );
 }
 
@@ -124,12 +119,19 @@ fn a_port_that_recovered_reads_otherwise_than_one_that_stood() {
         recovered, stood,
         "the snapshot behind a recovery that left the link up beside the one of a port that stood"
     );
-    assert_eq!(four(&stood), (Some(0), None, Some(0), Some(0)));
-    assert_eq!(four(&recovered), (Some(0), None, Some(1), Some(1)));
     assert_eq!(
-        with_the_four_of(recovered, &stood),
-        stood,
-        "the two snapshots differ in the four alone"
+        four(&stood),
+        (Some(0), None, Some(0), Some(0)),
+        "a port that stood reads its two zero and not absent"
+    );
+    let counted = Counters {
+        port_resets: Some(1),
+        port_recoveries: Some(1),
+        ..stood
+    };
+    assert_eq!(
+        recovered, counted,
+        "the two snapshots differ in the port's two alone"
     );
 }
 
@@ -211,7 +213,7 @@ fn a_send_taken_short_or_not_at_all_and_an_invalidate_failed_at_its_offer_fail_n
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// A look writes the port's two with the seven where it writes the seven, and alone where it finds the two changed; a look that writes no seven and finds the two as they were writes nothing. Over the mock port, turn by turn, with one read of the port in the whole run:
+/// A look writes the port's two with the seven where it writes the seven, and alone where it finds the two changed; a look that writes no seven and finds the two as they were writes nothing. Over the mock port, turn by turn, with one read of the port in the whole run. The case scripts the runtime's clock at one instant, so each pickup of the run reads that instant and a note left behind the read falls inside the interval between two reads at any pace of the run:
 ///
 /// - Ahead of the first turn all four read absent. That call leaves a note.
 /// - The first turn's look reads the port for the note and writes the seven and the two in one write: no recovery begun, none that left the link up. The second turn's look writes nothing: the note the first step left asks no read inside the interval between two reads.
@@ -228,7 +230,10 @@ fn a_send_taken_short_or_not_at_all_and_an_invalidate_failed_at_its_offer_fail_n
 #[test]
 fn a_look_writes_the_port_s_two_with_the_seven_or_where_they_changed_and_else_writes_nothing() {
     let mut last = None;
-    let ahead = |handle: &Handle| assert_eq!(four(&handle.counters()), (None, None, None, None));
+    let ahead = |handle: &Handle| {
+        clock(1_000_000);
+        assert_eq!(four(&handle.counters()), (None, None, None, None));
+    };
     let two_proven = |port: &mut MockPort| port.proven_stops = 2;
     let (link, report) = over_watched_mock_port(
         SIX,
@@ -315,7 +320,7 @@ fn a_recovery_that_leaves_the_link_down_or_lost_counts_as_begun_alone_and_each_l
     }
 }
 
-/// A post that may have left a frame with the device begins a recovery behind the turn of its send, and the post itself fails no poll; a send the port then takes none of, with no error, changes nothing. Over the mock port the ring takes no frame and the first post is uncertain: the port keeps the client's opening frame and reports it not taken. The snapshot behind the turn of that send reads one recovery begun, which left the link up, and no failed poll, since that send is short with no error. The client sends its opening frame again, the ring takes none of it, and all four stay as they stood.
+/// A post that may have left a frame with the device begins a recovery behind the turn of its send, and the post itself fails no poll; a send the port then takes none of, with no error, changes nothing. Over the mock port the ring takes no frame and the first post is uncertain: the port keeps the client's opening frame and reports it not taken. The snapshot behind the turn of that send reads one recovery begun, which left the link up, and no failed poll, since that send is short with no error. The client sends its opening frame again, the ring takes none of it, and all four stay as they stood. The burst's report tells that those later sends reached the ring: one frame set aside behind the uncertain post, none taken, and each later frame counted as one the full ring left with the client.
 ///
 /// The case rejects a count of failed polls that takes the uncertain post or the full ring for a failure, and a recovery that shows a turn behind the post that began it.
 #[cfg_attr(
@@ -329,11 +334,13 @@ fn a_post_the_device_may_have_taken_begins_a_recovery_and_a_send_it_took_none_of
     let port = move |port: &mut MockPort| {
         port.accept = 0;
         port.uncertain = true;
-        // Each send of the burst reaches the port's prepare once.
-        port.probe = Some(Box::new(move |_| offered.set(offered.get() + 1)));
+        // Each send of the burst that offers a frame reaches the port's prepare with it; a prepare of no frame is no send.
+        port.probe = Some(Box::new(move |frames| {
+            offered.set(offered.get() + u32::from(!frames.is_empty()));
+        }));
     };
     let began = Instant::now();
-    let ended = over_mock_port(SIX, port, |_, handle, turn| {
+    let step = |_: &Counted, handle: &Handle, turn: u32| {
         let sends = sends.get();
         let recoveries = u64::from(sends > 0);
         let expected = (Some(0), None, Some(recoveries), Some(recoveries));
@@ -342,11 +349,22 @@ fn a_post_the_device_may_have_taken_begins_a_recovery_and_a_send_it_took_none_of
         let prompt = began.elapsed() < PROMPT;
         assert!(prompt, "the client sends its opening frame again");
         sends < 3
-    });
+    };
+    let (link, report) = over_watched_mock_port(SIX, port, mock::watch(), |_| {}, step);
     assert_eq!(
-        ended,
-        (Link::Up, 1),
+        (link, report.resets, report.recoveries),
+        (Link::Up, 1, 1),
         "the premise: one recovery, which the uncertain post began and which left the link up"
+    );
+    assert_eq!(
+        (report.quarantined, report.sent),
+        (1, 0),
+        "the premise: the uncertain post set one frame aside, and the ring took none"
+    );
+    assert!(
+        report.ring_full >= 2,
+        "the premise: {} later frames met the full ring",
+        report.ring_full
     );
 }
 
@@ -363,4 +381,92 @@ fn the_port_s_two_read_absent_and_the_driver_s_two_stand_where_no_datagram_cross
     let counters = runtime.handle().counters();
     assert_eq!(four(&counters), (Some(0), None, None, None));
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// One row of the table of snapshots taken inside a recovery: how the port comes to recover, the turn whose service runs the recovery, and the four as a call reads them inside that recovery's restart.
+type Inside = (Recovery, u32, Four);
+
+/// A snapshot taken while a recovery of the port runs holds the turn's report beside the port's two as the look before left them, and the recovery shows behind the look that follows it. Over the mock port a call reads the counters from inside the restart stage of a recovery, where the polling thread stands behind its turn's publication and ahead of its look:
+///
+/// - A reset that the port announces at its first service is recovered behind the first turn. Inside it the driver's two stand, which the first turn's report wrote where all four read absent ahead of that turn, and the port's two read absent: no look has written them yet, over a port as over a transport with none.
+/// - A reset announced behind the first turn is recovered behind the second. Inside it the port's two read zero and zero, as the first look wrote them.
+///
+/// Behind the look of either recovery's turn the port's two read one and one.
+///
+/// The case rejects a look made ahead of the port's service, whose first row reads zero and zero inside the recovery; a board that writes ahead of the first look, whose port's two stand ahead of the first turn; and a snapshot that reads the transport's own counts, which reads one recovery begun and none that left the link up inside the restart.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_snapshot_inside_a_recovery_holds_the_turn_s_report_beside_the_port_s_two_of_the_look_before() {
+    let rows: [Inside; 2] = [
+        (|port| port.reset = true, 1, (Some(0), None, None, None)),
+        (|_| {}, 2, (Some(0), None, Some(0), Some(0))),
+    ];
+    for (at, (recovery, recovers, expected)) in rows.into_iter().enumerate() {
+        let kept: Rc<OnceCell<Handle>> = Rc::default();
+        let inside: Rc<Cell<Option<Four>>> = Rc::default();
+        let (held, seen) = (Rc::clone(&kept), Rc::clone(&inside));
+        let port = move |port: &mut MockPort| {
+            recovery(port);
+            // The restart stage of a recovery: the polling thread stands inside the port's service.
+            port.before_restart = Some(Box::new(move || {
+                seen.set(held.get().map(|handle| four(&handle.counters())));
+            }));
+        };
+        let keep = |handle: &Handle| {
+            let ahead = four(&handle.counters_unnoted());
+            assert_eq!(ahead, (None, None, None, None), "row {at}: ahead");
+            assert!(kept.set(handle.clone()).is_ok(), "row {at}: one body");
+        };
+        let step = |script: &Counted, handle: &Handle, turn: u32| {
+            if turn < recovers {
+                assert_eq!(inside.get(), None, "row {at}: no recovery ran yet");
+                script.reset.set(true);
+                return true;
+            }
+            assert_eq!(inside.get(), Some(expected), "row {at}: inside");
+            let behind = four(&handle.counters());
+            assert_eq!(behind, (Some(0), None, Some(1), Some(1)), "row {at}");
+            false
+        };
+        let (link, report) = over_watched_mock_port(SIX, port, mock::watch(), keep, step);
+        assert_eq!(
+            (link, report.resets, report.recoveries),
+            (Link::Up, 1, 1),
+            "the premise of row {at}: one recovery, which left the link up"
+        );
+    }
+}
+
+/// The port's two stand behind the stop as the last look wrote them. A runtime's polling thread writes a pair through the shell, three recoveries begun and two that left the link up, tells its starter and returns a release that shows the port's stop proven, so the stop ends the runtime. A handle kept across the stop reads the pair ahead of the stop and the same pair behind it.
+///
+/// The case rejects a stop that clears the port's two and one that sets them back to zero.
+#[test]
+fn the_port_s_two_stand_behind_the_stop_as_the_last_look_wrote_them() {
+    let written = Recoveries {
+        begun: 3,
+        left_up: 2,
+    };
+    let started = spawn(Shell::new(Table::new(1, WORD_ONLY)), move |shell, tell| {
+        shell.port(None, written);
+        tell.send(Ok(Vec::new()));
+        Ok(ReleaseReport {
+            stages: vec![ReleaseStage::PortStop],
+        })
+    });
+    let runtime = started.expect("a polling thread that tells its starter starts");
+    let handle = runtime.handle();
+    let two = || {
+        let counters = handle.counters();
+        (counters.port_resets, counters.port_recoveries)
+    };
+    assert_eq!(two(), (Some(3), Some(2)), "ahead of the stop");
+    assert_eq!(
+        runtime.stop().outcome,
+        Some(Outcome::Stopped),
+        "the premise: the release shows the port's stop proven, so the stop ended the runtime"
+    );
+    assert_eq!(two(), (Some(3), Some(2)), "behind the stop");
 }
