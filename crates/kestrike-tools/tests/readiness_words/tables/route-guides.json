@@ -3420,7 +3420,7 @@
    "in": ["let names = [\"--image\", \"--range\", \"--serial\", \"--sha256\"];",
           "Ok(Some(differs)) => return refused(format_args!(\"{shown}: {differs}\")),",
           "\"{name} is the image {shown}: the scan writes no line to its image\"",
-          "apart(named, &shown)?;",
+          "apart(&named)?;",
           "Ok(report) if report.whole() => ExitCode::SUCCESS,\n        Ok(_) => ExitCode::FAILURE,",
           "refused(format_args!(\"{step} {shown}: {error}\"))"]},
   {"case": "the_committed_device_guide_reads_a_volume_s_records_by_the_inspector_s_report_lines_and_exits",
