@@ -5,8 +5,8 @@ use crate::paths::tests::{Scratch, names_in};
 use crate::tla_check::recorded_support::{hex, member, object_of, rows, text_of};
 use crate::tla_check::run::new_file;
 use crate::tla_check::run::tests::{
-    directory, end_holder, failing_close, hold_clock, java, java_pid, plant_sources, printed_line,
-    reaped,
+    directory, end_holder, failing_close, hold_clock, holder_end, java, java_pid, plant_sources,
+    printed_line, reaped,
 };
 
 const DOCUMENT: &str = include_str!("command_recorded.json");
@@ -268,7 +268,7 @@ fn jar_and_version_limits_stop_before_the_result_record() {
         let held = fault == "held version output";
         if held {
             arguments[1] = string(
-                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > \"$KESTRIKE_TLC_STAMPS/java.pid\"\n/usr/bin/sleep 10 &\nprintf '%s\\n' \"$!\" > \"$KESTRIKE_TLC_STAMPS/holder.pid\"\nexit 0\n",
+                "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > \"$KESTRIKE_TLC_STAMPS/java.pid\"\n/usr/bin/sleep 10 3>\"$KESTRIKE_TLC_STAMPS/holder.end\" &\nprintf '%s\\n' \"$!\" > \"$KESTRIKE_TLC_STAMPS/holder.pid\"\nexit 0\n",
             );
         }
         let Invocation {
@@ -283,7 +283,12 @@ fn jar_and_version_limits_stop_before_the_result_record() {
             ));
         }
         let short = Duration::from_millis(500);
-        let hold = held.then(|| hold_clock(reaped(scratch.0.join("java.pid")), move |_| short / 2));
+        let hold = held.then(|| {
+            (
+                hold_clock(reaped(scratch.0.join("java.pid")), move |_| short / 2),
+                holder_end(&scratch.0.join("holder.end")),
+            )
+        });
         let cases = available();
         let facts = Facts {
             jar_bound: if fault == "jar" { 4 } else { JAR_BOUND },
@@ -294,8 +299,8 @@ fn jar_and_version_limits_stop_before_the_result_record() {
         let start = std::time::Instant::now();
         let code = command(&scratch.0, &args, &facts, &mut out, &mut err);
         let spent = start.elapsed();
-        if let Some(hold) = hold {
-            end_holder(&scratch.0.join("holder.pid"), &scratch.0);
+        if let Some((hold, end)) = hold {
+            end_holder(&scratch.0.join("holder.pid"), &scratch.0, &end);
             hold.ended_at(short);
         }
         assert_eq!(code, 1);

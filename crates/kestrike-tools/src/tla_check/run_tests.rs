@@ -409,17 +409,43 @@ pub(in crate::tla_check) fn reaped(stamp: PathBuf) -> impl Fn() -> bool + Send +
     }
 }
 
-pub(in crate::tla_check) fn end_holder(stamp: &Path, token: &Path) {
+pub(in crate::tla_check) fn holder_end(path: &Path) -> File {
+    crate::red_green::evidence::tests::mkfifo(path);
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .unwrap()
+}
+
+/// For the read end of a FIFO opened without blocking, Linux sets `POLLHUP` only after a writer
+/// has opened the FIFO and the last writer has closed it.
+fn hung_up(end: &File) -> bool {
+    let mut polled = libc::pollfd {
+        fd: end.as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+    let found = unsafe { libc::poll(&mut polled, 1, 0) };
+    found == 1 && polled.revents & libc::POLLHUP != 0
+}
+
+/// `end` is the read end that [`holder_end`] returned for the holder's FIFO.
+///
+/// # Panics
+///
+/// `end_holder` panics if the stamp holds no process id, or if the process cannot be pinned by
+/// the case's token and `end` shows no hang-up. It also panics if, five seconds after the
+/// SIGKILL, the pinned process has not ended or `end` shows no hang-up.
+pub(in crate::tla_check) fn end_holder(stamp: &Path, token: &Path, end: &File) {
     let pid = java_pid(stamp).expect("the holder records its PID");
     let pinned = match Pinned::carrying(pid, "PATH", token.as_os_str()) {
         Ok(pinned) => pinned,
         Err(error) => {
-            let stat = crate::process_support::Stat::read(pid)
-                .unwrap_or_else(|read| panic!("the holder {pid} is read: {read}"));
-            let live = stat.is_some_and(|stat| !matches!(stat.state, b'Z' | b'X' | b'x'));
             assert!(
-                !live,
-                "the holder {pid} carries the case's token: {error}; {stat:?}"
+                hung_up(end),
+                "the holder's descriptor stands open and {pid} carries no token of the case: {error}"
             );
             return;
         }
@@ -429,16 +455,21 @@ pub(in crate::tla_check) fn end_holder(stamp: &Path, token: &Path) {
         "the holder {pid} takes SIGKILL"
     );
     let until = Instant::now() + Duration::from_secs(5);
-    while !pinned.ended() {
-        assert!(Instant::now() < until, "the holder {pid} ends");
+    while !(pinned.ended() && hung_up(end)) {
+        assert!(
+            Instant::now() < until,
+            "the holder {pid} ends and closes its descriptor"
+        );
         thread::sleep(Duration::from_millis(10));
     }
     pinned.released();
 }
 
-/// The foreign arm's `sleep` carries another `PATH`, so `end_holder` refuses it and leaves it
-/// running. The owned arm's `sleep` carries the case's token and stays unreaped until the case
-/// waits, so `end_holder` returns once `Pinned::ended` reports the holder's exit.
+/// The foreign arm's `sleep` carries another `PATH`, and the unnamed arm's stamp names a reaped
+/// child while its `sleep` runs. `end_holder` refuses both and leaves the `sleep` running. The
+/// owned arm's `sleep` carries the case's token and stays unreaped until the case waits, so
+/// `end_holder` returns once `Pinned::ended` reports the holder's exit and the FIFO's read end
+/// reports `POLLHUP`.
 #[test]
 fn the_holder_fixture_ends_only_a_process_that_carries_the_case_token() {
     use std::os::unix::process::ExitStatusExt;
@@ -448,34 +479,45 @@ fn the_holder_fixture_ends_only_a_process_that_carries_the_case_token() {
     for (arm, carried) in [
         ("foreign", scratch.0.join("other")),
         ("owned", token.clone()),
+        ("unnamed", token.clone()),
     ] {
         sole_waiter();
+        let fifo = scratch.0.join(format!("{arm}.end"));
+        let end = holder_end(&fifo);
         let holder = Command::new("/usr/bin/env")
             .args(["--default-signal=TERM", "--", "/usr/bin/sleep", "30"])
             .env_clear()
             .env("PATH", &carried)
             .stdin(Stdio::null())
+            .stdout(OpenOptions::new().write(true).open(&fifo).unwrap())
             .spawn()
             .unwrap();
         let mut holder = Started::of(holder);
         let id = holder.held().id();
+        let named = if arm == "unnamed" {
+            let mut gone = Command::new("/usr/bin/true").spawn().unwrap();
+            assert!(gone.wait().unwrap().success());
+            gone.id()
+        } else {
+            id
+        };
         let stamp = scratch.0.join(format!("{arm}.pid"));
-        new_file(&stamp, format!("{id}\n").as_bytes()).unwrap();
+        new_file(&stamp, format!("{named}\n").as_bytes()).unwrap();
         let began = Instant::now();
-        let ended = std::panic::catch_unwind(|| end_holder(&stamp, &token));
+        let ended = std::panic::catch_unwind(|| end_holder(&stamp, &token, &end));
         assert!(began.elapsed() < Duration::from_secs(4), "{arm}");
         assert_eq!(ended.is_ok(), arm == "owned", "{arm}");
-        let taken = if arm == "foreign" {
+        let taken = if arm == "owned" {
+            libc::SIGKILL
+        } else {
             let pin = Pinned::unreaped(id);
             let sent = pin.signal(libc::SIGTERM);
             pin.released();
             assert!(
                 matches!(sent, Ok(true)),
-                "the foreign holder stands: {sent:?}"
+                "the {arm} holder stands: {sent:?}"
             );
             libc::SIGTERM
-        } else {
-            libc::SIGKILL
         };
         let child = holder.child.as_mut().expect("the fixture holds its child");
         let status = process::exited_within(child, REAP, None).unwrap();
@@ -3163,7 +3205,7 @@ fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
             "end of file" => concat!(
                 "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf held\n/usr/bin/sleep 0.2\n",
                 "( n=0; while kill -0 \"$$\" 2>/dev/null; do ",
-                "[ \"$n\" -lt 500 ] || exit 98; /usr/bin/sleep .01; n=$((n+1)); done ) &\n",
+                "[ \"$n\" -lt 500 ] || exit 98; /usr/bin/sleep .01; n=$((n+1)); done ) 3>holder.end &\n",
                 "printf '%s\\n' \"$!\" > holder.pid\nexit 0\n",
             ),
             _ => "#!/bin/sh\nset -C; printf '%s\\n' \"$$\" > java.pid\nprintf timely\n",
@@ -3184,11 +3226,12 @@ fn the_supervisor_fails_a_late_exit_and_a_late_end_of_file_each_alone() {
                 Duration::ZERO
             }
         });
+        let end = holder_end(&scratch.0.join("holder.end"));
         let began = Instant::now();
         let result = job.captured(1024, "made output");
         let spent = began.elapsed();
         if late == "end of file" {
-            end_holder(&scratch.0.join("holder.pid"), &scratch.0);
+            end_holder(&scratch.0.join("holder.pid"), &scratch.0, &end);
         }
         assert!(spent < Duration::from_secs(8), "{late}");
         assert!(hold.seen().is_some(), "{late}: the clock's gate opened");
@@ -3236,7 +3279,7 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
     let case = Case::new("bounded", "M.cfg", "M", "M.tla", &[]);
     let env = java(
         &scratch.0,
-        "#!/bin/sh\ncase $5 in tla2sany.SANY) set -C; printf '%s\\n' \"$$\" > java.pid; printf '%s\\n' 'Semantic processing of module M'; /usr/bin/sleep 10 & printf '%s\\n' \"$!\" > holder.pid; exit 0;; tlc2.TLC) exit 97;; *) exit 98;; esac\n",
+        "#!/bin/sh\ncase $5 in tla2sany.SANY) set -C; printf '%s\\n' \"$$\" > java.pid; printf '%s\\n' 'Semantic processing of module M'; /usr/bin/sleep 10 3>../../holder.end & printf '%s\\n' \"$!\" > holder.pid; exit 0;; tlc2.TLC) exit 97;; *) exit 98;; esac\n",
     );
     let limit = Duration::from_millis(500);
     let limits = Limits {
@@ -3245,10 +3288,11 @@ fn a_held_sany_output_ends_the_case_at_the_sany_deadline() {
     };
     let case_dir = output.join("bounded");
     let hold = hold_clock(reaped(case_dir.join("java.pid")), move |_| limit / 2);
+    let end = holder_end(&scratch.0.join("holder.end"));
     let began = Instant::now();
     let result = made_run(&case, (&source, &output), &env, limits);
     let spent = began.elapsed();
-    end_holder(&case_dir.join("holder.pid"), &scratch.0);
+    end_holder(&case_dir.join("holder.pid"), &scratch.0, &end);
     let error = result.unwrap_err();
     assert!(spent < Duration::from_secs(5));
     assert_eq!(
