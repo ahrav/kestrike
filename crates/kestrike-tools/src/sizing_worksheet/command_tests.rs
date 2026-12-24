@@ -25,7 +25,7 @@ use crate::measurement_frame::{Sources, load};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::sizing_worksheet::check_support::command_support::{
-    OneTree, input, made, one_tree, recorded,
+    OneTree, below, input, made, one_tree, recorded,
 };
 use crate::sizing_worksheet::check_support::word;
 use crate::sizing_worksheet::evaluate_support::self_test_text;
@@ -138,6 +138,9 @@ impl Inputs {
             added(&path, text.as_bytes());
         }
         let evidence = members(recorded("evidence"));
+        for (name, _) in evidence.iter() {
+            below(&name.to_string());
+        }
         let recorded_receipt = word(evidence.get("f3").expect("the evidence holds the receipt"));
         let judge = about("measurement_frame_sha256");
         assert_eq!(recorded_receipt.matches(&judge).count(), 1);
