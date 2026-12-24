@@ -5,7 +5,8 @@
 //!
 //! The stand-in writer of the fixture module: a file that [`executable_beside`]
 //! wrote starts while a copy of this process lives that the call's step forked
-//! ahead of the writer's child.
+//! ahead of the writer's child, and the module's copy of the writer has the
+//! text of the measurement cell's.
 
 use std::any::Any;
 use std::fs;
@@ -579,6 +580,28 @@ fn a_copy_forked_during_a_write_busies_a_file_this_process_wrote_and_not_one_the
              beside the copy, the kill ended the copy)"
         );
     });
+}
+
+/// The text of the function `written_by_a_child` in `source`, from its signature's line to its last line.
+fn writer_text(source: &str) -> &str {
+    let from = source
+        .find("pub(super) fn written_by_a_child(")
+        .expect("the signature's line");
+    let length = source[from..].find("\n}\n").expect("the last line") + 2;
+    &source[from..from + length]
+}
+
+/// The fixture module's `written_by_a_child` has the text of the measurement cell's, line for line. The case
+/// that forks a copy beside the writer runs this module's copy, and the cell's binding cases write their
+/// stand-ins through the cell's, so what that case shows holds for the cell's helper while the two texts are
+/// equal.
+#[test]
+fn the_fixture_module_s_stand_in_writer_has_the_text_of_the_cell_s() {
+    let here = writer_text(include_str!("fixture.rs"));
+    let cell = writer_text(include_str!(
+        "../storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs"
+    ));
+    assert_eq!(here, cell);
 }
 
 /// Expiry tests use `BRIEF` as the wait bound.

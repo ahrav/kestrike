@@ -245,6 +245,10 @@ pub(super) fn keeps_ended_children(action: &libc::sigaction) -> bool {
 ///
 /// `forked` gives `SIGCHLD` its default action, so an ended copy keeps its process ID until the guard reaps
 /// it. Dropping the guard kills and reaps the copy and restores the earlier action.
+///
+/// At most one `Sleeper` lives in the process at a time, and while it lives nothing else changes the action
+/// of `SIGCHLD` or reaps the copy: each guard restores the action it found, and a guard that finds `SIGCHLD`
+/// ignored at its end kills no copy.
 pub(super) struct Sleeper {
     copy: libc::pid_t,
     earlier: libc::sigaction,

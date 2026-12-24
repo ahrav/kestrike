@@ -360,19 +360,51 @@ pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
     child?.wait()
 }
 
-// The writer's text stands in the measurement cell's directory: the cell's binding cases write their
-// stand-ins with it, and that directory also builds in a second tree, whose bind module holds no
-// stand-in writer.
+/// The bind module's copy of the stand-in writer of the measurement cell's binding cases, for the case
+/// that forks a copy of the process beside the writer. The function's text is that of
+/// `storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs`, whose comment states what the
+/// call does, what the caller owes and when it panics. Two copies stand because the cell's directory
+/// also builds in a second tree, whose bind module holds no stand-in writer, and because the tree's
+/// source scans refuse a file that two modules take in.
+/// `the_fixture_module_s_stand_in_writer_has_the_text_of_the_cell_s` holds the two texts equal.
 #[cfg(test)]
-include!("../storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs");
+pub(super) fn written_by_a_child(
+    path: &std::path::Path,
+    text: &str,
+    run: impl FnOnce(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+) {
+    let staged = path.with_added_extension("staged");
+    let mut writer = std::process::Command::new("/bin/sh");
+    writer
+        .args(["-c", r#"set -C; printf %s "$1" > "$2""#, "sh", text])
+        .arg(&staged)
+        .env_clear();
+    let ended = run(&mut writer)
+        .unwrap_or_else(|error| panic!("the writer of {}: {error}", path.display()));
+    assert!(
+        ended.status.success(),
+        "the writer of {} ended with {}: {}",
+        path.display(),
+        ended.status,
+        String::from_utf8_lossy(&ended.stderr)
+    );
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&staged, mode).unwrap();
+    std::fs::rename(&staged, path).unwrap();
+}
 
-/// Writes `text` to `path` as a file of mode 0755 through `written_by_a_child`, whose child
+/// Writes `text` to `path` as a file of mode 0755 through [`written_by_a_child`], whose child
 /// [`output_quiet`] starts. `beside` runs ahead of that start, so what it leaves lives beside the
 /// child from the child's start to its end.
 ///
+/// `output_quiet` takes the spawn guard itself. The caller therefore holds no guard of
+/// [`spawn_quiet`], which its thread would take a second time without return, and neither the caller
+/// nor what `beside` leaves holds a membership of [`LIVE`], which the start would wait out to its
+/// bound and then panic.
+///
 /// # Panics
 ///
-/// As `written_by_a_child` does.
+/// As [`written_by_a_child`] does.
 #[cfg(test)]
 pub(super) fn executable_beside(path: &Path, text: &str, beside: impl FnOnce()) {
     written_by_a_child(path, text, |writer| {

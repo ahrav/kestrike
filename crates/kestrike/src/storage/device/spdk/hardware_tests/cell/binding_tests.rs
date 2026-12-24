@@ -5483,8 +5483,33 @@ fn ahead_on_path(dirs: &[&std::path::Path]) -> Option<std::ffi::OsString> {
 
 mod stand_in;
 
+/// Writes the stand-in `text` to `path` at mode 0755 through a child that [`output_quiet`] starts.
+/// `output_quiet` takes the spawn guard itself, so the caller holds no guard of [`spawn_quiet`], which its
+/// thread would take a second time without return, and no membership of the count that guard waits on,
+/// which the start would wait out to its bound and then panic.
 fn executable(path: &std::path::Path, text: &str) {
     stand_in::written_by_a_child(path, text, output_quiet);
+}
+
+/// A stand-in that [`executable`] writes over a file this process holds open for writing starts while the
+/// handle is open: the helper puts a new file in place, and this process holds no descriptor that writes
+/// that file. A helper that wrote through `path` would rewrite the held file, whose start the kernel refuses
+/// with `ETXTBSY`. A helper that wrote a new file in this process and renamed it would pass.
+#[test]
+fn a_stand_in_written_over_a_file_held_open_for_writing_starts_while_the_handle_is_open() {
+    let scratch = Scratch::new();
+    let path = scratch.path().join("stand-in");
+    let held = std::fs::File::create(&path).unwrap();
+    executable(&path, "#!/bin/sh\nexit 7\n");
+    let started = output_quiet(&mut std::process::Command::new(&path));
+    drop(held);
+    assert_eq!(
+        started
+            .map(|output| output.status.code())
+            .map_err(|error| error.raw_os_error()),
+        Ok(Some(7)),
+        "the start of the stand-in beside this process's handle on the file it replaced"
+    );
 }
 
 fn held_by(kind: &std::path::Path) -> Vec<(String, String)> {
