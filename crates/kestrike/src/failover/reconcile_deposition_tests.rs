@@ -1492,6 +1492,48 @@ fn the_mark_s_room_at_the_cap_counts_the_leading_run_under_the_end_s_listing() {
 }
 
 #[test]
+fn an_end_whose_standby_has_two_rows_that_differ_commits_nothing_in_either_order() {
+    let owner = shard_record().owner;
+    let (own, standby, other) = (
+        instance_of(owner),
+        instance_of(c_host()),
+        instance_of(d_host()),
+    );
+    let planted = || {
+        let (store, steps, read) = first_witness();
+        rewrite_volume(&store, |volume| {
+            let seq = volume.live(c_host()).unwrap();
+            let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = None;
+            volume.push(EventKind::Ended, d_host(), ERA).unwrap();
+            volume.events.last_mut().unwrap().instance = Some(other);
+        });
+        (store, steps, read)
+    };
+    let gate = StandbyGate::qualified();
+    let (own_row, right, wrong) = (
+        row(owner, own),
+        row(c_host(), standby),
+        row(c_host(), other),
+    );
+    let listing = rows_of(&[own, other]);
+    for rows in [[own_row, wrong, right], [own_row, right, wrong]] {
+        let (store, mut steps, read) = planted();
+        let (before, written) = (volume_now(&store), commits(&store));
+        let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &listing);
+        assert_eq!(ended, Err(ReconcileError::Stale), "{rows:?}");
+        assert_eq!(commits(&store), written, "{rows:?}: a commit");
+        assert_eq!(volume_now(&store), before, "{rows:?}");
+    }
+    let (store, mut steps, read) = planted();
+    let written = commits(&store);
+    let (rows, listing) = ([own_row, right], rows_of(&[own, standby]));
+    let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &listing);
+    assert_eq!(ended, Ok(()), "the standby's one row, listed");
+    assert_eq!(commits(&store), written.map(|commits| commits + 1));
+}
+
+#[test]
 fn a_host_whose_two_events_leave_is_admitted_and_one_whose_mark_stays_alone_reads_own_entry() {
     use crate::failover::standbys::{Attach, Closed};
     use EventKind::{Detach, Gone};
