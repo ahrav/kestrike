@@ -785,7 +785,8 @@ type Declaration = Result<(String, String, Vec<String>), String>;
 /// for its paths, since the macro `chaos` fires in test builds and the
 /// catalog guard reads `src` alone: a `path` or an `include!` there that
 /// leaves `src` is a finding, in the followed form too, and so is each
-/// `path` the walk does not read. The skipped ranges of a file outside
+/// `path` the walk does not read and an `include!` with no string literal.
+/// The skipped ranges of a file outside
 /// `src` are passed by whole.
 fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
     let (file, tokens) = (unit.file, &unit.tokens);
@@ -851,9 +852,14 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
                 })
             }
             ("include", Some("!"), _) => {
-                let included = literal_after(unit.source, tokens[i]).unwrap_or("");
+                let literal = literal_after(unit.source, tokens[i]);
+                let included = literal.unwrap_or("");
                 let target = resolved(parent(file), included).filter(|target| !outside(target));
                 Some(match target {
+                    // Outside a skipped range such a call resolves to no file.
+                    _ if gated && literal.is_none() => Err(format!(
+                        "{file}: `include!` names no string literal, which the walk does not read"
+                    )),
                     _ if included.contains('\\') => Err(format!(
                         "{file}: `include!` names a file with a backslash, which the walk does not read"
                     )),
@@ -1061,6 +1067,9 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
             continue;
         }
         let tokens = tokens(source);
+        if dropped_line(source) {
+            found.push(format!("{file}: {DROPPED_LINE}"));
+        }
         let unit = Compiled {
             file,
             source,
@@ -2281,10 +2290,13 @@ fn each_attempt_fixture_fails_its_own_rule() {
     // whose `path` moves the directory its own declarations resolve
     // against. A test-only `path` that stays under `src` is none, also where
     // it would leave `src` from the file's directory and stays under it from
-    // the inline module that holds it. A walk that passed such a declaration
-    // by would leave the file it names to no guard.
+    // the inline module that holds it. An `include!` there with no string
+    // literal is a finding, and so is a first line that the compiler drops
+    // in a file only a test build compiles. A walk that passed such a
+    // declaration by would leave the file it names to no guard.
     let tests_file = "#[path = \"../../benches/probe/entry.rs\"]\nmod probe;";
-    let gated: [Gated<'_>; 6] = [
+    let dropped = format!("#!/*\n{tests_file}");
+    let gated: [Gated<'_>; 8] = [
         (
             "#[cfg(test)]\n#[path = \"../../benches/probe/entry.rs\"]\nmod probe;",
             &[],
@@ -2314,6 +2326,18 @@ fn each_attempt_fixture_fails_its_own_rule() {
             "#[cfg(test)]\nfn t() { include!(\"../../benches/probe/entry.rs\"); }",
             &[],
             &["storage/mod.rs: `include!` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\nfn t() { include!(concat!(\"../../benches/probe/\", \"entry.rs\")); }",
+            &[],
+            &["storage/mod.rs: `include!` names no string literal, which the walk does not read"],
+        ),
+        (
+            "#[cfg(test)]\nmod tests;",
+            &[("storage/tests.rs", dropped.as_str())],
+            &[
+                "storage/tests.rs: a first line `#!` that opens no inner attribute, which the compiler drops",
+            ],
         ),
     ];
     assert_eq!(
