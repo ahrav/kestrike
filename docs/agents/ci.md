@@ -60,7 +60,7 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the nine cases of the kernel crate's suite
+   own user namespace, so the twelve cases of the kernel crate's suite
    that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
    `not run` path held and pass without their bodies.
    The same holds for seven cases of
@@ -129,7 +129,7 @@ Pull requests and pushes to `main` run, in dependency order:
    which those lanes run in the library's target by name, and the tests of
    `host`, whose `mod.rs` hands them to that target with no module that
    defines its own; and
-   `storage_unit`, which holds the tests of `storage` but those of the 35
+   `storage_unit`, which holds the tests of `storage` but those of the 36
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs, and
    whose commands the binary `kestrike-measure` runs in each measurement once
@@ -2373,7 +2373,13 @@ source file outside plain text, a runbook file outside
 `docs/runbooks/failover/` or in another spelling, rehearsal `paths` that name
 no anchor of the file, an index entry whose alarms are not the present
 catalog's rows that link it, a VERIFIED entry without a MET tabletop rehearsal
-naming at least one path, or without each action source's SHA-256, and a
+naming at least one path, or without each action source's SHA-256, an entry
+that reads VERIFIED, with no stale reason, while its `paths` leave out the
+anchor of a `### Step` heading of its file (an entry that reads VERIFIED WITH
+LIMITATIONS may, and a step added after the rehearsal reads the entry STALE), an
+entry that reads VERIFIED over a page with a line that looks like a step
+heading and is none the step rule counts, as "Recording a rehearsal" of
+`docs/runbooks/failover/README.md` states both forms, and a
 rehearsal executed by its author, and a paging catalog row whose `runbook`
 names no index entry. It lists a runbook whose bytes, or whose action source's bytes,
 changed after verification as STALE, and so one whose linked sections of
@@ -2381,7 +2387,7 @@ changed after verification as STALE, and so one whose linked sections of
 gone, since the verified digest covers the runbook and the README sections it
 links. The digest also holds the SHA-256 of each production source file those
 sections cite, with the declaration each such section anchors in it, so a
-change to such a file after an entry's rehearsal, or a declaration moved to
+change to such a file after an entry's digest was recorded, or a declaration moved to
 another section, reads that entry STALE; `check` refuses a README that cites a production source the
 `sections` list does not anchor, and a listed source its section does not
 cite. The digest covers the whole README for a link that names no section.
@@ -2406,7 +2412,7 @@ outside ASCII).
 A tabletop alone lifts no gate for such an entry.
 A standing reason also stays while the gate is unlifted, since `check`
 holds no inventory of operator actions; `judge` grades a lift of `runbooks`
-against the runbook and operator-procedures items. It lists each null
+against the runbook items, `runbook-coverage` and operator-procedures. It lists each null
 `max_age_days` as POLICY UNDEFINED under `evidence-age`, each not-applicable
 item without an approver under `authority`, and, while the alarm catalog is
 absent, `monitors` open with the alarm cross-check skipped. While the catalog
@@ -2571,9 +2577,21 @@ all read not applicable with an approver has no run record graded and needs
 none. The package digest leaves `judge` out, so a package
 that gains a judge stales no run record. Each grade read
 from a run record is marked `run_record_graded`. A reviewer entry names the release
-revision it graded and reads STALE under another. The inputs name each
-runbook's rehearsal record by its file, and `judge` compares the SHA-256 of
-its bytes with the digest the index entry records. `--output` names a new
+revision it graded and reads STALE under another. The inputs name the
+rehearsal record of a runbook whose index entry records a rehearsal, by its
+file. `judge` refuses, naming the entry, a record supplied for an entry that
+records none, a record it cannot read and a record whose bytes' SHA-256 is
+not the digest the entry records, with both digests. The item
+`runbook-coverage` cites the source `runbooks`: `judge` grades it MISSING
+while the alarm catalog is absent, holds no row or holds a row whose runbook
+has no index entry, naming each such row and, behind them, each runbook of
+the other rows that reads another grade than VERIFIED, and otherwise as the
+worst of the index entries the catalog's rows name, each aged by the item's
+`max_age_days`,
+with every other runbook that keeps the item down named behind the worst
+one's reason. `operator-procedures` cites no source
+and reads MISSING: its criterion speaks of every operator action, and no
+inventory of those actions exists to grade it against. `--output` names a new
 path: `judge` refuses an existing entry there when its check runs ahead of the write. The write reads
 the path again and refuses an entry that is no regular file; its rename replaces a regular file another
 writer makes there after `judge`'s check, and a rename onto a directory is a fault. The operator
@@ -2583,10 +2601,19 @@ receipt with each
 grade, the unresolved items per domain, each class's cells by evidence kind,
 each open gate with its owner, its lifting condition and its reasons, the
 exception register, `recommended_verdict` and `ready`. On
-the committed record with no evidence every applicable item reads MISSING and
-the verdict NOT READY. The register rejects an exception for a floor item,
+the committed record with no evidence every applicable item reads MISSING,
+but for `runbook-coverage`, which reads UNVERIFIED while an entry the alarm
+catalog's rows name is DRAFT, and the verdict reads NOT READY. The register rejects an exception for a floor item,
 and a null authority reads NOT READY. `judge` exits 0 only for READY with no
-open gate and no lift the evidence contradicts. Like `check`, it needs the
+open gate and no lift the evidence contradicts. An inputs file that a rule of
+the inputs check refuses ends `judge` at exit 2 with two lines on standard
+error: the rule's sentence, and `readiness: the inputs file: ` with the member
+at fault as a path from the file's top, what it holds and what it takes, as
+`reviews[0].grade holds 'PASS', where it takes one of VERIFIED, FAILED, STALE,
+MISSING and UNVERIFIED`; a list's entries count from 0. `check` and `judge`
+write such a second line, `readiness: the runbook index: `, behind the refusal
+of an index entry's `verified_revision` that is no commit and of a `rehearsal`
+of other keys than the five it takes. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files and the committed
 evidence from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another

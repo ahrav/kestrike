@@ -1011,7 +1011,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
             .map_err(|e| format!("epoch {epoch}: {e}"))?;
         // The suffix-only replay and each checkpoint entry's patch fate compose the batch replay's entries; the ghost's
         // check runs first, so a planted defect it catches reports the ghost's property.
-        let (live, _, patch) = super::delta_replay::patch(
+        let (live, _, patch, _) = super::delta_replay::patch(
             crate::storage::device::BlockWrite::Atomic,
             reader,
             (&layout(blocks), &super::delta_replay_tests::limits()),
