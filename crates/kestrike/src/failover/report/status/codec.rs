@@ -20,7 +20,7 @@ use crate::failover::report::{
     Envelope, KeptBoot, Members, ReportError, SealError, WriterId, admit, authenticated, field,
     flag, flagged, take_writer,
 };
-use crate::failover::rollout::{Reason, State};
+use crate::failover::rollout::{Reason, State, published};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::MAX_HOSTS;
 use crate::net::ownership::Shard;
@@ -289,19 +289,10 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     f.counts(&mut part.events.alarms)
 }
 
-/// Whether the gate's state and reason form a pair the gate emits: no reason without a state, `NoWave` with `Idle`
-/// alone and `Idle` with it alone, a reason beside `Held` and `Halted`, and none beside `Admitting` and `Done`.
-/// `Verifying` reads with or without a reason. `HostMove` and `Owns` are command-only reasons. `Inventory` reads
-/// beside `Held` alone, where `Gate::advance` holds on a candidate or a retry that the check refused `Inventory`.
 fn paired(state: Option<State>, reason: Option<Reason>) -> bool {
-    match (state, reason) {
-        (None, reason) => reason.is_none(),
-        (Some(State::Idle), reason) => reason == Some(Reason::NoWave),
-        (Some(state), Some(Reason::Inventory)) => state == State::Held,
-        (Some(_), Some(Reason::NoWave | Reason::HostMove | Reason::Owns)) => false,
-        (Some(State::Held | State::Halted), reason) => reason.is_some(),
-        (Some(State::Admitting | State::Done), reason) => reason.is_none(),
-        (Some(State::Verifying), _) => true,
+    match state {
+        None => reason.is_none(),
+        Some(state) => published(state, reason),
     }
 }
 

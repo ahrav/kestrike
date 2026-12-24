@@ -1473,66 +1473,84 @@ fn a_status_outside_its_length_bounds_refuses_before_the_key() {
     assert!(StatusReader::default().accept(&bytes, key_of).is_ok());
 }
 
-/// The gate's state and reason seal only as a pair the gate emits. Every pair of advance, retry and an unobserved tick
-/// seals, and a reader accepts the status with the pair as sealed. A reason without a state, no-wave outside idle, idle
-/// beside another reason or none, held or halted without a reason, and admitting or done with one refuse as a field.
 #[test]
 fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
-    use crate::failover::rollout::{Reason, State};
+    use crate::failover::rollout::{Reason as R, State};
     let seal = |state, reason| {
         let mut part = sample(1, 0);
         part.gate_state = state;
         part.gate_reason = reason;
         writer().seal(std::slice::from_ref(&part), SEALED, 0)
     };
-    let legal = [
-        (None, None),
-        (Some(State::Idle), Some(Reason::NoWave)),
+    let waits = [R::Busy, R::HostCap, R::HandoffCap, R::Spacing, R::Canary];
+    let holds = [
+        R::Rebuilding,
+        R::Authorization,
+        R::Busy,
+        R::NoStandby,
+        R::Enrolling,
+        R::StandbyInFlight,
+        R::Headroom,
+        R::Placement,
+        R::OwnerInFlight,
+        R::OwnerNotServing,
+        R::Roll,
+        R::Stale,
+        R::Store,
+        R::ControlPlane,
+        R::Hosts,
+        R::Resumed,
+        R::Moved,
+        R::Inventory,
+    ];
+    let halts = [
+        R::Digest,
+        R::Incompatible,
+        R::RestartRefused,
+        R::Takeover,
+        R::Withdrawal,
+        R::LoadDamage,
+        R::StoreRegression,
+        R::ReplacementHeld,
+        R::ProgressUnverified,
+        R::ResumedTwice,
+    ];
+    let beside = |state, reasons: &[R]| -> Vec<(Option<State>, Option<R>)> {
+        let pairs = reasons.iter().map(|&reason| (Some(state), Some(reason)));
+        pairs.collect()
+    };
+    let mut published = vec![
+        (Some(State::Idle), Some(R::NoWave)),
         (Some(State::Admitting), None),
         (Some(State::Verifying), None),
-        (Some(State::Verifying), Some(Reason::HostCap)),
-        (Some(State::Held), Some(Reason::Store)),
-        (Some(State::Held), Some(Reason::Rebuilding)),
-        (Some(State::Held), Some(Reason::Inventory)),
-        (Some(State::Halted), Some(Reason::ProgressUnverified)),
         (Some(State::Done), None),
     ];
-    for (state, reason) in legal {
-        let read = seal(state, reason).map(|bytes| {
-            let accepted = StatusReader::default().accept(&bytes, key_of);
-            accepted.map(|status| (status.zones[0].gate_state, status.zones[0].gate_reason))
-        });
-        assert_eq!(read, Ok(Ok((state, reason))), "{state:?} {reason:?}");
+    published.extend(beside(State::Verifying, &waits));
+    published.extend(beside(State::Held, &holds));
+    published.extend(beside(State::Halted, &halts));
+    assert_eq!(published.len(), 37, "the pairs a gate tick publishes");
+    let states = std::iter::once(None).chain(State::ALL.map(Some));
+    let mut sealed = 0;
+    for state in states {
+        for reason in std::iter::once(None).chain(R::ALL.map(Some)) {
+            let pair = (state, reason);
+            let read = seal(state, reason).map(|bytes| {
+                let accepted = StatusReader::default().accept(&bytes, key_of);
+                accepted.map(|status| (status.zones[0].gate_state, status.zones[0].gate_reason))
+            });
+            if published.contains(&pair) || pair == (None, None) {
+                assert_eq!(read, Ok(Ok(pair)), "{pair:?}");
+                sealed += 1;
+            } else {
+                let refused = Err(SealError::Field(ReportError::Field));
+                assert_eq!(read, refused, "{pair:?}");
+            }
+        }
     }
-    let refused = [
-        (None, Some(Reason::Store)),
-        (Some(State::Halted), Some(Reason::NoWave)),
-        (Some(State::Held), Some(Reason::NoWave)),
-        (Some(State::Verifying), Some(Reason::NoWave)),
-        (Some(State::Idle), None),
-        (Some(State::Idle), Some(Reason::Store)),
-        (Some(State::Held), None),
-        (Some(State::Halted), None),
-        (Some(State::Admitting), Some(Reason::Busy)),
-        (Some(State::Done), Some(Reason::Canary)),
-        (Some(State::Held), Some(Reason::HostMove)),
-        (Some(State::Halted), Some(Reason::HostMove)),
-        (Some(State::Verifying), Some(Reason::HostMove)),
-        (Some(State::Held), Some(Reason::Owns)),
-        (Some(State::Halted), Some(Reason::Owns)),
-        (Some(State::Verifying), Some(Reason::Owns)),
-        (Some(State::Halted), Some(Reason::Inventory)),
-        (Some(State::Verifying), Some(Reason::Inventory)),
-        (Some(State::Admitting), Some(Reason::Inventory)),
-        (Some(State::Done), Some(Reason::Inventory)),
-        (Some(State::Idle), Some(Reason::Inventory)),
-        (None, Some(Reason::Inventory)),
-    ];
-    for (state, reason) in refused {
-        assert_eq!(
-            seal(state, reason).err(),
-            Some(SealError::Field(ReportError::Field)),
-            "{state:?} {reason:?}"
-        );
-    }
+    assert_eq!(sealed, 38, "the 37 pairs and the closed phase");
+    let unpublished = seal(Some(State::Verifying), Some(R::NoStandby));
+    assert_eq!(
+        unpublished.err(),
+        Some(SealError::Field(ReportError::Field))
+    );
 }

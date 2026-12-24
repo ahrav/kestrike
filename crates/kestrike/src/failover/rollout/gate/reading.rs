@@ -134,3 +134,45 @@ impl Gate {
         }
     }
 }
+
+/// Returns `true` if [`Gate::tick`] or [`Gate::unobserved`] can return `state` paired with `reason`.
+pub fn published(state: State, reason: Option<Reason>) -> bool {
+    use Reason as R;
+    let Some(reason) = reason else {
+        return matches!(state, State::Admitting | State::Verifying | State::Done);
+    };
+    let beside: &[State] = match reason {
+        R::NoWave => &[State::Idle],
+        R::Busy => &[State::Verifying, State::Held],
+        R::HostCap | R::HandoffCap | R::Spacing | R::Canary => &[State::Verifying],
+        R::Rebuilding
+        | R::Authorization
+        | R::NoStandby
+        | R::Enrolling
+        | R::StandbyInFlight
+        | R::Headroom
+        | R::Placement
+        | R::OwnerInFlight
+        | R::OwnerNotServing
+        | R::Roll
+        | R::Stale
+        | R::Store
+        | R::ControlPlane
+        | R::Hosts
+        | R::Resumed
+        | R::Moved
+        | R::Inventory => &[State::Held],
+        R::Digest
+        | R::Incompatible
+        | R::RestartRefused
+        | R::Takeover
+        | R::Withdrawal
+        | R::LoadDamage
+        | R::StoreRegression
+        | R::ReplacementHeld
+        | R::ProgressUnverified
+        | R::ResumedTwice => &[State::Halted],
+        R::Order | R::Unknown | R::Halted | R::Receipts | R::HostMove | R::Owns => &[],
+    };
+    beside.contains(&state)
+}

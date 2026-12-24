@@ -210,7 +210,7 @@ use crate::net::ownership::{Shard, ShardGeneration};
 
 mod reading;
 
-pub use reading::{ABANDONED_MAX, Abandoned, Installed, Reading};
+pub use reading::{ABANDONED_MAX, Abandoned, Installed, Reading, published};
 
 /// One color of one zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
