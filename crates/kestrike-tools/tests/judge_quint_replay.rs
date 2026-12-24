@@ -4453,6 +4453,25 @@ fn a_digest_token_that_names_a_fifo_is_refused_by_its_path() {
     let panicked = ended.expect_err("a digest of a fifo is refused");
     let said = panicked.downcast_ref::<String>();
     assert_eq!(said.expect("a sentence"), "fifo is no regular file");
+    rooted.directory("held");
+    rooted.file("held/file", "x");
+    rooted.link("link", "empty");
+    rooted.link("linked", "held");
+    let looped = std::io::Error::from_raw_os_error(libc::ELOOP);
+    for (token, refusal) in [
+        ("<sha256:link>", format!("link: {looped}")),
+        (
+            "<sha256:linked/file>",
+            "linked/file runs through the link linked".to_owned(),
+        ),
+    ] {
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            expanded(token, &rooted, &document.fixture)
+        }));
+        let panicked = ended.expect_err("a digest through a link is refused");
+        let said = panicked.downcast_ref::<String>();
+        assert_eq!(said.expect("a sentence"), &refusal);
+    }
 }
 
 #[test]
