@@ -1359,7 +1359,7 @@
   {"case": "a_committed_activation_counts_the_restart_grace_of_a_role_with_no_status_from_its_first_sync",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "1", "field": "Action"}],
-   "in": ["the agent's table holds no status, has a span of its own under the same 60 s: the agent counts it from the first sync of the role's current run of consecutive mentions to its receipt of the first status of that volume (`unreported`, set in `Agent::sync` and cleared in `Agent::receive`).",
+   "in": ["the agent's table holds no status, has a span of its own under the same 60 s: while the role stays so named, the agent counts from the first sync of its current unreported run to receipt of the first status it keeps for that role (`unreported`, set in `Agent::sync` and cleared in `Agent::receive`).",
           "That sum does not pass `RESTART_GRACE_US` either, or the change names it and accepts that effect."]},
   {"case": "a_committed_activation_counts_the_restart_grace_of_a_role_with_no_status_from_its_first_sync",
    "document": "docs/runbooks/failover/RB-activation.md",
