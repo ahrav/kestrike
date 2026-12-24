@@ -1152,16 +1152,16 @@ fn ended(
     let both = !verdict.is_empty() && !lines.is_empty();
     if both && bounded(shared) == Some(true) {
         bounded(move || {
-            written(std::io::stdout(), &verdict);
-            written(std::io::stderr(), &lines);
+            let _ = written(std::io::stdout(), &verdict);
+            let _ = written(std::io::stderr(), &lines);
         });
         return status;
     }
     if !lines.is_empty() {
-        bounded(move || written(std::io::stderr(), &lines));
+        handed(std::io::stderr, lines);
     }
     if !verdict.is_empty() {
-        bounded(move || written(std::io::stdout(), &verdict));
+        handed(std::io::stdout, verdict);
     }
     status
 }
@@ -1197,17 +1197,21 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 static HELPERS: kept_threads::Kept<()> = kept_threads::Kept::new();
 
 fn bounded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    helped(work).ok().flatten()
+}
+
+fn helped<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<Option<T>> {
     let (done, wait) = std::sync::mpsc::sync_channel(1);
     let helper = std::thread::Builder::new().name("kestrike-bind-end".to_owned());
     #[expect(
         clippy::disallowed_methods,
         reason = "kestrike-bind's entry point runs outside simulation, and the helper bounds its wait on the stream"
     )]
-    let helper = helper
-        .spawn(move || {
-            let _ = done.send(work());
-        })
-        .ok()?;
+    let helper = helper.spawn(move || {
+        let _ = done.send(work());
+    })?;
     let value = wait.recv_timeout(PATIENCE);
     match value {
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -1215,43 +1219,95 @@ fn bounded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Opti
         }
         _ => kept_threads::forget_payload(helper.join()),
     }
-    value.ok()
+    Ok(value.ok())
+}
+
+fn handed<S: std::os::fd::AsFd + std::io::Write + 'static>(stream: fn() -> S, text: String) {
+    let text = std::sync::Arc::<str>::from(text);
+    let lines = std::sync::Arc::clone(&text);
+    if helped(move || written(stream(), &lines)).is_err() {
+        let _ = unhelped(&mut stream(), &text);
+    }
+}
+
+const PART: usize = 4096;
+
+fn unhelped(
+    stream: &mut (impl std::os::fd::AsFd + std::io::Write),
+    text: &str,
+) -> std::io::Result<()> {
+    let parts = text.len().div_ceil(PART).max(1);
+    let share = PATIENCE.as_millis() / u128::try_from(parts).unwrap_or(u128::MAX);
+    let wait = libc::c_int::try_from(share.max(1)).unwrap_or(libc::c_int::MAX);
+    for part in text.as_bytes().chunks(PART) {
+        let ready = loop {
+            match room(stream.as_fd(), wait) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                ready => break ready?,
+            }
+        };
+        if !ready {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        stream.write_all(part)?;
+        stream.flush()?;
+    }
+    Ok(())
+}
+
+fn room(stream: std::os::fd::BorrowedFd<'_>, wait: libc::c_int) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd as _;
+    let mut descriptor = libc::pollfd {
+        fd: stream.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `descriptor` is one initialized `pollfd` that names this file's open descriptor, and `poll`
+    // reads and writes that one entry.
+    match unsafe { libc::poll(&raw mut descriptor, 1, wait) } {
+        -1 => Err(std::io::Error::last_os_error()),
+        0 => Ok(false),
+        _ => Ok(true),
+    }
+}
+
+fn written(mut stream: impl std::os::fd::AsFd + std::io::Write, text: &str) -> std::io::Result<()> {
+    let Ok(sink) = stream.as_fd().try_clone_to_owned() else {
+        return unhelped(&mut stream, text);
+    };
+    drained(std::fs::File::from(sink), text)
 }
 
 #[expect(
     clippy::disallowed_methods,
     reason = "kestrike-bind's entry point runs outside simulation, and the deadline bounds the helper's wait for room"
 )]
-fn written(stream: impl std::os::fd::AsFd, text: &str) {
-    use std::os::fd::AsRawFd as _;
-    let Ok(sink) = stream.as_fd().try_clone_to_owned() else {
-        return;
-    };
-    let mut sink = std::fs::File::from(sink);
+fn drained(mut sink: std::fs::File, text: &str) -> std::io::Result<()> {
+    use std::os::fd::AsFd as _;
     let until = std::time::Instant::now() + PATIENCE;
     let mut rest = text.as_bytes();
     while !rest.is_empty() {
         match std::io::Write::write(&mut sink, rest) {
-            Ok(0) => return,
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
             Ok(taken) => rest = &rest[taken..],
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 let left = until.saturating_duration_since(std::time::Instant::now());
                 let wait = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
-                let mut descriptor = libc::pollfd {
-                    fd: sink.as_raw_fd(),
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
-                // SAFETY: `descriptor` is one initialized `pollfd` that names this file's open descriptor, and `poll`
-                // reads and writes that one entry.
-                if wait == 0 || unsafe { libc::poll(&raw mut descriptor, 1, wait) } == 0 {
-                    return;
+                if wait == 0 {
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
+                match room(sink.as_fd(), wait) {
+                    Ok(true) => {}
+                    Ok(false) => return Err(std::io::ErrorKind::TimedOut.into()),
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(error) => return Err(error),
                 }
             }
-            Err(_) => return,
+            Err(error) => return Err(error),
         }
     }
+    Ok(())
 }
 
 fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, ExitCode> {
@@ -4591,6 +4647,107 @@ mod tests {
                 (Some(1), Some("kestrike-bind: Changed".to_owned())),
             ],
             "(the exit status, the first line on standard error) of a held lock and of a changed address"
+        );
+    }
+
+    const REFUSED: &str = "kestrike-bind: owner lock: a kept entry\nkestrike-bind: owner lock: another kept entry\n\
+                           kestrike-bind: the release refused\n";
+
+    fn soft_limit(resource: libc::__rlimit_resource_t, soft: libc::rlim_t) -> bool {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is a writable `rlimit` that `getrlimit` fills before `setrlimit` reads it; each call
+        // reads or changes the calling process's own limit.
+        unsafe {
+            libc::getrlimit(resource, &raw mut limit) == 0 && {
+                limit.rlim_cur = soft;
+                libc::setrlimit(resource, &raw const limit) == 0
+            }
+        }
+    }
+
+    fn refused_under(id: &str, name: &str) -> (Option<i32>, String) {
+        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("kestrike-bind-{name}-{}", std::process::id()));
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .expect("premise: a fresh directory of this case");
+        let path = dir.join("stderr");
+        let sink = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let (status, _) = child(id, "failed", sink);
+        let lines = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        (status.code(), lines)
+    }
+
+    #[test]
+    fn a_child_that_can_start_no_thread_writes_each_line_itself() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            assert!(
+                soft_limit(libc::RLIMIT_NPROC, 0),
+                "premise: the child lowers its soft limit of tasks to zero"
+            );
+            released_in_the_child();
+        }
+        let id = "tests::a_child_that_can_start_no_thread_writes_each_line_itself";
+        assert_eq!(refused_under(id, "tasks"), (Some(1), REFUSED.to_owned()));
+    }
+
+    #[test]
+    fn a_child_that_can_open_no_descriptor_writes_each_line_itself() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            assert!(
+                soft_limit(libc::RLIMIT_NOFILE, 3),
+                "premise: the child lowers its soft limit of descriptors to three"
+            );
+            released_in_the_child();
+        }
+        let id = "tests::a_child_that_can_open_no_descriptor_writes_each_line_itself";
+        assert_eq!(
+            refused_under(id, "descriptors"),
+            (Some(1), REFUSED.to_owned())
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the child bounds the wait it measures with host time"
+    )]
+    fn a_failed_poll_ends_the_wait_for_room_with_the_poll_s_own_error() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            let (reader, sink) = full_pipe(false);
+            assert!(
+                soft_limit(libc::RLIMIT_NOFILE, 0),
+                "premise: the child lowers its soft limit of descriptors to zero, under which poll refuses one entry"
+            );
+            a_panic_ends_the_child();
+            let began = std::time::Instant::now();
+            let ended = drained(sink, "x");
+            let spent = began.elapsed();
+            drop(reader);
+            std::process::exit(match ended {
+                Err(error)
+                    if error.raw_os_error() == Some(libc::EINVAL) && spent < PATIENCE / 2 =>
+                {
+                    0
+                }
+                Err(_) => 3,
+                Ok(()) => 4,
+            });
+        }
+        let id = "tests::a_failed_poll_ends_the_wait_for_room_with_the_poll_s_own_error";
+        let (status, _) = child(id, "poll", std::process::Stdio::null());
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "0: EINVAL inside half the patience; 3: another error, or a later end; 4: no error"
         );
     }
 }
