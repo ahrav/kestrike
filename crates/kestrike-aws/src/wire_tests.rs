@@ -865,6 +865,46 @@ fn a_connect_that_fails_ends_the_kept_answer() {
     assert_eq!(server.served.requests(), 1);
 }
 
+static LAPSED_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+fn lapsed_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
+    match LAPSED_LOOKUPS.fetch_add(1, Ordering::SeqCst) {
+        1 => Err(io::ErrorKind::HostUnreachable.into()),
+        _ => loopback_at(target),
+    }
+}
+
+#[test]
+fn a_send_past_the_kept_answers_age_ends_at_a_resolver_that_fails_beside_an_idle_connection() {
+    let server = kept_open();
+    let host = format!("lapsed.invalid:{}", server.address.port());
+    let wire = Https::resolving(lapsed_lookup);
+    let send = || send_to(&wire, &host, Duration::from_secs(1)).0;
+    let lookups = || LAPSED_LOOKUPS.load(Ordering::SeqCst);
+    let began = Instant::now();
+    assert_eq!(send().unwrap().status, 200);
+    thread::sleep(IDLE_AGE / 2);
+    assert_eq!(send().unwrap().status, 200);
+    assert!(began.elapsed() < IDLE_AGE, "{:?}", began.elapsed());
+    assert_eq!(lookups(), 1);
+    let reused = Instant::now();
+    let lapsed = began + IDLE_AGE + Duration::from_millis(300);
+    thread::sleep(lapsed.saturating_duration_since(reused));
+    let unresolved = Lost {
+        at: LostAt::Resolve,
+        kind: io::ErrorKind::HostUnreachable,
+    };
+    assert_eq!(send(), Err(unresolved));
+    assert_eq!(lookups(), 2);
+    assert_eq!(send().unwrap().status, 200);
+    assert!(reused.elapsed() < IDLE_AGE, "{:?}", reused.elapsed());
+    assert_eq!(lookups(), 3);
+    assert_eq!(
+        (server.served.connections(), server.served.requests()),
+        (1, 3)
+    );
+}
+
 fn failed_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
     Err(io::ErrorKind::HostUnreachable.into())
 }
