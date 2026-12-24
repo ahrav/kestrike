@@ -649,6 +649,15 @@ impl Tracked for VolumeRecord {
         matches!(key, Key::Volume(volume) if *volume == self.volume)
     }
 
+    fn observe(
+        &self,
+        _key: Key,
+        version: Version,
+        mark: &mut Watermark,
+    ) -> Result<bool, Regression> {
+        mark.observe_volume(self.volume, version).map(|()| false)
+    }
+
     /// [`Record::decode`], which a test build counts ([`probe::volume_decodes`]).
     #[cfg(test)]
     fn decoded(bytes: Vec<u8>) -> Result<Self, CodecError> {
@@ -1589,5 +1598,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 mod successor_control_tests;
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
+#[cfg(test)]
+mod volume_mark_tests;
 #[cfg(test)]
 mod volume_memo_tests;

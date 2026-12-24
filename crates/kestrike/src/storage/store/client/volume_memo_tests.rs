@@ -19,12 +19,12 @@ use crate::storage::store::{
 };
 use crate::storage::store_tests::{OWNER, SPARE, client, record, seeded};
 
-fn key() -> Key {
+pub(super) fn key() -> Key {
     Key::Volume(record().active)
 }
 
 /// Stores `bytes` under the volume key, over whatever the store holds there, and returns the version they took.
-fn put(store: &Shared, bytes: Vec<u8>) -> Version {
+pub(super) fn put(store: &Shared, bytes: Vec<u8>) -> Version {
     let held = store.0.borrow().current(&key()).map(|item| item.version);
     let write = match held {
         None => Write::Create(bytes),
@@ -50,7 +50,7 @@ fn event(seq: u32, kind: EventKind, on: u64, era: u32) -> AttachmentEvent {
 }
 
 /// A record that names its shard and holds the owner's attach, unbound, at era `era`.
-fn volume(era: u32) -> VolumeRecord {
+pub(super) fn volume(era: u32) -> VolumeRecord {
     VolumeRecord {
         volume: record().active,
         state: VolumeState::Active,
