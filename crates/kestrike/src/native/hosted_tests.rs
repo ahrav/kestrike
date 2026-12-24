@@ -48,8 +48,6 @@ const RECORDED: &str =
     "native::hosted_tests::a_stop_recorded_ahead_of_the_bring_up_is_the_served_start_s_first_stop";
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
 const FAULTED: &str = "native::hosted_tests::a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_one";
-const UNGUARDED: &str =
-    "native::hosted_tests::a_start_the_signal_guard_refuses_gives_its_locks_back";
 const SECOND: &str = "native::hosted_tests::a_second_start_in_one_process_is_refused_at_once_and_leaves_the_first_start_s_handler";
 const STALLED: &str = "native::hosted_tests::a_ready_line_its_stream_does_not_take_leaves_ready_unreported_and_the_start_releases";
 const UNFLUSHED: &str = "native::hosted_tests::a_ready_line_whose_flush_does_not_return_leaves_ready_unreported_and_the_start_releases";
@@ -3402,13 +3400,15 @@ fn lines_of(taken: &Taken) -> Vec<(String, bool)> {
 
 /// A served start under its guard over fresh scripted stages, with `read`
 /// as its count reader, `notify` as its notify socket and `streams` as its
-/// output: its status. Each caller runs in a process of its own.
+/// output: its status. The guard is taken here, as the program's entry
+/// takes it at a start's first act. Each caller runs in a process of its own.
 fn serve_over(
     state: &Path,
     read: impl FnMut() -> Option<Free> + Send + 'static,
     notify: Option<&str>,
     streams: Streams,
 ) -> u8 {
+    let _serving = Serving::try_installed().expect("the start's guard");
     let scene = Arc::new(Scene::default());
     let (kind, start) = start_of("serve", state, ROUTED);
     let locked = Locked {
@@ -3717,31 +3717,6 @@ fn a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_o
             said.iter().all(|(_, stood)| *stood),
             "the end record stood where each line was written: {said:?}"
         );
-        let _ = std::fs::remove_dir_all(&state);
-    });
-}
-
-/// In a process of its own, a start whose SIGTERM guard is refused, here
-/// because another guard of the process stands, ends at 1 ahead of its
-/// first count and gives its lock back: the state directory's lock has no
-/// holder behind it.
-#[test]
-fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
-    crate::exact_child::run(UNGUARDED, DEADLINE, || {
-        let state = scratch("unguarded");
-        let standing = Serving::try_installed().expect("the case's own guard");
-        let read = || -> Option<Free> { panic!("a start its guard refuses reads no count") };
-        let Served { status, lines, .. } = serve_guarded(&state, read, None);
-        drop(standing);
-        assert_eq!(status, 1);
-        assert!(lines.is_empty(), "{lines:?}");
-        assert!(
-            !state.join("end").exists(),
-            "no record of a start that did not begin"
-        );
-        let free = OwnerLock::acquire(&state).map(drop);
-        let free = free.map_err(|error| error.kind());
-        assert_eq!(free, Ok(()), "the refused start gave its lock back");
         let _ = std::fs::remove_dir_all(&state);
     });
 }
@@ -4139,7 +4114,8 @@ fn a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero() 
 /// native log for it writes that log on the error stream behind its end
 /// record's publication, line by line and ahead of its own lines, and
 /// writes none of it before: here a `start-fail`, which also says which
-/// stage refused.
+/// stage refused. The case holds the start's guard, as the program's
+/// entry does.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4148,6 +4124,7 @@ fn a_served_start_over_a_pipe_that_is_read_prints_both_lines_and_ends_at_zero() 
 fn the_environment_s_native_log_goes_out_behind_the_end_record() {
     crate::exact_child::run(LOGGED, DEADLINE, || {
         let state = scratch("logged");
+        let _serving = Serving::try_installed().expect("the start's guard");
         let probe = ["EAL: probe line one", "EAL: probe line two"];
         let prepare = |process: &Process| {
             let log = "EAL: probe line one\nEAL: probe line two\n";

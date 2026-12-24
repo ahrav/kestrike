@@ -4578,7 +4578,7 @@ fn a_sigterm_guard_that_cannot_install_ends_the_mode_with_status_2_ahead_of_its_
         "a_sigterm_guard_that_cannot_install_ends_the_mode_with_status_2_ahead_of_its_native_half",
         || {
             let setup = recorded_attach(0, Live::Recorded, "0000:5c:1e.4");
-            let held = crate::net::serving::Serving::claimed().unwrap();
+            let held = crate::net::serving::Serving::try_installed().unwrap();
             let mut opened = false;
             let outcome = ordered(
                 setup.host(),

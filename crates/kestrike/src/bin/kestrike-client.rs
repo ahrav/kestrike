@@ -532,21 +532,38 @@
 //! exit. A request word's step that is under way when the signal comes
 //! runs to its end first, at the latest to its `--limit-ms`, so the
 //! timeout holds the longest limit of the words the unit's order sends
-//! beside the stop itself. The guard that holds SIGTERM stands behind the
-//! start's locks and
-//! ahead of its first count: a stop that reaches a start ahead of the
-//! guard ends the process by the signal, with no `end` record written, and
-//! one inside the wait for the state directory's lock finds the records as
-//! the start found them. A start sets SIGTERM to its default action and
-//! unblocks it ahead of its first lock, behind the read of its words, so
-//! from there on a start that was given SIGTERM ignored or blocked is
-//! stopped ahead of the guard as any other. Two stops ahead of the guard
-//! are lost and end nothing: one that reaches a start given SIGTERM
-//! ignored while it still reads its words, and every one that reaches a
-//! start that is the first process of its PID namespace, as the first
-//! process of a container is, since the kernel sends such a process no
-//! signal whose action is the default. Either start goes on to its guard,
-//! and a stop sent behind `READY` reaches it.
+//! beside the stop itself. A start holds SIGTERM by a handler from its
+//! first act, behind the read of the step's name and ahead of the read of
+//! its words and of its first lock: the handler records the stop, and a
+//! start that goes on never gives SIGTERM its default action and never
+//! ignores it. So a stop reaches a start that was given SIGTERM ignored
+//! or blocked as it reaches any other, and it reaches a start that is the
+//! first process of its PID namespace, as the first process of a
+//! container is: the kernel sends such a process no signal whose action
+//! is the default, and each signal it holds a handler for. A start reads
+//! the recorded stop once ahead of its bring-up, under its locks, behind
+//! its wait for the state directory's lock and ahead of its removal of
+//! the records an earlier start left. A stop that reached the start by
+//! then ends it there, with no count read, no `end` record written and
+//! the records as the start found them, in one of two ways. The start
+//! gives its locks back, sets SIGTERM to its default action and raises
+//! it, and the process ends by the signal, with no line on either stream.
+//! A start that is the first process of its PID namespace is not ended by
+//! that signal: it writes the line
+//! `kestrike-client: SIGTERM: stopped ahead of the bring-up` on the error
+//! stream and exits 1. A stop inside the wait for the state
+//! directory's lock is read once that wait is over; where the wait ran to
+//! its bound, the start ends by the lock's refusal, at 1, as with no stop.
+//! A stop behind that read is kept for the stop behind `READY`: the
+//! bring-up runs, `READY` goes out, and the start then stops and releases
+//! as for a stop sent behind `READY`. One stop is still lost or ends the
+//! process with nothing done: a stop that reaches the process ahead of
+//! the start's first act, while the program is loaded and reads the
+//! step's name. The kernel keeps it pending for a start given SIGTERM
+//! blocked, which records it at its first act. For any other start it
+//! discards the stop where the start was given SIGTERM ignored or is the
+//! first process of its PID namespace, and ends the process by the signal
+//! where neither holds.
 //! A start ignores SIGXFSZ from ahead of its output streams and its locks:
 //! a write of a line or of a record that meets the process's file size
 //! limit fails as a write, and the start ends by its exit status. A

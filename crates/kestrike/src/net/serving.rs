@@ -14,8 +14,7 @@ use std::time::Instant;
 
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Whether a [`Serving`] holds the SIGTERM disposition, or a [`Claim`] holds it ahead of one; at most one
-/// of either does.
+/// Whether a [`Serving`] holds the SIGTERM disposition; at most one does.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn request_close(_: libc::c_int) {
@@ -76,32 +75,7 @@ fn held() -> std::io::Error {
     std::io::Error::other("one serving loop owns SIGTERM at a time")
 }
 
-/// The hold of `ACTIVE` with no handler installed. While it lives no [`Serving`] stands and none installs,
-/// so its holder sets the signal's action for the process and takes no live guard's handler away. Its drop
-/// gives the hold back.
-pub(crate) struct Claim(());
-
-impl Drop for Claim {
-    fn drop(&mut self) {
-        ACTIVE.store(false, Ordering::Relaxed);
-    }
-}
-
 impl Serving {
-    /// Takes `ACTIVE` and installs nothing.
-    ///
-    /// # Errors
-    ///
-    /// `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while `ACTIVE` is held:
-    /// by an install on its way, by a live guard, by a guard's drop that has not ended or by another claim.
-    /// `ACTIVE` stays with its holder.
-    pub(crate) fn claimed() -> std::io::Result<Claim> {
-        if ACTIVE.swap(true, Ordering::Relaxed) {
-            return Err(held());
-        }
-        Ok(Claim(()))
-    }
-
     pub(crate) fn start(limit: Duration) -> Self {
         #[cfg_attr(
             not(test),
@@ -143,8 +117,8 @@ impl Serving {
     /// # Errors
     ///
     /// - `ErrorKind::Other` with the message `one serving loop owns SIGTERM at a time` while `ACTIVE` is
-    ///   held: by another install on its way, which can still fail, by a live guard, by a guard's drop that
-    ///   has not ended, or by a [`Claim`]. `ACTIVE` stays with that holder, and the refusal says nothing of
+    ///   held: by another install on its way, which can still fail, by a live guard or by a guard's drop that
+    ///   has not ended. `ACTIVE` stays with that holder, and the refusal says nothing of
     ///   the signal's action.
     /// - The installer returns the `sigaction` error number and releases `ACTIVE`.
     /// - The error number of a refused `pthread_sigmask`; the guard's drop attempts to restore the
@@ -307,9 +281,9 @@ impl LabStop {
     /// # Errors
     ///
     /// - `ErrorKind::Other`, with no error number, while the process's one registration is held: by another
-    ///   install on its way, by a live guard, by a guard's drop that has not ended, or by the claim under which
-    ///   a start of a hosted client's dataplane sets the signal's action. The refusal says nothing of that
-    ///   action, which the holder may still install, fail to install or put back. The refused call returns no
+    ///   install on its way, by a live guard, the one a start of a hosted client's dataplane holds from its
+    ///   first act among them, or by a guard's drop that has not ended. The refusal says nothing of the
+    ///   signal's action, which the holder may still install, fail to install or put back. The refused call returns no
     ///   guard and no flag, and it leaves a guard its caller already holds, with that guard's flag and the
     ///   request it reads, as they stood.
     /// - The error number of a refused `sigaction`, behind which the signal's action stands as it stood.

@@ -156,32 +156,46 @@
 //!   behind the first count to the end of the bring-up's last stage, and so
 //!   holds the configuration's checks, the table's allocation and the
 //!   polling thread's start ahead of the first stage.
-//! - SIGNAL: a start holds SIGTERM through `Serving` from ahead of its
-//!   first count until its end line is written or its wait for that line
-//!   has ended, on its starter's thread, so the service manager's
+//! - SIGNAL: a start holds SIGTERM through `Serving` from its first act,
+//!   behind the read of the step's name and ahead of the read of its
+//!   words, until it returns, behind its end line's write or the end of
+//!   its wait for that line, on its starter's thread, so the service manager's
 //!   stop ends the starter's service of its request words, behind the step
 //!   under way, the starter stops its runtime, and the
-//!   one release path runs on the runtime's polling thread. The guard stands
-//!   behind the locks: a stop that arrives ahead of it, and behind the
-//!   start's own set of SIGTERM's action, ends the process by
-//!   the signal, with no count read and no record written, and the kernel
-//!   gives back a lock the process held; a stop inside the wait for the
-//!   state directory's lock finds the records as the start found them.
-//!   A start sets SIGTERM to its default action and opens it ahead of its
-//!   first lock and behind the parse of its words, so from there on this
-//!   holds whatever disposition and mask of SIGTERM the process was
-//!   started with. Two stops ahead of the guard are lost, and end nothing.
-//!   One reaches a start that was launched with SIGTERM ignored while it
-//!   still parses its words, ahead of that set: the kernel discards it.
-//!   The other reaches a start that is the first process of its PID
-//!   namespace: the kernel sends that process no signal whose action is
-//!   the default, so no stop ahead of the guard ends it. Each such start
-//!   goes on to its guard, and a stop behind the guard reaches its
-//!   handler. The action is the process's: a start
-//!   sets it only under the claim its guard later holds, so a second
-//!   start in a process where a start's guard stands is refused at once,
-//!   ahead of the change and of every lock, and takes no live start's
-//!   handler away.
+//!   one release path runs on the runtime's polling thread. The guard
+//!   stands ahead of the start's streams and of its first lock, and from
+//!   its install to the start's return SIGTERM's action is its handler,
+//!   which records the stop: a start that goes on never gives the signal
+//!   its default action and never ignores it, and no step clears a
+//!   recorded stop. So
+//!   this holds whatever disposition and mask of SIGTERM the process was
+//!   started with and whatever its place in its PID namespace: the kernel
+//!   sends the first process of a PID namespace no signal whose action is
+//!   the default, and each signal it holds a handler for. A start reads
+//!   the recorded stop once ahead of its bring-up, under its locks, behind
+//!   its wait for the state directory's lock and ahead of what RECORDS has
+//!   it do under them. A stop that reached the start by then ends it
+//!   there, with no count read, no record written and the records as the
+//!   start found them: the start gives its locks back, sets SIGTERM to its
+//!   default action, opens it and raises it, so the process ends by the
+//!   signal, with no line. The kernel delivers no default action to the
+//!   first process of a PID namespace: such a start is still there behind
+//!   the raise, writes its one line on the error stream and ends at 1. A
+//!   stop inside the wait for the state directory's lock is read once that
+//!   wait is over; where the wait ran to its bound, the start ends by the
+//!   lock's refusal, as with no stop. A stop behind that read is the one a
+//!   served start reads behind its ready line, and takes the ordered stop.
+//!   One stop is still lost or ends the process with nothing done: a stop
+//!   that reaches the process ahead of the start's first act. The kernel
+//!   keeps it pending for a start that was launched with SIGTERM blocked,
+//!   where the guard's install then records it. For any other start it
+//!   discards the stop where the start was launched with SIGTERM ignored
+//!   or is the first process of its PID namespace, and ends the process
+//!   by the signal where neither holds. The
+//!   action is the process's, and one guard holds it: a second
+//!   start in a process where a start's guard stands is refused,
+//!   ahead of every lock, and takes no live start's
+//!   handler away. A step that is no start takes no guard.
 //!   The polling thread of the start's runtime holds the port, runs the
 //!   stages and the release, and writes no line and no record. The
 //!   starter's thread publishes both records, and the release and the end
@@ -383,6 +397,8 @@ const PROGRAM: &str = "kestrike-client";
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// How long a waiting start pauses between two tries of that lock.
 const LOCK_TURN: Duration = Duration::from_millis(10);
+/// SIGNAL: the line of a start that found its stop recorded ahead of its bring-up and that the signal it raised for itself did not end.
+const STOPPED: &str = "SIGTERM: stopped ahead of the bring-up";
 /// The record value of an arena's backing where the words give the arena no
 /// valid configuration.
 const UNBACKED: &str = "none";
@@ -1826,7 +1842,8 @@ fn unready(error: impl std::fmt::Display) -> Unserved {
     Unserved::Unready(format!("ready went unreported: {error}"))
 }
 
-/// A start under SIGNAL: the guard, the start, and for a `serve` that came
+/// A start under SIGNAL's guard, which its caller holds from the start's
+/// first act: the start, and for a `serve` that came
 /// up the socket of its request words, the ready line, the service
 /// manager's notify, the service of those words until its stop, and a
 /// loaded stop's reply. Writes the start's lines for the error stream and then the end
@@ -1854,9 +1871,9 @@ fn unready(error: impl std::fmt::Display) -> Unserved {
 /// environment's native log, which the polling thread's stages kept for
 /// this, goes out first among them, line by line.
 ///
-/// The guard is the last thing that can refuse a start ahead of its first
-/// count. A start it refuses gives its locks back as this returns. Behind
-/// the guard the locks stay with the process to its exit, whatever ends
+/// This takes no guard of its own, so the stop the caller's guard recorded
+/// ahead of it is the first stop a served start reads. The locks stay
+/// with the process to its exit, whatever ends
 /// the start: behind a held release the port keeps its device.
 pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     locked: Locked<'_>,
@@ -1866,14 +1883,6 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     notify: Option<&OsStr>,
     streams: Streams,
 ) -> u8 {
-    let _serving = match Serving::try_installed() {
-        Ok(serving) => serving,
-        Err(error) => {
-            // The refused start's locks are given back ahead of its line.
-            drop(locked);
-            return failed(format_args!("SIGTERM: {error}"));
-        }
-    };
     let Locked {
         kind,
         words,
@@ -1980,42 +1989,29 @@ fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, Stri
     }
 }
 
-/// Sets SIGTERM to its default action and opens it on the calling thread,
-/// which a start does ahead of its first lock: a process started with
-/// SIGTERM ignored would lose a stop that arrives ahead of the guard, and
-/// one started with it blocked would keep that stop pending past its
-/// locks and the removal of the records. A stop that reached a start
-/// launched with SIGTERM ignored ahead of this call is lost all the same,
-/// and the default action ends no process that is the first of its PID
-/// namespace. The action is the process's, so
-/// it is set only under the claim a start's guard holds, taken here and
-/// given back as this returns: a start in a process where another start's
-/// guard stands is refused ahead of the change, and that guard's handler
-/// stays the signal's action.
-///
-/// # Errors
-///
-/// The refusal of a claim while a guard of the process, or another claim,
-/// holds SIGTERM, with nothing changed, and the error of a disposition or
-/// a mask the kernel refused.
-fn stoppable() -> std::io::Result<()> {
-    let _claim = Serving::claimed()?;
-    // SAFETY: `SIG_DFL` selects the kernel's default action, and the call changes the disposition of SIGTERM alone.
-    if unsafe { libc::signal(libc::SIGTERM, libc::SIG_DFL) } == libc::SIG_ERR {
-        return Err(std::io::Error::last_os_error());
-    }
+/// SIGNAL: the end by the signal of a start that found its stop recorded
+/// ahead of its bring-up, which the start makes itself once it has given
+/// back what it held: SIGTERM is set to its default action, opened on the
+/// calling thread and raised there, and the process ends by it. This
+/// returns only where the process is still there behind the raise: in the
+/// first process of a PID namespace, to which the kernel delivers no
+/// default action, and where the kernel refused a call. The start then
+/// ends by its line and its status.
+fn end_by_the_signal() {
     let term = crate::net::serving::only(libc::SIGTERM);
-    // SAFETY: `term` is an initialized set, and a null old mask is valid.
-    match unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const term, std::ptr::null_mut()) }
-    {
-        0 => Ok(()),
-        refused => Err(std::io::Error::from_raw_os_error(refused)),
+    // SAFETY: `SIG_DFL` selects the kernel's default action, and the call changes the disposition of SIGTERM alone; `term` is an initialized set, and a null old mask is valid; `raise` takes a valid signal number and reads no memory.
+    unsafe {
+        // The default action set here is no interval in which a stop is lost: the stop is already acted on, and the start has given back everything it held.
+        libc::signal(libc::SIGTERM, libc::SIG_DFL);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const term, std::ptr::null_mut());
+        libc::raise(libc::SIGTERM);
     }
 }
 
 /// What stands ahead of a start over the process's native stages: the two
 /// directories admitted as private, the mappings file's entry held to the
-/// proc rule, their locks, RECORDS under the locks,
+/// proc rule, their locks, SIGNAL's read of a stop recorded so far,
+/// RECORDS under the locks,
 /// the mappings, held to the rule of owner and to a client's inventory,
 /// and the start's identity. The state directory's lock is
 /// waited for up to `wait`.
@@ -2023,6 +2019,9 @@ fn stoppable() -> std::io::Result<()> {
 /// # Errors
 ///
 /// Why the start cannot run, as a line for the error stream: among them
+/// [`STOPPED`], for a start that found its stop recorded under its locks
+/// and that the signal it then raised did not end, which leaves the
+/// records as they stood, and
 /// the line of mappings that are no client's inventory, which record a
 /// storage controller, as an owner's do, or no network interface. The
 /// locks the refused start took are given back as this returns, ahead of
@@ -2067,6 +2066,12 @@ pub(crate) fn admitted_on(
         Ok(false) => Some(taken(&words.state, "the state directory", wait)?),
         Err(error) => return Err(format!("the state directory: {error}")),
     };
+    // SIGNAL: the one read of the recorded stop ahead of the bring-up, behind the wait for the state directory's lock and ahead of RECORDS' sweep and removal. A stop that reached the start by now ends it here, with its locks given back first and the records as it found them; a later one is the stop a served start reads behind its ready line.
+    if Serving::requested() {
+        drop((lock, own));
+        end_by_the_signal();
+        return Err(STOPPED.to_owned());
+    }
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
     let kept = crate::bind::sweep(state, &RECORDS);
     if !kept.is_empty() {
@@ -2120,8 +2125,9 @@ pub(crate) fn admitted_on(
 /// A start over the process's native stages: what [`admitted`] gives, with
 /// `wait` as the bound of its wait for the state directory's lock, then
 /// the guarded start over [`native_bench`] with `streams` as its
-/// output. A start refused ahead of its first count, the guard's refusal
-/// included, gives its locks back ahead of its line on the error stream.
+/// output. A start refused ahead of its first count, one that found its
+/// stop recorded among them, gives its locks back ahead of its line on
+/// the error stream.
 pub(crate) fn native(
     kind: Kind,
     words: &Start,
@@ -2352,10 +2358,18 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
 ///
 /// This is a process's entry point: a start that reaches the bring-up keeps
 /// the locks of its two directories until the process exits, whatever the
-/// status, so a caller that goes on running holds them. A start called
+/// status, so a caller that goes on running holds them. A start takes
+/// SIGNAL's guard here, as its first act, and keeps it until this returns;
+/// a step that is no start takes none. A start called
 /// while another start of the process holds its SIGTERM guard ends at 1
 /// ahead of its first lock and leaves that guard's handler in place.
 pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsString>) -> u8 {
+    let mut args = args.into_iter().peekable();
+    // SIGNAL: a start's first act. The step's name says whether the process is a start, and a start takes its guard here, ahead of the read of its words: the guard's handler records each stop from here on, whatever disposition and mask of SIGTERM the start was started with, until this returns or the start makes its own end by the signal.
+    let guard = args
+        .peek()
+        .and_then(|step| Kind::of(step.to_str()?))
+        .map(|_| Serving::try_installed());
     let step = match parse(args) {
         Ok(step) => step,
         Err(error) => {
@@ -2372,8 +2386,8 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             if let Err(error) = crate::soak::limits_as_errors() {
                 return failed(format_args!("the file size limit's signal: {error}"));
             }
-            // SIGNAL: a stop ahead of the guard ends the process by the signal, whatever disposition and mask of SIGTERM the start was started with. Set ahead of the first lock.
-            if let Err(error) = stoppable() {
+            // SIGNAL: a start whose guard was refused, as beside another start's guard, ends here, ahead of its streams and of every lock.
+            if let Some(Err(error)) = &guard {
                 return failed(format_args!("SIGTERM: {error}"));
             }
             // SIGNAL: the start writes through duplicates of its own, taken here, ahead of every lock and stage.
