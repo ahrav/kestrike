@@ -686,7 +686,6 @@ fn negative_control_a_trace_under_the_other_runs_recipe_fails_at_its_first_step(
                 .into()
         )
     );
-    // The sole recipe entry must match the first step's event so replay can test the label.
     let named = edited("step_a", Driver::Faithful, |trace| {
         trace["states"].as_array_mut().unwrap().truncate(2);
         let meta = &mut trace["#meta"]["extent"];

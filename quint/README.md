@@ -6405,9 +6405,9 @@ directed run whose recipe holds one entry more or one fewer than its steps
 fails before any state replays; a recipe entry that names another length,
 another start or the other action than its state's event fails at that
 state; and a trace whose recipe is missing,
-null or a string fails before any state replays. Each control that alters
-the length or the start of a directed run's event, or removes its first
-state, alters the recipe to match. One further
+null or a string fails before any state replays. Each control of a directed
+run that alters an event's length or a return's start, or removes the first
+state, alters the recipe to match; a reservation's entry names no start. One further
 case appends four states to `fullIndexDrop`, each with the recipe entry, the
 event, free
 units, indexed runs and drop count the model gives: two reservations of
