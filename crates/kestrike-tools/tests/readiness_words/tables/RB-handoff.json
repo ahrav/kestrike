@@ -811,5 +811,5 @@
   {"case": "a_committed_handoff_decision_carries_the_first_fact_behind_busy_and_marks_a_receipt",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn staged("}, {"before": "\n    }\n"}],
-   "order": ["let logged_us = action.admitted_us;", "action.admitted_us = logged_us.min(now_us);"]}
+   "order": ["let logged_us = action.admitted_us;", "action.admitted_us = now_us;"]}
 ]}

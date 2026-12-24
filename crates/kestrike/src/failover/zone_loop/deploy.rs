@@ -113,7 +113,7 @@ use crate::failover::records::Host;
 use crate::failover::report::HostReport;
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
-    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Kept, Members, MoveId,
+    Action, ActionKind, Bounds, Command, Gate, Handover, HostFact, Inputs, Kept, MoveId,
     Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
 };
 use crate::failover::standbys::Need;
@@ -318,7 +318,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// [`Gate::rebuild`] on the open phase's gate, over the controller's action log, its standing moves outside
     /// the gate, the recorded owners of its last [`ZoneLoop::kept`] read and the whole record of its last
-    /// [`ZoneLoop::members`] read, passed unfiltered: every member, complete or owed, and any canary.
+    /// [`ZoneLoop::handover`] read: every member, complete or owed, and any canary.
     /// `members` is `None` where that read held no record: the gate then takes no member and no canary. `None`
     /// while the phase is closed. A rebuild that succeeds withdraws the identity of the loop's latest survey
     /// (TICK-ORDER in `zone_loop::actuate`), whose plan read the gate's rows and moves as they stood
@@ -332,7 +332,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         log: Vec<Action>,
         moves: Vec<(Host, MoveId)>,
         kept: Vec<Kept>,
-        members: Option<Members>,
+        members: impl Into<Handover>,
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
@@ -343,14 +343,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Some(rebuilt)
     }
 
-    /// The record of members of the phase's gate, for the controller to hand a successor whole
-    /// ([`Gate::members`]): every member of each unfinished color, complete or owed, and any canary. The
+    /// The controller hands the phase gate's complete [`Gate::handover`] record to its successor. The
     /// outer `None` is no reading: the phase is closed or its gate has not rebuilt, and the controller keeps its
-    /// last record. `Some` is the rebuilt gate's answer and replaces that record, `Some(None)` included, which a
-    /// gate that owes nothing gives.
-    pub fn members(&self) -> Option<Option<Members>> {
+    /// last record. `Some` is the rebuilt gate's answer and replaces that record.
+    pub fn handover(&self) -> Option<Handover> {
         let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
-        rebuilt.map(|deploy| deploy.gate.members())
+        rebuilt.map(|deploy| deploy.gate.handover())
     }
 
     /// The recorded owners of the phase's gate, for the controller to hand a successor ([`Gate::kept`]). `None`

@@ -8,13 +8,14 @@ use super::complete::{
 use super::handed::checkpoint_shard_1;
 use super::rules::{gate_with, handoff, logged, logged_transfer};
 use super::*;
-use crate::failover::rollout::{Canary, MAX_KEPT, Member, Members};
+use crate::failover::report::Restart;
+use crate::failover::rollout::{Canary, Handover, MAX_KEPT, Member, Members};
 use crate::failover::zone_loop::directory::MAX_HOSTS;
 
 pub(super) fn successor(earlier: &Gate, world: &World) -> Gate {
     let mut gate = Gate::new(bounds());
     let log = earlier.unreleased().copied();
-    gate.rebuild(log, [], earlier.kept(), earlier.members(), world.now_us)
+    gate.rebuild(log, [], earlier.kept(), earlier.handover(), world.now_us)
         .unwrap();
     gate
 }
@@ -605,7 +606,7 @@ fn a_rebuild_holds_the_handoff_receipts_to_their_bound() {
     let refused = gate.rebuild([further], [], [], None, world.now_us);
     assert_eq!(refused, Err(RebuildError::Length));
     assert_eq!(gate.unreleased().count(), 0);
-    let mut fresh = successor(&gate, &world);
+    let mut fresh = Gate::new(bounds());
     assert_eq!(fresh.rebuild([further], [], [], None, world.now_us), Ok(()));
 }
 
@@ -645,4 +646,244 @@ fn an_install_holds_a_release_s_colors_to_the_bound_of_a_queued_release() {
     let authorization = Decision::Refused(Reason::Authorization);
     assert_eq!(installed.decisions, [authorization]);
     assert!(gate.installed().is_none());
+}
+
+#[test]
+fn a_successor_admits_no_abandoned_handoff_again_where_the_log_still_holds_it() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut earlier, &mut world, vec![command.clone()]).admitted[0];
+    world.later(1);
+    let abandon = Command::Abandon { id: action.id };
+    let ended = tick(&mut earlier, &mut world, vec![abandon.clone()]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    assert_eq!(earlier.handover().abandoned, [action]);
+    let mut gate = Gate::new(bounds());
+    let handed = earlier.handover();
+    let rebuilt = gate.rebuild([action], [], earlier.kept(), handed, world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    assert_eq!(
+        gate.unreleased().count(),
+        0,
+        "the logged row stands abandoned"
+    );
+    world.later(1);
+    let copies = tick(&mut gate, &mut world, vec![abandon, command]);
+    assert_eq!(copies.decisions[0], Decision::Accepted);
+    assert_eq!(copies.details[1], Some(Detail::Receipt));
+    assert_eq!(copies.admitted, []);
+    assert_eq!(gate.unreleased().count(), 0);
+    assert_eq!(gate.handover().abandoned, [action]);
+}
+
+#[test]
+fn a_successor_admits_no_abandoned_restart_again_under_its_id() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let first = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]);
+    let (_, order) = run(&mut earlier, &mut world, first.admitted, 1);
+    assert_eq!(order, [(1, 5)]);
+    let restart = *earlier.unreleased().next().unwrap();
+    world.later(1);
+    let abandon = Command::Abandon { id: restart.id };
+    let ended = tick(&mut earlier, &mut world, vec![abandon.clone()]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    let mut gate = successor(&earlier, &world);
+    world.later(20);
+    let installed = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    let (_, later) = run(&mut gate, &mut world, installed.admitted.clone(), 6);
+    let admitted = [admitted_pairs(&installed), later].concat();
+    assert_eq!(admitted, [(1, 1)], "shard 5 holds host 1's slot, abandoned");
+    let copy = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(copy.decisions, [Decision::Accepted]);
+}
+
+#[test]
+fn a_gate_hands_on_an_abandoned_action_only_while_its_shard_stands_at_the_action_s_tenure() {
+    let mut world = World::new();
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    world.later(1);
+    tick(
+        &mut gate,
+        &mut world,
+        vec![Command::Abandon { id: action.id }],
+    );
+    assert_eq!(gate.handover().abandoned, [action]);
+    world.later(1);
+    world.omitted.push(shard(1));
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.handover().abandoned, [action], "a kept baseline");
+    world.omitted.clear();
+    take_over(&mut world, 1, 3);
+    world.later(1);
+    let moved = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&moved), TAKEOVER);
+    assert_eq!(gate.handover().abandoned, [], "the record left the tenure");
+}
+
+fn abandoned_rows(world: &World, rows: usize) -> Handover {
+    let row = |n: usize| Action {
+        id: wide(n),
+        kind: ActionKind::Restart {
+            release: 9,
+            digest: NEW,
+        },
+        ..logged(world, 1, 3)
+    };
+    Handover {
+        abandoned: (0..rows).map(row).collect(),
+        ..Handover::default()
+    }
+}
+
+#[test]
+fn a_rebuild_holds_a_record_s_abandoned_actions_to_their_bound() {
+    let world = World::new();
+    let mut over = Gate::new(bounds());
+    let handed = abandoned_rows(&world, MAX_HOSTS + 1);
+    let refused = over.rebuild([], [], [], handed, world.now_us);
+    assert_eq!(refused, Err(RebuildError::Length));
+    assert!(!over.rebuilt());
+}
+
+#[test]
+fn a_gate_holds_its_abandoned_rows_to_the_bound_of_the_record_it_hands_on() {
+    let mut world = World::new();
+    let mut gate = Gate::new(bounds());
+    let handed = abandoned_rows(&world, MAX_HOSTS);
+    let taken = gate.rebuild([], [], [], handed, world.now_us);
+    assert_eq!(taken, Ok(()));
+    assert_eq!(gate.handover().abandoned.len(), MAX_HOSTS);
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    world.later(1);
+    let full = tick(
+        &mut gate,
+        &mut world,
+        vec![Command::Abandon { id: action.id }],
+    );
+    assert_eq!(full.decisions, [Decision::Refused(Reason::Receipts)]);
+    assert_eq!(gate.unreleased().count(), 1);
+    let copy = tick(
+        &mut gate,
+        &mut world,
+        vec![Command::Abandon { id: wide(0) }],
+    );
+    assert_eq!(copy.decisions, [Decision::Accepted]);
+}
+
+#[test]
+fn a_successor_takes_the_readings_against_a_handoff_and_halts_on_the_owner_change_it_explains_no_more()
+ {
+    let refusal = ExitStatus::Restarting(Restart::TransferRefused);
+    for status in [Some(resumed()), Some(refusal), None] {
+        let mut world = World::new();
+        let mut earlier = gate();
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut earlier, &mut world, vec![command]).admitted[0];
+        world.later(1);
+        world.entry(1).exit = status.and_then(|status| exit(action.id, status));
+        tick(&mut earlier, &mut world, Vec::new());
+        assert_eq!(
+            earlier.handover().readings.len(),
+            usize::from(status.is_some())
+        );
+        let mut gate = successor(&earlier, &world);
+        world.entry(1).exit = None;
+        world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.owner = host(3);
+        record.attempts += 1;
+        record.standby = None;
+        world.later(1);
+        let listed = tick(&mut gate, &mut world, Vec::new());
+        let halted = read(&listed) == TAKEOVER;
+        assert_eq!(halted, status.is_some(), "{status:?}: {listed:?}");
+        assert_eq!(gate.unreleased().count(), 1, "{status:?}");
+    }
+}
+
+fn short_of_full(world: &mut World, gate: &mut Gate, rows: &[Action]) {
+    world.later(20);
+    for row in rows {
+        world.complete(row);
+        world.records.get_mut(&row.shard.0).unwrap().checkpoint = None;
+    }
+    tick(gate, world, Vec::new());
+    assert_eq!(gate.unreleased().count(), 0);
+}
+
+#[test]
+fn a_gate_hands_on_the_canary_it_verified_beside_a_restored_record_of_another_release() {
+    for emptied in [false, true] {
+        let mut world = solo();
+        world.records.remove(&shard(5));
+        let row = logged(&world, 7, 1);
+        let mut other = owed(B, &[(3, 3)]);
+        other.release = 2;
+        if emptied {
+            other.colors[0].1.clear();
+        }
+        let mut gate = Gate::new(bounds());
+        let rebuilt = gate.rebuild([row], [], [], Some(other.clone()), world.now_us);
+        assert_eq!(rebuilt, Ok(()));
+        short_of_full(&mut world, &mut gate, &[row]);
+        let canary = Canary {
+            action: row,
+            abandoned: false,
+        };
+        let handed = gate.handover();
+        let (release, own) = match emptied {
+            true => (1, Some(canary)),
+            false => (2, None),
+        };
+        let members = handed.members.as_ref().unwrap();
+        assert_eq!((members.release, members.canary), (release, own));
+        let others = if emptied { vec![] } else { vec![canary] };
+        assert_eq!(handed.canaries, others, "emptied {emptied}");
+        let taken = successor(&gate, &world);
+        assert_eq!(taken.watchable().collect::<Vec<_>>(), [shard(1)]);
+        assert_eq!(taken.handover(), handed, "emptied {emptied}");
+    }
+}
+
+#[test]
+fn a_gate_hands_on_the_canary_of_each_release_short_of_full_evidence() {
+    let mut world = solo();
+    world.records.remove(&shard(5));
+    let first = logged(&world, 7, 1);
+    let second = Action {
+        kind: ActionKind::Restart {
+            release: 2,
+            digest: NEW,
+        },
+        ..logged(&world, 8, 2)
+    };
+    let mut gate = Gate::new(bounds());
+    let rebuilt = gate.rebuild([first, second], [], [], None, world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    short_of_full(&mut world, &mut gate, &[first, second]);
+    let short = |action: Action| Canary {
+        action,
+        abandoned: false,
+    };
+    let handed = gate.handover();
+    let own = handed.members.as_ref().and_then(|owed| owed.canary);
+    assert_eq!(own, Some(short(first)));
+    assert_eq!(handed.canaries, [short(second)]);
+    let taken = successor(&gate, &world);
+    assert_eq!(
+        taken.watchable().collect::<Vec<_>>(),
+        [shard(1), shard(2)],
+        "the successor watches both canaries"
+    );
+    assert_eq!(taken.handover(), handed);
+    let mut twice = handed.clone();
+    twice.canaries.push(short(first));
+    let refused = Gate::new(bounds()).rebuild([], [], [], twice, world.now_us);
+    assert_eq!(refused, Err(RebuildError::Conflict(first.id)));
 }

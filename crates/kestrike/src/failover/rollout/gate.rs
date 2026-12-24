@@ -147,6 +147,11 @@
 //!   The checks between two logged rows apply between the canary and each logged row.
 //!   A logged action or canary above [`ATTEMPTS_MAX`] attempts returns [`RebuildError::Malformed`].
 //!   [`Gate::staged_kept`] keeps, on a gate that has rebuilt, the recorded owner of a restored row's shard.
+//!   [`Gate::handover`] returns the record a successor's first rebuild takes: the members, the canary of each
+//!   other release, each abandoned action whose shard the gate records at the action's tenure, and each
+//!   [`Reading`] of an unreleased action.
+//!   [`Gate::staged`] restores each abandoned action abandoned, ahead of the logged rows, and applies each
+//!   [`Reading`] to the logged row of its id.
 //!   The canary is the one verified row a successor takes, and the wave restarts every other shard again.
 //! - WAIT: a refused rebuild returns the gate to its rebuild wait. A seeded gate is one whose first rebuild
 //!   succeeded. Admission and delivery require a successful rebuild. During the rebuild wait, the gate refuses
@@ -1477,6 +1482,87 @@ pub struct Members {
     pub canary: Option<Canary>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Against {
+    Refused,
+    Taken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    pub id: ExitOperation,
+    pub against: Option<Against>,
+    pub resumed: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Handover {
+    pub members: Option<Members>,
+    pub canaries: Vec<Canary>,
+    pub abandoned: Vec<Action>,
+    pub readings: Vec<Reading>,
+}
+
+impl From<Option<Members>> for Handover {
+    fn from(members: Option<Members>) -> Self {
+        Self {
+            members,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Default)]
+struct HandedRows {
+    rows: Vec<(Action, Progress)>,
+    readings: Vec<Reading>,
+}
+
+impl HandedRows {
+    fn of(
+        first: Option<Canary>,
+        canaries: Vec<Canary>,
+        abandoned: Vec<Action>,
+        readings: Vec<Reading>,
+    ) -> Result<Self, RebuildError> {
+        let lengths = [canaries.len(), abandoned.len(), readings.len()];
+        if lengths.into_iter().any(|length| length > MAX_HOSTS) {
+            return Err(RebuildError::Length);
+        }
+        let mut rows = Vec::with_capacity(canaries.len() + abandoned.len() + 1);
+        let mut releases = BTreeSet::new();
+        for canary in first.into_iter().chain(canaries) {
+            let action = canary.action;
+            let Some(release) = action.release() else {
+                return Err(RebuildError::Malformed(action.id));
+            };
+            if action.seen.is_none() || action.shard.2 > ATTEMPTS_MAX {
+                return Err(RebuildError::Malformed(action.id));
+            }
+            if !releases.insert(release) {
+                return Err(RebuildError::Conflict(action.id));
+            }
+            let progress = match canary.abandoned {
+                true => Progress::Abandoned { past: false },
+                false => Progress::Verified { full: false },
+            };
+            rows.push((action, progress));
+        }
+        for action in abandoned {
+            if !action.well_formed() || action.seen.is_none() || action.shard.2 > ATTEMPTS_MAX {
+                return Err(RebuildError::Malformed(action.id));
+            }
+            rows.push((action, Progress::Abandoned { past: true }));
+        }
+        let mut read = BTreeSet::new();
+        let twice = (readings.iter()).find(|reading| !read.insert(reading.id.bytes()));
+        match twice {
+            Some(reading) => Err(RebuildError::Conflict(reading.id)),
+            None => Ok(Self { rows, readings }),
+        }
+    }
+}
+
 impl Gate {
     pub fn new(bounds: Bounds) -> Self {
         Self {
@@ -1590,10 +1676,10 @@ impl Gate {
         log: impl IntoIterator<Item = Action>,
         moves: impl IntoIterator<Item = (Host, MoveId)>,
         kept: impl IntoIterator<Item = Kept>,
-        members: Option<Members>,
+        members: impl Into<Handover>,
         now_us: u64,
     ) -> Result<(), RebuildError> {
-        match self.stage(log, moves, kept, members, now_us) {
+        match self.stage(log, moves, kept, members.into(), now_us) {
             Ok(((actions, restored), moves, kept, members)) => {
                 if !restored.is_empty() || !moves.is_empty() {
                     self.moves.values_mut().for_each(Move::lapse);
@@ -1632,12 +1718,16 @@ impl Gate {
         log: impl IntoIterator<Item = Action>,
         moves: impl IntoIterator<Item = (Host, MoveId)>,
         kept: impl IntoIterator<Item = Kept>,
-        members: Option<Members>,
+        handed: Handover,
         now_us: u64,
     ) -> Result<Staged, RebuildError> {
-        let mut members = staged_members(members)?;
+        let mut members = staged_members(handed.members)?;
         let canary = (members.as_mut()).and_then(|members| members.canary.take());
-        let rows = self.staged(canary.filter(|_| !self.seeded), log, now_us)?;
+        let taken = match self.seeded {
+            true => HandedRows::default(),
+            false => HandedRows::of(canary, handed.canaries, handed.abandoned, handed.readings)?,
+        };
+        let rows = self.staged(taken, log, now_us)?;
         // The record a first rebuild takes binds its release id to its target, as a row of the release does. A
         // member outside the held release's colors returns `RebuildError::Release`: only an unseeded gate takes
         // `members`, and `start_head` refuses that release while its restored record holds such a member.
@@ -1730,7 +1820,7 @@ impl Gate {
 
     fn staged(
         &self,
-        canary: Option<Canary>,
+        taken: HandedRows,
         log: impl IntoIterator<Item = Action>,
         now_us: u64,
     ) -> Result<Restored, RebuildError> {
@@ -1742,22 +1832,17 @@ impl Gate {
             .filter(|admitted| admitted.progress == Progress::Unverified)
             .count();
         let mut receipts = self.receipts();
-        let mut handed = None;
-        if let Some(canary) = canary {
-            let logged_us = canary.action.admitted_us;
+        for (handed, progress) in taken.rows {
+            let logged_us = handed.admitted_us;
             let action = Action {
                 admitted_us: now_us,
-                ..canary.action
+                ..handed
             };
             if index.contains_key(&action.id.bytes()) {
                 return Err(RebuildError::Conflict(action.id));
             }
             self.one_digest(&actions, &action)?;
-            let progress = match canary.abandoned {
-                true => Progress::Abandoned { past: false },
-                false => Progress::Verified { full: false },
-            };
-            handed = Some(actions.len());
+            receipts += usize::from(target(&action).is_some() && action.retry == 0);
             index.insert(action.id.bytes(), actions.len());
             actions.push(Admitted {
                 action,
@@ -1767,6 +1852,7 @@ impl Gate {
                 latched: Latched::Neither,
             });
         }
+        let short = Progress::Verified { full: false };
         for (row, mut action) in log.into_iter().enumerate() {
             if row >= MAX_HOSTS {
                 return Err(RebuildError::Length);
@@ -1781,7 +1867,7 @@ impl Gate {
                 Some(at) if !repeats(&actions[at], &action, logged_us) => {
                     return Err(RebuildError::Conflict(action.id));
                 }
-                Some(at) if handed == Some(at) && !actions[at].progress.ended() => handed.take(),
+                Some(at) if at >= self.actions.len() && actions[at].progress == short => Some(at),
                 Some(_) => continue,
                 None => None,
             };
@@ -1847,6 +1933,24 @@ impl Gate {
                 if replaced {
                     actions[at].progress = Progress::Replaced;
                 }
+            }
+        }
+        for reading in taken.readings {
+            let at = index.get(&reading.id.bytes()).copied();
+            let row = at.filter(|at| *at >= self.actions.len());
+            let Some(row) = row.map(|at| &mut actions[at]) else {
+                continue;
+            };
+            if row.progress != Progress::Unverified {
+                continue;
+            }
+            row.latched = match reading.against {
+                Some(Against::Taken) => Latched::Taken,
+                Some(Against::Refused) if target(&row.action).is_some() => Latched::Refused,
+                _ => row.latched,
+            };
+            if reading.resumed {
+                row.resumed_us = Some(now_us);
             }
         }
         // A row that its retry replaced is released and sets no baseline: its shard keeps the baseline the retry's
@@ -2284,9 +2388,10 @@ impl Gate {
     pub fn members(&self) -> Option<Members> {
         let unsettled = self.wave.as_ref().filter(|started| !started.settled());
         let recovered = self.recovered.as_ref();
+        let owing = recovered.filter(|owed| !owed.colors.is_empty());
         let (release, target) = (unsettled.map(|started| &started.release))
             .map(|release| (release.id, release.target))
-            .or(recovered.map(|owed| (owed.release, owed.target)))
+            .or(owing.map(|owed| (owed.release, owed.target)))
             .or_else(|| self.standing())?;
         let restarted = self.restarted(release);
         let complete =
@@ -2311,18 +2416,7 @@ impl Gate {
             colors.push((color, members));
         }
         colors.shrink_to_fit();
-        let canary = self.canary(release, None).and_then(|row| {
-            let abandoned = match row.progress {
-                Progress::Verified { full: false } => false,
-                Progress::Abandoned { past: false } => true,
-                _ => return None,
-            };
-            let action = Action {
-                admitted_us: row.logged_us,
-                ..row.action
-            };
-            Some(Canary { action, abandoned })
-        });
+        let canary = self.short(release);
         let owes = unsettled.is_some() || !colors.is_empty() || canary.is_some();
         owes.then_some(Members {
             release,
@@ -2336,21 +2430,81 @@ impl Gate {
     /// or `Progress::Abandoned { past: false }`, considering only rows for which `admitted.of(release)` holds,
     /// and returns it with the digest that canary restarts toward.
     fn standing(&self) -> Option<(u64, [u8; 32])> {
-        let mut read = BTreeSet::new();
-        let releases = (self.actions.iter())
-            .filter_map(|admitted| admitted.action.release().filter(|id| admitted.of(*id)));
-        for release in releases.filter(|release| read.insert(*release)) {
-            let short = self.canary(release, None).filter(|row| {
-                matches!(
-                    row.progress,
-                    Progress::Verified { full: false } | Progress::Abandoned { past: false }
-                )
-            });
-            if let Some(ActionKind::Restart { digest, .. }) = short.map(|row| row.action.kind) {
-                return Some((release, digest));
-            }
+        let first = self.canaries().next()?;
+        match first.action.kind {
+            ActionKind::Restart { release, digest } => Some((release, digest)),
+            ActionKind::Transfer { .. } => None,
         }
-        None
+    }
+
+    fn short(&self, release: u64) -> Option<Canary> {
+        let row = self.canary(release, None)?;
+        let abandoned = match row.progress {
+            Progress::Verified { full: false } => false,
+            Progress::Abandoned { past: false } => true,
+            _ => return None,
+        };
+        let action = Action {
+            admitted_us: row.logged_us,
+            ..row.action
+        };
+        Some(Canary { action, abandoned })
+    }
+
+    fn canaries(&self) -> impl Iterator<Item = Canary> + '_ {
+        let mut read = BTreeSet::new();
+        (self.actions.iter())
+            .filter_map(|admitted| admitted.action.release().filter(|id| admitted.of(*id)))
+            .filter(move |release| read.insert(*release))
+            .filter_map(|release| self.short(release))
+    }
+
+    pub fn handover(&self) -> Handover {
+        let members = self.members();
+        let own = members.as_ref().map(|owed| owed.release);
+        let canaries: Vec<Canary> = (self.canaries())
+            .filter(|canary| canary.action.release() != own)
+            .collect();
+        let first = members.as_ref().and_then(|owed| owed.canary.as_ref());
+        let named: BTreeSet<[u8; 16]> = (first.into_iter().chain(&canaries))
+            .map(|canary| canary.action.id.bytes())
+            .collect();
+        let standing = |action: &Action| {
+            let (shard, generation, attempts) = action.shard;
+            let recorded = self.owners.get(&shard);
+            recorded.is_none_or(|at| *at == (action.host, generation, attempts))
+        };
+        let abandoned = (self.actions.iter())
+            .filter(|admitted| matches!(admitted.progress, Progress::Abandoned { .. }))
+            .filter(|admitted| !named.contains(&admitted.action.id.bytes()))
+            .filter(|admitted| standing(&admitted.action))
+            .map(|admitted| Action {
+                admitted_us: admitted.logged_us,
+                ..admitted.action
+            })
+            .collect();
+        let readings = (self.actions.iter())
+            .filter(|admitted| admitted.progress == Progress::Unverified)
+            .filter_map(|admitted| {
+                let against = match admitted.latched {
+                    Latched::Taken => Some(Against::Taken),
+                    Latched::Refused => Some(Against::Refused),
+                    _ => None,
+                };
+                let resumed = admitted.resumed_us.is_some();
+                (against.is_some() || resumed).then_some(Reading {
+                    id: admitted.action.id,
+                    against,
+                    resumed,
+                })
+            })
+            .collect();
+        Handover {
+            members,
+            canaries,
+            abandoned,
+            readings,
+        }
     }
 
     #[cfg(test)]
@@ -2732,7 +2886,14 @@ impl Gate {
                 let Some(at) = self.abandon_target(id) else {
                     return (Decision::Refused(Reason::Unknown), None);
                 };
+                let abandoned = |admitted: &&Admitted| {
+                    matches!(admitted.progress, Progress::Abandoned { .. })
+                };
+                let full = self.actions.iter().filter(abandoned).count() >= MAX_HOSTS;
                 let admitted = &mut self.actions[at];
+                if admitted.progress == Progress::Unverified && full {
+                    return (Decision::Refused(Reason::Receipts), None);
+                }
                 if admitted.progress == Progress::Unverified {
                     admitted.progress = Progress::Abandoned { past: false };
                     let ended = admitted.action.id;

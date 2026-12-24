@@ -1003,13 +1003,13 @@ fn a_host_move_is_refused_on_the_loop_s_view_which_reads_the_directory_s_shards_
 /// gate's answer, which is `Some(None)` where the gate owes nothing.
 #[test]
 fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the_view_s_version() {
-    use crate::failover::rollout::{Kept, Member, Members};
+    use crate::failover::rollout::{Handover, Kept, Member, Members};
     let mut zone = Zone::new();
-    assert_eq!(zone.fixture.zone.members(), None);
+    assert_eq!(zone.fixture.zone.handover(), None);
     zone.open(100);
-    assert_eq!(zone.fixture.zone.members(), None);
+    assert_eq!(zone.fixture.zone.handover(), None);
     zone.rebuild(Vec::new());
-    assert_eq!(zone.fixture.zone.members(), Some(None));
+    assert_eq!(zone.fixture.zone.handover(), Some(Handover::default()));
     zone.step();
     let record = zone.record();
     let listing = zone.fixture.listing.as_mut().unwrap();
@@ -1029,7 +1029,7 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
     zone.open(200);
     zone.step();
     assert!(zone.fixture.zone.kept().is_none());
-    assert_eq!(zone.fixture.zone.members(), None);
+    assert_eq!(zone.fixture.zone.handover(), None);
     let member = Member {
         shard: record.shard,
         owner: record.owner,
@@ -1046,7 +1046,8 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
         (zone.fixture.zone).rebuild_deploy(Vec::new(), Vec::new(), kept, handed, zone.now_us);
     assert_eq!(rebuilt, Some(Ok(())));
     assert_eq!(zone.fixture.zone.kept().unwrap().next(), Some(baseline));
-    assert_eq!(zone.fixture.zone.members(), Some(Some(owed)));
+    let taken = zone.fixture.zone.handover();
+    assert_eq!(taken, Some(Handover::from(Some(owed))));
     for directory in [version - 1, version] {
         let shard = record.shard;
         let command = Command::Removed { shard, directory };
