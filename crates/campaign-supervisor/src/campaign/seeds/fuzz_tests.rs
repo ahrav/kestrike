@@ -1197,9 +1197,10 @@ fn the_status_lists_each_kept_run_by_its_record() {
     );
     write(
         "4",
-        r#"{"ended": 40, "ending": "failed workers", "failed": 3, "merge": null,
+        r#"{"ended": 40, "ending": "failed workers", "failed": 4, "merge": null,
             "workers": [{"key": "b", "rerun": null}, {"key": "a", "rerun": null},
-                        {"key": null, "rerun": null}, {"key": "b", "rerun": "unreproduced"}]}"#,
+                        {"key": null, "rerun": null}, {"key": "b", "rerun": "unreproduced"},
+                        {"key": "b", "rerun": null}]}"#,
     );
     std::fs::create_dir(runs.join("5")).unwrap();
     write(
@@ -1225,10 +1226,10 @@ fn the_status_lists_each_kept_run_by_its_record() {
         [
             json!({"run": 3, "ended": 30, "ending": "deadline", "failed": 0, "merge": true,
                    "keys": {}}),
-            json!({"run": 4, "ended": 40, "ending": "failed workers", "failed": 3,
+            json!({"run": 4, "ended": 40, "ending": "failed workers", "failed": 4,
                    "merge": null,
                    "keys": {"a": {"failures": 1, "rerun": null},
-                            "b": {"failures": 2, "rerun": "unreproduced"}}}),
+                            "b": {"failures": 3, "rerun": "unreproduced"}}}),
             json!({"run": 5, "record": "absent"}),
         ]
     );
