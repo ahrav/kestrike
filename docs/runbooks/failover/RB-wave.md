@@ -457,7 +457,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   device the zone retains may hold a form 2 checkpoint that build wrote, which the target reads as a damaged unit
   0: the wave ends here the same way. Where a build of the second list declares writes of suffix record kinds 4
   to 6 and one of those kinds lies outside the suffix record read range the target's set declares, a device the
-  zone retains may hold a certified suffix with a dated record or a stamp that build wrote, which the target
+  zone retains may hold a suffix block with a dated record or a stamp that build wrote, which the target
   reads as a hole: the wave ends here the same way. The two families are checked apart, and each of the two stops
   reads the second list and no report, so it holds also where the build that wrote the dated data no longer
   reports; [RB-rollback](RB-rollback.md) step 1 states the evidence that lifts it. Otherwise

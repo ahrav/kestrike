@@ -92,10 +92,10 @@ form 0 and of kinds 1 to 3. A build before that reader reads forms 0 to 1 and ki
 holds the suffix record at kinds 1 to 3
 ([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)).
 Such a build reads a form 2 unit 0 as a damaged unit and loads the slot cold, and it reads a record of kind 4 to
-6 as a hole in its suffix, which below the suffix's certified end is damage that refuses the warm load. The gate
+6 as a hole in its suffix, and a hole in a block that passed its checks is damage that refuses the warm load. The gate
 refuses a wave and a rollback between this build and such a build while a fresh report names either. It reads no
 device: once a build that declares writes of form 2 or of kinds 4 to 6 has attached a device of the zone, that
-device may hold a form 2 checkpoint or a certified suffix with a dated record or a stamp, also where that build no
+device may hold a form 2 checkpoint or a suffix block with a dated record or a stamp, also where that build no
 longer reports, and no artifact whose declared read range of either family leaves them out can be shown to read
 what the zone's devices hold, whatever the comparison of two format sets reads. Step 1 excludes such an artifact
 before it compares, each family apart.
@@ -192,7 +192,7 @@ generations only rise across it. A shard record that names no checkpoint where t
   as a damaged unit 0: the procedure ends here the same way. Where a build of the second list declares writes of
   suffix record kinds 4 to 6 and one of those kinds lies outside the suffix record read range the earlier
   artifact's set declares, as each does for a set that reads kinds 1 to 3, a device the zone retains may hold a
-  certified suffix with a dated record or a stamp that build wrote, which the artifact reads as a hole: the
+  suffix block with a dated record or a stamp that build wrote, which the artifact reads as a hole: the
   procedure ends here the same way. The two families are checked apart, since a set can read one and leave the
   other out. Each of the two stops reads the second list and no report, so it holds also where the build that
   wrote the dated data no longer reports. It is lifted for the zone only on evidence of two things. The first:
