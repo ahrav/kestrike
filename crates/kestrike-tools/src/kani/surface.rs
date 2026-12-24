@@ -339,6 +339,19 @@ static KANI_CRATE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(r"extern{gap}+crate{gap}+((?:r#)?kani{WORD}*)"))
 });
 static KANITOOL: LazyLock<Regex> = LazyLock::new(|| compiled("kanitool"));
+static PROOF_HEAD: LazyLock<Regex> = LazyLock::new(|| {
+    let gap = GAP.as_str();
+    compiled(&format!(r"#{gap}*\[{gap}*\z"))
+});
+static PROOF_ITEM: LazyLock<Regex> = LazyLock::new(|| {
+    let gap = GAP.as_str();
+    compiled(&format!(
+        r#"\A{gap}*\]{gap}*(?:#{gap}*\[[^\]]*\]{gap}*)*(?:pub(?:{gap}*\([^)]*\))?{gap}+)?(?:(?:const|async|unsafe){gap}+)*(?:extern{gap}+(?:"[^"]*"{gap}*)?)?fn{gap}+(?:r#)?({WORD}+)"#
+    ))
+});
+
+/// `Proved` pairs a declared source with its recorded proof names.
+pub type Proved = (Text, Vec<String>);
 
 fn text_of(path: &Path) -> Text {
     Text::from_os(path.as_os_str())
@@ -741,7 +754,7 @@ pub fn check_surface(
     top: &Path,
     expected: &Declaration,
     read: &[String],
-) -> Result<Vec<Text>, Error> {
+) -> Result<Vec<Proved>, Error> {
     check_surface_in(top, expected, &std::env::vars_os().collect(), read)
 }
 
@@ -750,7 +763,7 @@ pub(crate) fn check_surface_in(
     expected: &Declaration,
     environ: &Environ,
     read: &[String],
-) -> Result<Vec<Text>, Error> {
+) -> Result<Vec<Proved>, Error> {
     let mut proved = Vec::new();
     let declared: Vec<(&Text, PathBuf)> = expected
         .sources
@@ -808,8 +821,8 @@ pub(crate) fn check_surface_in(
             }
         };
         let named = declared.iter().any(|(_, held)| held == path);
-        if check_spellings(&source, &text, named, &library)? {
-            proved.push(source);
+        if let Some(names) = check_spellings(&source, &text, named, &library)? {
+            proved.push((source, names));
         }
     }
     for (name, path) in &declared {
@@ -969,7 +982,7 @@ fn check_spellings(
     text: &str,
     declared: bool,
     library: &dyn Fn() -> Result<bool, Error>,
-) -> Result<bool, Error> {
+) -> Result<Option<Vec<String>>, Error> {
     let at = |found: &Captures<'_>| located(source, text, found.get_match().start());
     if let Some(tool) = captures_bounded(&KANITOOL, text, 0) {
         return Err(tool_failure(format!(
@@ -992,7 +1005,7 @@ fn check_spellings(
         )));
     }
     let mut from = 0;
-    let mut proved = false;
+    let mut proved = None;
     while let Some(path) = word_start(&KANI_PATH, text, from) {
         from = path.get_match().end();
         if !declared {
@@ -1016,7 +1029,16 @@ fn check_spellings(
                 ADMITTED.join(", ")
             )));
         }
-        proved |= &path[1] == PROOF;
+        if &path[1] == PROOF {
+            let found = path.get_match();
+            let named = PROOF_HEAD
+                .is_match(&text[..found.start()])
+                .then(|| PROOF_ITEM.captures(&text[found.end()..]))
+                .flatten();
+            proved
+                .get_or_insert_with(Vec::new)
+                .extend(named.map(|item| item[1].to_owned()));
+        }
     }
     Ok(proved)
 }
@@ -1153,38 +1175,72 @@ pub fn check_inventory(expected: &Declaration, listing: &Value) -> Result<(), Er
     Ok(())
 }
 
-pub fn check_listed(proved: &[Text], listing: &Value) -> Result<(), Error> {
+pub fn check_listed(proved: &[Proved], listing: &Value) -> Result<(), Error> {
     let listed = match listing {
         Value::Object(listing) => keyed(listing),
         _ => Vec::new(),
     };
     let placed = |name: &Text| name.to_os().and_then(|path| folded(Path::new(&path)));
     let same = |one: &Text, other: &Text| matches!((placed(one), placed(other)), (Some(one), Some(other)) if one == other);
-    if let Some(source) = (proved.iter()).find(|source| !listed.iter().any(|key| same(key, source)))
+    let sources = || proved.iter().map(|(source, _)| source);
+    if let Some(source) = sources().find(|source| !listed.iter().any(|(key, _)| same(key, source)))
     {
         return Err(tool_failure(format!(
             "the declared source {source} spells kani::{PROOF} and kani-list.json lists no \
              harness in it: the Kani build compiles no harness of that source"
         )));
     }
-    if let Some(key) = (listed.iter()).find(|key| !proved.iter().any(|source| same(key, source))) {
+    if let Some((key, _)) =
+        (listed.iter()).find(|(key, _)| !sources().any(|source| same(key, source)))
+    {
         return Err(tool_failure(format!(
             "kani-list.json lists a harness in {}, which is no declared source that spells \
              kani::{PROOF}: the source rule read no harness there",
             key.repr()
         )));
     }
+    for (source, names) in proved {
+        let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for name in names {
+            counts.entry(name).or_default().0 += 1;
+        }
+        let harnesses = listed
+            .iter()
+            .filter(|(key, _)| same(key, source))
+            .flat_map(|(_, harnesses)| harnesses.iter());
+        for harness in harnesses {
+            let Value::String(harness) = harness else {
+                continue;
+            };
+            let last = harness.to_str().and_then(|path| path.rsplit("::").next());
+            if let Some(count) = last.and_then(|last| counts.get_mut(last)) {
+                count.1 += 1;
+            }
+        }
+        let short = counts
+            .into_iter()
+            .find(|(_, (spelled, listed))| listed < spelled);
+        if let Some((name, (spelled, listed))) = short {
+            return Err(tool_failure(format!(
+                "the declared source {source} spells kani::{PROOF} on {spelled} of its \
+                 functions named {name}, and kani-list.json lists {listed} harnesses of that \
+                 name in it: the Kani build leaves a proof of that source out"
+            )));
+        }
+    }
     Ok(())
 }
 
-fn keyed(listing: &json::Object) -> Vec<&Text> {
+fn keyed(listing: &json::Object) -> Vec<(&Text, &Vec<Value>)> {
     let Some(Value::Object(files)) = listing.get("standard-harnesses") else {
         return Vec::new();
     };
     files
         .iter()
-        .filter(|(_, names)| matches!(names, Value::Array(names) if !names.is_empty()))
-        .map(|(file, _)| file)
+        .filter_map(|(file, names)| match names {
+            Value::Array(names) if !names.is_empty() => Some((file, names)),
+            _ => None,
+        })
         .collect()
 }
 

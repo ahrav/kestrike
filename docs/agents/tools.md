@@ -1388,6 +1388,11 @@ The recorded evidence holds no dependency record. Ahead of each row the replay w
 as `kani-list.d`, and beside each batch output, that names the six Rust sources of the recorded
 checkout's two packages that Git tracks; a row whose receipt is compared takes stated difference 18,
 and its expected receipt binds each record the evidence holds.
+The two proof sources of the recorded checkout each spell one proof that the recorded listing does
+not name. The replay names each of those two functions after a harness the listing holds under
+that source, the first and the second name of the recorded listing, and gives each SHA-256 a blob
+holds of a source's recorded text the SHA-256 of the renamed text; a row that reads such a blob
+takes stated difference 19.
 The made checkout's `scripts/tool.sh` starts the binary that the launcher built on the crate's own
 checkout: the cases start `bash scripts/tool.sh judge-kani -h` there once ahead of the rows, so the
 crate's test run needs the pinned toolchain and writes that checkout's `target/tools`.
@@ -1460,9 +1465,17 @@ Two rules hold a declared source to the library target, and each decides what th
   such key must be one of those sources, or the judgment refuses by the key. A file under `src` that
   no module declares, or that only a module the Kani build leaves out declares, has no key. A key and
   a source are compared with their `.` and `..` steps folded, with no symbolic link resolved, and a
-  key that is absolute or climbs above the checkout names no source. The rule is per file: a source
-  with one listed harness passes it though a `cfg` leaves out another proof of the same file, which
-  the comparison of the harness names shows only where the declaration names that harness.
+  key that is absolute or climbs above the checkout names no source. The rule also holds each proof
+  the source rule can name. A proof is named where the attribute `#[kani::proof]` stands on a
+  function with a plain name: behind the attribute come only further attributes that hold no `]`
+  inside, a visibility, `const`, `async`, `unsafe` and `extern` with its ABI, and `fn NAME`. For
+  each such name a source spells, counted with repeats, the listing must hold as many harnesses
+  under the source's key whose last path segment is that name, or the judgment refuses by the
+  source, the name and both counts. So a source with one listed harness is refused where a `cfg`
+  leaves out another named proof of the same file, also where the declaration names no such
+  harness. A proof that a macro variable names (`fn $name`), one behind `cfg_attr` and one spelled
+  through an import of `kani::proof` have no name for this rule; the per-file rule and the
+  comparison of the harness names with the declaration hold them.
 
 The path rule alone decides for a declared source that spells no `kani::proof`, such as one that
 holds symbolic constructors: the listing holds no key for it. The command `inventory` compares the

@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use super::{
-    check_config, check_inventory, check_kani_config, check_listed, check_manifests,
+    Proved, check_config, check_inventory, check_kani_config, check_listed, check_manifests,
     check_surface_in,
 };
 use crate::environ::{Environ, give, set};
@@ -824,7 +824,13 @@ fn the_check_returns_the_declared_sources_that_spell_a_proof() {
         &[],
     )
     .expect("the sources pass");
-    assert_eq!(proved, [Text::from(SOURCE), Text::from(made)]);
+    assert_eq!(
+        proved,
+        [
+            (Text::from(SOURCE), vec!["holds".to_owned()]),
+            (Text::from(made), Vec::new())
+        ]
+    );
 }
 
 #[test]
@@ -1088,7 +1094,10 @@ fn inventory(listing: &str, harnesses: &[&str]) -> Result<(), Error> {
 
 #[track_caller]
 fn joined(listing: &str, proved: &[&str]) -> Result<(), Error> {
-    let proved: Vec<Text> = proved.iter().map(|&source| Text::from(source)).collect();
+    let proved: Vec<Proved> = proved
+        .iter()
+        .map(|&source| (Text::from(source), Vec::new()))
+        .collect();
     check_listed(&proved, &parse(listing).expect("the listing is JSON"))
 }
 
@@ -1345,4 +1354,91 @@ fn the_projection_of_a_configuration_refuses_as_the_configuration_does_with_null
         projected(r#"{"alias": {"b": "build"}, "env": {"A": "1"}, "build": {"jobs": 2}}"#);
     assert_eq!(passing, r#"{"env":{"A":null}}"#);
     assert!(config(&passing).is_ok());
+}
+
+#[test]
+fn a_proof_that_a_cfg_leaves_out_of_the_listing_refuses_by_its_name() {
+    let text = format!(
+        "#[cfg(kani)]\nmod verification {{\n    #[{PROOF}]\n    fn one() {{}}\n\n    \
+         #[cfg(feature = \"absent\")]\n    #[{PROOF}]\n    fn two() {{}}\n}}\n"
+    );
+    let top = checkout(&[(SOURCE, text.as_str())]);
+    let expected = declared(&[SOURCE], &["verification::one"]);
+    let listed = |names: &str| {
+        parse(&format!(
+            r#"{{"standard-harnesses": {{"{SOURCE}": [{names}]}}}}"#
+        ))
+        .expect("the listing is JSON")
+    };
+    let listing = listed(r#""verification::one""#);
+    assert!(check_inventory(&expected, &listing).is_ok());
+    let proved = check_surface_in(&top, &expected, &isolated(), &[]).expect("the source passes");
+    assert_eq!(
+        refused(check_listed(&proved, &listing)),
+        format!(
+            "the declared source {SOURCE} spells {PROOF} on 1 of its functions named two, and \
+             kani-list.json lists 0 harnesses of that name in it: the Kani build leaves a proof \
+             of that source out"
+        )
+    );
+    let both = listed(r#""verification::one", "verification::two""#);
+    assert!(check_listed(&proved, &both).is_ok());
+}
+
+#[test]
+fn the_check_names_each_proof_whose_attribute_stands_on_a_plain_function() {
+    let proof = format!("#[{PROOF}]");
+    let text = [
+        format!("{proof}\nfn first() {{}}\n"),
+        format!(
+            "{proof}\n#[kani::unwind(3)]\n#[cfg(any())] // fn hidden\npub(crate) fn second() {{}}\n"
+        ),
+        format!(
+            "# [ kani {} proof ] const unsafe extern \"C\" fn third() {{}}\n",
+            "::"
+        ),
+        format!("{proof}\nasync fn r#try() {{}}\n"),
+        format!("macro_rules! made {{ ($name:ident) => {{ {proof} fn $name() {{}} }}; }}\n"),
+        format!("#[cfg_attr(kani, {PROOF})]\nfn conditional() {{}}\n"),
+        format!("{proof}\n#[doc = \"a ] b\"]\nfn bracketed() {{}}\n"),
+        format!("use {PROOF};\nfn imported() {{}}\n"),
+        format!("{proof}\nstruct S;\nfn behind_another_item() {{}}\n"),
+    ]
+    .concat();
+    let top = checkout(&[(SOURCE, text.as_str())]);
+    let proved = check_surface_in(&top, &declared(&[SOURCE], &[]), &isolated(), &[])
+        .expect("the source passes");
+    let names = ["first", "second", "third", "try"].map(str::to_owned);
+    assert_eq!(proved, [(Text::from(SOURCE), names.to_vec())]);
+}
+
+#[test]
+fn a_source_holds_a_listed_harness_for_each_proof_it_names_counted_with_repeats() {
+    let short = |spelled: usize, name: &str, listed: usize| {
+        format!(
+            "the declared source a.rs spells {PROOF} on {spelled} of its functions named {name}, \
+             and kani-list.json lists {listed} harnesses of that name in it: the Kani build \
+             leaves a proof of that source out"
+        )
+    };
+    let named = |names: &[&str]| -> Vec<Proved> {
+        let names = names.iter().map(|&name| name.to_owned()).collect();
+        vec![
+            (Text::from("a.rs"), names),
+            (Text::from("b.rs"), Vec::new()),
+        ]
+    };
+    let held = |listing: &str, names: &[&str]| {
+        check_listed(&named(names), &parse(listing).expect("the listing is JSON"))
+    };
+    let listing =
+        r#"{"standard-harnesses": {"a.rs": ["m::x", "n::x", "y"], "b.rs": ["m::z", "x"]}}"#;
+    assert!(held(listing, &["x", "y", "x"]).is_ok());
+    assert!(held(listing, &[]).is_ok());
+    assert_eq!(refused(held(listing, &["x", "x", "x"])), short(3, "x", 2));
+    assert_eq!(refused(held(listing, &["y", "z"])), short(1, "z", 0));
+    let suffixed = r#"{"standard-harnesses": {"a.rs": ["m::two_x", "x::m"], "b.rs": ["x"]}}"#;
+    assert_eq!(refused(held(suffixed, &["x"])), short(1, "x", 0));
+    let folded = r#"{"standard-harnesses": {"./a.rs": ["m::x"], "b.rs": ["m::z"]}}"#;
+    assert!(held(folded, &["x"]).is_ok());
 }
