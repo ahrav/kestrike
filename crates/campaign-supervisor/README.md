@@ -1724,7 +1724,10 @@ without its source position, offset, symbol version, hash and crate
 disambiguators, so one function keeps one key from build to build. The
 runtimes are the sanitizer's and libFuzzer's functions, the C library's
 signal, exit, start, allocation and comparison functions, each impl of
-`GlobalAlloc`, and `core`, `alloc` and `std`;
+`GlobalAlloc`, and `core`, `alloc` and `std`, with the methods the
+standard library defines on a raw pointer, a slice, an array or a
+primitive type, which print by that type alone, as `<[u8]>::to_vec` and
+`<*const u8>::read` do;
 `src/campaign/seeds/fuzz/intake/report.rs` holds their names. A defect
 inside one of them, an allocator's own body included, is keyed at its
 first caller. The worker's own functions print under its target's name,

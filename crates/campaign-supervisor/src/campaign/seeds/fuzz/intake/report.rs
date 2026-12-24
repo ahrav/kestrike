@@ -163,7 +163,31 @@ fn crates(function: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The standard library alone defines the inherent methods of a raw pointer, a slice, an array and a
+/// primitive type, which print by their receiver type, as `<*const u8>::read`, `<[u8]>::to_vec` and
+/// `<usize>::pow`. `bare` is the function behind its opening `<`.
+fn primitive(bare: &str) -> bool {
+    let behind = bare.trim_start_matches(named);
+    let word = behind.len() < bare.len() && behind.starts_with(">::");
+    let composed = ["*const ", "*mut ", "["]
+        .iter()
+        .any(|start| bare.starts_with(start));
+    (word || composed) && !bare.contains(" as ")
+}
+
+fn returned(function: &str) -> &str {
+    let mut name = function;
+    while let Some((word, rest)) = name.split_once(' ') {
+        if word.is_empty() || !word.chars().all(named) {
+            break;
+        }
+        name = rest;
+    }
+    name
+}
+
 fn passed(function: &str) -> bool {
+    let function = returned(function);
     let bare = function.strip_prefix('<');
     let standard = || {
         let mut crates = crates(function).peekable();
@@ -174,7 +198,7 @@ fn passed(function: &str) -> bool {
             .iter()
             .any(|prefix| bare.unwrap_or(function).starts_with(prefix))
         || PASSED.contains(&function)
-        || bare.is_some() && (function.contains(ALLOCATOR) || standard())
+        || bare.is_some_and(|bare| function.contains(ALLOCATOR) || standard() || primitive(bare))
 }
 
 fn place(output: &str) -> Option<String> {

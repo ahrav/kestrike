@@ -275,6 +275,65 @@ fn a_function_ends_at_a_relative_source_position() {
 }
 
 #[test]
+fn a_method_of_a_pointer_a_slice_or_a_primitive_is_keyed_at_its_caller() {
+    let one_input = "in kestrike::sim::fuzz::one_input /src/sim/fuzz.rs:313:19";
+    let caller = Some("kestrike::a::first".to_owned());
+    let copied = [
+        "in __asan_memcpy (/worker+0x1c38f84) (BuildId: 5131c6ac)",
+        "in core::ptr::copy_nonoverlapping::<u8> /rustc/library/core/src/ptr/mod.rs:554:14",
+        "in <*const u8>::copy_to_nonoverlapping /rustc/library/core/src/ptr/const_ptr.rs:1234:18",
+        "in <u8 as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global> \
+         /rustc/library/alloc/src/slice.rs:454:36",
+        "in <[u8]>::to_vec_in::<alloc::alloc::Global> /rustc/library/alloc/src/slice.rs:400:16",
+        "in <[u8]>::to_vec /rustc/library/alloc/src/slice.rs:376:14",
+        "in kestrike::a::first /src/a.rs:261:64",
+        one_input,
+    ];
+    assert_eq!(placed(&copied), caller, "a copy inside `<[u8]>::to_vec`");
+    let written = [
+        "in core::ptr::write::<u8> /rustc/library/core/src/ptr/mod.rs:1944:41",
+        "in <*mut u8>::write /rustc/library/core/src/ptr/mut_ptr.rs:1402:18",
+        "in kestrike::a::first /src/a.rs:307:41",
+        one_input,
+    ];
+    assert_eq!(
+        placed(&written),
+        caller,
+        "a write through `<*mut u8>::write`"
+    );
+    let added = [
+        "in <usize>::overflowing_add /rustc/library/core/src/num/uint_macros.rs:2522:26",
+        "in kestrike::a::first /src/a.rs:12:9",
+        one_input,
+    ];
+    assert_eq!(placed(&added), caller, "a method of a primitive type");
+    let dropped = [
+        "in <*mut [[kestrike::net::fetch::Releases; 2]]>::drop_in_place \
+         /rustc/library/core/src/ptr/mod.rs:804:1",
+        "in kestrike::a::first /src/a.rs:40:1",
+        one_input,
+    ];
+    assert_eq!(placed(&dropped), caller, "the drop glue of a slice");
+    let traced = [
+        "in void fuzzer::TracePC::HandleCmp<unsigned long>(unsigned long, unsigned long, unsigned \
+         long) /cargo/libfuzzer/FuzzerTracePC.cpp:397:3",
+        "in __sanitizer_cov_trace_const_cmp8 /cargo/libfuzzer/FuzzerTracePC.cpp:545:15",
+        "in kestrike::a::first /src/a.rs:77:13",
+        one_input,
+    ];
+    assert_eq!(placed(&traced), caller, "a template function of libFuzzer");
+    let inherent = [
+        "in <kestrike::net::auth::KeyRing>::tag /src/net/auth.rs:583:9",
+        one_input,
+    ];
+    assert_eq!(
+        placed(&inherent),
+        Some("<kestrike::net::auth::KeyRing>::tag".to_owned()),
+        "a method of the worker's own type stays the place"
+    );
+}
+
+#[test]
 fn a_frame_of_open_brackets_is_read_in_one_pass() {
     let brackets = "[".repeat(4 << 20);
     assert_eq!(function(&brackets), brackets);
