@@ -267,6 +267,8 @@ struct Case {
     heir_waits: usize,
     owner_drops: bool,
     nominates: Option<usize>,
+    learns: Option<usize>,
+    heir_dies: bool,
     returns: Option<usize>,
 }
 
@@ -290,6 +292,8 @@ fn case(owner: Owner) -> Case {
         heir_waits: 0,
         owner_drops: false,
         nominates: None,
+        learns: Some(0),
+        heir_dies: false,
         returns: None,
     }
 }
@@ -336,6 +340,12 @@ struct Start {
     tables: Vec<String>,
     mark: BTreeMap<String, usize>,
     away: Vec<(u64, usize)>,
+    stale: bool,
+    learned: Option<(usize, &'static str)>,
+    write_tick: usize,
+    old_attempts: u32,
+    ticks: Vec<String>,
+    stale_ticks: usize,
 }
 
 impl Start {
@@ -390,6 +400,12 @@ impl Start {
             tables: Vec::new(),
             mark: BTreeMap::new(),
             away: Vec::new(),
+            stale: false,
+            learned: None,
+            write_tick: 0,
+            old_attempts: 0,
+            ticks: Vec::new(),
+            stale_ticks: 0,
         }
     }
 
@@ -426,6 +442,7 @@ impl Start {
         lab.restart_counts();
         lab.parts = true;
         lab.syncs = case.syncs;
+        lab.cell.drops = !case.owner_drops;
         let store = lab.cell.store().clone();
         let created = ShardRecord {
             shard: shard(number),
@@ -748,6 +765,7 @@ impl Start {
         } else {
             self.served_since = None;
         }
+        self.tick_line();
         let lab = &self.road.lab;
         if lab.covered(first) {
             self.covered_since.get_or_insert(tick);

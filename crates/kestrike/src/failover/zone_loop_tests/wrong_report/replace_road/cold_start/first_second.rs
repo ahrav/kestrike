@@ -501,6 +501,7 @@ impl Start {
             }
             self.dark = false;
             self.heir_turn(since);
+            self.deposed_turn();
             return;
         }
         if self.road.lab.dead.contains(&named) {
@@ -541,6 +542,8 @@ impl Start {
         self.takeovers += 1;
         if self.takeovers == 1 {
             self.mark = self.flat();
+            self.write_tick = tick;
+            self.old_attempts = record.attempts;
         }
         let cell = &self.road.lab.cell;
         let ends = self.case.heir_ends.filter(|_| self.takeovers == 1);
