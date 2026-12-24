@@ -294,7 +294,7 @@ use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
-    ReconcileError, bind_listed, end_binds, end_ready, end_refused, foreign, relist_ready,
+    ReconcileError, bind_listed, bound, end_binds, end_ready, end_refused, foreign, relist_ready,
     reservable,
 };
 use crate::failover::records::{
@@ -1035,7 +1035,7 @@ impl<'a> Zone<'a> {
         let refused = || {
             let rows = peers(self.view.directory.hosts().iter());
             match bind_listed(volume, &rows, listing) {
-                Ok(_) => false,
+                Ok(filled) => row.is_some_and(|row| bound(&filled, row.instance)),
                 Err(ReconcileError::RowUnlisted) => true,
                 Err(_) => Closed::of(volume, host, self.bounds.bounds()).is_none(),
             }

@@ -3561,7 +3561,7 @@ pub(crate) fn end_unbound(held: &VolumeRecord, host: Host) -> Option<u32> {
 
 /// Whether an attach or ended entry of `held` binds `instance`. A gone entry binds none for this rule: two settled
 /// listings showed its instance detached.
-fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
+pub(crate) fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
     let binds = |other: &AttachmentEvent| {
         matches!(other.kind, EventKind::Attach | EventKind::Ended)
             && other.instance == Some(instance)

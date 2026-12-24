@@ -141,6 +141,30 @@ fn a_first_row_naming_an_unattached_instance_is_refused_and_a_true_row_binds() {
     cell.clean();
 }
 
+#[test]
+fn a_slot_whose_host_s_instance_another_entry_binds_holds_no_unit_and_takes_no_record() {
+    let mut config = config_of(8);
+    config.enroll_inflight_max = 1;
+    let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+    let owner = cell.shard(1).owner;
+    cell.run_until(40, |cell| slot(cell, 1).is_some());
+    assert_eq!(slot(&cell, 2), None);
+    let candidate = slot(&cell, 1).unwrap().host;
+    assert_eq!(cell.volume(1).live(candidate), None);
+    rebind(&cell, owner, Some(instance(candidate.get())));
+    let before = cell.volume(1);
+    let mut recorded = Vec::new();
+    for _ in 0..30 {
+        let (survey, outcomes) = cell.tick();
+        assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
+        assert!(survey.plan().inflight <= 1, "{:?}", survey.plan().shards);
+        recorded.extend(records_of(&outcomes, 1));
+    }
+    assert_eq!(recorded, []);
+    assert_eq!(cell.volume(1), before);
+    assert!(cell.shard(2).standby.is_some());
+}
+
 /// A refused first record preserves the cleanup boundary. With `enroll_inflight_max` 1, a restarted loop under
 /// the directory that names the attached instance gives the slot its unit again and binds the owner's entry to
 /// that instance, and after the standby's takeover reclaim detaches only that instance. The successor's poll
