@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classes::{SPACE, compiled};
-use crate::control_text::{listed_name, name_of};
+use crate::control_text::{listed_name, name_of, nested, outermost};
 use crate::production_text::closing;
 use crate::text::is_space;
 
@@ -37,6 +37,18 @@ pub(super) static UNBUILT: LazyLock<Regex> = LazyLock::new(|| {
         r"#\[{SPACE}*cfg{SPACE}*\({SPACE}*(?:any{SPACE}*\({SPACE}*\)|false){SPACE}*\){SPACE}*\]"
     ))
 });
+
+/// Whether `lines`, an item's attribute lines in masked code, hold `#[cfg(any())]` or
+/// `#[cfg(false)]` as a direct attribute: a match of [`UNBUILT`] outside every delimiter group
+/// of the lines. A match inside another attribute's arguments is argument text.
+fn unbuilt(lines: &str) -> bool {
+    let mut found = UNBUILT.find_iter(lines).peekable();
+    if found.peek().is_none() {
+        return false;
+    }
+    let groups = nested(lines);
+    found.any(|attribute| outermost(&groups, attribute.start()))
+}
 
 /// One inner attribute at the start of the text, with the blank ahead of it; group 1 is its
 /// bracket.
@@ -96,7 +108,8 @@ impl Item {
         self.ending.clone()
     }
 
-    /// Whether the attribute lines hold `#[cfg(any())]` or `#[cfg(false)]`.
+    /// Whether the attribute lines hold `#[cfg(any())]` or `#[cfg(false)]` as a direct
+    /// attribute.
     pub fn unbuilt(&self) -> bool {
         self.unbuilt
     }
@@ -153,7 +166,7 @@ impl Items {
             let item = Item {
                 kind,
                 span: found.get_match().range(),
-                unbuilt: UNBUILT.is_match(&masked[attributes.clone()]),
+                unbuilt: unbuilt(&masked[attributes.clone()]),
                 attributes,
                 ending: group(5).expect("the ending always takes part"),
                 name: name.clone(),

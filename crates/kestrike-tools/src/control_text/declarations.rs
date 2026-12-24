@@ -625,8 +625,15 @@ pub(super) fn declarations<'a>(
         at = delimiter + 1;
         let attrs = c.get(1).expect("the header captures its attributes");
         let placed = walk == Walk::Placed;
+        // `cfg(any())` applies to the header when the match starts outside every delimiter
+        // group in the run.
+        let never = || {
+            let groups = nested(attrs.as_str());
+            let mut found = NEVER.find_iter(attrs.as_str());
+            found.any(|attribute| outermost(&groups, attribute.start()))
+        };
         if enclosing(header.start()).is_some_and(|r| r.start < header.start())
-            || !placed && NEVER.is_match(attrs.as_str())
+            || !placed && never()
             || placed && !outermost(scan.groups(), header.start())
         {
             continue;

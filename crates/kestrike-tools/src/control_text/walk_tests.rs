@@ -1118,6 +1118,22 @@ fn the_constant_gate_reads_a_cfg_as_the_head_of_a_direct_attribute_alone() {
 }
 
 #[test]
+fn a_walk_over_a_package_s_roots_reads_a_cfg_as_the_head_of_a_direct_attribute_alone() {
+    let body = "\n    #[test]\n    fn t() {}\n";
+    let root = format!(
+        "#[doc = stringify!(#[cfg(any())])]\nmod kept {{{body}}}\n#[cfg(any())]\nmod never {{{body}}}\n#[doc = \"a\"] #[cfg( any ( ) )]\nmod beside {{{body}}}\n"
+    );
+    let top = planted("walk-roots-nested-cfg", &[("crates/k/src/lib.rs", &root)]);
+    let texts = |id: &str| -> Vec<String> {
+        let scopes = module_scopes(&top.0, id, OsStr::new("k")).unwrap();
+        scopes.into_iter().map(|scope| scope.text).collect()
+    };
+    assert_eq!(texts("kept::t"), [body]);
+    assert!(texts("never::t").is_empty());
+    assert!(texts("beside::t").is_empty());
+}
+
+#[test]
 fn a_listing_walk_counts_an_inline_module_once_its_gate_selects_the_module() {
     let limit: usize = 8 << 20;
     let scratch = Scratch::new("walk-listed-left-out");

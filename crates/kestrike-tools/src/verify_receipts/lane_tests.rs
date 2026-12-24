@@ -909,6 +909,30 @@ fn a_cfg_inside_another_attribute_s_arguments_is_an_unweighed_fault_and_drops_no
         assert!(reason.ends_with(&applied), "{reason}");
         assert_eq!(root.lane_witness("kept", arch), Ok(None));
     }
+    let text = format!(
+        "{outer}\nmod alone {{\n{held}{outer}\nmod beside {{\n{held}#[cfg(windows)]\nmod beside {{}}\nmod leaves {{\n    {outer}\n    #[test]\n    fn t() {{}}\n    #[cfg(windows)]\n    #[test]\n    fn t() {{}}\n}}\n"
+    );
+    let root = LaneRoot::new(&text, &scratch.0, &source);
+    let applied = format!("an attribute that is no cfg applies one: {outer}");
+    let marked = format!("{applied} #[test]");
+    for (test, module, reason) in [
+        ("beside", true, &applied),
+        ("beside::t", false, &applied),
+        ("leaves::t", false, &marked),
+        ("alone", true, &applied),
+        ("alone::t", false, &applied),
+    ] {
+        let answers = Arch::LANE.map(|arch| {
+            let answer = root.lane_compiles(test, arch, module);
+            answer.map_err(|fault| (unweighed(&fault), told(&fault).1.to_owned()))
+        });
+        let refused = Err((true, reason.clone()));
+        assert_eq!(answers, [refused.clone(), refused], "{test}");
+    }
+    for module in ["alone", "beside", "leaves"] {
+        let found = Arch::LANE.map(|arch| root.lane_witness(module, arch));
+        assert_eq!(found, [Ok(None), Ok(None)], "{module}");
+    }
 }
 
 #[test]
