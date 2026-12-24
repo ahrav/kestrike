@@ -50,8 +50,10 @@
 //! driver SDK installs `bus_pci_driver.h`, which the registry query reads.
 //! Install a manual build into a prefix that no controlled build wrote, or
 //! remove that build's `share/spdk-sys` ahead of the install: a manual
-//! install leaves a build record that stands there in place, and the build
-//! of this crate would read that record's patch set as the install's.
+//! install leaves a build record that stands there in place. Where that
+//! record holds `Archive: ` lines, its rows of the replaced archives
+//! withhold the patch set from the build of this crate; a record with no
+//! such line is read as the install's.
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
