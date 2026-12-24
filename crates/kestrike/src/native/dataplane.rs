@@ -18,7 +18,8 @@
 //!   undo.
 //! - [`stop_allowed`] is the stop of a start that attached no port: it
 //!   clears the bus mastering of every function the environment was
-//!   allowed, and each clear's read-back is that function's proof.
+//!   allowed that stands on `vfio-pci`, and each clear's read-back is that
+//!   function's proof.
 //! - [`PATCHES`] states two digests of the native patch set, as the binding
 //!   crate's library holds them: the one the linked install's build record
 //!   states and the one of the checkout the build read.
@@ -41,7 +42,7 @@ use super::pci::Function;
 use super::registration::{ArenaRegistration, DeviceStopped};
 use super::watchdog::Supervisor;
 use super::wire::Station;
-use crate::bind::{EniBinding, Host, Mappings, MappingsError, WcError, WcManifest};
+use crate::bind::{EniBinding, Host, Mappings, MappingsError, VFIO, WcError, WcManifest};
 
 /// Source ports per endpoint, from its base port.
 pub const SOURCE_PORTS: u16 = 8;
@@ -318,14 +319,26 @@ pub fn stop_port(port: &mut EnaPort<'_>) -> Result<DeviceStopped, Unproven> {
 }
 
 /// The stop of a start that attached no port: clears the bus mastering of every function
-/// [`allowed_devices`] gave the environment, whose probe enabled each of them, on `host`. It needs no
-/// port and no lease, so it stops a function behind a refused registration or a refused attach.
+/// [`allowed_devices`] gave the environment that stands on `vfio-pci` on `host`, the functions the
+/// environment's probe enabled. It needs no port and no lease, so it stops a function behind a refused
+/// registration or a refused attach.
+///
+/// A recorded function on another driver, or on none, takes no write and counts as stopped: the probe
+/// enabled no such function, and a clear would stop the writes of a device under its own live driver. A
+/// function whose driver link cannot be read takes no write either, and the stop is then unproven. The
+/// link is read here, at the stop; this asks no port and no holder of the function.
 ///
 /// # Errors
 ///
-/// As [`stop_functions`], over each function's judged open ([`Function::open`]).
+/// [`Unproven`] where a recorded function's driver link cannot be read, and as [`stop_functions`] over
+/// the judged open ([`Function::open`]) of each function on `vfio-pci`.
 pub(crate) fn stop_allowed(host: &Host, mappings: &Mappings) -> Result<(), Unproven> {
-    stop_functions(allowed(mappings).map(|(bdf, _)| Function::open(host, bdf)))
+    let probed = allowed(mappings).filter_map(|(bdf, _)| match host.driver_link(bdf) {
+        None => Some(Err(io::ErrorKind::Other.into())),
+        Some(driver) if driver.as_deref() == Some(VFIO) => Some(Function::open(host, bdf)),
+        Some(_) => None,
+    });
+    stop_functions(probed)
 }
 
 /// Clears the bus mastering of each function of `functions` through [`Function::set_bus_master`], which

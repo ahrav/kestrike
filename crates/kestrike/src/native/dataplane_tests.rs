@@ -15,7 +15,7 @@ use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortReport};
 use super::env::PciAddress;
 use super::pci::{BUS_MASTER, Function};
-use super::pci_tests::Dir;
+use super::pci_tests::{BDF, Dir, Scratch};
 use crate::bind::{
     DeviceKind, Eni, EniBinding, Host, Mappings, NetState, NvmeBinding, WcManifest, WcModule,
 };
@@ -114,16 +114,44 @@ fn the_stop_of_the_allowed_functions_tries_each_and_is_proven_only_where_every_c
     assert_eq!(commands, [live & !BUS_MASTER; 2]);
 }
 
-/// The native stop opens the functions the inventory recorded through the judged open: on a scratch host, whose sysfs holds no function, the ENI's function does not open and the stop is unproven, and an inventory that records no device has nothing to stop and is proven. A stop that read no inventory would be proven on that host over both.
+/// The native stop writes a recorded function only where its driver link reads `vfio-pci`, which the environment's probe enabled. Each row is the scratch host's one function, which the fixture's inventory records as its ENI, under one driver link. On the kernel's own driver and on no driver the stop makes no open and is proven, since the probe enabled no such function. On `vfio-pci` the stop takes the function to the judged open, which refuses the scratch host's ordinary files, so it is unproven. Under a mount table that cannot be read the link is unreadable, and the stop is unproven. No row writes the function's command register. An inventory that records no device has nothing to stop and is proven.
+///
+/// The case rejects a stop that goes by the recorded address alone, which takes a function on the kernel's driver to the open and is unproven there; one that passes over a function whose link it cannot read; and one that opens nothing.
 #[test]
-fn the_stop_of_the_allowed_functions_is_unproven_where_a_recorded_function_does_not_open() {
+fn the_stop_of_the_allowed_functions_writes_only_a_function_that_stands_on_vfio_pci() {
+    let probed = 0x0406_u16.to_le_bytes();
+    let recorded = mappings(false);
+    let rows = [
+        (Some("ena"), true, Ok(())),
+        (None, true, Ok(())),
+        (Some("vfio-pci"), true, Err(Unproven)),
+        (Some("vfio-pci"), false, Err(Unproven)),
+    ];
+    for (driver, readable, expected) in rows {
+        let scratch = Scratch::new("");
+        let function = scratch.host.pci(BDF);
+        if let Some(driver) = driver {
+            let target = scratch.host.sys.join("bus/pci/drivers").join(driver);
+            std::fs::create_dir_all(&target).unwrap();
+            std::os::unix::fs::symlink(target, function.join("driver")).unwrap();
+        }
+        if !readable {
+            std::fs::remove_file(scratch.host.proc.join("thread-self/mountinfo")).unwrap();
+        }
+        let stopped = stop_allowed(&scratch.host, &recorded);
+        let config = std::fs::read(function.join("config")).unwrap();
+        assert_eq!(stopped, expected, "{driver:?}, a readable table {readable}");
+        assert_eq!(
+            config[4..6],
+            probed,
+            "{driver:?}, a readable table {readable}: the stop writes no register"
+        );
+    }
     let (host, root) = host();
-    let unopened = stop_allowed(&host, &mappings(false));
     let mut empty = mappings(false);
     empty.eni = None;
     let nothing = stop_allowed(&host, &empty);
     let _ = std::fs::remove_dir_all(root);
-    assert_eq!(unopened, Err(Unproven));
     assert_eq!(nothing, Ok(()));
 }
 
