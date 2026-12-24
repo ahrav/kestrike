@@ -6894,10 +6894,33 @@
     },
     "kestrike-c": {
       "targets": [
+        "abi",
         "header",
         "load"
       ],
       "required": {
+        "abi": {
+          "modules": [
+            "pins",
+            "table"
+          ],
+          "tests": [
+            "pins::every_struct_of_the_header_has_one_layout_in_rust_c_cpp_and_the_committed_rows",
+            "pins::the_committed_rows_hold_every_struct_and_member_of_the_header_s_text",
+            "pins::the_shipped_library_defines_the_committed_names_and_no_other",
+            "pins::the_shipped_library_holds_the_flag_and_stays_mapped_behind_a_close",
+            "pins::each_stored_plant_applies_to_the_checkout_and_has_its_row",
+            "pins::control_the_layout_comparison_fails_on_a_changed_width_and_on_exchanged_offsets",
+            "pins::control_the_probe_under_a_packing_of_one_byte_does_not_compile",
+            "pins::control_the_set_comparison_fails_on_an_added_name_a_stray_name_and_a_lost_export",
+            "pins::control_the_flag_s_read_is_red_on_an_object_linked_without_it",
+            "pins::control_each_closed_form_refuses_what_stands_outside_it",
+            "table::rust_reads_each_value_and_each_call_of_the_table_as_the_library_s_own",
+            "table::c_and_cpp_read_each_value_and_each_call_of_the_table_from_the_header",
+            "table::the_table_holds_every_number_the_header_defines_and_every_exported_name_s_call",
+            "table::control_a_planted_row_reads_red_in_each_reader"
+          ]
+        },
         "header": {
           "modules": [
             "interface"

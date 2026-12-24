@@ -1,0 +1,1250 @@
+//! The ABI test of the C interface: every struct of `include/kestrike.h` has
+//! one layout in Rust, in C and in C++, and the library that ships defines
+//! the committed names as its dynamic symbols and no other.
+//!
+//! Two pins carry the test. The layout pin compiles `abi/probe.c` with the
+//! host's `cc` and `c++`, runs both and holds the rows they print, a struct's
+//! size and alignment and each member's offset and width, equal to the rows
+//! the boundary's Rust types give and, on aarch64, to the committed rows of
+//! `abi/layout.aarch64`; on another target it compares Rust with the two
+//! compilers alone. A coverage case reads the header's text and requires a
+//! committed row for every struct and member. The symbol pin reads `nm -D
+//! --defined-only` of the library [`shipped::library`] builds and holds the
+//! names equal to [`EXPORTS`] in both directions, each under [`PREFIX`]. It
+//! prints the SHA-256 of the object it read, and the flag's case reads the
+//! `(FLAGS_1)` line of `readelf -d` of that same object, loads it from a C
+//! host, closes the handle and finds it still mapped.
+//!
+//! Beside the pins stands the table of values: every number the header
+//! defines, [`VALUES`], and every call's types, [`CALLS`], each read by Rust
+//! and by both compilers. The interface's generation, the table's
+//! `KESTRIKE_ABI_VERSION`, moves in every change that moves a committed row,
+//! a row of the table or the list. The controls plant a defect for each
+//! check and show that it then fails, and [`pins::PLANTS`] names three
+//! stored patches, each beside the case that reads it red.
+//!
+//! The cases need `cc`, `c++`, `nm`, `readelf`, `sha256sum` and `git` beside
+//! the native install, and have no skip: a host without one of them fails
+//! the case that starts it, with the tool's name in the failure.
+#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
+mod languages;
+#[path = "../src/lib.rs"]
+mod root;
+mod shipped;
+
+use std::fmt::Debug;
+use std::fs;
+use std::io::ErrorKind;
+use std::mem::offset_of;
+use std::path::Path;
+use std::process::Command;
+use std::sync::OnceLock;
+
+use kestrike::native::hosted::boundary;
+use kestrike::native::hosted::{
+    ConfigError as Field, Failure, Outcome, Refusal, Stage, StageRefusal, StartError,
+};
+use kestrike::native::{ReleaseReport, ReleaseStage, Stage as Up};
+use kestrike::net::{EndpointConfigError, FetchConfig, FetchLadderError, PacketPoolError};
+use kestrike::storage::{BufferConfigError, EngineBudgetExceeded, HugepageSize, PoolKind};
+use languages::{LANGUAGES, STRICT, compiled, include};
+
+/// The committed layout of every struct of the header on aarch64 Linux, in
+/// the rows' closed form.
+const LAYOUT: &str = include_str!("abi/layout.aarch64");
+
+/// One row of a layout: a struct's name with its size and alignment, or a
+/// struct's name and a member's with the member's offset and width, in bytes.
+type Row = (String, Option<String>, usize, usize);
+
+/// Whether `word` is a name as the header writes its structs, members and
+/// types: lower-case letters, digits and underscores.
+fn named(word: &str) -> bool {
+    let letter = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
+    !word.is_empty() && word.bytes().all(letter)
+}
+
+/// The number `word` writes in decimal digits alone, with no sign and no
+/// leading zero.
+fn number(word: &str) -> Option<usize> {
+    let plain = word.bytes().all(|byte| byte.is_ascii_digit());
+    let plain = plain && (word == "0" || !word.starts_with('0'));
+    plain.then(|| word.parse().ok()).flatten()
+}
+
+/// Reads `table` through the rows' one closed form, `struct <name> size
+/// <bytes> alignment <bytes>` and, behind its struct's row, `field <struct>
+/// <member> offset <bytes> width <bytes>`, and names the first line of
+/// another form.
+fn rows(table: &str) -> Result<Vec<Row>, String> {
+    let mut rows: Vec<Row> = Vec::new();
+    for line in table.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        let own = |record: &str| rows.last().is_some_and(|last| last.0 == record);
+        let row = match words[..] {
+            ["struct", record, "size", size, "alignment", alignment] if named(record) => {
+                number(size)
+                    .zip(number(alignment))
+                    .map(|(size, alignment)| (record.to_owned(), None, size, alignment))
+            }
+            ["field", record, member, "offset", offset, "width", width]
+                if own(record) && named(member) =>
+            {
+                let member = Some(member.to_owned());
+                number(offset)
+                    .zip(number(width))
+                    .map(|(offset, width)| (record.to_owned(), member, offset, width))
+            }
+            _ => None,
+        };
+        rows.push(row.ok_or_else(|| format!("a line of another form: `{line}`"))?);
+    }
+    Ok(rows)
+}
+
+/// The width of the member that `read` borrows from its record: the member's
+/// own, with no type named beside it.
+fn width<Record, Member>(_: fn(&Record) -> &Member) -> usize {
+    size_of::<Member>()
+}
+
+/// Adds to `$rows` the row of the Rust record `$record` under its struct's
+/// name in the header, and behind it a row for each member named. The
+/// pattern names every member and no rest, so a later member of the record
+/// stops the build here until its row stands.
+macro_rules! record {
+    ($rows:ident, $name:literal, $record:path: $($member:ident)*) => {
+        let _ = |$record { $($member: _),* }: $record| {};
+        let sized = (size_of::<$record>(), align_of::<$record>());
+        $rows.push(($name.to_owned(), None, sized.0, sized.1));
+        $(
+            let member = Some(stringify!($member).to_owned());
+            let placed = offset_of!($record, $member);
+            let wide = width(|record: &$record| &record.$member);
+            $rows.push(($name.to_owned(), member, placed, wide));
+        )*
+    };
+}
+
+/// The layout of every record of the boundary, as this build's Rust lays it
+/// out, in the header's order.
+fn rust() -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    record!(rows, "kestrike_pool", boundary::Pool: kind count buffer_len);
+    record!(rows, "kestrike_peer", boundary::Peer: address port);
+    record!(rows, "kestrike_client", boundary::Client:
+        fetch_retry_us upload_retry_us bootstrap_retry_us endpoint principal slots window
+        fetch_attempts fetch_window fetch_boxes upload_attempts bootstrap_attempts batch);
+    record!(rows, "kestrike_slot", boundary::Slot: endpoints endpoints_count shard);
+    record!(rows, "kestrike_config", boundary::Config:
+        size version pools nodes peers hugepage_dir mappings key clients slots batch
+        recovery_us teardown_us engine_bytes idle_sleep_us backoff_ceiling_us silence_floor_us
+        pools_count nodes_count peers_count hugepage_dir_len mappings_len clients_count
+        slots_count page reserve descriptors no_iommu principal key_epoch entries metadata_cap
+        body_cap port);
+    record!(rows, "kestrike_runtime_token", boundary::RuntimeToken: slot generation);
+    record!(rows, "kestrike_handle_token", boundary::HandleToken: slot generation);
+    record!(rows, "kestrike_start_result", boundary::StartResult: runtime);
+    record!(rows, "kestrike_stop_report", boundary::StopReport:
+        outcome_present held_present held outcome);
+    record!(rows, "kestrike_counters_record", boundary::CountersRecord:
+        entries_in_use busy late_results fetch_get_retries fetch_ack_retries fetch_gap_acks
+        fetch_parked_answers fetch_reordered fetch_dropped fetch_data_pressure fetch_complete
+        fetch_missing fetch_pressure fetch_failed fetch_incomplete fetch_timed_out
+        fetch_cancelled fetch_session_ended fetch_gets_per_datagram fetch_first_send_us
+        fetch_first_sends refusals_no_session refusals_receive_pressure
+        refusals_request_pressure refusals_unrouted fetch_present refusals_present);
+    record!(rows, "kestrike_ticket", boundary::Ticket: entry generation);
+    record!(rows, "kestrike_loan_token", boundary::LoanToken: slot generation);
+    record!(rows, "kestrike_submit_result", boundary::SubmitResult:
+        ticket attempted_us ticket_present cause);
+    record!(rows, "kestrike_lend_result", boundary::LendResult:
+        loan attempted_us loan_present cause);
+    record!(rows, "kestrike_put", boundary::Put:
+        key version intended_us deadline_us metadata_len body_len ttl_ms);
+    record!(rows, "kestrike_completion", boundary::Completion:
+        bytes allocation intended_us attempted_us admitted_us decided_us end_us metadata_len
+        body_len endpoint status_present endpoint_present allocation_present admitted_present
+        status outcome);
+    record!(rows, "kestrike_taken", boundary::Taken: completion state);
+    rows
+}
+
+/// Holds `read`, the rows `reader` gives, equal to `rows` row for row, and
+/// names the first row at which the two differ.
+fn alike(reader: &str, read: &[Row], rows: &[Row]) -> Result<(), String> {
+    let differ = (0..read.len().max(rows.len())).find(|&at| read.get(at) != rows.get(at));
+    differ.map_or(Ok(()), |at| {
+        let (read, row) = (read.get(at), rows.get(at));
+        Err(format!(
+            "{reader} reads {read:?} where Rust lays out {row:?}"
+        ))
+    })
+}
+
+/// The source of the layout probe in the checkout under test.
+fn probe() -> std::path::PathBuf {
+    shipped::crate_dir().join("tests/abi/probe.c")
+}
+
+/// What the program at `source` prints: compiled with `compiler` under
+/// `language`'s words, [`STRICT`] and `more`, with the header's directory
+/// named, into a directory of this call's own, and run with `arguments`
+/// from an empty environment.
+fn printed(
+    compiler: &str,
+    language: &[&str],
+    more: &[&str],
+    source: &Path,
+    arguments: &[&Path],
+) -> String {
+    let own = shipped::own_dir("abi");
+    let binary = own.join("program");
+    let mut compile = Command::new(compiler);
+    compile.args(language).args(STRICT).arg("-I").arg(include());
+    shipped::output(compile.arg(source).arg("-o").arg(&binary).args(more));
+    let printed = shipped::output(Command::new(&binary).args(arguments).env_clear());
+    fs::remove_dir_all(&own).expect("the program's directory is removed");
+    printed
+}
+
+/// The header's text in the checkout under test.
+fn header() -> String {
+    fs::read_to_string(include().join("kestrike.h")).expect("the header")
+}
+
+/// `header` without its comments.
+fn uncommented(header: &str) -> String {
+    (header.split("/*"))
+        .map(|piece| piece.split_once("*/").map_or(piece, |(_, code)| code))
+        .collect()
+}
+
+/// The name of the member `text` declares, where it is of the one closed
+/// form: a type's one word, `const` ahead of it or not, and a name, with a
+/// `*` ahead of the name or a count in brackets behind it or neither.
+fn member(text: &str) -> Result<String, String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let name = match words[..] {
+        [kind, declared] | ["const", kind, declared] if named(kind) => {
+            let name = declared.strip_prefix('*').unwrap_or(declared);
+            let counted = |count: &str| count.strip_suffix(']').and_then(number).is_some();
+            match name.split_once('[') {
+                Some((name, count)) => counted(count).then_some(name),
+                None => Some(name),
+            }
+        }
+        _ => None,
+    };
+    let name = name.filter(|name| named(name));
+    name.map_or_else(
+        || Err(format!("a member of another form: `{text}`")),
+        |name| Ok(name.to_owned()),
+    )
+}
+
+/// The structs `header` declares, each with its members' names, in the
+/// header's order, read through one closed form: `typedef struct <name> {`,
+/// members of [`member`]'s form, and `} <name>;`. Names the first struct or
+/// member of another form, and any `struct`, `union` or `enum` outside it.
+fn declared(header: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+    let code = uncommented(header);
+    let mut pieces = code.split("typedef struct ");
+    let mut outside = vec![pieces.next().unwrap_or_default()];
+    let mut structs = Vec::new();
+    for piece in pieces {
+        let opening = piece.lines().next().unwrap_or_default();
+        let other = || format!("a struct of another form: `{opening}`");
+        let (name, rest) = piece.split_once(" {\n").ok_or_else(other)?;
+        let (body, behind) = rest.split_once('}').ok_or_else(other)?;
+        let behind = behind.strip_prefix(&format!(" {name};"));
+        outside.push(behind.filter(|_| named(name)).ok_or_else(other)?);
+        let stated = |text: &&str| !text.is_empty();
+        let members = body.split(';').map(str::trim).filter(stated).map(member);
+        structs.push((name.to_owned(), members.collect::<Result<_, _>>()?));
+    }
+    let foreign = |word: &&str| outside.iter().any(|text| text.contains(*word));
+    match ["struct", "union", "enum"].into_iter().find(foreign) {
+        Some(word) => Err(format!("a `{word}` outside the structs' one form")),
+        None => Ok(structs),
+    }
+}
+
+/// The structs `rows` lay out, each with its members' names, in their order.
+fn laid_out(rows: &[Row]) -> Vec<(String, Vec<String>)> {
+    let mut structs: Vec<(String, Vec<String>)> = Vec::new();
+    for (record, member, ..) in rows {
+        match (member, structs.last_mut()) {
+            (Some(member), Some((_, members))) => members.push(member.clone()),
+            _ => structs.push((record.clone(), Vec::new())),
+        }
+    }
+    structs
+}
+
+/// The committed list of the names the shipped library defines as dynamic
+/// symbols: the settled list, in the order of their bytes.
+const EXPORTS: [&str; 16] = [
+    "kestrike_cancel",
+    "kestrike_completion_release",
+    "kestrike_counters",
+    "kestrike_get",
+    "kestrike_handle",
+    "kestrike_invalidate",
+    "kestrike_lend",
+    "kestrike_lent_put",
+    "kestrike_lent_release",
+    "kestrike_lent_write",
+    "kestrike_now_us",
+    "kestrike_start",
+    "kestrike_stop",
+    "kestrike_take",
+    "kestrike_version",
+    "kestrike_wait",
+];
+
+/// The prefix every exported name opens with.
+const PREFIX: &str = "kestrike_";
+
+/// The names `listing`, `nm -D --defined-only`'s listing of an object,
+/// defines, in the listing's order, read through the one closed form of a
+/// line: an address of sixteen hexadecimal digits, one letter of a symbol's
+/// type and a name. Names the first line of another form.
+fn defined(listing: &str) -> Result<Vec<&str>, String> {
+    fn name(line: &str) -> Result<&str, String> {
+        let words: Vec<&str> = line.split(' ').collect();
+        let address = |word: &str| word.len() == 16 && word.bytes().all(|b| b.is_ascii_hexdigit());
+        let kind = |word: &str| word.len() == 1 && word.bytes().all(|b| b.is_ascii_alphabetic());
+        match words[..] {
+            [at, of, name] if address(at) && kind(of) && !name.is_empty() => Ok(name),
+            _ => Err(format!("a line of another form: `{line}`")),
+        }
+    }
+    listing.lines().map(name).collect()
+}
+
+/// Holds `names`, the names an object defines, equal to `list` in both
+/// directions and each name to [`PREFIX`]: names what the object defines
+/// beside the list, what of the list it lacks, and what stands outside the
+/// prefix.
+fn exported(names: &[&str], list: &[&str]) -> Result<(), String> {
+    let beside: Vec<_> = names.iter().filter(|name| !list.contains(name)).collect();
+    let lacked: Vec<_> = list.iter().filter(|name| !names.contains(name)).collect();
+    let outside: Vec<_> = (names.iter().chain(list))
+        .filter(|name| !name.starts_with(PREFIX))
+        .collect();
+    let once = names.len() == list.len();
+    match beside.is_empty() && lacked.is_empty() && outside.is_empty() && once {
+        true => Ok(()),
+        false => Err(format!(
+            "the object defines {beside:?} beside the list and lacks {lacked:?} of it; {outside:?} stand outside `{PREFIX}`; it defines {} names for the list's {}",
+            names.len(),
+            list.len()
+        )),
+    }
+}
+
+/// What `tool` prints for `object` under `flags`, in the C locale.
+fn listing(tool: &str, flags: &[&str], object: &Path) -> String {
+    shipped::output(
+        Command::new(tool)
+            .args(flags)
+            .arg(object)
+            .env("LC_ALL", "C"),
+    )
+}
+
+/// The SHA-256 of `file` as `sha256sum` prints it: sixty-four hexadecimal
+/// digits.
+fn digest(file: &Path) -> String {
+    let printed = shipped::output(Command::new("sha256sum").arg(file));
+    let digest = printed.split(' ').next().unwrap_or_default();
+    let whole = digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit());
+    assert!(whole, "sha256sum printed {printed:?}");
+    digest.to_owned()
+}
+
+/// The shipped library as the cases read it, read on the first call of the
+/// process: what `nm -D --defined-only` and `readelf -d` list for it, taken
+/// between two digests of its file that are equal, so both listings are of
+/// the one object that SHA-256 names. Each call prints the digest.
+fn object() -> (&'static str, &'static str) {
+    static READ: OnceLock<[String; 3]> = OnceLock::new();
+    let [digest, symbols, dynamic] = READ.get_or_init(|| {
+        let library = shipped::library();
+        let ahead = digest(library);
+        let symbols = listing("nm", &["-D", "--defined-only"], library);
+        let dynamic = listing("readelf", &["-d"], library);
+        assert_eq!(
+            digest(library),
+            ahead,
+            "the library changed under its reads"
+        );
+        [ahead, symbols, dynamic]
+    });
+    println!("sha256 {digest} of the shipped library");
+    (symbols, dynamic)
+}
+
+/// Whether `dynamic`, `readelf -d`'s listing of a shared object, holds the
+/// flag that keeps the object loaded until its process exits: the word
+/// `NODELETE` on its `(FLAGS_1)` line.
+fn kept(dynamic: &str) -> bool {
+    let flags = dynamic.lines().filter(|line| line.contains("(FLAGS_1)"));
+    flags
+        .flat_map(str::split_whitespace)
+        .any(|word| word == "NODELETE")
+}
+
+/// What the C host `abi/host.c` prints of `object`, a shared object that
+/// defines `kestrike_version`: the answer of its close of the first load's
+/// handle, whether its map still names the object behind that close, and
+/// whether a second load gives the first one's handle and address.
+fn hosted(object: &Path) -> String {
+    let (compiler, language) = LANGUAGES[0];
+    let host = shipped::crate_dir().join("tests/abi/host.c");
+    let object = fs::canonicalize(object).expect("the object's own path");
+    printed(compiler, &language, &["-ldl"], &host, &[&object])
+}
+
+/// One row of the table of values: a name the header defines, its committed
+/// number and, where a Rust item of the library holds the number, that
+/// item's reading of it. Both compilers read every row from the header; a
+/// row with no Rust reading stands on its literal and the two compilers.
+type Value = (&'static str, i128, Option<fn() -> i128>);
+
+/// `number` as the table holds numbers.
+fn read<Number: TryInto<i128, Error: Debug>>(number: Number) -> i128 {
+    number.try_into().expect("a number of the interface")
+}
+
+/// The number a start returns for a configuration refused as `refused`.
+fn field(refused: Field) -> i32 {
+    boundary::start_error(&StartError::Config(refused))
+}
+
+/// The number a start returns for a refusal at `stage`, with a cause and a
+/// release no number reads.
+fn stage(stage: Stage) -> i32 {
+    let refusal = StageRefusal {
+        stage,
+        cause: Failure::Spawn(ErrorKind::Other),
+        release: Ok(ReleaseReport::default()),
+        times: Vec::new(),
+    };
+    boundary::start_error(&StartError::Stage(Box::new(refusal)))
+}
+
+/// The number a start returns for a refusal at `stage` of the bring-up.
+fn up(stage: Up) -> i32 {
+    self::stage(Stage::Dataplane(stage))
+}
+
+/// A budget's refusal no number reads.
+const SHORT: EngineBudgetExceeded = EngineBudgetExceeded {
+    limit: 0,
+    used: 0,
+    requested: 1,
+};
+
+/// The rows of [`VALUES`]: `<name> = <number>;` for a row of the literal and
+/// the compilers alone, and `<name> = <number>, <Rust reading>;` otherwise.
+macro_rules! values {
+    ($($name:ident = $number:literal $(, $rust:expr)?;)*) => {
+        &[$((stringify!($name), $number, values!(@rust $($rust)?))),*]
+    };
+    (@rust) => { None };
+    (@rust $rust:expr) => { Some(|| read($rust)) };
+}
+
+/// The table of values: every number the header defines, in the header's
+/// order. Zero is the number of `KESTRIKE_OK` alone: no presence member and
+/// no enumeration holds it. The containment's outcome and its cause, which
+/// no Rust enumerator holds yet, the two key lengths and the caps a Rust
+/// item does not name stand on their literals and the two compilers.
+const VALUES: &[Value] = values! {
+    KESTRIKE_ABI_VERSION = 1, boundary::VERSION;
+    KESTRIKE_OK = 0, boundary::OK;
+    KESTRIKE_REFUSED = 1, boundary::REFUSED;
+    KESTRIKE_PANICKED = 2, boundary::PANICKED;
+    KESTRIKE_START_STARTED = 3, boundary::start_error(&StartError::Started);
+    KESTRIKE_START_CONFIG_RECORD = 100, boundary::START_CONFIG_RECORD;
+    KESTRIKE_START_CONFIG_DATAPLANE_NODES = 101,
+        field(Field::Arena(BufferConfigError::EmptyNodeMask));
+    KESTRIKE_START_CONFIG_DATAPLANE_POOLS = 102, field(Field::Sources);
+    KESTRIKE_START_CONFIG_DATAPLANE_RECOVERY = 103, field(Field::Recovery);
+    KESTRIKE_START_CONFIG_DATAPLANE_TEARDOWN = 104, field(Field::Teardown);
+    KESTRIKE_START_CONFIG_DATAPLANE_PORT = 105, field(Field::Port);
+    KESTRIKE_START_CONFIG_DATAPLANE_PEERS = 106, field(Field::Peers);
+    KESTRIKE_START_CONFIG_DATAPLANE_HUGEPAGE_DIR = 107, field(Field::HugepageDir);
+    KESTRIKE_START_CONFIG_DATAPLANE_BATCH = 108, field(Field::DataplaneBatch);
+    KESTRIKE_START_CONFIG_MAPPINGS = 109, field(Field::Mappings(String::new()));
+    KESTRIKE_START_CONFIG_CLIENTS = 110, field(Field::Clients);
+    KESTRIKE_START_CONFIG_PRINCIPAL = 111, field(Field::Principal);
+    KESTRIKE_START_CONFIG_CLIENTS_BATCH = 112, field(Field::Batch);
+    KESTRIKE_START_CONFIG_DATAPLANE_RESERVE = 113,
+        field(Field::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve)));
+    KESTRIKE_START_CONFIG_CLIENTS_CAPS = 114, field(Field::Caps);
+    KESTRIKE_START_CONFIG_CLIENTS_FETCH_RETRY_US = 115,
+        field(Field::FetchLadder(FetchLadderError::RetryUs { found: 0 }));
+    KESTRIKE_START_CONFIG_CLIENTS_FETCH_ATTEMPTS = 116,
+        field(Field::FetchLadder(FetchLadderError::Attempts { found: 0 }));
+    KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_ATTEMPTS = 117, field(Field::BootstrapAttempts);
+    KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_RETRY_US = 118, field(Field::BootstrapRetry);
+    KESTRIKE_START_CONFIG_BACKOFF_CEILING_US = 119, field(Field::BackoffCeiling);
+    KESTRIKE_START_CONFIG_SILENCE_FLOOR_US = 120, field(Field::SilenceFloor);
+    KESTRIKE_START_CONFIG_BODY_CAP = 121, field(Field::EntryRoom);
+    KESTRIKE_START_CONFIG_ENTRIES = 122, field(Field::Entries);
+    KESTRIKE_START_CONFIG_DATAPLANE_ENGINE_BYTES = 123,
+        field(Field::EngineBytes { exceeded: SHORT, part: "entries" });
+    KESTRIKE_START_CONFIG_SLOTS = 124, field(Field::Slots);
+    KESTRIKE_START_STAGE_THREAD = 200, stage(Stage::Thread);
+    KESTRIKE_START_STAGE_ARENA = 201, up(Up::Arena);
+    KESTRIKE_START_STAGE_ENVIRONMENT = 202, up(Up::Environment);
+    KESTRIKE_START_STAGE_REGISTRATION = 203, up(Up::Registration);
+    KESTRIKE_START_STAGE_CALLER_ATTACH = 204, up(Up::CallerAttach);
+    KESTRIKE_START_STAGE_PORT_ATTACH = 205, up(Up::PortAttach);
+    KESTRIKE_START_STAGE_MAP = 206, up(Up::Map);
+    KESTRIKE_START_STAGE_VERIFY = 207, up(Up::Verify);
+    KESTRIKE_START_STAGE_CALLER_CHECK = 208, up(Up::CallerCheck);
+    KESTRIKE_START_STAGE_VIEW = 209, up(Up::View);
+    KESTRIKE_START_STAGE_HEADER_POOL = 210, up(Up::HeaderPool);
+    KESTRIKE_START_STAGE_PAYLOAD_POOL = 211, up(Up::PayloadPool);
+    KESTRIKE_START_STAGE_RECEIVE_POOL = 212, up(Up::ReceivePool);
+    KESTRIKE_START_STAGE_PORT_START = 213, up(Up::PortStart);
+    KESTRIKE_START_STAGE_STATIONS = 214, up(Up::Stations);
+    KESTRIKE_START_STAGE_WIRE = 215, up(Up::Wire);
+    KESTRIKE_START_STAGE_BURST = 216, up(Up::Burst);
+    KESTRIKE_START_STAGE_MEMORY = 217, stage(Stage::Memory);
+    KESTRIKE_START_STAGE_DRIVER = 218, stage(Stage::Driver);
+    KESTRIKE_ABSENT = 1, boundary::presence(false);
+    KESTRIKE_PRESENT = 2, boundary::presence(true);
+    KESTRIKE_OUTCOME_COMPLETE = 1, boundary::outcome(Outcome::Complete);
+    KESTRIKE_OUTCOME_MISSING = 2, boundary::outcome(Outcome::Missing);
+    KESTRIKE_OUTCOME_PUBLISHED = 3, boundary::outcome(Outcome::Published);
+    KESTRIKE_OUTCOME_ACKNOWLEDGED = 4, boundary::outcome(Outcome::Acknowledged);
+    KESTRIKE_OUTCOME_NOT_STARTED = 5, boundary::outcome(Outcome::NotStarted);
+    KESTRIKE_OUTCOME_FAILED = 6, boundary::outcome(Outcome::Failed);
+    KESTRIKE_OUTCOME_PRESSURE = 7, boundary::outcome(Outcome::Pressure);
+    KESTRIKE_OUTCOME_UNKNOWN = 8, boundary::outcome(Outcome::Unknown);
+    KESTRIKE_OUTCOME_OWNER_UNAVAILABLE = 9, boundary::outcome(Outcome::OwnerUnavailable);
+    KESTRIKE_OUTCOME_EXPIRED = 10, boundary::outcome(Outcome::Expired);
+    KESTRIKE_OUTCOME_CANCELLED = 11, boundary::outcome(Outcome::Cancelled);
+    KESTRIKE_OUTCOME_STOPPED = 12, boundary::outcome(Outcome::Stopped);
+    KESTRIKE_OUTCOME_CONTAINED = 13;
+    KESTRIKE_CAUSE_BUSY = 1, boundary::cause(Refusal::Busy);
+    KESTRIKE_CAUSE_INVALID = 2, boundary::cause(Refusal::Invalid);
+    KESTRIKE_CAUSE_STOPPED = 3, boundary::cause(Refusal::Stopped);
+    KESTRIKE_CAUSE_CONTAINED = 4;
+    KESTRIKE_TAKEN_PENDING = 1, boundary::TAKEN_PENDING;
+    KESTRIKE_TAKEN_DONE = 2, boundary::TAKEN_DONE;
+    KESTRIKE_TAKEN_GONE = 3, boundary::TAKEN_GONE;
+    KESTRIKE_CANCEL_NOTHING = 1, boundary::cancelled(false);
+    KESTRIKE_CANCEL_ENDED = 2, boundary::cancelled(true);
+    KESTRIKE_OBJECT_KEY_LEN = 32;
+    KESTRIKE_RELEASE_PORT_BACK = 1, boundary::release_stage(ReleaseStage::PortBack);
+    KESTRIKE_RELEASE_CALLER_STOP = 2, boundary::release_stage(ReleaseStage::CallerStop);
+    KESTRIKE_RELEASE_PORT_STOP = 3, boundary::release_stage(ReleaseStage::PortStop);
+    KESTRIKE_RELEASE_RECEIVE_POOL = 4, boundary::release_stage(ReleaseStage::ReceivePool);
+    KESTRIKE_RELEASE_HEADER_POOL = 5, boundary::release_stage(ReleaseStage::HeaderPool);
+    KESTRIKE_RELEASE_PAYLOAD_POOL = 6, boundary::release_stage(ReleaseStage::PayloadPool);
+    KESTRIKE_RELEASE_UNDO = 7, boundary::release_stage(ReleaseStage::Undo);
+    KESTRIKE_RELEASE_PORT_CLOSE = 8, boundary::release_stage(ReleaseStage::PortClose);
+    KESTRIKE_RELEASE_CALLER_DETACH = 9, boundary::release_stage(ReleaseStage::CallerDetach);
+    KESTRIKE_RELEASE_ENVIRONMENT_FINISH = 10,
+        boundary::release_stage(ReleaseStage::EnvironmentFinish);
+    KESTRIKE_RELEASE_VIEW_DROP = 11, boundary::release_stage(ReleaseStage::ViewDrop);
+    KESTRIKE_RELEASE_ARENA_RELEASE = 12, boundary::release_stage(ReleaseStage::ArenaRelease);
+    KESTRIKE_POOL_READ_RESPONSE = 1, boundary::pool_kind(PoolKind::ReadResponse);
+    KESTRIKE_POOL_RECEIVE_WRITE = 2, boundary::pool_kind(PoolKind::ReceiveWrite);
+    KESTRIKE_POOL_MAINTENANCE = 3, boundary::pool_kind(PoolKind::Maintenance);
+    KESTRIKE_POOL_PACKET_RECEIVE = 4, boundary::pool_kind(PoolKind::PacketReceive);
+    KESTRIKE_POOL_PACKET_HEADER = 5, boundary::pool_kind(PoolKind::PacketHeader);
+    KESTRIKE_POOL_RESERVATION = 6, boundary::pool_kind(PoolKind::Reservation);
+    KESTRIKE_PAGE_2M = 1, boundary::page(HugepageSize::TwoMiB);
+    KESTRIKE_PAGE_1G = 2, boundary::page(HugepageSize::OneGiB);
+    KESTRIKE_NO_IOMMU_REFUSED = 1, boundary::no_iommu(false);
+    KESTRIKE_NO_IOMMU_ALLOWED = 2, boundary::no_iommu(true);
+    KESTRIKE_LIST_CAP = 65535, boundary::LIST_CAP;
+    KESTRIKE_PATH_CAP = 4096, boundary::PATH_CAP;
+    KESTRIKE_KEY_LEN = 32;
+    KESTRIKE_FETCH_RETRY_US_MIN = 1000, FetchConfig::MIN_RETRY_US;
+    KESTRIKE_FETCH_RETRY_US_DEFAULT = 3000, FetchConfig::DEFAULT_RETRY_US;
+    KESTRIKE_FETCH_ATTEMPTS_MIN = 3, FetchConfig::MIN_ATTEMPTS;
+    KESTRIKE_FETCH_ATTEMPTS_DEFAULT = 30, FetchConfig::DEFAULT_ATTEMPTS;
+};
+
+/// The name of the table's one number, the interface's generation: the
+/// header's constant, the second head word its initializer writes and the
+/// version call's answer.
+const GENERATION: &str = "KESTRIKE_ABI_VERSION";
+
+/// The table's rows of the calls: for each name of [`EXPORTS`], in its
+/// order, the result's type, the name and each parameter's type in order,
+/// as the header spells them.
+const CALLS: [&str; 16] = [
+    "int32_t kestrike_cancel(kestrike_handle_token, kestrike_ticket, uint32_t *)",
+    "int32_t kestrike_completion_release(kestrike_handle_token, kestrike_ticket)",
+    "int32_t kestrike_counters(kestrike_handle_token, uint32_t, kestrike_counters_record *)",
+    "int32_t kestrike_get(kestrike_handle_token, const uint8_t *, uint64_t, uint64_t, kestrike_submit_result *)",
+    "int32_t kestrike_handle(kestrike_runtime_token, kestrike_handle_token *)",
+    "int32_t kestrike_invalidate(kestrike_handle_token, const uint8_t *, uint64_t, uint64_t, uint64_t, uint64_t, kestrike_submit_result *)",
+    "int32_t kestrike_lend(kestrike_handle_token, kestrike_lend_result *)",
+    "int32_t kestrike_lent_put(kestrike_handle_token, kestrike_loan_token, const kestrike_put *, kestrike_submit_result *)",
+    "int32_t kestrike_lent_release(kestrike_handle_token, kestrike_loan_token)",
+    "int32_t kestrike_lent_write(kestrike_handle_token, kestrike_loan_token, const uint8_t *, uint32_t, uint64_t *)",
+    "int32_t kestrike_now_us(kestrike_handle_token, uint64_t *)",
+    "int32_t kestrike_start(const kestrike_config *, kestrike_start_result *)",
+    "int32_t kestrike_stop(kestrike_runtime_token, kestrike_stop_report *)",
+    "int32_t kestrike_take(kestrike_handle_token, kestrike_ticket, kestrike_taken *)",
+    "uint32_t kestrike_version(void)",
+    "int32_t kestrike_wait(kestrike_handle_token, kestrike_ticket, kestrike_taken *)",
+];
+
+/// A type an exported item takes or returns, with the header's spelling.
+trait Spelled {
+    fn spelled() -> String;
+}
+
+/// Spells each Rust type as the header's type of the same layout.
+macro_rules! spelled {
+    ($($rust:ty => $header:literal,)*) => {$(
+        impl Spelled for $rust {
+            fn spelled() -> String {
+                $header.to_owned()
+            }
+        }
+    )*};
+}
+
+spelled! {
+    u8 => "uint8_t",
+    u32 => "uint32_t",
+    i32 => "int32_t",
+    u64 => "uint64_t",
+    boundary::Config => "kestrike_config",
+    boundary::RuntimeToken => "kestrike_runtime_token",
+    boundary::HandleToken => "kestrike_handle_token",
+    boundary::StartResult => "kestrike_start_result",
+    boundary::StopReport => "kestrike_stop_report",
+    boundary::CountersRecord => "kestrike_counters_record",
+    boundary::Ticket => "kestrike_ticket",
+    boundary::LoanToken => "kestrike_loan_token",
+    boundary::SubmitResult => "kestrike_submit_result",
+    boundary::LendResult => "kestrike_lend_result",
+    boundary::Put => "kestrike_put",
+    boundary::Taken => "kestrike_taken",
+}
+
+impl<Pointee: Spelled> Spelled for *const Pointee {
+    fn spelled() -> String {
+        format!("const {} *", Pointee::spelled())
+    }
+}
+
+impl<Pointee: Spelled> Spelled for *mut Pointee {
+    fn spelled() -> String {
+        format!("{} *", Pointee::spelled())
+    }
+}
+
+/// The row of a call named `name` that answers `Answer` and takes
+/// `parameters`, in the form of [`CALLS`].
+fn call<Answer: Spelled>(name: &str, parameters: &[String]) -> String {
+    let list = match parameters {
+        [] => "void".to_owned(),
+        parameters => parameters.join(", "),
+    };
+    format!("{} {name}({list})", Answer::spelled())
+}
+
+/// The type of an exported item, which gives the item's row by its own
+/// result and parameters.
+trait Item {
+    fn row(&self, name: &str) -> String;
+}
+
+/// Gives a row to the exported items of each count of parameters named.
+macro_rules! items {
+    ($(($($parameter:ident)*))*) => {$(
+        impl<Answer: Spelled, $($parameter: Spelled),*> Item
+            for unsafe extern "C" fn($($parameter),*) -> Answer
+        {
+            fn row(&self, name: &str) -> String {
+                call::<Answer>(name, &[$($parameter::spelled()),*])
+            }
+        }
+    )*};
+}
+
+items! { () (A B) (A B C) (A B C D) (A B C D E) (A B C D E F G) }
+
+/// The row of each exported item of the crate's root, by the item's own
+/// types, in the order of [`EXPORTS`]. An item is named with a place for
+/// each parameter and none of its types, and read as a pointer to an
+/// `unsafe` function, which an item that is not `unsafe` is as well.
+fn items() -> Vec<String> {
+    macro_rules! item {
+        ($name:ident($($place:tt)*)) => {{
+            let item: unsafe extern "C" fn($($place),*) -> _ = root::$name;
+            item.row(stringify!($name))
+        }};
+    }
+    vec![
+        item!(kestrike_cancel(_ _ _)),
+        item!(kestrike_completion_release(_ _)),
+        item!(kestrike_counters(_ _ _)),
+        item!(kestrike_get(_ _ _ _ _)),
+        item!(kestrike_handle(_ _)),
+        item!(kestrike_invalidate(_ _ _ _ _ _ _)),
+        item!(kestrike_lend(_ _)),
+        item!(kestrike_lent_put(_ _ _ _)),
+        item!(kestrike_lent_release(_ _)),
+        item!(kestrike_lent_write(_ _ _ _ _)),
+        item!(kestrike_now_us(_ _)),
+        item!(kestrike_start(_ _)),
+        item!(kestrike_stop(_ _)),
+        item!(kestrike_take(_ _ _)),
+        item!(kestrike_version()),
+        item!(kestrike_wait(_ _ _)),
+    ]
+}
+
+/// The text of the table's probe for `values` and `calls`, valid as C11 and
+/// as C++17: a program that includes the header and prints `<name>
+/// <number>` for each value as its compiler reads the name, and then, under
+/// [`GENERATION`] twice more, the second head word the header's initializer
+/// writes and the version call's answer. For each call it holds a pointer
+/// of the row's type to the name the header declares, which a compiler
+/// refuses where the header declares the call with another type.
+fn table<Call: AsRef<str>>(values: &[Value], calls: &[Call]) -> String {
+    let mut text = String::from("#include <kestrike.h>\n#include <stdio.h>\n\nint main(void)\n{\n");
+    text.push_str("\tkestrike_config config = KESTRIKE_CONFIG_INIT;\n");
+    let line =
+        |name: &str, read: &str| format!("\tprintf(\"{name} %lld\\n\", (long long)({read}));\n");
+    for (name, ..) in values {
+        text.push_str(&line(name, name));
+    }
+    text.push_str(&line(GENERATION, "config.version"));
+    text.push_str(&line(GENERATION, "kestrike_version()"));
+    for row in calls {
+        let (result, rest) = row.as_ref().split_once(' ').unwrap_or_default();
+        let (name, list) = rest.split_once('(').unwrap_or_default();
+        text.push_str(&format!(
+            "\t{{ {result} (*call)({list} = {name}; (void)call; }}\n"
+        ));
+    }
+    text.push_str("\treturn 0;\n}\n");
+    text
+}
+
+/// Writes `text`, a probe of the table, into a directory of this call's own
+/// and gives `read` its path.
+fn written<Read>(text: &str, read: impl FnOnce(&Path) -> Read) -> Read {
+    let own = shipped::own_dir("abi");
+    let source = own.join("table.c");
+    fs::write(&source, text).expect("the table's probe is written");
+    let read = read(&source);
+    fs::remove_dir_all(&own).expect("the probe's directory is removed");
+    read
+}
+
+/// What `compiler` reads of the table: the lines the probe of `text` prints,
+/// built under `language`'s words and [`STRICT`] and linked against the
+/// shipped library.
+fn compiler_reads(compiler: &str, language: &[&str], text: &str) -> String {
+    written(text, |source| {
+        let mut compile = Command::new(compiler);
+        compile.args(language).args(STRICT).arg("-I").arg(include());
+        let link = ["-lkestrike_c"];
+        shipped::program(
+            shipped::library(),
+            "abi",
+            "table",
+            compile.arg(source),
+            &link,
+        )
+    })
+}
+
+/// Holds `printed`, what a probe of the table printed, to `values`: each
+/// line is of the one closed form, a name and a number, and the lines are
+/// the rows' names and numbers in order, with the generation's twice more
+/// behind them. Names each line of another form or another number, and the
+/// first row that has no line.
+fn read_alike(printed: &str, values: &[Value]) -> Result<(), String> {
+    let generation = values.iter().find(|(name, ..)| *name == GENERATION);
+    let generation = generation.map(|(name, number, _)| (*name, *number));
+    let rows = values.iter().map(|(name, number, _)| (*name, *number));
+    let mut rows = rows.chain(generation).chain(generation);
+    let mut others = Vec::new();
+    for line in printed.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        let read = match words[..] {
+            [name, number] => number.parse::<i128>().ok().map(|number| (name, number)),
+            _ => None,
+        };
+        let row = rows.next();
+        if read.is_none() || read != row {
+            others.push(format!("`{line}` where the table holds {row:?}"));
+        }
+    }
+    others.extend(rows.next().map(|(name, _)| format!("no line `{name}`")));
+    match others.is_empty() {
+        true => Ok(()),
+        false => Err(format!("the probe printed {}", others.join(", "))),
+    }
+}
+
+/// Holds each Rust reading of `values` to its row's number, and names each
+/// row whose reading is another.
+fn rust_reads(values: &[Value]) -> Result<(), String> {
+    let read = |(name, number, rust): &Value| rust.map(|rust| (*name, rust(), *number));
+    let other = |(name, read, number): (&str, i128, i128)| {
+        (read != number).then(|| format!("{name} as {read} where the table holds {number}"))
+    };
+    let others: Vec<String> = values.iter().filter_map(read).filter_map(other).collect();
+    match others.is_empty() {
+        true => Ok(()),
+        false => Err(format!("Rust reads {}", others.join(", "))),
+    }
+}
+
+/// The names `header` defines as numbers, in its order, read through the
+/// one closed form of a definition: `#define`, a name and a decimal number.
+/// It passes the header's guard and its initializer, which define no
+/// number, and the directives that include and that open and close a
+/// condition; it names the first directive of another form.
+fn stated(header: &str) -> Result<Vec<String>, String> {
+    let code = uncommented(header);
+    let directives = code
+        .lines()
+        .filter(|line| line.trim_start().starts_with('#'));
+    let mut names = Vec::new();
+    for line in directives {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let constant = |name: &str| {
+            let letter =
+                |byte: u8| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_';
+            name.starts_with("KESTRIKE_") && name.bytes().all(letter)
+        };
+        match words[..] {
+            ["#define", name, value] if constant(name) && number(value).is_some() => {
+                names.push(name.to_owned());
+            }
+            ["#define", "KESTRIKE_H"] | ["#define", "KESTRIKE_CONFIG_INIT", "\\"] => {}
+            ["#include" | "#ifndef" | "#ifdef", _] | ["#endif"] => {}
+            _ => return Err(format!("a directive of another form: `{line}`")),
+        }
+    }
+    Ok(names)
+}
+
+/// The two pins, the cases that stand with them and their controls, in a
+/// module of their own, so the test inventory names them as cases the
+/// target must hold.
+mod pins {
+    use std::fs;
+    use std::process::Command;
+
+    use super::{
+        EXPORTS, LANGUAGES, LAYOUT, Row, STRICT, alike, compiled, declared, defined, exported,
+        header, hosted, kept, laid_out, listing, object, printed, probe, rows, rust, shipped,
+        stated, written,
+    };
+
+    /// The stored plants, each beside the case of this target that reads it
+    /// red: a patch under `tests/abi/plants`, which `git apply` takes from
+    /// the checkout's top.
+    const PLANTS: [(&str, fn()); 3] = [
+        (
+            "a-member-widened-in-the-header.patch",
+            every_struct_of_the_header_has_one_layout_in_rust_c_cpp_and_the_committed_rows,
+        ),
+        (
+            "two-members-exchanged-in-the-header.patch",
+            every_struct_of_the_header_has_one_layout_in_rust_c_cpp_and_the_committed_rows,
+        ),
+        (
+            "one-export-more.patch",
+            the_shipped_library_defines_the_committed_names_and_no_other,
+        ),
+    ];
+
+    /// The committed rows, which are of the closed form.
+    fn committed() -> Vec<Row> {
+        rows(LAYOUT).expect("the committed rows are of the one closed form")
+    }
+
+    /// The layout pin. Each compiler's probe prints its reading of the
+    /// header through the rows' closed form, and both readings equal the
+    /// rows Rust gives for the boundary's records: every struct's size and
+    /// alignment and every member's offset and width. On aarch64 the
+    /// committed rows equal them too.
+    #[test]
+    fn every_struct_of_the_header_has_one_layout_in_rust_c_cpp_and_the_committed_rows() {
+        let rust = rust();
+        for (compiler, language) in LANGUAGES {
+            let printed = printed(compiler, &language, &[], &probe(), &[]);
+            let read = rows(&printed);
+            let read = read.unwrap_or_else(|other| panic!("{compiler}'s probe printed {other}"));
+            assert_eq!(alike(compiler, &read, &rust), Ok(()));
+        }
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(alike("the committed table", &committed(), &rust), Ok(()));
+        }
+    }
+
+    /// The coverage of the layout pin. The header's text, read through the
+    /// one closed form of a struct and of a member, declares the structs
+    /// and the members the committed rows lay out, name for name and in
+    /// order: every struct and every member has its row. The case prints
+    /// both counts.
+    #[test]
+    fn the_committed_rows_hold_every_struct_and_member_of_the_header_s_text() {
+        let declared = declared(&header()).expect("the header's structs are of the closed form");
+        let pinned = laid_out(&committed());
+        let members = |structs: &[(String, Vec<String>)]| -> usize {
+            structs.iter().map(|(_, members)| members.len()).sum()
+        };
+        println!(
+            "the header declares {} structs and {} members; the committed rows lay out {} and {}",
+            declared.len(),
+            members(&declared),
+            pinned.len(),
+            members(&pinned)
+        );
+        assert_eq!(declared, pinned);
+    }
+
+    /// The symbol pin. The defined dynamic symbols of the shipped library,
+    /// read through the one closed form of a line of `nm`, are the
+    /// committed names, in both directions, each under the prefix. The case
+    /// prints the SHA-256 of the object it read.
+    #[test]
+    fn the_shipped_library_defines_the_committed_names_and_no_other() {
+        let (symbols, _) = object();
+        let names = defined(symbols).unwrap_or_else(|other| panic!("nm printed {other}"));
+        assert_eq!(exported(&names, &EXPORTS), Ok(()));
+    }
+
+    /// The dynamic section of the object whose symbols the pin read holds
+    /// the flag that keeps the library loaded, under the same digest, which
+    /// the case prints. A C host that loads that file and closes its handle
+    /// finds the object still mapped, and its second load gives the first
+    /// one's handle and address.
+    #[test]
+    fn the_shipped_library_holds_the_flag_and_stays_mapped_behind_a_close() {
+        let (_, flags) = object();
+        assert!(kept(flags), "no NODELETE on a (FLAGS_1) line of: {flags}");
+        let library = shipped::library();
+        assert_eq!(hosted(library), "closed 0\nmapped 1\nsame 1\n");
+    }
+
+    /// Each stored plant applies to the checkout under test or stands
+    /// applied in it, so a reader can plant it, and the plants' directory
+    /// holds the table's patches and no other file.
+    #[test]
+    fn each_stored_plant_applies_to_the_checkout_and_has_its_row() {
+        let plants = shipped::crate_dir().join("tests/abi/plants");
+        let top = fs::canonicalize(shipped::crate_dir().join("../..")).expect("the checkout's top");
+        let above = top.parent().expect("a directory above the checkout");
+        for (patch, _) in PLANTS {
+            let applies = |reversed: Option<&str>| {
+                let mut apply = Command::new("git");
+                apply
+                    .args(["apply", "--check"])
+                    .args(reversed)
+                    .arg(plants.join(patch));
+                apply
+                    .current_dir(&top)
+                    .env("GIT_CEILING_DIRECTORIES", above);
+                apply.output().expect("git starts").status.success()
+            };
+            assert!(
+                applies(None) || applies(Some("-R")),
+                "{patch} does not apply"
+            );
+        }
+        let stored = fs::read_dir(&plants).expect("the plants' directory");
+        let name = |entry: std::io::Result<fs::DirEntry>| entry.expect("an entry").file_name();
+        let mut stored: Vec<_> = stored.map(name).collect();
+        stored.sort();
+        let mut named = PLANTS.map(|(patch, _)| std::ffi::OsString::from(patch));
+        named.sort();
+        assert_eq!(stored, named);
+    }
+
+    /// The layout comparison fails on rows with one member's width changed,
+    /// on rows with two members' offsets exchanged and on rows one short.
+    #[test]
+    fn control_the_layout_comparison_fails_on_a_changed_width_and_on_exchanged_offsets() {
+        let rust = rust();
+        let at = |record: &str, member: &str| {
+            let row = |row: &Row| row.0 == record && row.1.as_deref() == Some(member);
+            rust.iter().position(row).expect("the member's row")
+        };
+        assert_eq!(alike("the table", &rust, &rust), Ok(()));
+        let mut widened = rust.clone();
+        widened[at("kestrike_put", "ttl_ms")].3 = 8;
+        let refused = alike("the planted table", &widened, &rust).expect_err("a changed width");
+        assert!(refused.contains("ttl_ms"), "{refused}");
+        let first = at("kestrike_stop_report", "outcome_present");
+        let second = at("kestrike_stop_report", "held_present");
+        let mut exchanged = rust.clone();
+        (exchanged[first].2, exchanged[second].2) = (rust[second].2, rust[first].2);
+        let refused = alike("the planted table", &exchanged, &rust).expect_err("two offsets");
+        assert!(refused.contains("outcome_present"), "{refused}");
+        let short = &rust[..rust.len() - 1];
+        let refused = alike("the planted table", short, &rust).expect_err("a row short");
+        assert!(refused.contains("reads None"), "{refused}");
+    }
+
+    /// The probe built with a packing of one byte around its include does
+    /// not compile, in either language, for the assertion on a record of a
+    /// place and its generation; the probe as it stands compiles.
+    #[test]
+    fn control_the_probe_under_a_packing_of_one_byte_does_not_compile() {
+        let text = fs::read_to_string(probe()).expect("the probe");
+        let include = "#include <kestrike.h>\n";
+        assert!(text.contains(include), "the probe includes the header");
+        let packed = format!("#pragma pack(push, 1)\n{include}#pragma pack(pop)\n");
+        let packed = text.replacen(include, &packed, 1);
+        for (compiler, language) in LANGUAGES {
+            assert_eq!(
+                compiled(compiler, &language, &probe()),
+                Ok(()),
+                "{compiler}"
+            );
+            let refused = written(&packed, |source| compiled(compiler, &language, source));
+            let refused = refused.expect_err("a probe under another packing");
+            let asserted = "kestrike_ticket is laid out under another packing";
+            assert!(refused.contains(asserted), "{compiler}: {refused}");
+        }
+    }
+
+    /// The set comparison fails on a list with one added name, on a listing
+    /// with one stray name of the native layer or of the threads' library,
+    /// and on a listing that lost an export.
+    #[test]
+    fn control_the_set_comparison_fails_on_an_added_name_a_stray_name_and_a_lost_export() {
+        let line = |name: &&str| format!("00000000000305e8 T {name}\n");
+        let listing: String = EXPORTS.iter().map(line).collect();
+        let names = defined(&listing).expect("a listing of the closed form");
+        assert_eq!(exported(&names, &EXPORTS), Ok(()));
+        let added = [&EXPORTS[..], &["kestrike_planted"]].concat();
+        let refused = exported(&names, &added).expect_err("a list with one name more");
+        assert!(
+            refused.contains("lacks [\"kestrike_planted\"]"),
+            "{refused}"
+        );
+        for stray in ["spdk_nvme_probe", "rte_eal_init", "pthread_create"] {
+            let listing = format!("{listing}{}", line(&stray));
+            let names = defined(&listing).expect("a listing of the closed form");
+            let refused = exported(&names, &EXPORTS).expect_err(stray);
+            let beside = format!("defines [\"{stray}\"] beside the list");
+            let outside = format!("[\"{stray}\"] stand outside");
+            assert!(
+                refused.contains(&beside) && refused.contains(&outside),
+                "{refused}"
+            );
+        }
+        let lost = listing.replacen(&line(&"kestrike_wait"), "", 1);
+        let names = defined(&lost).expect("a listing of the closed form");
+        let refused = exported(&names, &EXPORTS).expect_err("a lost export");
+        assert!(refused.contains("lacks [\"kestrike_wait\"]"), "{refused}");
+    }
+
+    /// The flag's read is red on a listing whose `(FLAGS_1)` line holds
+    /// other flags alone, and on an object linked without the flag, which a
+    /// close of its handle unmaps; the same object linked with the flag
+    /// reads green and stays mapped.
+    #[test]
+    fn control_the_flag_s_read_is_red_on_an_object_linked_without_it() {
+        let flags = " 0x000000006ffffffb (FLAGS_1)            Flags: NOW";
+        assert!(!kept(flags) && kept(&format!("{flags} NODELETE")));
+        assert!(!kept(
+            " 0x0000000000000001 (NEEDED)   Shared library: [NODELETE]"
+        ));
+        let own = shipped::own_dir("abi");
+        let source = own.join("planted.c");
+        let text = "unsigned kestrike_version(void) { return 1; }\n";
+        fs::write(&source, text).expect("the planted object's source");
+        for (flag, mapped) in [
+            (None, "mapped 0\n"),
+            (Some("-Wl,-z,nodelete"), "mapped 1\nsame 1\n"),
+        ] {
+            let object = own.join("libplanted.so");
+            let (compiler, language) = LANGUAGES[0];
+            let mut link = Command::new(compiler);
+            link.args(language).args(STRICT).args(["-shared", "-fPIC"]);
+            shipped::output(link.arg(&source).arg("-o").arg(&object).args(flag));
+            let dynamic = listing("readelf", &["-d"], &object);
+            assert_eq!(kept(&dynamic), flag.is_some(), "{flag:?}: {dynamic}");
+            let hosted = hosted(&object);
+            assert!(hosted.contains(mapped), "{flag:?}: {hosted}");
+        }
+        fs::remove_dir_all(&own).expect("the planted object's directory is removed");
+    }
+
+    /// Each closed form refuses what stands outside it: a row, a line of
+    /// `nm` and a directive of another form, and a member or a struct of
+    /// the header that is of another form; and a member the header gains
+    /// has no committed row.
+    #[test]
+    fn control_each_closed_form_refuses_what_stands_outside_it() {
+        let pool = "struct kestrike_pool size 12 alignment 4";
+        let kind = "field kestrike_pool kind offset 0 width 4";
+        assert_eq!(
+            rows(&format!("{pool}\n{kind}\n")).map(|rows| rows.len()),
+            Ok(2)
+        );
+        for other in [
+            "struct kestrike_pool size 12",
+            "struct kestrike_pool 12 4",
+            "struct kestrike_pool size 012 alignment 4",
+            "struct kestrike_pool size 12 alignment 4 ",
+            "union kestrike_pool size 12 alignment 4",
+            kind,
+            format!("{pool}\nfield kestrike_peer port offset 4 width 2").as_str(),
+            format!("{pool}\n\n{kind}").as_str(),
+        ] {
+            let refused = rows(other).expect_err(other);
+            assert!(
+                refused.starts_with("a line of another form"),
+                "{other}: {refused}"
+            );
+        }
+        for other in [
+            "00000000000305e8 T",
+            "305e8 T kestrike_get",
+            "00000000000305e8 T kestrike_get more",
+            "                 U malloc",
+        ] {
+            assert!(defined(other).is_err(), "{other}");
+        }
+        let header = header();
+        let member = "\tuint32_t count;\n";
+        assert!(header.contains(member), "the header declares `{member}`");
+        for other in [
+            "\tuint32_t count : 4;\n",
+            "\tuint32_t count, spare;\n",
+            "\tunsigned int count;\n",
+            "\tstruct { uint32_t count; } inner;\n",
+            "\tuint32_t (*count)(void);\n",
+        ] {
+            let refused = declared(&header.replacen(member, other, 1)).expect_err(other);
+            assert!(refused.contains("of another form"), "{other}: {refused}");
+        }
+        let outside = format!("{header}\nenum planted {{ PLANTED }};\n");
+        assert_eq!(
+            declared(&outside),
+            Err("a `enum` outside the structs' one form".to_owned())
+        );
+        let more = header.replacen(member, &format!("{member}\tuint32_t spare;\n"), 1);
+        let more = declared(&more).expect("a member of the closed form");
+        assert_ne!(more, laid_out(&committed()));
+        for other in [
+            "#undef KESTRIKE_OK",
+            "#define KESTRIKE_OK (0)",
+            "#if 0",
+            "# define A 1",
+        ] {
+            let refused = stated(&format!("{header}\n{other}\n")).expect_err(other);
+            assert!(refused.contains(other), "{refused}");
+        }
+    }
+}
+
+/// The cases of the table of values, which stand beside the two pins under
+/// their own names, and their control.
+mod table {
+    use super::{
+        CALLS, EXPORTS, GENERATION, LANGUAGES, VALUES, Value, compiled, compiler_reads, header,
+        items, read, read_alike, root, rust_reads, stated, table, written,
+    };
+
+    /// Rust reads the table as the library's own: each value that a Rust
+    /// item holds is its row's number, the version call's answer is the
+    /// generation's, and each exported item's own types spell its row.
+    #[test]
+    fn rust_reads_each_value_and_each_call_of_the_table_as_the_library_s_own() {
+        assert_eq!(rust_reads(VALUES), Ok(()));
+        let generation = VALUES.iter().find(|(name, ..)| *name == GENERATION);
+        let generation = generation.expect("the table holds the generation").1;
+        assert_eq!(read(root::kestrike_version()), generation);
+        assert_eq!(items(), CALLS);
+    }
+
+    /// Each compiler reads the table from the header: the table's probe,
+    /// linked against the shipped library, prints each value's number, the
+    /// initializer's second head word and the version call's answer as the
+    /// table holds them, and compiles with a pointer of each call's row
+    /// held to the header's declaration.
+    #[test]
+    fn c_and_cpp_read_each_value_and_each_call_of_the_table_from_the_header() {
+        let text = table(VALUES, &CALLS);
+        for (compiler, language) in LANGUAGES {
+            let printed = compiler_reads(compiler, &language, &text);
+            assert_eq!(read_alike(&printed, VALUES), Ok(()), "{compiler}");
+        }
+    }
+
+    /// The table holds a row for every number the header defines, in the
+    /// header's order, and a call's row for every name of the committed
+    /// list; zero is the number of `KESTRIKE_OK` alone.
+    #[test]
+    fn the_table_holds_every_number_the_header_defines_and_every_exported_name_s_call() {
+        let names: Vec<String> = VALUES.iter().map(|(name, ..)| (*name).to_owned()).collect();
+        assert_eq!(stated(&header()), Ok(names));
+        let zero = VALUES.iter().filter(|(_, number, _)| *number == 0);
+        let zero: Vec<&str> = zero.map(|(name, ..)| *name).collect();
+        assert_eq!(zero, ["KESTRIKE_OK"]);
+        let named = CALLS
+            .iter()
+            .filter_map(|row| row.split_once(' ')?.1.split_once('('));
+        let called: Vec<&str> = named.map(|(name, _)| name).collect();
+        assert_eq!(called, EXPORTS);
+    }
+
+    /// A planted row reads red in each reader. A call's row with one
+    /// parameter's width changed is not the row its exported item spells,
+    /// and neither compiler takes the probe that holds it, while both take
+    /// the committed rows' probe. A table in which the busy cause and the
+    /// invalid cause exchange their numbers is not what Rust reads and not
+    /// what either compiler's probe prints.
+    #[test]
+    fn control_a_planted_row_reads_red_in_each_reader() {
+        let stated = "const uint8_t *, uint32_t, uint64_t *)";
+        let widened =
+            |row: &&str| row.replacen(stated, "const uint8_t *, uint64_t, uint64_t *)", 1);
+        let planted: Vec<String> = CALLS.iter().map(widened).collect();
+        assert_ne!(planted, CALLS, "a row states `{stated}`");
+        assert_ne!(items(), planted);
+        let (committed, planted) = (table(VALUES, &CALLS), table(VALUES, &planted));
+        let exchanged = |&(name, number, rust): &Value| match name {
+            "KESTRIKE_CAUSE_BUSY" => (name, 2, rust),
+            "KESTRIKE_CAUSE_INVALID" => (name, 1, rust),
+            _ => (name, number, rust),
+        };
+        let exchanged: Vec<Value> = VALUES.iter().map(exchanged).collect();
+        let refused = "Rust reads KESTRIKE_CAUSE_BUSY as 1 where the table holds 2, KESTRIKE_CAUSE_INVALID as 2 where the table holds 1";
+        assert_eq!(rust_reads(&exchanged), Err(refused.to_owned()));
+        for (compiler, language) in LANGUAGES {
+            let taken = |text: &str| written(text, |source| compiled(compiler, &language, source));
+            assert_eq!(taken(&committed), Ok(()), "{compiler}");
+            let refused = taken(&planted).expect_err("a row with another width");
+            assert!(
+                refused.contains("kestrike_lent_write"),
+                "{compiler}: {refused}"
+            );
+            let printed = compiler_reads(compiler, &language, &committed);
+            let refused = read_alike(&printed, &exchanged).expect_err("exchanged numbers");
+            assert!(
+                refused.contains("`KESTRIKE_CAUSE_BUSY 1`"),
+                "{compiler}: {refused}"
+            );
+        }
+    }
+}

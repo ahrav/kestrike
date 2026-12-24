@@ -488,9 +488,18 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
-const LISTED_BY_ANOTHER_CRATE: [&str; 2] = [
+const LISTED_BY_ANOTHER_CRATE: [&str; 11] = [
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
+    "pins::every_struct_of_the_header_has_one_layout_in_rust_c_cpp_and_the_committed_rows",
+    "pins::the_committed_rows_hold_every_struct_and_member_of_the_header_s_text",
+    "pins::the_shipped_library_defines_the_committed_names_and_no_other",
+    "pins::the_shipped_library_holds_the_flag_and_stays_mapped_behind_a_close",
+    "pins::control_the_layout_comparison_fails_on_a_changed_width_and_on_exchanged_offsets",
+    "pins::control_the_probe_under_a_packing_of_one_byte_does_not_compile",
+    "pins::control_each_closed_form_refuses_what_stands_outside_it",
+    "pins::control_the_set_comparison_fails_on_an_added_name_a_stray_name_and_a_lost_export",
+    "pins::control_the_flag_s_read_is_red_on_an_object_linked_without_it",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

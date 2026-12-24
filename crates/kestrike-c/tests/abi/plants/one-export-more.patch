@@ -1,0 +1,13 @@
+diff --git a/crates/kestrike-c/src/lib.rs b/crates/kestrike-c/src/lib.rs
+--- a/crates/kestrike-c/src/lib.rs
++++ b/crates/kestrike-c/src/lib.rs
+@@ -261,3 +261,9 @@ pub extern "C" fn kestrike_completion_release(
+ ) -> i32 {
+     boundary::guarded(|| boundary::completion_release(handle, ticket))
+ }
++
++/// A planted export, which the header does not declare.
++#[unsafe(no_mangle)]
++pub extern "C" fn kestrike_planted() -> u32 {
++    boundary::guarded(boundary::version)
++}

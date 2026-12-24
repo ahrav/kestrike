@@ -36,22 +36,14 @@
 //! and the case fails and says so.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
+mod languages;
 mod shipped;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike::net::FetchConfig;
-
-/// The two languages the header is valid as: the host's compiler for each,
-/// and the words that select the language and its standard.
-const LANGUAGES: [(&str, [&str; 3]); 2] = [
-    ("cc", ["-x", "c", "-std=c11"]),
-    ("c++", ["-x", "c++", "-std=c++17"]),
-];
-
-/// The words under which a warning, a pedantic one among them, is an error.
-const STRICT: [&str; 4] = ["-pedantic", "-Wall", "-Wextra", "-Werror"];
+use languages::{LANGUAGES, STRICT, compiled, include};
 
 /// The names of the probe's lines, in the order it prints them.
 const LINES: [&str; 29] = [
@@ -163,40 +155,6 @@ const SCRIPTS: [Script; 16] = [
     (&[("KESTRIKE_SCRIPT_START", "map")], 0, &["start"]),
     (&[("KESTRIKE_SCRIPT_START", "driver")], 0, &["start"]),
 ];
-
-/// The directory of the header, which a program names to its compiler.
-fn include() -> PathBuf {
-    shipped::crate_dir().join("include")
-}
-
-/// Compiles `source` alone with `compiler` under `language`'s words and
-/// [`STRICT`], with no output file, and returns the compiler's own words
-/// where it refused the source.
-///
-/// # Panics
-///
-/// Panics, naming the compiler, where it does not start, and where it ended
-/// with no exit status of its own: a compiler that a signal ended refused
-/// no source.
-fn compiled(compiler: &str, language: &[&str], source: &Path) -> Result<(), String> {
-    let run = Command::new(compiler)
-        .args(language)
-        .args(STRICT)
-        .arg("-fsyntax-only")
-        .arg(source)
-        .output()
-        .unwrap_or_else(|error| panic!("{compiler} did not start: {error}"));
-    let code = run.status.code();
-    assert!(
-        code.is_some(),
-        "{compiler} ended with no exit status: {}",
-        run.status
-    );
-    match run.status.success() {
-        true => Ok(()),
-        false => Err(String::from_utf8_lossy(&run.stderr).into_owned()),
-    }
-}
 
 /// What the program at `source` prints, compiled with `compiler` under
 /// `language`'s words and [`STRICT`] and linked against `library`.
