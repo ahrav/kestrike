@@ -64,10 +64,16 @@ struct Move {
     owner_unhealthy: bool,
 }
 
+#[derive(Clone, Default)]
+struct Mail {
+    beats: Vec<Vec<u8>>,
+    probes: Vec<Vec<u8>>,
+}
+
 struct Zone {
     now: u64,
     agents: Vec<Agent>,
-    mail: Vec<(Vec<Vec<u8>>, Vec<Vec<u8>>)>,
+    mail: Vec<Mail>,
     placement: Vec<(Host, Partition)>,
     records: Vec<ShardRecord>,
     processes: Vec<(u32, Process)>,
@@ -160,10 +166,10 @@ impl Zone {
     fn turn(&mut self) {
         let now = self.now;
         let statuses = self.published();
-        let mut next = vec![(Vec::new(), Vec::new()); HOSTS as usize];
+        let mut next = vec![Mail::default(); HOSTS as usize];
         let mut nominated = Vec::new();
         for (at, agent) in self.agents.iter_mut().enumerate() {
-            let (beats, probes) = std::mem::take(&mut self.mail[at]);
+            let Mail { beats, probes } = std::mem::take(&mut self.mail[at]);
             let inputs = Inputs {
                 statuses: &statuses[at],
                 heartbeats: &slices(&beats),
@@ -178,10 +184,10 @@ impl Zone {
             };
             let out = agent.turn(now, inputs);
             for (to, bytes) in out.heartbeats {
-                next[to.get() as usize - 1].0.push(bytes);
+                next[to.get() as usize - 1].beats.push(bytes);
             }
             for (to, bytes) in out.probes {
-                next[to.get() as usize - 1].1.push(bytes.to_vec());
+                next[to.get() as usize - 1].probes.push(bytes.to_vec());
             }
             for (_, message) in out.messages {
                 if let Inbound::Nominate(witness) = message {
