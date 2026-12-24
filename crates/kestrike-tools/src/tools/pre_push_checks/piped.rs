@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::selector::{Line, READ_BYTES, parse_summaries};
 use crate::stream::{SLICE, Unbuffered, writable};
-use crate::text::Text;
+use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Unwaited};
 use super::clock::Clock;
@@ -57,11 +57,7 @@ impl Kept {
             }
             let held = self.parts.as_bytes().len() + self.open_line.len();
             if held.saturating_add(part.len()) > self.bound {
-                self.refuse(format!(
-                    "its output holds more than {} bytes of test lines or in one line, so no \
-                     failed case is named",
-                    self.bound
-                ));
+                self.refuse(self.over());
                 return;
             }
             self.open_line.extend_from_slice(part);
@@ -69,6 +65,14 @@ impl Kept {
                 self.end_part();
             }
         }
+    }
+
+    fn over(&self) -> String {
+        format!(
+            "its output holds more than {} bytes of test lines or in one line, so no failed case \
+             is named",
+            self.bound
+        )
     }
 
     fn refuse(&mut self, why: String) {
@@ -80,22 +84,21 @@ impl Kept {
         let part = Text::from_os(OsStr::from_bytes(&self.open_line));
         self.open_line.clear();
         let mut read = false;
-        for line in part.splitlines() {
-            let line = line.strip();
-            match line
-                .to_str()
-                .map(|line| Line::read(line, self.case_started))
-            {
-                Some(Line::Passed) => continue,
-                Some(Line::Start(_)) => self.case_started = true,
-                Some(Line::Header(_) | Line::Outcome(..) | Line::Summary) => {
+        for line in part.line_ranges() {
+            let line = std::str::from_utf8(&part.as_bytes()[line]).map(strip_str);
+            match line.map(|line| Line::read(line, self.case_started)) {
+                Ok(Line::Passed) => continue,
+                Ok(Line::Start(_)) => self.case_started = true,
+                Ok(Line::Header(_) | Line::Outcome(..) | Line::Summary) => {
                     self.case_started = false;
                 }
-                Some(Line::Verdict(_) | Line::Marker) | None => {}
+                Ok(Line::Verdict(_) | Line::Marker) | Err(_) => {}
             }
             read = true;
         }
-        if read {
+        if read && self.parts.as_bytes().len() + part.as_bytes().len() > self.bound {
+            self.refuse(self.over());
+        } else if read {
             self.parts.push_text(&part);
         }
     }
@@ -546,6 +549,32 @@ mod tests {
         let mut kept = kept(&invalid, BOUND, 5);
         kept.end_part();
         assert_eq!(parse_summaries(&kept.parts), whole);
+    }
+
+    #[test]
+    fn a_kept_part_counts_against_the_bound_by_the_bytes_the_parts_hold() {
+        let bound = 64;
+        let line = |bytes: usize| [vec![0xff; bytes], vec![b'\n']].concat();
+        let mut at = kept(&line(21), bound, 4096);
+        at.end_part();
+        assert!(at.refusal.is_none(), "{:?}", at.refusal);
+        assert_eq!(
+            at.parts.as_bytes().len(),
+            bound,
+            "a byte that is no UTF-8 is kept as three"
+        );
+        assert!(at.failed().starts_with("its output is no libtest report: "));
+        let past = kept(&line(22), bound, 4096);
+        assert!(past.parts.as_bytes().is_empty());
+        assert_eq!(
+            past.failed(),
+            "its output holds more than 64 bytes of test lines or in one line, so no failed case \
+             is named"
+        );
+        let second = kept(&[line(10), line(10)].concat(), bound, 4096);
+        assert_eq!(second.parts.as_bytes().len(), 62);
+        let third = kept(&[line(10), line(11)].concat(), bound, 4096);
+        assert!(third.refusal.is_some(), "the second part passes the bound");
     }
 
     #[test]
