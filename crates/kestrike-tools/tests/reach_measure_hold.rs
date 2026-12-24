@@ -1529,6 +1529,7 @@ fn status_writes_fail(command: &mut Command) {
 
 #[test]
 fn a_direct_child_that_the_start_returns_running_into_a_cut_reads_125() {
+    own_proc();
     let case = Case::new();
     let leased = case.path("leased");
     fs::copy(program("sleep"), &leased).expect("a copy of sleep");
@@ -1537,14 +1538,20 @@ fn a_direct_child_that_the_start_returns_running_into_a_cut_reads_125() {
     let words = ["3", "4", text(&leased), "30"];
     let mut hold = Hold::started_with(&case, &words, false, err.into(), descriptor_signals_fail);
     lease.awaited("");
-    let child = only_child(hold.tool.id(), "the tool");
-    lease.holds_for(Duration::from_secs(1));
+    let tool = hold.tool.id();
+    let child = only_child(tool, "the tool");
+    let polls = watchable(tool).unwrap_or_else(|reason| panic!("premise: {reason}"));
+    lease.holds_for(PREMISE);
     hold.stop();
-    thread::sleep(Duration::from_secs(1));
+    let taken = within(PREMISE, || polling(tool, polls).is_ok_and(|one| one));
     let early = hold.answered_now();
     drop(lease);
     let line = hold.line_within(REAP + PROMPT);
     let log = case.logged();
+    assert!(
+        taken,
+        "premise: the tool waits on the start alone, behind the stop it took: {log}"
+    );
     assert!(!early, "premise: the start held its child in execve: {log}");
     assert_eq!(line.as_deref(), Some("125\n"), "the child {child}: {log}");
     let gone = finished(child);
