@@ -56,7 +56,10 @@
 //!   stamps them (`Host::shown_instance_and_boot`).
 //! - The dataplane ENI is the one secondary interface the configured ENI ID
 //!   names in the instance metadata, which lists exactly one IPv4 address
-//!   for it, inside its subnet and on its device. Its permanent MAC names
+//!   for it, inside its subnet, the address of one station (not the
+//!   unspecified address, a loopback or a multicast address, or the limited
+//!   broadcast address), and on
+//!   its device. Its permanent MAC names
 //!   one network device on `ena` with a PCI ID the pinned driver supports,
 //!   alone in its IOMMU group, carrying neither the main IPv4 table's
 //!   default route, an IPv6 default route, nor a global IPv6 address. Bind
@@ -416,6 +419,8 @@ pub(crate) use authority::{
     STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, authority_directory, named_volatile,
     state_file_cause,
 };
+#[cfg(test)]
+pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
     Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
@@ -443,9 +448,7 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-#[cfg(any(test, kestrike_lab))]
-pub(crate) use lock::LOCK_NAME;
-pub(crate) use lock::{DEVICE_LOCKS, OwnerLockShare, open_directory, overflow_uid};
+pub(crate) use lock::{DEVICE_LOCKS, LOCK_NAME, OwnerLockShare, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
