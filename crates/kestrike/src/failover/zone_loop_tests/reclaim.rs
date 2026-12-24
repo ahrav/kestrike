@@ -2324,6 +2324,13 @@ fn reserve_beside(refused: Refused, writes: u32) {
     );
     let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
     assert_eq!(named(&seen, at, end), REFUSED, "{refused:?}");
+    let before = cell.volume(1);
+    for _ in 0..3 {
+        let (survey, outcomes) = cell.tick();
+        assert!(parked(&survey, 1), "{refused:?}: {:?}", survey.plan().shards);
+        assert_eq!(recorded(&outcomes, 1), [], "{refused:?}");
+    }
+    assert_eq!(cell.volume(1), before, "{refused:?}");
 }
 
 #[test]
