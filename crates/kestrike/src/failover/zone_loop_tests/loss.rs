@@ -922,11 +922,11 @@ fn warm_up_waits_while_a_read_of_a_shard_s_records_goes_unanswered() {
         let mut twin = roomy_fixture(6, 2);
         shard_read(&mut fixture, read);
         let key = shard_read(&mut twin, read);
-        twin.world.log.borrow_mut().clear();
-        surveyed(&mut twin, START);
-        let reads = reads(&twin.world);
-        let index = reads.iter().position(|seen| *seen == key).unwrap();
         for step in 0..30 {
+            twin.world.log.borrow_mut().clear();
+            surveyed(&mut twin, START + step * 10 * S);
+            let reads = reads(&twin.world);
+            let index = reads.iter().position(|seen| *seen == key).unwrap();
             for _ in 0..index {
                 fixture.store.schedule(Arm::Pass);
             }
@@ -1051,7 +1051,9 @@ fn the_lookups_follow_the_shard_reads_in_ascending_order() {
         if !erring {
             fixture.world.log.borrow_mut().clear();
             surveyed(&mut fixture, START + 10 * S);
-            let mut again = shard_reads;
+            let mut again = vec![shard_reads[0]];
+            again.extend_from_slice(&shard_reads[4..]);
+            again.extend_from_slice(&shard_reads[1..4]);
             again.extend([absent, late].map(Key::Volume));
             assert_eq!(reads(&fixture.world), again, "the second call");
         }
@@ -1737,8 +1739,9 @@ fn an_undecodable_shard_record_below_its_mark_is_a_regression_that_withdraws_the
         let committed = store.clone().write(&key, &write);
         assert!(matches!(committed, Outcome::Committed(_)));
     }
-    twin.world.log.borrow_mut().clear();
     surveyed(&mut twin, START);
+    twin.world.log.borrow_mut().clear();
+    surveyed(&mut twin, START + 10 * S);
     let index = reads(&twin.world).iter().position(|seen| *seen == key);
     let survey = surveyed(&mut fixture, START);
     assert_eq!(unobserved(&survey, 2), None);
