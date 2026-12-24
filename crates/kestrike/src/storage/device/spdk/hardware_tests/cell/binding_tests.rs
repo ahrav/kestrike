@@ -10681,7 +10681,7 @@ fn a_kind_this_form_does_not_attach_is_refused_by_name() {
 
 #[test]
 fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
-    let _quiet = spawn_quiet();
+    let mut quiet = spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -10714,7 +10714,18 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
 
     std::fs::remove_file(&path).unwrap();
     let mut mkfifo = std::process::Command::new("mkfifo");
-    let made = mkfifo.arg(&path).output().unwrap();
+    let pipe = std::process::Stdio::piped;
+    let made = super::binding::spawned(
+        &mut quiet,
+        mkfifo
+            .arg(&path)
+            .stdin(std::process::Stdio::null())
+            .stderr(pipe())
+            .stdout(pipe()),
+    );
+    let made = made
+        .and_then(std::process::Child::wait_with_output)
+        .unwrap();
     assert!(made.status.success());
     refused_under(&state);
     assert_eq!(

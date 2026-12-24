@@ -123,7 +123,7 @@ struct Cycle {
     clock: Rc<Cell<u64>>,
     ahead: Cell<(Option<u64>, Option<u64>)>,
     pattern: super::pattern::Pattern,
-    _quiet: Option<std::sync::MutexGuard<'static, u32>>,
+    _quiet: Option<super::binding::Quiet>,
 }
 
 impl Cycle {
