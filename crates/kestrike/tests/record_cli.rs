@@ -223,6 +223,7 @@ fn receipt() -> Receipt {
         phase: Phase::Created(volume("vol-0c")),
         held: true,
         released: false,
+        fence: None,
     }
 }
 
@@ -304,7 +305,7 @@ fn each_record_kind_prints_under_its_key_with_its_format_line() {
     let receipt_lines = format!(
         "key: replacement#7\nformat: 1\nshard: 7\ngeneration: 4\nnamespace: {NAMESPACE}\n\
          layout: units 64 slots 4 slot_units 3 entries 65\nattempt: 2\nphase: created vol-0c\n\
-         held: true\nreleased: false\ntoken: {}\n",
+         held: true\nreleased: false\nfence: none\ntoken: {}\n",
         receipt().token()
     );
     assert_prints("replacement#7", &receipt().encode(), &receipt_lines);
