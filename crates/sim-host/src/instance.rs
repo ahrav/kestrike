@@ -28,12 +28,22 @@ pub fn instance_id() -> Result<String, String> {
     instance_id_at(&address())
 }
 
-/// Where [`METADATA`] is set, the name carries that address, so two
-/// metadata services that give one id name two locks.
-fn lock_name(instance: &str) -> String {
-    match std::env::var(METADATA) {
-        Ok(address) => format!("sim-host-run.{instance}.{address}"),
-        Err(_) => format!("sim-host-run.{instance}"),
+/// The lowest socket address the text of [`METADATA`] resolves to
+/// determines which lock an instance's runners share. A text that
+/// resolves to the address of [`DEFAULT`] shares the lock of an unset
+/// variable, and a text that resolves to no address shares a lock by
+/// its own bytes.
+fn lock_name(instance: &str, metadata: Option<&str>) -> String {
+    let resolved = |text: &str| text.to_socket_addrs().ok().and_then(Iterator::min);
+    let Some(text) = metadata else {
+        return format!("sim-host-run.{instance}");
+    };
+    match resolved(text) {
+        Some(service) if Some(service) == resolved(DEFAULT) => {
+            format!("sim-host-run.{instance}")
+        }
+        Some(service) => format!("sim-host-run.{instance}.{service}"),
+        None => format!("sim-host-run.{instance}.{text}"),
     }
 }
 
@@ -47,7 +57,7 @@ fn lock_name(instance: &str) -> String {
 /// `the instance lock {name:?}: {error}` for address-construction errors
 /// and all other bind errors.
 pub fn lock(instance: &str) -> Result<UnixDatagram, String> {
-    let name = lock_name(instance);
+    let name = lock_name(instance, std::env::var(METADATA).ok().as_deref());
     let failed = |error: io::Error| format!("the instance lock {name:?}: {error}");
     let address = SocketAddr::from_abstract_name(&name).map_err(failed)?;
     UnixDatagram::bind_addr(&address).map_err(|error| {
@@ -164,6 +174,24 @@ mod tests {
         assert!(!super::is_instance_id("0c9d77352d2d68bfd"));
         assert!(!super::is_instance_id("i-"));
         assert!(!super::is_instance_id("i-0c9d77352d2d68bfd0"));
+    }
+
+    #[test]
+    fn spellings_of_one_metadata_address_name_one_lock() {
+        let name = |metadata| super::lock_name("i-0123abcd", metadata);
+        assert_eq!(name(None), "sim-host-run.i-0123abcd");
+        assert_eq!(name(Some(super::DEFAULT)), name(None));
+        assert_eq!(name(Some("169.254.43518:80")), name(None));
+        let loopback = "sim-host-run.i-0123abcd.127.0.0.1:8080";
+        assert_eq!(name(Some("127.0.0.1:8080")), loopback);
+        assert_eq!(name(Some("127.1:8080")), loopback);
+        assert_eq!(name(Some("2130706433:8080")), loopback);
+        assert_ne!(name(Some("127.0.0.1:8081")), loopback);
+        assert_ne!(name(Some("127.0.0.2:8080")), loopback);
+        assert_eq!(
+            name(Some("no address")),
+            "sim-host-run.i-0123abcd.no address"
+        );
     }
 
     #[test]

@@ -812,9 +812,14 @@ shares the socket's name; a runner in another network namespace does
 not. The socket is close-on-exec, and the kernel frees the name when the
 runner exits, a kill included, so the lock has no file to clean up and no
 clock. Where `SIM_HOST_METADATA` is set, the name is
-`sim-host-run.<instance-id>.<address>`, so the lock belongs to the id that
-address gave; a host leaves the variable unset, and two runners given
-different addresses do not exclude each other.
+`sim-host-run.<instance-id>.<address>`, with the lowest socket address
+the variable's text resolves to, so the lock belongs to the id that
+address gave: two spellings of one address, as `127.1:<port>` and
+`127.0.0.1:<port>`, name one lock, and a text that resolves to the
+default address names the lock of an unset variable. A text that
+resolves to no address names the lock by its own bytes. A host leaves
+the variable unset, and two runners given different addresses do not
+exclude each other.
 
 The lock orders runner processes and nothing else. A put that a killed
 runner had already sent can still reach the bucket after its successor
