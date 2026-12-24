@@ -4196,6 +4196,102 @@ fn a_launch_keeps_the_child_whose_reap_behind_a_setup_error_fails() {
 }
 
 #[test]
+fn a_launch_whose_wait_fails_past_its_bound_behind_an_interrupted_poll_kills_its_child() {
+    let id = "child::tests::\
+              a_launch_whose_wait_fails_past_its_bound_behind_an_interrupted_poll_kills_its_child";
+    run(id, DEADLINE, || {
+        const BOUND: Duration = Duration::from_secs(1);
+        let before = (open_descriptors(), signals_sent());
+        let this = caller().cast_unsigned();
+        let polling = u32::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
+        let wait: &[Arg] = &[Arg::Low {
+            index: 3,
+            word: polling,
+        }];
+        let mut reported: Vec<Reported<'_>> =
+            vec![(libc::SYS_exit_group, &[]), (libc::SYS_waitid, wait)];
+        reported.extend(POLLS.iter().map(|call| (*call, &[][..])));
+        let mut filter = reporting(&reported);
+        let (returned, returns) = std::sync::mpsc::channel::<()>();
+        let script = Arc::new((AtomicUsize::new(0), AtomicBool::new(false)));
+        let seen = Arc::clone(&script);
+        let (mut exit, mut poll) = (None::<u64>, None::<(u64, Instant)>);
+        let mut exited = false;
+        let attended = serving(
+            id,
+            || listener(&mut filter),
+            move |listener, notice| {
+                let (waits, interrupted) = &*seen;
+                let Some(notice) = notice else {
+                    if let Some((id, _)) = poll.take_if(|(_, since)| since.elapsed() >= BOUND) {
+                        let mut late = libc::seccomp_notif_resp {
+                            id,
+                            ..failure(libc::EINTR)
+                        };
+                        sent(listener, &mut late)?;
+                    }
+                    let over =
+                        returns.try_recv() == Err(std::sync::mpsc::TryRecvError::Disconnected);
+                    if let Some(id) = exit.take_if(|_| over) {
+                        sent(
+                            listener,
+                            &mut libc::seccomp_notif_resp { id, ..continued() },
+                        )?;
+                    }
+                    return Ok(None);
+                };
+                let call = libc::c_long::from(notice.data.nr);
+                if notice.pid != this {
+                    let first =
+                        call == libc::SYS_exit_group && !std::mem::replace(&mut exited, true);
+                    exit = first.then_some(notice.id).or(exit);
+                    return Ok((!first).then(continued));
+                }
+                if call == libc::SYS_waitid {
+                    let second = waits.fetch_add(1, Ordering::SeqCst) == 1;
+                    return Ok(Some(if second {
+                        failure(libc::EPERM)
+                    } else {
+                        continued()
+                    }));
+                }
+                let held = POLLS.contains(&call)
+                    && waits.load(Ordering::SeqCst) == 1
+                    && !interrupted.swap(true, Ordering::SeqCst);
+                if held {
+                    poll = Some((notice.id, Instant::now()));
+                }
+                Ok((!held).then(continued))
+            },
+        );
+        let began = Instant::now();
+        let launched = Launch::of("/kept-threads/no/such/program").spawn_within(BOUND);
+        let took = began.elapsed();
+        let (waits, interrupted) = &*script;
+        let scripted = (
+            waits.load(Ordering::SeqCst),
+            interrupted.load(Ordering::SeqCst),
+        );
+        drop(returned);
+        let refused = launched.map(|_| ()).map_err(|error| error.raw_os_error());
+        assert_eq!(refused, Err(Some(libc::ENOENT)));
+        assert!(
+            scripted.0 >= 2 && scripted.1 && took >= BOUND,
+            "premise: the launch's second wait fails behind a poll interrupted past the bound: \
+             {scripted:?} in {took:?}"
+        );
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(
+            (open_descriptors(), signals_sent(), unreaped()),
+            (before.0, before.1 + 1, 0),
+            "the launch sent the child whose wait failed past the bound other than one `SIGKILL`, \
+             or kept it"
+        );
+        assert!(childless(), "the launch left the child it killed unreaped");
+    });
+}
+
+#[test]
 fn a_launch_whose_mask_restore_is_refused_kills_and_reaps_its_child() {
     let id = "child::tests::a_launch_whose_mask_restore_is_refused_kills_and_reaps_its_child";
     run(id, DEADLINE, || {
