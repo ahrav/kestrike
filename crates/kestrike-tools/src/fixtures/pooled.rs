@@ -615,14 +615,14 @@ fn limited_with(
     use std::sync::Arc;
 
     let permit = Arc::new(permit().map_err(Failure::Start)?);
-    let granted = Arc::clone(&permit);
+    let granted = Arc::downgrade(&permit);
     let permitted = move |command: &mut Command| {
-        let permit = Arc::clone(&granted);
+        let permit = granted.upgrade();
         // SAFETY: the hook runs in the forked child ahead of `execve` and calls `read` alone,
         // which is async-signal-safe. It allocates nothing and its error holds a raw code alone.
         unsafe {
             command.pre_exec(move || {
-                if took(permit.as_fd()) {
+                if permit.as_ref().is_some_and(|permit| took(permit.as_fd())) {
                     Ok(())
                 } else {
                     Err(io::Error::from_raw_os_error(libc::ECANCELED))
@@ -634,6 +634,7 @@ fn limited_with(
     let cut = Cut::new(permit.as_fd(), limit, recorded, clock);
     match super::quint::launched(program, permitted, Duration::MAX, &|| cut.read()) {
         Ok(mut job) => {
+            drop(permit);
             super::quint::led(&mut job.child, limit, recorded, &mut crate::process::pidfd)
         }
         Err(failure) => Err(cut.reported(failure)),

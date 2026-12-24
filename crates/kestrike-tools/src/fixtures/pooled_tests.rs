@@ -1671,6 +1671,46 @@ fn a_start_through_started_that_stays_out_starts_no_job_once_released() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_running_job_holds_no_permit() {
+    let permits = || {
+        let held = fs::read_dir("/proc/self/fd").expect("the descriptors are listed");
+        held.filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+            .filter(|link| link.to_string_lossy().contains("eventfd"))
+            .count()
+    };
+    let Some(directory) =
+        signalled_role("a_running_job_holds_no_permit", "KESTRIKE_POOL_PERMIT_HELD")
+    else {
+        return;
+    };
+    let quint = directory.join("quint");
+    super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 1\n");
+    let (ran, before) = (directory.join("ran"), permits());
+    let running = std::cell::RefCell::new(Vec::new());
+    let recorded = || {
+        if ran.exists() {
+            running.borrow_mut().push(permits());
+        }
+        None
+    };
+    let set = move |command: &mut Command| {
+        command.current_dir(&directory).stdout(Stdio::null());
+    };
+    limited(quint.as_os_str(), set, Duration::from_secs(60), &recorded).expect("the job runs");
+    let running = running.into_inner();
+    assert!(
+        !running.is_empty(),
+        "premise: the record is read while the job runs"
+    );
+    assert_eq!(
+        running.iter().max(),
+        Some(&before),
+        "a running job holds its start's spent permit: {running:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_inside_its_limit() {
     let scratch = Scratch::new("pool-start-beside-a-paused-cut");
     let quint = scratch.0.join("quint");
