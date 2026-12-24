@@ -59,7 +59,7 @@ fn matching<'a, R>(
     (row, shape): (impl Fn(&'a str) -> Option<R>, &str),
     binary: impl Fn(&R) -> &'a str,
     mut matched: impl FnMut(R),
-) -> Result<(), (u8, Text)> {
+) -> Result<regex::Regex, (u8, Text)> {
     let pattern = pattern::compile(name).map_err(|reason| (2, Text::from(reason)))?;
     let rows = str::from_utf8(data)
         .map_err(|e| (1, text!(record, " is not UTF-8 text: ", e.to_string())))?;
@@ -94,7 +94,7 @@ fn matching<'a, R>(
         );
         return Err((1, refusal));
     }
-    Ok(())
+    Ok(pattern)
 }
 
 /// `record` supplies a basename for diagnostics. NAME admits literal characters and positive
@@ -220,6 +220,39 @@ pub fn own_verdict(
             " MiB"
         ),
     )
+}
+
+pub fn unrun(data: &[u8], record: &OsStr, name: &OsStr, ran: &[&str]) -> Option<Text> {
+    let mut rows = Vec::new();
+    let scanned = matching(
+        data,
+        record,
+        name,
+        (both, TWO_PEAKS),
+        |row| row.2,
+        |row| rows.push(row.2),
+    );
+    let pattern = match scanned {
+        Ok(pattern) => pattern,
+        Err((_, refusal)) => return Some(refusal),
+    };
+    if let Some(row) = rows.iter().find(|row| !ran.contains(row)) {
+        return Some(text!(
+            record,
+            " holds a row of ",
+            *row,
+            ", which no Running line of the run names"
+        ));
+    }
+    let mut started = ran.iter().filter(|name| pattern.is_match(name));
+    started.find(|name| !rows.contains(name)).map(|name| {
+        text!(
+            record,
+            " holds no row of ",
+            *name,
+            ", which a Running line of the run names"
+        )
+    })
 }
 
 pub(super) fn record(path: &OsStr, limit: u64) -> Result<Vec<u8>, String> {

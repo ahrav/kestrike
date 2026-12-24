@@ -239,6 +239,59 @@ fn the_lane_s_settings_are_read_where_each_stands_on_one_line() {
     let untold = LANE.replace("LIBRARY_TREE_PEAK_MIB=128\n", "");
     let bounds = declared("bounds-no-tree", &untold).expect("the tree's bound may be absent");
     assert_eq!(bounds.tree_mib, None);
+    let listed = "('replay-[0-9a-f]+' 'other-[0-9a-f]+')";
+    assert_eq!(LANE.matches(listed).count(), 1);
+    for empty in ["()", "( )", "(\n)"] {
+        let bounds = declared("bounds-empty", &LANE.replace(listed, empty))
+            .unwrap_or_else(|fault| panic!("{empty:?}: {fault}"));
+        assert!(bounds.processes.is_empty(), "{empty:?}");
+    }
+}
+
+#[test]
+fn a_fault_of_the_lane_s_settings_stops_the_credit_of_the_workspace_lane_alone() {
+    use crate::verify_receipts::rejudge::LaneJudges;
+    let inventory = r#"{"qualified": {"fuzz": {"rows": []}}}"#;
+    let credit = |name: &str, script: &str, job: &str| {
+        let top = Scratch::new(name);
+        fs::create_dir(top.0.join("scripts")).expect("the scripts directory is made");
+        fs::write(top.0.join(LANE_SCRIPT), script).expect("the lane script is written");
+        fs::write(top.0.join(super::INVENTORY), inventory).expect("the inventory is written");
+        let evidence = Scratch::new("verify-receipts-settings-evidence");
+        let judges = Rejudges {
+            checkout: Ok(Checkout {
+                top: &top.0,
+                quint: Runner::new(Starts::own(&top.0)),
+                declaration: QuintDeclaration::new(&top.0),
+                catalog: json::parse(r#"{"records": []}"#).unwrap(),
+                inventory: json::parse(inventory).unwrap(),
+                fuzz: vec![Text::from("fuzz")],
+                qualified: Vec::new(),
+            }),
+            starts: Starts::own(&top.0),
+        };
+        let receipt = json::parse("{}").unwrap();
+        judges
+            .credit(&receipt, &Text::from(job), None, &"r1".into(), &evidence.0)
+            .map(|refusals| {
+                refusals
+                    .iter()
+                    .map(|refused| refused.code)
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|fault| fault.to_string())
+    };
+    let twice = format!("{LANE}LIBRARY_PEAK_MIB=1\n");
+    let fault = "AttributeError: scripts/rust-lane.sh assigns LIBRARY_PEAK_MIB on 2 lines";
+    assert_eq!(
+        credit("settings-twice-workspace", &twice, "workspace"),
+        Err(fault.to_owned())
+    );
+    let refused = credit("settings-once-workspace", LANE, "workspace");
+    assert!(refused.is_ok_and(|codes| !codes.is_empty()), "{LANE}");
+    let other = credit("settings-twice-fuzz", &twice, "fuzz");
+    assert_eq!(other, credit("settings-once-fuzz", LANE, "fuzz"));
+    assert!(other.is_ok_and(|codes| !codes.is_empty()));
 }
 
 #[test]
@@ -263,6 +316,22 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             "UNIT_TEST_PROCESSES",
             "UNIT_TEST_PROCESSES=('else-[0-9a-f]+')\n",
         ),
+        (
+            "LIBRARY_TREE_PEAK_MIB",
+            "declare -r OTHER=1 LIBRARY_TREE_PEAK_MIB=4096\n",
+        ),
+        ("LIBRARY_PEAK_MIB", "true; LIBRARY_PEAK_MIB=1\n"),
+        ("LIBRARY_PEAK_MIB", "true;LIBRARY_PEAK_MIB=1\n"),
+        ("LIBRARY_PEAK_MIB", "[ -z \"$CI\" ] && LIBRARY_PEAK_MIB=1\n"),
+        ("CONTRACT_CASE", "OTHER='a b' CONTRACT_CASE=unit::two\n"),
+        (
+            "UNIT_TEST_PROCESSES",
+            "UNIT_TEST_PROCESSES[0]='else-[0-9a-f]+'\n",
+        ),
+        (
+            "UNIT_TEST_PROCESSES",
+            "UNIT_TEST_PROCESSES[${#UNIT_TEST_PROCESSES[@]}]+='else-[0-9a-f]+'\n",
+        ),
     ] {
         let fault = format!("AttributeError: scripts/rust-lane.sh assigns {name} on 2 lines");
         for script in [format!("{LANE}{second}"), format!("{second}{LANE}")] {
@@ -270,8 +339,10 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             assert_eq!(refused, Err(fault.clone()), "{script}");
         }
     }
-    let commented = format!("{LANE}# LIBRARY_TREE_PEAK_MIB=4096\nOTHER_LIBRARY_PEAK_MIB=1\n");
-    assert!(declared("bounds-comment", &commented).is_ok());
+    let read = "# LIBRARY_TREE_PEAK_MIB=4096\nOTHER_LIBRARY_PEAK_MIB=1\n\
+                echo \"$LIBRARY_PEAK_MIB=$CONTRACT_CASE\"\n\
+                for process in \"${UNIT_TEST_PROCESSES[@]}\"; do seen[$process]=1; done\n";
+    assert!(declared("bounds-comment", &format!("{LANE}{read}")).is_ok());
 }
 
 #[test]

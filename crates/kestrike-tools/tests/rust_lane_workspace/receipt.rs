@@ -92,6 +92,12 @@ fn the_contract_step_fails_a_run_that_selects_no_case() {
     }
 }
 
+const RAN: &str = "     Running unittests src/lib.rs (target/debug/deps/kestrike-0a1b)\n\
+                   \x20    Running tests/net_unit.rs (target/debug/deps/net_unit-6a7b)\n\
+                   \x20    Running tests/failover_unit.rs (target/debug/deps/failover_unit-8c9d)\n\
+                   \x20    Running tests/storage_unit.rs (target/debug/deps/storage_unit-0e1f)\n\
+                   \x20    Running tests/cell_unit.rs (target/debug/deps/cell_unit-2a3b)\n";
+
 fn row(process: &str, kib: i64) -> String {
     format!("{process}\texit 0\t{kib}\t{kib}\n")
 }
@@ -156,9 +162,10 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
     let tree_mib: i64 = first(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)$", &script)[1]
         .parse()
         .expect("a count in MiB");
-    assert!(
-        tree_mib > mib,
-        "the tree's bound stands above the process's"
+    assert_eq!(
+        (mib, tree_mib),
+        (4096, 7168),
+        "the lane script holds a test process to 4096 MiB and its tree's largest process to 7168"
     );
     let tree_at = tree_mib.checked_mul(1024).expect("the bound fits in KiB");
     let at = mib.checked_mul(1024).expect("the bound fits in KiB");
@@ -333,6 +340,7 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         if let Some(data) = &data {
             new_file(&lane.path("evidence/peak-rss.txt"), data);
         }
+        new_file(&lane.path("evidence/run.txt"), RAN.as_bytes());
         let fixture = lane.path("workspace");
         tool::stand_in_peak(&fixture, &host, None);
         let mut bash = lane.command("bash");

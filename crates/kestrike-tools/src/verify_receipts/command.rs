@@ -45,10 +45,10 @@ static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRAC
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
 static TREE_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)$"));
 static PROCESSES: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]+)\)$"));
+    LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]*)\)$"));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
 static LISTED: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"^[ \t\n]*'[^']+'(?:[ \t\n]+'[^']+')*[ \t\n]*$"));
+    LazyLock::new(|| compiled(r"^[ \t\n]*(?:'[^']+'(?:[ \t\n]+'[^']+')*[ \t\n]*)?$"));
 static RETURNED: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?:^|[\r\n])UNIT_TEST_PROCESSES=\([^()]*\r[^()]*\)"));
 const SETTINGS: [&str; 4] = [
@@ -59,24 +59,31 @@ const SETTINGS: [&str; 4] = [
 ];
 
 fn assigned(script: &str, name: &str) -> usize {
-    let words = ["export", "readonly", "declare", "local", "typeset"];
+    let assigns = |line: &str, at: usize| {
+        let part = |c: char| c == '_' || c == '$' || c.is_ascii_alphanumeric();
+        let behind = &line[at + name.len()..];
+        let behind = match behind.strip_prefix('[') {
+            Some(subscript) => {
+                let mut depth = 1usize;
+                let end = subscript.find(|c| {
+                    depth = match c {
+                        '[' => depth + 1,
+                        ']' => depth - 1,
+                        _ => depth,
+                    };
+                    depth == 0
+                });
+                end.map_or("", |end| &subscript[end + 1..])
+            }
+            None => behind,
+        };
+        !line[..at].ends_with(part) && (behind.starts_with('=') || behind.starts_with("+="))
+    };
     script
         .lines()
-        .filter(|line| {
-            let mut rest = line.trim_start_matches([' ', '\t']);
-            while let Some(behind) = words.iter().find_map(|word| rest.strip_prefix(word)) {
-                let Some(next) = behind.strip_prefix([' ', '\t']) else {
-                    break;
-                };
-                rest = next.trim_start_matches([' ', '\t']);
-                while let Some(option) = rest.strip_prefix('-') {
-                    let end = option.find([' ', '\t']).unwrap_or(option.len());
-                    rest = option[end..].trim_start_matches([' ', '\t']);
-                }
-            }
-            rest.strip_prefix(name)
-                .is_some_and(|behind| behind.starts_with('=') || behind.starts_with("+="))
-        })
+        .map(|line| line.trim_start_matches([' ', '\t']))
+        .filter(|line| !line.starts_with('#'))
+        .filter(|line| line.match_indices(name).any(|(at, _)| assigns(line, at)))
         .count()
 }
 
@@ -571,10 +578,22 @@ fn credited(
         }
     }
     let evidence_files = lane_evidence(raw, run.job, &profile_files)?;
-    let bounds = bounds(top)?;
-    let processes: Vec<&OsStr> = bounds.processes.iter().map(OsString::as_os_str).collect();
-    let script = bounds.script.clone();
-    let gap = move |evidence: &Path, inputs: &Value| unheld_gap(&script, evidence, inputs);
+    let bounds = (word == "workspace").then(|| bounds(top)).transpose()?;
+    let (processes, gap): (Vec<&OsStr>, _);
+    let workspace = match &bounds {
+        Some(bounds) => {
+            processes = bounds.processes.iter().map(OsString::as_os_str).collect();
+            gap = |evidence: &Path, inputs: &Value| unheld_gap(&bounds.script, evidence, inputs);
+            Some(Workspace {
+                contract_case: &bounds.contract_case,
+                processes: &processes,
+                peak_mib: &bounds.peak_mib,
+                tree_mib: bounds.tree_mib.as_ref(),
+                unheld_gap: &gap,
+            })
+        }
+        None => None,
+    };
     let lane = Lane {
         job: run.job,
         module: run.module,
@@ -586,13 +605,7 @@ fn credited(
         cfg: lane_cfg(word, &checkout.qualified),
         qualified: &checkout.qualified,
         fuzz: &checkout.fuzz,
-        workspace: Workspace {
-            contract_case: &bounds.contract_case,
-            processes: &processes,
-            peak_mib: &bounds.peak_mib,
-            tree_mib: bounds.tree_mib.as_ref(),
-            unheld_gap: &gap,
-        },
+        workspace,
     };
     let (records, refusals) = credit(
         &checkout.catalog,
