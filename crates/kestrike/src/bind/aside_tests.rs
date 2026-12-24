@@ -917,3 +917,108 @@ fn a_store_directory_that_its_group_can_reach_is_refused_and_nothing_is_renamed(
         )
     );
 }
+
+const RETAINED: &str =
+    "authority-refused-2222222222222222222222222222222222222222222222222222222222222222";
+
+fn led(link: &str, at: &Path, entry: &str, dir: &Path) -> String {
+    format!(
+        "the symbolic link {link:?} in {at:?} leads to the staging entry {entry:?} in {dir:?}, and a move of that entry leaves the link with no target; {ESCALATE}"
+    )
+}
+
+#[test]
+fn a_link_that_leads_to_an_entry_the_run_would_move_refuses_the_run_and_renames_nothing() {
+    let root = root("led");
+    let state = state_in(&root);
+    let store = store_in(&state);
+    file(&state.join("mappings.tmp"), b"abc");
+    file(&store.join("shard-1.tmp"), b"abc");
+    directory(&state.join("authority.tmp"));
+    file(&state.join("authority.tmp/inner"), b"abc");
+    let links = [
+        (state.join(RETAINED), PathBuf::from("mappings.tmp")),
+        (
+            state.join("assignment"),
+            PathBuf::from("authority.tmp/inner"),
+        ),
+        (state.join("first"), PathBuf::from("second")),
+        (
+            state.join("host.key"),
+            PathBuf::from("soak-store/shard-1.tmp"),
+        ),
+        (state.join("second"), state.join("mappings.tmp")),
+        (store.join("alias"), PathBuf::from("./shard-1.tmp")),
+    ];
+    for (link, target) in &links {
+        symlink(target, link).unwrap();
+    }
+    let resolved = || links.each_ref().map(|(link, _)| fs::metadata(link).is_ok());
+    let before = (names(&state), names(&store), resolved());
+    let (ended, lines) = run(&state);
+    let after = (names(&state), names(&store), resolved());
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        (ended, lines),
+        (
+            Err(Unmoved::Refused(vec![
+                led("assignment", &state, "authority.tmp", &state),
+                led(RETAINED, &state, "mappings.tmp", &state),
+                led("first", &state, "mappings.tmp", &state),
+                led("host.key", &state, "shard-1.tmp", &store),
+                led("second", &state, "mappings.tmp", &state),
+                led("alias", &store, "shard-1.tmp", &store),
+            ])),
+            Vec::new()
+        ),
+        "a run that moves an entry a link of either directory leads to leaves that link with no target"
+    );
+    assert_eq!(
+        before.2, [true; 6],
+        "premise: each link resolves ahead of the run"
+    );
+    assert_eq!(
+        after, before,
+        "a refused run renames no entry, and each link resolves as it did"
+    );
+}
+
+#[test]
+fn a_link_that_leads_nowhere_or_past_every_staging_entry_leaves_the_run_to_move() {
+    let root = root("led-past");
+    let state = state_in(&root);
+    let store = store_in(&state);
+    let other = root.join("other");
+    directory(&other);
+    file(&other.join("mappings.tmp"), b"abc");
+    file(&state.join("mappings"), b"abc");
+    file(&state.join("mappings.tmp"), b"abc");
+    let links = [
+        (state.join("gone"), PathBuf::from("absent")),
+        (state.join("host.key"), other.join("mappings.tmp")),
+        (
+            state.join("assignment"),
+            PathBuf::from("mappings.tmp/inner"),
+        ),
+        (state.join("looped"), PathBuf::from("looped")),
+        (store.join("back"), PathBuf::from("../mappings")),
+    ];
+    for (link, target) in &links {
+        symlink(target, link).unwrap();
+    }
+    let resolved = || links.each_ref().map(|(link, _)| fs::metadata(link).is_ok());
+    let before = resolved();
+    let (ended, lines) = run(&state);
+    let after = (resolved(), state.join("mappings.tmp.legacy").exists());
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        before,
+        [false, true, false, false, true],
+        "premise: the links that resolve ahead of the run"
+    );
+    assert_eq!(
+        (ended, lines.len(), after),
+        (Ok(1), 1, (before, true)),
+        "a run that refuses over every link, or over one that resolved nowhere ahead of it, leaves the entry each start refuses over"
+    );
+}

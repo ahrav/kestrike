@@ -843,7 +843,13 @@ cut. The run ends in one of three ways:
   `a symbolic link at a name where a soak's receipt check follows a link, under a .legacy name as well`:
   each name of `soak-store`, and each name of the state directory that
   opens with `authority-refused-` or `authority-unconfirmed-`, in any
-  ASCII case and past bytes outside ASCII.
+  ASCII case and past bytes outside ASCII. A line
+  `the symbolic link "<link>" in "<directory>" leads to the staging entry "<name>" in "<directory>", and a move of that entry leaves the link with no target`
+  stands for a symbolic link of the state directory or of its
+  `soak-store` that resolves at the run's read and reaches, on its way,
+  an entry the run would move; a line
+  `the read of the entry "<name>" in "<directory>" ahead of the first rename failed`
+  stands for a link whose way the run could not read.
 - Exit 3, with the last line
   `move-kept: stopped after <count> renames with its directory syncs incomplete`
   on standard error: the run renamed that many entries and did not reach
@@ -892,9 +898,11 @@ that the move gives a staging entry of these directories, or that is
 another name of the file under such a name, as it refuses a staging
 name and ahead of the write that empties a receipt. Its line,
 `KESTRIKE_SOAK_RECEIPT names the <name> record: kestrike-bind --move-kept keeps a staging entry under that name; give the receipt at "<path>" another path`,
-names the receipt's path and the act. A symbolic link elsewhere
-in these directories that leads to a moved entry dangles behind the move,
-and the receipt check refuses over it where it follows that link. `reset` removes each
+names the receipt's path and the act. A run refuses over a symbolic link
+of these two directories that leads to an entry it would move, as the
+lines of exit 1 state, since the receipt check refuses over a link it
+follows to no target; a link elsewhere than in the two directories is
+outside that read and dangles behind the move. `reset` removes each
 regular file of `soak-store`, and each regular file of the state
 directory whose name opens with `authority-refused-` or
 `authority-unconfirmed-`, a `.legacy` file among them, and removes

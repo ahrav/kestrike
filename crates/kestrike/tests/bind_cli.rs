@@ -137,6 +137,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "Each of them goes to escalation: a later run that ends at exit 0 moves what still stands at a staging name and shows nothing of the renames this run made.",
         "The lock excludes a process that takes it on the same `bind.lock`: nothing may remove or replace `bind.lock` or the state directory while the run lasts.",
         "The receipt check refuses a `KESTRIKE_SOAK_RECEIPT` whose last name is a `.legacy` name that the move gives a staging entry of these directories, or that is another name of the file under such a name, as it refuses a staging name and ahead of the write that empties a receipt.",
+        "A run refuses over a symbolic link of these two directories that leads to an entry it would move, as the lines of exit 1 state, since the receipt check refuses over a link it follows to no target; a link elsewhere than in the two directories is outside that read and dangles behind the move.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
@@ -1672,5 +1673,51 @@ fn move_kept_exits_1_over_a_followed_link_or_a_directory_with_no_lock_file_and_0
     assert!(
         unmade.starts_with("kestrike-bind: Lock(Custom { kind: NotFound,"),
         "{unmade}"
+    );
+}
+
+#[test]
+fn move_kept_exits_1_over_a_link_that_leads_to_an_entry_it_would_move_and_names_the_link_and_the_entry()
+ {
+    use std::os::unix::fs::symlink;
+    let dir = move_scratch("move-led");
+    let state = dir.join("state");
+    state_dir(&state);
+    fs::write(state.join("mappings.tmp"), b"abc").unwrap();
+    symlink("mappings.tmp", state.join("host.key")).unwrap();
+    let (status, out, err) = move_kept(&dir, state.as_os_str());
+    let beside = listed(&state);
+    let resolves = fs::metadata(state.join("host.key")).is_ok();
+    fs::remove_file(state.join("host.key")).unwrap();
+    let (alone, _, quiet) = move_kept(&dir, state.as_os_str());
+    let moved = listed(&state);
+    let _ = fs::remove_dir_all(&dir);
+    let led = format!(
+        "kestrike-bind: the symbolic link \"host.key\" in {state:?} leads to the staging entry \"mappings.tmp\" in {state:?}, and a move of that entry leaves the link with no target; escalate with this output to the owner of the host's bindings\nkestrike-bind: move-kept: refused, nothing moved\n"
+    );
+    assert_eq!(
+        (status, out.as_str(), err),
+        (Some(1), "", led),
+        "a move that renames the entry leaves the link with no target, and a soak's receipt check then refuses over the link"
+    );
+    assert_eq!(
+        (beside, resolves),
+        (
+            ["bind.lock", "host.key", "mappings.tmp"]
+                .map(OsString::from)
+                .to_vec(),
+            true
+        )
+    );
+    assert_eq!(
+        (alone, quiet.as_str(), moved),
+        (
+            Some(0),
+            "",
+            ["bind.lock", "mappings.tmp.legacy"]
+                .map(OsString::from)
+                .to_vec()
+        ),
+        "the same entry moves once no link leads to it"
     );
 }

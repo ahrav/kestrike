@@ -29,8 +29,8 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io::{self, Read as _};
-use std::os::fd::AsFd as _;
-use std::os::unix::ffi::OsStrExt;
+use std::os::fd::{AsFd as _, AsRawFd as _};
+use std::os::unix::ffi::{OsStrExt, OsStringExt as _};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
@@ -56,6 +56,8 @@ const DIGEST_BYTES: u64 = 16 << 20;
 const LEGACY_NAMES: u32 = 99;
 
 const LEGACY: &str = ".legacy";
+
+const LINK_STEPS: u32 = 40;
 
 struct Entry {
     kind: &'static str,
@@ -411,6 +413,120 @@ impl<'d> Listed<'d> {
     }
 }
 
+impl Listed<'_> {
+    fn led(&self, planned: &[Pinned<'_>], causes: &mut Vec<String>) {
+        let Self {
+            directory, shown, ..
+        } = self;
+        let mut names = match directory.names() {
+            Ok(names) => names,
+            Err(error) => {
+                causes.push(format!(
+                    "the listing of {shown:?} failed: {error}; {ESCALATE}"
+                ));
+                return;
+            }
+        };
+        names.sort();
+        for name in names {
+            match led_to(directory, &name, planned) {
+                Ok(None) => {}
+                Ok(Some(entry)) => causes.push(format!(
+                    "the symbolic link {name:?} in {shown:?} leads to the staging entry {:?} in {:?}, and a move of that entry leaves the link with no target; {ESCALATE}",
+                    entry.name, entry.shown
+                )),
+                Err(error) => causes.push(format!(
+                    "the read of the entry {name:?} in {shown:?} ahead of the first rename failed: {error}; {ESCALATE}"
+                )),
+            }
+        }
+    }
+}
+
+fn led_to<'p, 'd>(
+    directory: &HeldDirectory,
+    link: &OsStr,
+    planned: &'p [Pinned<'d>],
+) -> io::Result<Option<&'p Pinned<'d>>> {
+    if !directory.link_metadata(link)?.file_type().is_symlink() {
+        return Ok(None);
+    }
+    let nowhere = [libc::ENOENT, libc::ENOTDIR, libc::ELOOP];
+    match directory.target_metadata(link) {
+        Ok(_) => {}
+        Err(error)
+            if error
+                .raw_os_error()
+                .is_some_and(|code| nowhere.contains(&code)) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    }
+    let mut at = HeldDirectory::duplicate(directory.as_fd())?;
+    let mut rest = vec![link.to_owned()];
+    let (mut links, mut first) = (0, true);
+    while let Some(part) = rest.pop() {
+        match part.as_bytes() {
+            b"/" => {
+                at = HeldDirectory::open(Path::new("/"))?;
+                continue;
+            }
+            b"." => continue,
+            b".." => {
+                at = at.parent()?;
+                continue;
+            }
+            _ => {}
+        }
+        let pin = at.entry(&part, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
+        let meta = pin.metadata()?;
+        if !std::mem::take(&mut first) {
+            let above = at.metadata()?;
+            for entry in planned {
+                let same = (entry.read.device, entry.read.inode) == (meta.dev(), meta.ino());
+                if same && entry.directory.is(&above)? {
+                    return Ok(Some(entry));
+                }
+            }
+        }
+        if meta.file_type().is_symlink() {
+            links += 1;
+            if links > LINK_STEPS {
+                return Err(io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            let target = link_text(&pin)?;
+            let parts = target.components().rev();
+            rest.extend(parts.map(|part| part.as_os_str().to_owned()));
+        } else if meta.is_dir() {
+            at = HeldDirectory::duplicate(pin.as_fd())?;
+        } else if !rest.is_empty() {
+            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+        }
+    }
+    Ok(None)
+}
+
+fn link_text(pin: &File) -> io::Result<PathBuf> {
+    let mut text = vec![0_u8; libc::PATH_MAX as usize];
+    // SAFETY: the empty name is NUL-terminated and static, the borrow of `pin` keeps its descriptor open through
+    // the call, and `text` is writable for its whole length.
+    let read = unsafe {
+        libc::readlinkat(
+            pin.as_raw_fd(),
+            c"".as_ptr(),
+            text.as_mut_ptr().cast(),
+            text.len(),
+        )
+    };
+    let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
+    if read >= text.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    text.truncate(read);
+    Ok(PathBuf::from(OsString::from_vec(text)))
+}
+
 fn legacy(name: &OsStr, index: u32) -> OsString {
     let mut to = name.to_owned();
     match index {
@@ -563,6 +679,11 @@ pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(String)) -> Result<usize
     let pinned: Vec<Pinned<'_>> = (listed.iter())
         .flat_map(|listed| listed.pinned(&mut causes, &mut awaited))
         .collect();
+    if causes.is_empty() && !pinned.is_empty() {
+        for listed in &listed {
+            listed.led(&pinned, &mut causes);
+        }
+    }
     if !causes.is_empty() {
         return Err(Unmoved::Refused(causes));
     }
