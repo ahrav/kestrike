@@ -16,8 +16,8 @@ const PROCESSES: [&str; 5] = [
     "cell_unit-[0-9a-f]+",
 ];
 
-const GAP: &str = "the library's test process has no peak within its bound of 4096 MiB in the \
-                   peak-rss.txt the receipt binds";
+const GAP: &str =
+    "no peak-rss.txt that the receipt binds shows each library test process within its bounds";
 
 /// The 4,194,304 KiB own peak and 11,534,336 KiB tree peak exercise the inclusive 4096 MiB and 11264 MiB
 /// bounds, respectively.
@@ -70,8 +70,25 @@ fn a_lane_script_that_declares_no_bound_of_the_tree_is_a_gap_on_a_record_within_
     assert_eq!(
         gap_under("peak-undeclared", WITHIN, WITHIN, false),
         Some(format!(
-            "{GAP}: scripts/rust-lane.sh declares no COMPILER_PEAK_MIB, the bound of the largest \
-             process of a test process's tree"
+            "{GAP}: scripts/rust-lane.sh declares no LIBRARY_TREE_PEAK_MIB, the bound of the \
+             largest process of a test process's tree"
+        ))
+    );
+}
+
+#[test]
+fn an_empty_list_of_processes_is_a_gap_on_a_bound_record() {
+    let scratch = Scratch::new("peak-unlisted");
+    fs::write(scratch.0.join("peak-rss.txt"), WITHIN).expect("the record is written");
+    let digest = python::hexdigest(WITHIN.as_bytes());
+    let inputs: Value =
+        json::parse(&format!(r#"{{"peak-rss.txt": "{digest}"}}"#)).expect("the case's JSON");
+    let (own, tree) = (Integer::from(4096u64), Integer::from(11264u64));
+    let gap = peak_gap(&scratch.0, &inputs, &[], &own, Some(&tree)).expect("the inputs read");
+    assert_eq!(
+        gap.map(|gap| gap.to_string()),
+        Some(format!(
+            "{GAP}: scripts/rust-lane.sh lists no test process in UNIT_TEST_PROCESSES"
         ))
     );
 }
@@ -110,9 +127,10 @@ fn a_tree_is_held_to_its_own_bound_and_a_row_with_no_own_peak_is_a_gap() {
     assert_eq!(
         gap("peak-no-own", &alone, &alone),
         Some(format!(
-            "{GAP}: the library's test process net_unit-1f (exited) left no peak of its own beside \
-             the 1 MiB resident of its tree's largest process: a signal ended it, or it ended \
-             without running its exit handlers"
+            "{GAP}: the library's test process net_unit-1f (exited) has no own peak in its row \
+             beside the 1 MiB resident of its tree's largest process; the runner records none \
+             for a process that a signal ended or that ran no exit handler, or where it made or \
+             read no file for the figure"
         ))
     );
 }

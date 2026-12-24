@@ -67,7 +67,7 @@ fn the_exec_image_drops_a_nameless_entry_and_orders_the_remaining_names() {
     let own = after.strip_prefix(head.as_slice()).unwrap();
     let tail = str::from_utf8(&own[8..]).unwrap();
     let runner = tail
-        .strip_prefix("\0PEAK_RSS_RUNNER=")
+        .strip_prefix("/own\0PEAK_RSS_RUNNER=")
         .and_then(|rest| rest.strip_suffix("\0Z=last\0"))
         .unwrap();
     assert!(runner.parse::<u32>().is_ok_and(|id| id > 1), "{runner}");

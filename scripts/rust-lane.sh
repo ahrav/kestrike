@@ -187,6 +187,7 @@ LAB_DOC_CASES=("crates/kestrike/src/soak/store.rs - soak::store::lab_client:3"
 # With four test threads, the workspace lane fails if any process matched by `UNIT_TEST_PROCESSES` exceeds
 # `LIBRARY_PEAK_MIB` MiB in its own peak resident memory.
 LIBRARY_PEAK_MIB=4096
+LIBRARY_TREE_PEAK_MIB=7168
 # The workspace lane requires a separate receipt row for each matched process to verify its peak resident memory
 # against `LIBRARY_PEAK_MIB`.
 UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+' 'cell_unit-[0-9a-f]+')
@@ -874,13 +875,11 @@ unheld_kept() {
     || fail "unheld.txt in the evidence holds other bytes than the log the lane read for the run of the cases that mount outside the hold"
 }
 
-# `peak_bound` requires a matching row in peak-rss.txt for each `UNIT_TEST_PROCESSES` pattern and fails the lane
-# if a matching row's own peak exceeds `LIBRARY_PEAK_MIB` or its tree peak exceeds `COMPILER_PEAK_MIB`.
 peak_bound() {
   local process verdict
   for process in "${UNIT_TEST_PROCESSES[@]}"; do
     verdict=$(bash scripts/tool.sh peak-rss own "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB" \
-      "$COMPILER_PEAK_MIB") || fail "$verdict"
+      "$LIBRARY_TREE_PEAK_MIB") || fail "$verdict"
     summary "- $verdict"
   done
 }

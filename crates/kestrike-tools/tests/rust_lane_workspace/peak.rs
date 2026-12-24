@@ -124,7 +124,7 @@ fn a_later_test_process_is_not_handed_the_peak_record_it_would_rewrite() {
     let bound = cut(&script, &["peak_bound"]);
     let mut bash = lane.command("bash");
     bash.current_dir(lane.dir()).args(["-c", &format!(
-        "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"$1\"; }}\nLIBRARY_PEAK_MIB=32\nCOMPILER_PEAK_MIB=256\nUNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+')\n{bound}\npeak_bound\n"
+        "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"$1\"; }}\nLIBRARY_PEAK_MIB=32\nLIBRARY_TREE_PEAK_MIB=256\nUNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+')\n{bound}\npeak_bound\n"
     )]);
     let judged = lane.run(bash);
     assert_eq!(

@@ -860,7 +860,7 @@ impl Suite {
         format!(
             "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n\
              STABLE_CARGO=(cargo \"+$STABLE\")\nLIBRARY_PEAK_MIB={bound}\n\
-             COMPILER_PEAK_MIB={TREE_BOUND}\n\
+             LIBRARY_TREE_PEAK_MIB={TREE_BOUND}\n\
              UNIT_TEST_PROCESSES=({LIBRARY_PROCESS})\n{case}\n\
              CHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh record=/deps/kestrike-0123abcd.d\n{cut}trap on_signal TERM INT\n\
              started() {{\n{judged}}}\n{suite}started {watchdog}\ncp \"$EVIDENCE/run.txt\" {read}\n\

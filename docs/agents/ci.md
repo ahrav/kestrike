@@ -53,11 +53,18 @@ Pull requests and pushes to `main` run, in dependency order:
    of `storage` and of the measurement cell's trees, peaked itself above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
    threads), when the largest process of its tree peaked above
-   `COMPILER_PEAK_MIB` (11264 MiB), the bound the lane holds a compiler
-   to in its build steps, when its row holds no own figure, as the row
-   of a process that a signal ended or that ran no exit handler does, or
-   when the record holds no row of one of the five, and the
-   message names that process's figures; credit refuses the same records.
+   `LIBRARY_TREE_PEAK_MIB` (7168 MiB), when its row holds no own figure,
+   as the row of a process that a signal ended or that ran no exit
+   handler does, or when the record holds no row of one of the five, and
+   the message names that process's figures; credit refuses the same
+   records, and a lane script that declares no `LIBRARY_TREE_PEAK_MIB`
+   is a gap of a completed workspace receipt. The two bounds sum to
+   11264 MiB, 1024 MiB under the 12288 MiB at which a build runner's
+   service ends a step, so a full test process and the largest process
+   it starts fit a runner together. The tree's figure also holds each
+   case that a test runs in a fresh process of its own executable: such
+   a process is a waited child, so it is held to the tree's bound and
+   not to the process's.
    Cases of `net_unit` start the launcher's fresh build of the tools
    binary, whose compiler of the tools crate's library read 4,432 MiB on
    an aarch64 host on 2026-12-22, where the test process itself read

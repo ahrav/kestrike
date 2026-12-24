@@ -477,9 +477,10 @@ fn a_matching_row_with_no_own_peak_is_refused_by_name_whatever_the_other_rows_ho
         judged(record, "kestrike-[0-9a-f]+", 4096, 11264),
         (
             1,
-            "the library's test process kestrike-0b (signal 9) left no peak of its own beside the 3 \
-             MiB resident of its tree's largest process: a signal ended it, or it ended without \
-             running its exit handlers"
+            "the library's test process kestrike-0b (signal 9) has no own peak in its row beside \
+             the 3 MiB resident of its tree's largest process; the runner records none for a \
+             process that a signal ended or that ran no exit handler, or where it made or read no \
+             file for the figure"
                 .to_owned()
         )
     );
@@ -498,7 +499,57 @@ fn a_row_of_another_form_behind_a_match_with_no_own_peak_is_the_refusal() {
     assert!(
         judged(record, "kestrike-[0-9a-f]+", 4096, 11264)
             .1
-            .starts_with("the library's test process kestrike-0c (signal 9) left no peak of its own beside the 3 MiB"),
+            .starts_with("the library's test process kestrike-0c (signal 9) has no own peak in its row beside the 3 MiB"),
+    );
+}
+
+#[test]
+fn a_tree_peak_of_another_run_of_the_same_binary_is_named_as_another_run_s() {
+    let record = "kestrike-0a\texit 0\t2048\t2048\nkestrike-0a\texit 0\t8192\t1024\n";
+    assert_eq!(
+        judged(record, "kestrike-[0-9a-f]+", 2, 8),
+        (
+            0,
+            "the library's test process kestrike-0a (exit 0) peaked at 2 MiB resident, within its \
+             bound of 2 MiB, and the largest process of the tree of another run of kestrike-0a \
+             (exit 0) at 8 MiB resident, within that tree's bound of 8 MiB"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_record_is_read_from_a_regular_file_alone_up_to_its_limit_and_with_no_wait() {
+    use super::check::record;
+    use std::os::unix::fs::symlink;
+    let dir = crate::paths::tests::Scratch::new("peak-record");
+    let whole = dir.0.join("whole");
+    std::fs::write(&whole, b"12345678").unwrap();
+    assert_eq!(record(whole.as_os_str(), 8), Ok(b"12345678".to_vec()));
+    assert_eq!(
+        record(whole.as_os_str(), 7),
+        Err("it holds more than 7 bytes".to_owned())
+    );
+    symlink("whole", dir.0.join("link")).unwrap();
+    assert_eq!(
+        record(dir.0.join("link").as_os_str(), 8),
+        Err("Too many levels of symbolic links".to_owned())
+    );
+    assert_eq!(
+        record(dir.0.as_os_str(), 8),
+        Err("Is a directory".to_owned())
+    );
+    assert_eq!(
+        record(dir.0.join("absent").as_os_str(), 8),
+        Err("No such file or directory".to_owned())
+    );
+    let pipe = dir.0.join("pipe");
+    let named = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+    // SAFETY: `named` is a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    assert_eq!(
+        record(pipe.as_os_str(), 8),
+        Err("it is no regular file".to_owned())
     );
 }
 
@@ -571,4 +622,16 @@ fn an_own_peak_is_one_to_nineteen_digits_and_a_line_feed_and_an_empty_file_holds
     ] {
         assert_eq!(own_peak(text.as_bytes()), peak, "{text:?}");
     }
+}
+
+#[test]
+fn an_absent_or_empty_temporary_directory_is_the_default_and_a_named_one_stands() {
+    use super::run::scratch_parent;
+    use std::path::Path;
+    assert_eq!(scratch_parent(None).unwrap(), Path::new("/tmp"));
+    assert_eq!(scratch_parent(Some("".into())).unwrap(), Path::new("/tmp"));
+    assert_eq!(
+        scratch_parent(Some("/var/tmp".into())).unwrap(),
+        Path::new("/var/tmp")
+    );
 }

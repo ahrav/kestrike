@@ -1,9 +1,12 @@
 //! An incomplete final row takes precedence over a malformed earlier row.
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
-use std::io::{self, Write};
-use std::os::{fd::AsFd, unix::ffi::OsStrExt};
+use std::fs::OpenOptions;
+use std::io::{self, Read, Write};
+use std::os::{
+    fd::AsFd,
+    unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+};
 
 use super::pattern;
 use crate::{
@@ -14,7 +17,7 @@ use crate::{
     text::{Text, text},
 };
 
-fn kib(digits: &str) -> Option<u64> {
+pub(super) fn kib(digits: &str) -> Option<u64> {
     // A nonnegative c_long peak has at most 19 decimal digits.
     if !(1..=19).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -173,18 +176,27 @@ pub fn own_verdict(
             binary,
             " (",
             end,
-            ") left no peak of its own beside the ",
+            ") has no own peak in its row beside the ",
             Integer::from(tree.div_ceil(1024)),
-            " MiB resident of its tree's largest process: a signal ended it, or it ended without \
-             running its exit handlers"
+            " MiB resident of its tree's largest process; the runner records none for a process \
+             that a signal ended or that ran no exit handler, or where it made or read no file \
+             for the figure"
         );
         return (1, refusal);
     }
-    let (own, _, binary, end) = owned.expect("each match holds an own peak");
-    let (over, own) = resident(own, bound);
+    let (peak, beside, binary, end) = owned.expect("each match holds an own peak");
+    let (over, own) = resident(peak, bound);
     let (tree_over, tree) = resident(largest.0, tree_bound);
-    let of = if (largest.2, largest.3) == (binary, end) {
+    let of = if largest == (beside, Some(peak), binary, end) {
         text!("its tree")
+    } else if (largest.2, largest.3) == (binary, end) {
+        text!(
+            "the tree of another run of ",
+            largest.2,
+            " (",
+            largest.3,
+            ")"
+        )
     } else {
         text!("the tree of ", largest.2, " (", largest.3, ")")
     };
@@ -210,21 +222,47 @@ pub fn own_verdict(
     )
 }
 
+pub(super) fn record(path: &OsStr, limit: u64) -> Result<Vec<u8>, String> {
+    let said = |error: &io::Error| strerror(error).to_string();
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| said(&e))?;
+    let kind = file.metadata().map_err(|e| said(&e))?.file_type();
+    if kind.is_dir() {
+        return Err(said(&io::Error::from_raw_os_error(libc::EISDIR)));
+    }
+    if !kind.is_file() {
+        return Err("it is no regular file".into());
+    }
+    let mut data = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut data)
+        .map_err(|e| said(&e))?;
+    if u64::try_from(data.len()).is_ok_and(|read| read <= limit) {
+        Ok(data)
+    } else {
+        Err(format!("it holds more than {limit} bytes"))
+    }
+}
+
 fn judged(record: &OsStr, verdict: impl FnOnce(&[u8], &OsStr) -> (u8, Text)) -> Result<u8, String> {
     // SAFETY: F_GETFD queries a descriptor number, including an unoccupied slot.
     let stdout_error = (unsafe { libc::fcntl(libc::STDOUT_FILENO, libc::F_GETFD) } < 0)
         .then(io::Error::last_os_error);
     let path = paths::pure_bytes(record.as_bytes());
-    let (code, mut line) = match fs::read(OsStr::from_bytes(&path)) {
+    let read = self::record(OsStr::from_bytes(&path), crate::verify_receipts::READ_LIMIT);
+    let (code, mut line) = match read {
         Ok(bytes) => verdict(
             &bytes,
             OsStr::from_bytes(paths::parts_os(&path).1.last().copied().unwrap_or_default()),
         ),
-        Err(e) => (
+        Err(reason) => (
             1,
             text!(
                 "no peak resident memory recorded: ",
-                strerror(&e),
+                reason.as_str(),
                 ": ",
                 Text::from_os(OsStr::from_bytes(&path)).repr()
             ),

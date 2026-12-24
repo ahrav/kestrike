@@ -3,24 +3,18 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::{
     ffi::OsStrExt,
-    fs::OpenOptionsExt,
+    fs::{OpenOptionsExt, PermissionsExt},
     process::{CommandExt, ExitStatusExt},
 };
 use std::{
     env,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, Permissions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus},
 };
 
-use crate::{
-    paths,
-    plants::files::strerror,
-    process,
-    temp_dir::{TempDirError, fresh, random_letters},
-    text::Text,
-};
+use crate::{paths, plants::files::strerror, process, temp_dir::make_temp_dir, text::Text};
 
 use super::hold::{self, Held};
 
@@ -28,6 +22,7 @@ pub(super) const OWN: &str = "PEAK_RSS_OWN";
 pub(super) const RUNNER: &str = "PEAK_RSS_RUNNER";
 
 struct Place {
+    directory: PathBuf,
     path: PathBuf,
     file: File,
 }
@@ -35,36 +30,62 @@ struct Place {
 impl Drop for Place {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_dir(&self.directory);
     }
 }
 
-fn place() -> Result<Place, TempDirError> {
-    fresh(b"peak-rss-own-", &env::temp_dir(), random_letters, |path| {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-    })
-    .map(|(path, file)| Place { path, file })
+/// `scratch_parent` returns `/tmp` if `named` is absent or empty.
+pub(super) fn scratch_parent(named: Option<OsString>) -> io::Result<PathBuf> {
+    let named = named.filter(|directory| !directory.is_empty());
+    std::path::absolute(named.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from))
+}
+
+fn place() -> Result<Place, String> {
+    let base = scratch_parent(env::var_os("TMPDIR")).map_err(|e| strerror(&e).to_string())?;
+    let directory = make_temp_dir("peak-rss-own-", &base).map_err(|e| e.to_string())?;
+    let path = directory.join("own");
+    let made = fs::set_permissions(&directory, Permissions::from_mode(0o700))
+        .and_then(|()| {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+        })
+        .and_then(|file| {
+            file.set_permissions(Permissions::from_mode(0o600))?;
+            Ok(file)
+        });
+    match made {
+        Ok(file) => Ok(Place {
+            directory,
+            path,
+            file,
+        }),
+        Err(e) => {
+            let _ = fs::remove_file(&path);
+            let _ = fs::remove_dir(&directory);
+            Err(strerror(&e).to_string())
+        }
+    }
 }
 
 pub(super) fn own_peak(text: &[u8]) -> Result<Option<u64>, ()> {
     let Some((b'\n', digits)) = text.split_last() else {
         return if text.is_empty() { Ok(None) } else { Err(()) };
     };
-    if !(1..=19).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_digit) {
-        return Err(());
-    }
     let digits = str::from_utf8(digits).map_err(|_| ())?;
-    digits.parse().map(Some).map_err(|_| ())
+    super::check::kib(digits).map(Some).ok_or(())
 }
 
-fn left(place: &Place) -> Option<u64> {
+fn left(place: &Place, tree: libc::c_long) -> Option<u64> {
     let mut text = Vec::new();
     let read = (&place.file).take(21).read_to_end(&mut text);
     let reason = match read.map(|_| own_peak(&text)) {
+        Ok(Ok(Some(peak))) if u64::try_from(tree).is_ok_and(|tree| peak > tree) => {
+            format!("holds {peak} KiB, above the wait's {tree} KiB")
+        }
         Ok(Ok(peak)) => return peak,
         Ok(Err(())) => format!("holds {}", Text::from_os(OsStr::from_bytes(&text)).repr()),
         Err(e) => strerror(&e).to_string(),
@@ -296,7 +317,7 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
     }
     let own = place
         .ok()
-        .and_then(|place| left(&place))
+        .and_then(|place| left(&place, ended.1))
         .filter(|_| ended.0 >= 0);
     // If opening the record fails, the runner skips the UTF-8 check of `name`, reports the
     // recording error, and preserves the child's exit status.

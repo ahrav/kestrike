@@ -265,7 +265,7 @@ fn a_binary_that_leaves_no_own_peak_is_refused_by_name() {
     let said = String::from_utf8(refused.stderr).unwrap();
     let place = said
         .strip_prefix("peak-rss: no own peak read from '/tmp/peak-rss-own-")
-        .and_then(|rest| rest.strip_suffix("': holds '12x\\n'\n"))
+        .and_then(|rest| rest.strip_suffix("/own': holds '12x\\n'\n"))
         .unwrap_or_else(|| panic!("{said}"));
     assert_eq!(place.len(), 8, "{said}");
     let written = run(command(&dir.0, &["run", "storage_unit-cdef"]));
@@ -291,9 +291,10 @@ fn a_binary_that_leaves_no_own_peak_is_refused_by_name() {
         "storage_unit-[0-9a-f]+",
     ]) {
         let line = format!(
-            "the library's test process {name} ({end}) left no peak of its own beside the {} MiB \
-             resident of its tree's largest process: a signal ended it, or it ended without \
-             running its exit handlers\n",
+            "the library's test process {name} ({end}) has no own peak in its row beside the {} \
+             MiB resident of its tree's largest process; the runner records none for a process \
+             that a signal ended or that ran no exit handler, or where it made or read no file \
+             for the figure\n",
             tree.div_ceil(1024)
         );
         outcome(
@@ -302,4 +303,56 @@ fn a_binary_that_leaves_no_own_peak_is_refused_by_name() {
             line.as_bytes(),
         );
     }
+}
+
+#[test]
+fn an_own_peak_above_the_wait_s_is_no_figure_and_leaves_the_other_rows_judged() {
+    let dir = files();
+    executable(
+        &dir.0.join("net_unit-4567"),
+        "#!/bin/sh\nprintf '99999999999\\n' > \"$PEAK_RSS_OWN\"\n",
+    );
+    executable(&dir.0.join("cell_unit-89ab"), OWN_WRITER);
+    let refused = run(command(&dir.0, &["run", "net_unit-4567"]));
+    assert_eq!(refused.status.code(), Some(0), "{refused:?}");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        said.contains("/own': holds 99999999999 KiB, above the wait's ")
+            && said.ends_with(" KiB\n"),
+        "{said}"
+    );
+    outcome(&run(command(&dir.0, &["run", "cell_unit-89ab"])), 0, b"");
+    let rows = own_record(&dir.0);
+    assert_eq!(rows[0].3, None);
+    assert!(rows[1].3.is_some());
+    assert_eq!(
+        judged(&dir.0, "cell_unit-[0-9a-f]+", ["64", "64"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        judged(&dir.0, "net_unit-[0-9a-f]+", ["64", "64"])
+            .status
+            .code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn the_binary_s_file_is_its_user_s_alone_in_a_directory_of_its_own_under_a_narrow_umask() {
+    let dir = files();
+    fs::write(dir.0.join("runner.args"), b"").unwrap();
+    executable(
+        &dir.0.join("net_unit-0123abcd"),
+        &format!(
+            "#!/bin/sh\n/usr/bin/stat -c '%a %n' \"$PEAK_RSS_OWN\" \"${{PEAK_RSS_OWN%/own}}\" | /usr/bin/sed 's|/tmp/peak-rss-own-........|D|'\n{}",
+            OWN_WRITER.strip_prefix("#!/bin/sh\n").unwrap()
+        ),
+    );
+    let mut cmd = launcher(&dir.0, "/bin/sh");
+    cmd.args(["-c", "umask 0277; exec ./runner run ./net_unit-0123abcd"]);
+    outcome(&run(cmd), 0, b"600 D/own\n700 D\n");
+    let rows = own_record(&dir.0);
+    assert!(rows[0].3.is_some(), "{rows:?}");
 }

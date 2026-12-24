@@ -13,15 +13,19 @@ use crate::text::text;
 
 const RECORD: &str = "peak-rss.txt";
 
-const UNDECLARED: &str = "scripts/rust-lane.sh declares no COMPILER_PEAK_MIB, the bound of the largest process \
-                          of a test process's tree";
+const GAP: &str =
+    "no peak-rss.txt that the receipt binds shows each library test process within its bounds";
 
-/// `peak_gap` returns `None` when the receipt binds `peak-rss.txt` and [`own_verdict`] returns zero
-/// for every pattern in `processes` under `bound` and `tree_bound`. It returns the
-/// sentence `the library's test process has no peak within its bound of <bound> MiB in the
-/// peak-rss.txt the receipt binds` where [`bound_bytes`] yields no bytes, and that sentence with
-/// `: ` and the verdict's line for the first pattern, in the order of `processes`, whose verdict
-/// code is nonzero.
+const UNDECLARED: &str = "scripts/rust-lane.sh declares no LIBRARY_TREE_PEAK_MIB, the bound of the largest \
+                          process of a test process's tree";
+const UNLISTED: &str = "scripts/rust-lane.sh lists no test process in UNIT_TEST_PROCESSES";
+
+/// `peak_gap` returns `None` when the receipt binds `peak-rss.txt`, `tree_bound` is `Some`, and
+/// [`own_verdict`] returns zero under `bound` and `tree_bound` for every pattern in a nonempty
+/// `processes` slice. It returns [`GAP`] where [`bound_bytes`] yields no bytes. It returns `GAP`,
+/// `: ` and [`UNDECLARED`] where `tree_bound` is `None`, and `GAP`, `: ` and [`UNLISTED`] where
+/// `processes` is empty. Otherwise it returns `GAP`, `: ` and the verdict's line for the first
+/// pattern, in the order of `processes`, whose verdict code is nonzero.
 ///
 /// # Errors
 ///
@@ -33,17 +37,16 @@ pub fn peak_gap(
     bound: &Integer,
     tree_bound: Option<&Integer>,
 ) -> Result<Option<Text>, Fault> {
-    let gap = text!(
-        "the library's test process has no peak within its bound of ",
-        *bound,
-        " MiB in the peak-rss.txt the receipt binds"
-    );
+    let gap = Text::from(GAP);
     let Some(record) = bound_bytes(evidence, inputs, RECORD)? else {
         return Ok(Some(gap));
     };
     let Some(tree_bound) = tree_bound else {
         return Ok(Some(text!(gap, ": ", UNDECLARED)));
     };
+    if processes.is_empty() {
+        return Ok(Some(text!(gap, ": ", UNLISTED)));
+    }
     let refused = processes.iter().find_map(|process| {
         let (code, line) = own_verdict(&record, OsStr::new(RECORD), process, bound, tree_bound);
         (code != 0).then_some(line)

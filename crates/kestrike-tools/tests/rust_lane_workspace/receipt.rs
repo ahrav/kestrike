@@ -109,7 +109,7 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         .parse()
         .expect("a count in MiB");
     let processes = &first(r"(?m)^UNIT_TEST_PROCESSES=\([^()]+\)$", &script)[0];
-    let tree_mib: i64 = first(r"(?m)^COMPILER_PEAK_MIB=(\d+)$", &script)[1]
+    let tree_mib: i64 = first(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)$", &script)[1]
         .parse()
         .expect("a count in MiB");
     assert!(
@@ -288,7 +288,7 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         tool::stand_in_peak(&fixture, &host, None);
         let mut bash = lane.command("bash");
         bash.current_dir(fixture).args(["-c", &format!(
-            "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"${{1#- }}\"; }}\nLIBRARY_PEAK_MIB={mib}\nCOMPILER_PEAK_MIB={tree_mib}\n{processes}\n{bound}\npeak_bound\n"
+            "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"${{1#- }}\"; }}\nLIBRARY_PEAK_MIB={mib}\nLIBRARY_TREE_PEAK_MIB={tree_mib}\n{processes}\n{bound}\npeak_bound\n"
         )]);
         let judged = lane.run(bash);
         assert_eq!(
@@ -300,11 +300,11 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
             &lane,
             "peak-rss.txt",
             data.as_deref(),
-            "peak-rss.txt the receipt binds",
+            "peak-rss.txt that the receipt binds",
         );
-        let mut reason = format!(
-            "the library's test process has no peak within its bound of {mib} MiB in the peak-rss.txt the receipt binds"
-        );
+        let mut reason =
+            "no peak-rss.txt that the receipt binds shows each library test process within its bounds"
+                .to_string();
         if code != 0 && data.is_some() {
             let said = judged
                 .stdout

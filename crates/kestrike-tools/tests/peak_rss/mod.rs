@@ -108,16 +108,11 @@ fn own_record(dir: &Path) -> Vec<(String, String, u64, Option<u64>)> {
 }
 
 fn record(dir: &Path) -> Vec<(String, String, u64)> {
-    let text = fs::read_to_string(dir.join("peak-rss.txt")).unwrap();
-    text.strip_suffix('\n')
-        .unwrap()
-        .split('\n')
-        .map(|line| {
-            let fields: Vec<_> = line.split('\t').collect();
-            let [binary, end, peak] = fields[..] else {
-                panic!("bad row: {line}")
-            };
-            (binary.into(), end.into(), peak.parse().unwrap())
+    own_record(dir)
+        .into_iter()
+        .map(|(binary, end, peak, own)| {
+            assert_eq!(own, None, "{binary} ({end}) holds an own peak");
+            (binary, end, peak)
         })
         .collect()
 }

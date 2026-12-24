@@ -128,3 +128,34 @@ fn counts_file_errors_and_pattern_errors_have_distinct_exits() {
         b"w\xfe a (exit 1) peaked at 2 MiB resident, within its bound of 2 MiB\n",
     );
 }
+
+#[test]
+fn check_and_own_refuse_a_record_that_is_a_pipe_or_a_link_without_waiting() {
+    let dir = files();
+    fs::write(dir.0.join("valid"), b"kestrike-0a\texit 0\t1024\n").unwrap();
+    symlink("valid", dir.0.join("linked")).unwrap();
+    let pipe = dir.0.join("pipe");
+    let named = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+    // SAFETY: `named` is a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    for (record, reason) in [
+        ("pipe", "it is no regular file"),
+        ("linked", "Too many levels of symbolic links"),
+    ] {
+        let refusal = format!("no peak resident memory recorded: {reason}: '{record}'\n");
+        for words in [
+            &["check", record, "kestrike-[0-9a-f]+", "1"][..],
+            &["own", record, "kestrike-[0-9a-f]+", "1", "1"],
+        ] {
+            outcome(&run(command(&dir.0, words)), 1, refusal.as_bytes());
+        }
+    }
+    outcome(
+        &run(command(
+            &dir.0,
+            &["check", "valid", "kestrike-[0-9a-f]+", "1"],
+        )),
+        0,
+        b"the library's test process kestrike-0a (exit 0) peaked at 1 MiB resident, within its bound of 1 MiB\n",
+    );
+}

@@ -135,7 +135,7 @@ impl Bench {
         let lane = checkout.join(LANE);
         let script = fs::read_to_string(&lane).expect("the stand-in lane script reads");
         assert_eq!(script.matches(ONE).count(), 1, "{script}");
-        let declared = format!("{declared}\nCOMPILER_PEAK_MIB=128\n");
+        let declared = format!("{declared}\nLIBRARY_TREE_PEAK_MIB=128\n");
         fs::write(&lane, script.replacen(ONE, &declared, 1))
             .expect("the stand-in lane script is written");
         let Value::Array(rows) = member(&self.recorded, "rows") else {
