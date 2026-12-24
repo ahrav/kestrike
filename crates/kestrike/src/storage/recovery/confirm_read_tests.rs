@@ -48,35 +48,69 @@ pub(super) fn header_torn(unit: &Unit) -> Unit {
     torn_at(unit, 0)
 }
 
+fn hundred() -> (Vec<super::CaptureEntry>, Vec<Unit>) {
+    let entries = entries(100);
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    (entries, units)
+}
+
+fn unit_2_read_twice(units: &[Unit], first: Unit, second: &[Unit]) -> SlotLoad {
+    let mut decode = decode_over(units.len(), no_suffix(), &[]);
+    land(&mut decode, 0, &units[..2]);
+    land(&mut decode, 3, &units[3..]);
+    land(&mut decode, 2, &[first]);
+    let again = Reread::Units { first: 2, count: 1 };
+    assert_eq!(decode.pending_reread(), Some(again));
+    assert!(
+        !decode.done(),
+        "the unit's window waits for its second read"
+    );
+    assert_eq!(decode.take_reread(|_, _| true), Some(again));
+    let bytes = second.iter().flat_map(|unit| unit.iter().copied());
+    let job = decode.window(2, 1, bytes.collect());
+    settle(&mut decode, Some(job));
+    assert_eq!(decode.pending_reread(), None, "one second read a window");
+    assert!(decode.done());
+    decode.finish().expect("no helper failed")
+}
+
+const OPENED_BY_SECOND: &str =
+    "the load installs unit 2, which failed its first read and opened on its second";
+
+fn unit_2_opened_by_its_second_read_alone() -> Result<(), String> {
+    let (entries, units) = hundred();
+    let load = unit_2_read_twice(&units, chunk_torn(&units[2]), &units[2..3]);
+    if load.installable() {
+        return Err(OPENED_BY_SECOND.to_string());
+    }
+    let (damage, load) = damaged(load);
+    assert_eq!(damage.alarm(), LoadRefusal::Unreadable);
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[][..], &[2][..])
+    );
+    assert_eq!(load, GuardedLoad::Warm(canonical(outside(&entries, 2))));
+    Ok(())
+}
+
+#[test]
+fn control_a_decode_that_keeps_a_unit_its_two_reads_dispute_installs_the_unit_its_first_read_failed()
+{
+    KEEP_DISPUTED_UNITS.with(|plant| plant.set(true));
+    let refused = unit_2_opened_by_its_second_read_alone();
+    KEEP_DISPUTED_UNITS.with(|plant| plant.set(false));
+    assert_eq!(
+        refused.expect_err("the planted decode installs"),
+        OPENED_BY_SECOND
+    );
+}
+
 #[test]
 fn a_unit_that_fails_its_check_waits_for_a_second_read_and_takes_its_class_from_equal_bytes_alone()
 {
-    let entries = entries(100);
-    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    let (entries, units) = hundred();
     assert!(units.len() >= 4, "a slot of several data units");
-    let read_from = |first: Unit, second: &[Unit]| {
-        let mut decode = decode_over(units.len(), no_suffix(), &[]);
-        land(&mut decode, 0, &units[..2]);
-        land(&mut decode, 3, &units[3..]);
-        land(&mut decode, 2, &[first]);
-        let again = Reread::Units { first: 2, count: 1 };
-        assert_eq!(decode.pending_reread(), Some(again));
-        assert!(
-            !decode.done(),
-            "the unit's window waits for its second read"
-        );
-        assert_eq!(decode.take_reread(|_, _| true), Some(again));
-        let bytes = second
-            .iter()
-            .flat_map(|unit| unit.iter().copied())
-            .collect();
-        let job = decode.window(2, 1, bytes);
-        settle(&mut decode, Some(job));
-        assert_eq!(decode.pending_reread(), None, "one second read a window");
-        assert!(decode.done());
-        decode.finish().expect("no helper failed")
-    };
-    let read = |second: &[Unit]| read_from(chunk_torn(&units[2]), second);
+    let read = |second: &[Unit]| unit_2_read_twice(&units, chunk_torn(&units[2]), second);
     let alike = read(&[chunk_torn(&units[2])]);
     let (damage, load) = damaged(alike);
     assert_eq!(damage.first, UnitDamage::Chunk { unit: 2 });
@@ -87,15 +121,16 @@ fn a_unit_that_fails_its_check_waits_for_a_second_read_and_takes_its_class_from_
     assert_eq!(load, GuardedLoad::Warm(canonical(outside(&entries, 2))));
 
     let other = torn_at(&units[2], UNIT_LEN - 2);
-    let (damage, _) = damaged(read_from(other.clone(), std::slice::from_ref(&other)));
+    let twice = unit_2_read_twice(&units, other.clone(), std::slice::from_ref(&other));
+    let (damage, _) = damaged(twice);
     assert_eq!(
         (damage.first, &damage.failed[..], &damage.unread[..]),
         (UnitDamage::Chunk { unit: 2 }, &[2][..], &[][..]),
         "control: the other torn copy fails the chunk check as the first does"
     );
 
+    assert_eq!(unit_2_opened_by_its_second_read_alone(), Ok(()));
     for (what, second) in [
-        ("the whole unit", vec![units[2].clone()]),
         ("another check", vec![header_torn(&units[2])]),
         ("the same check on other bytes", vec![other]),
         ("a short read", Vec::new()),
