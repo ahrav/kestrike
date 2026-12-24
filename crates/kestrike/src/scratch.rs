@@ -12,7 +12,15 @@
 //! base when each directory from its canonical form up to `/` is owned by
 //! root or the given owner with its group and other write bits clear, or is
 //! sticky and owned by root, and is on a file system type that
-//! `local_fs::local` accepts. [`temp_base`] returns the
+//! `local_fs::local` accepts. Directly below a sticky directory that its
+//! group or others can write, [`checked`] also requires the directory to
+//! stand on that sticky directory's mount, by the mount IDs of the two
+//! descriptors it holds: every account makes entries there, and a mount
+//! shows the walk its own root in place of the entry it covers. Linux
+//! reports a mount ID from release 5.8 on; where the kernel reports none,
+//! such a directory is refused. The rule judges the mounts the walk's
+//! descriptors stand on when it reads them, and no mount made or moved
+//! afterwards. [`temp_base`] returns the
 //! canonical form of `std::env::temp_dir()` when [`checked`] accepts it, and
 //! otherwise the home fallback, which [`select`] creates if missing and
 //! checks before returning.
@@ -143,17 +151,21 @@ pub(crate) fn own_dir(base: &Path, prefix: &str, mode: u32) -> PathBuf {
 
 /// Returns the canonical form of `base` where each entry from `/` down to
 /// that form is a directory that root or `owner` owns with its group and
-/// other write bits clear, or a sticky directory that root owns.
+/// other write bits clear, or a sticky directory that root owns, and where
+/// no entry directly below a sticky directory that its group or others can
+/// write stands on another mount than that directory.
 ///
 /// Canonicalization makes [`checked_on`] check the resolved `base` and its
 /// ancestors. [`checked_on`] passes the same directory descriptor to
-/// [`admitted`] and, on acceptance, to the next `level_below` call.
+/// [`admitted`], to the mount reader and, on acceptance, to the next
+/// `level_below` call.
 ///
 /// # Errors
 ///
 /// [`checked`] returns the error path from [`checked_on`]: [`OVERFLOW_UID`]
 /// for a refused `owner`, `base` on canonicalization failure, or the first
-/// level that fails to open or pass [`admitted`].
+/// level that fails to open, fails [`admitted`] or stands across a mount
+/// that [`crossed`] refuses.
 #[allow(
     dead_code,
     reason = "the integration targets that include this file by path reach `checked_on` through `select` alone"
@@ -175,30 +187,49 @@ pub(crate) fn checked_on(
     walked(base, owner, read_type, read_mount)
 }
 
-/// `walked` is [`checked_on`]'s walk of `base` for an `owner` that [`distinct_owner`] has accepted.
+/// `walked` is [`checked_on`]'s walk of `base` for an `owner` that [`distinct_owner`] has accepted. It keeps a
+/// level that [`admitted`] passes under either arm and that stands across no mount [`crossed`] refuses.
 fn walked(
     base: &Path,
     owner: u32,
     read_type: ReadType<'_>,
-    _read_mount: ReadMount<'_>,
+    read_mount: ReadMount<'_>,
 ) -> Result<PathBuf, PathBuf> {
     let canonical = fs::canonicalize(base).map_err(|_| base.to_owned())?;
     let mut level = PathBuf::new();
-    let mut held: Option<File> = None;
+    let mut held: Option<(Arm, File)> = None;
     for component in canonical.components() {
         level.push(component);
         let opened = match (&held, component) {
             (None, Component::RootDir) => root_level(),
-            (Some(parent), Component::Normal(name)) => level_below(parent, name),
+            (Some((_, parent)), Component::Normal(name)) => level_below(parent, name),
             _ => Err(ErrorKind::InvalidInput.into()),
         };
-        let file = opened
+        let kept = opened
             .ok()
-            .filter(|file| admitted(file, owner, read_type, STICKY_ROOT))
+            .and_then(|file| admitted(&file, owner, read_type).map(|arm| (arm, file)))
+            .filter(|(_, file)| !crossed(held.as_ref(), file, read_mount))
             .ok_or_else(|| level.clone())?;
-        held = Some(file);
+        held = Some(kept);
     }
     Ok(canonical)
+}
+
+/// Whether the edge from `above` down to `level` is one the walk refuses for its mounts: [`Arm::Sticky`]
+/// admitted `above`, and `read_mount` reads no ID for one of the two descriptors or reads two that differ.
+///
+/// Every account makes entries in such a directory. A mount over one of them shows the walk its own root
+/// in the entry's place, and the covered entry, which another account can own, stays the name's holder
+/// wherever the mount does not stand. Below a private directory only root and the owner make entries, so a
+/// mount there is theirs to place and the walk reads no ID.
+fn crossed(above: Option<&(Arm, File)>, level: &File, read_mount: ReadMount<'_>) -> bool {
+    let Some((Arm::Sticky, above)) = above else {
+        return false;
+    };
+    match (read_mount(above.as_fd()), read_mount(level.as_fd())) {
+        (Ok(above), Ok(level)) => above != level,
+        _ => true,
+    }
 }
 
 /// A successful [`LEVEL`] open yields an `O_PATH` descriptor for the
@@ -218,22 +249,32 @@ fn level_below(parent: &File, name: &OsStr) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-/// [`walked`] admits a sticky directory that root owns beside a private one.
-const STICKY_ROOT: bool = true;
+/// The arm of [`admitted`]'s rule that admits a level.
+#[derive(PartialEq, Eq)]
+enum Arm {
+    /// Root or the owner holds the directory, and its group and other write
+    /// bits are clear. [`made_on`] admits this arm alone, as
+    /// `prepare_state_dir` does.
+    Private,
+    /// Root holds the directory, it is sticky, and its group or others can
+    /// write it. [`walked`] admits this arm beside the private one.
+    Sticky,
+}
 
-/// [`made_on`] admits a private directory alone, as `prepare_state_dir` does.
-const PRIVATE: bool = false;
-
-fn admitted(level: &File, owner: u32, read_type: ReadType<'_>, sticky_root: bool) -> bool {
+/// `admitted` returns the arm that admits `level`, a directory on a type that
+/// `local_fs::local` accepts, and `None` where neither arm does.
+fn admitted(level: &File, owner: u32, read_type: ReadType<'_>) -> Option<Arm> {
     if !read_type(level.as_fd()).is_ok_and(local_fs::local) {
-        return false;
+        return None;
     }
-    let Ok(meta) = level.metadata() else {
-        return false;
-    };
-    let private = (meta.uid() == 0 || meta.uid() == owner) && meta.mode() & 0o022 == 0;
-    let sticky = sticky_root && meta.uid() == 0 && meta.mode() & 0o1000 != 0;
-    meta.is_dir() && (private || sticky)
+    let meta = level.metadata().ok().filter(fs::Metadata::is_dir)?;
+    if (meta.uid() == 0 || meta.uid() == owner) && meta.mode() & 0o022 == 0 {
+        Some(Arm::Private)
+    } else if meta.uid() == 0 && meta.mode() & 0o1000 != 0 {
+        Some(Arm::Sticky)
+    } else {
+        None
+    }
 }
 
 /// Returns the base for the scratch directories of a test whose effective
@@ -349,7 +390,7 @@ fn made_on(path: &Path, owner: u32, read_type: ReadType<'_>) -> Result<PathBuf, 
     let top = PathBuf::from("/");
     let file = root_level()
         .ok()
-        .filter(|file| admitted(file, owner, read_type, PRIVATE))
+        .filter(|file| admitted(file, owner, read_type) == Some(Arm::Private))
         .ok_or_else(|| top.clone())?;
     let root = (top, file);
     let mut held: Vec<(PathBuf, File)> = Vec::new();
@@ -390,7 +431,7 @@ fn made_on(path: &Path, owner: u32, read_type: ReadType<'_>) -> Result<PathBuf, 
         };
         let file = opened
             .ok()
-            .filter(|file| admitted(file, owner, read_type, PRIVATE))
+            .filter(|file| admitted(file, owner, read_type) == Some(Arm::Private))
             .ok_or_else(|| level.clone())?;
         held.push((level, file));
     }
