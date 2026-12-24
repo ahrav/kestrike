@@ -504,6 +504,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn restart_exit",
      "sha256": null
@@ -781,6 +786,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
+     "symbol": "pub fn gap_origin",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn assess",
      "sha256": null
@@ -843,7 +853,8 @@
    ],
    "alarms": [
     "enumeration-unlisted",
-    "status-absent"
+    "status-absent",
+    "status-late"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -1111,6 +1122,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike-reconciler/src/run.rs",
+     "symbol": "fn run",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/serve.rs",
      "symbol": "fn short_of_live",
      "sha256": null
@@ -1191,6 +1207,11 @@
     {
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
      "sha256": null
     },
     {
@@ -1403,6 +1424,11 @@
     {
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
      "sha256": null
     },
     {
@@ -2707,6 +2733,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn restart_exit",
      "sha256": null
@@ -2919,6 +2950,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn restart_exit",
      "sha256": null
@@ -3128,6 +3164,11 @@
     {
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
      "sha256": null
     },
     {

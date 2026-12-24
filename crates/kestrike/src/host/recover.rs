@@ -73,9 +73,9 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryKind,
-    RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad, VolumeEntry,
-    held_tenure,
+    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryCheck,
+    RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad,
+    VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -1167,8 +1167,8 @@ where
 /// The status a waiting host publishes for one view period's role read: phase `Standby` at the shard record's
 /// `(g, owner, E)`, and an entry whose role is `Standby` while the volume read lists this host's enrolled pair for a
 /// live attach that binds this host's instance or none (INSTANCE-BOUND, `restart::enrolled`), on an active volume the
-/// shard record names active, whose volume record names that shard or leaves its shard unset, and `Unrecorded`
-/// otherwise. The entry's `named` and `volume_state` come from the same
+/// shard record names active, whose volume record names that shard or leaves its shard unset, and for which
+/// [`ShardRecord::storable`] holds, and `Unrecorded` otherwise. The entry's `named` and `volume_state` come from the same
 /// two records. `attempt` is [`RecoveryStatus::takeover`]'s value: the last takeover's recovery part and the
 /// `(g, owner, E)` its nomination named. The entry carries that part and, as its tenure, the `(g, 2E)` that
 /// [`held_tenure`] gives that target (WAITING-TARGET in `failover::report`). When `attempt` is `None`, the entry
@@ -1183,7 +1183,7 @@ pub(crate) fn standing(
     let current = matches!(volume_state(record, volume), Ok(VolumeState::Active));
     let enrolled = (volume.enrolled(holder.host))
         .is_some_and(|pair| restart::enrolled(holder, volume, pair).is_ok());
-    let role = match active && current && enrolled {
+    let role = match active && current && enrolled && record.storable() {
         true => RecordedRole::Standby,
         false => RecordedRole::Unrecorded,
     };
@@ -1346,6 +1346,34 @@ pub(super) fn fresh_rerun_status(
         part.kind == Some(RecoveryKind::Fresh) && part.outcome == Some(RecoveryOutcome::Refused);
     let reruns = matches!(exit, Exit::Rerun(Rerun::Records | Rerun::Unactivated));
     (refused && reruns).then(|| early_end(key, (Phase::Starting, exit), None, (None, part)))
+}
+
+pub(super) fn unheld_status(
+    (holder, shard, run): (&Holder, Shard, Run),
+    exit: &Exit,
+    recovery: &RecoveryStatus,
+) -> Option<Status> {
+    let Exit::Refused(Refusal::Restart(Check::Unheld)) = exit else {
+        return None;
+    };
+    let part = RecoveryPart {
+        age_us: None,
+        ..recovery.recovery(0)
+    };
+    let refused =
+        (part.outcome, part.check) == (Some(RecoveryOutcome::Refused), Some(RecoveryCheck::Unheld));
+    refused.then(|| {
+        let entry = VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            recovery: part,
+            ..VolumeEntry::unobserved(holder.volume, shard)
+        };
+        let starting = Status {
+            entry: Some(entry),
+            ..Status::idle(shard, holder.volume, run, Phase::Starting)
+        };
+        starting.parked(exit)
+    })
 }
 
 /// The final status of an incarnation whose bring-up ended on a setup fault, ahead of its first turn (EARLY-END):
@@ -1578,7 +1606,7 @@ fn split(refused: &restart::Refused) -> Exit {
 }
 
 /// The one [`Exit`] of a refused fresh first acquisition. A refusal with a retirement request parks as `Retire`.
-/// Otherwise a refusal whose retention release failed takes the exit of the refusal it wraps, through every wrapper,
+/// Otherwise a refusal whose retention failed takes the exit of the refusal it wraps, through every wrapper,
 /// and `Refused` keeps the whole outer check:
 ///
 /// - a deposing or superseding record, and a coverage page a later tenure fenced, end `Deposed`;
@@ -1624,13 +1652,11 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
         | F::Acquire(_)
         | F::Report(_)
         | F::NotSole(_)
-        | F::Hold(_)
         | F::Write(_)
         | F::Read(_)
         | F::Activation(_)
         | F::Confirm(_)
-        | F::Named
-        | F::Release(_) => Exit::Rerun(Rerun::Unactivated),
+        | F::Named => Exit::Rerun(Rerun::Unactivated),
     }
 }
 

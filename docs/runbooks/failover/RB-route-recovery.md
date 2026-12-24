@@ -318,9 +318,9 @@ without it, so on AArch64 every warm load that no earlier refusal ends reads `un
 `clock`, at each start. While an owner's reader reads the clock untrusted, a FILL that is admitted and published
 takes an absent portable expiry pair (`Absent::Untrusted` of `portable` in `storage/portable/expiry.rs`) and is
 counted in the volume's own clock report (`ClockReport::absent`). Recovery follows the pair stored at that
-publication: every later load omits an entry whose stored pair is absent, whatever the clock reads at that load,
-and counts it in the retention account of the owner's entry, `entries.retention.omitted`, with every other entry
-the load omits. No report row tells such an entry from another omitted one: read a load behind an untrusted span
+publication: no later load restores an entry whose stored pair is absent, whatever the clock reads at that load,
+and a load that converts the entry counts it in `entries.retention.omitted` of the owner's entry, with every other
+entry it omits. No report row tells such an entry from another omitted one: read a load behind an untrusted span
 as a cold start for the objects published in it.
 
 A held entry, where one can be obtained, names the deciding cause and, beside the cause `clock`, the class of the

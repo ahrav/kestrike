@@ -117,7 +117,7 @@ fn inject_gets(scene: &mut Scene<'_, '_>, peer: usize, headers: &[Header], packe
 /// eight, under batches below, equal to and above the index's batch limit
 /// and limits of one and zero, the receiving poll prepares its GETs in
 /// successive windows of at most `min(batch, limit)`, with a lone GET left
-/// to the scalar path, and submits one read command per GET
+/// to its own preparation, and submits one read command per GET
 /// it received while the volume's six read commands last, and the GETs
 /// past the batch submit theirs in the polls that receive them. The seventh and eighth
 /// GETs of a full burst find every read command taken: each is admitted and
@@ -137,7 +137,7 @@ fn every_ready_get_submits_its_first_command_in_the_receiving_poll() {
                 let first = width.min(4).min(share) + width.saturating_sub(4).min(share);
                 // The receive's GETs are contiguous: they form successive
                 // windows of `C = min(batch, limit)`, and a final run of one
-                // takes the scalar path.
+                // is prepared alone.
                 let capacity = (batch as usize).min(batch_max);
                 let (count, gets) = run_windows(first, capacity);
                 let now = scene.owner.windows();
@@ -733,7 +733,7 @@ pub(super) fn derivations() -> usize {
 
 /// A window hashes each of its keys once, ahead of that key's lookup, and
 /// each lookup starts from its prepared route without hashing again; a
-/// lone GET derives its own route. Four hits from one peer form one window of four.
+/// lone GET's key is hashed once as well. Four hits from one peer form one window of four.
 /// The packed arm sends the four hits as one datagram: each frame's key is
 /// hashed as often as the same frame's alone.
 #[test]
@@ -764,6 +764,144 @@ fn window_hashes_each_key_once(packed: bool) {
         assert_eq!(scene.owner.windows(), windows(1, 4));
         assert_eq!(derivations(), 1);
     });
+}
+
+#[derive(Debug, PartialEq)]
+struct Left {
+    report: super::owner::OwnerReport,
+    lookups: u64,
+    live: u32,
+    lookahead_empty: bool,
+    derivations: usize,
+    read_hints: usize,
+}
+
+fn lone_poll(get: bool, forged: bool, capacity: usize, lookup_work: usize) -> Left {
+    use crate::storage::prefetch::READ_HINTS;
+    let mut left = None;
+    let config = OwnerConfig {
+        lookup_work,
+        ..config(8)
+    };
+    let principals = &super::owner_tests::PRINCIPALS;
+    scene_over(
+        storage_windowed(capacity, 8),
+        config,
+        principals,
+        |mut scene| {
+            let header = if get {
+                scene.get(0, request(0, 1), 1)
+            } else {
+                cancel_frame(&mut scene, 0, request(0, 1))
+            };
+            if forged {
+                inject_forged(&mut scene, 0, &header);
+            } else {
+                scene.inject(0, &header);
+            }
+            let lookups = scene.owner.lookups();
+            derivations();
+            READ_HINTS.with(|count| count.set(0));
+            scene.polls(1);
+            left = Some(Left {
+                report: scene.owner.report(),
+                lookups: scene.owner.lookups() - lookups,
+                live: scene.owner.census().live(),
+                lookahead_empty: scene.owner.preparation_is_empty(),
+                derivations: derivations(),
+                read_hints: READ_HINTS.with(std::cell::Cell::get),
+            });
+        },
+    );
+    left.expect("the scene ran")
+}
+
+#[test]
+fn a_lone_get_that_fails_its_tag_leaves_one_hash_pass_three_hints_and_its_drop() {
+    use crate::storage::AHEAD;
+    let unauthenticated = super::DropReason::Unauthenticated as usize;
+    for capacity in [0, 1, 8] {
+        for (lookup_work, prepared) in
+            [(AHEAD - 1, false), (AHEAD, true), (OWNER.lookup_work, true)]
+        {
+            let at = format!("capacity {capacity}, lookup_work {lookup_work}");
+            let control = lone_poll(false, true, capacity, lookup_work);
+            assert_eq!(
+                (
+                    control.report.dropped_by[unauthenticated],
+                    control.derivations,
+                    control.lookups,
+                    control.lookahead_empty,
+                ),
+                (1, 0, 0, true),
+                "premise: the forged CANCEL is dropped unauthenticated, {at}"
+            );
+            let expected = Left {
+                derivations: usize::from(prepared),
+                read_hints: control.read_hints + if prepared { 3 } else { 0 },
+                ..control
+            };
+            assert_eq!(
+                lone_poll(true, true, capacity, lookup_work),
+                expected,
+                "{at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_packed_frame_outside_every_window_is_prepared_alone() {
+    for (capacity, count, forged, formed) in [(3, 4, 1, windows(1, 3)), (1, 2, 2, windows(0, 0))] {
+        windowed(8, capacity, |mut scene| {
+            let mut frames: Vec<Vec<u8>> = (0..count as u16)
+                .map(|slot| {
+                    let get = scene.get(0, request(slot, 1), 1);
+                    scene.sealed(0, &get, &[], |_| {})
+                })
+                .collect();
+            for frame in frames.iter_mut().rev().take(forged) {
+                *frame.last_mut().expect("a header") ^= 1;
+            }
+            inject_packed(&mut scene, 0, &frames);
+            let lookups = scene.owner.lookups();
+            derivations();
+            scene.polls(1);
+            let unauthenticated = super::DropReason::Unauthenticated as usize;
+            let at = format!("capacity {capacity}");
+            assert_eq!(scene.owner.windows(), formed, "{at}");
+            assert_eq!(
+                scene.owner.report().packed_dropped_by[unauthenticated],
+                forged as u64,
+                "{at}"
+            );
+            assert_eq!(
+                scene.owner.lookups() - lookups,
+                (count - forged) as u64,
+                "{at}"
+            );
+            assert_eq!(
+                derivations(),
+                count,
+                "a forged frame reaches no lookup, so its own preparation hashed its key: {at}"
+            );
+            assert!(scene.owner.preparation_is_empty(), "{at}");
+        });
+    }
+}
+
+#[test]
+fn a_lone_get_is_hashed_once_and_staged_behind_its_verified_tag() {
+    let work = OWNER.lookup_work;
+    let (forged, verified) = (
+        lone_poll(true, true, 8, work),
+        lone_poll(true, false, 8, work),
+    );
+    assert_eq!(verified.derivations, 1);
+    assert_eq!(verified.lookups, 1);
+    assert!(verified.lookahead_empty);
+    assert_eq!(verified.report.get_frames, forged.report.get_frames + 1);
+    assert_eq!(verified.read_hints, forged.read_hints + 2 + 3);
 }
 
 /// An allowance below one lookup's guard bundle and hash charge prepares no

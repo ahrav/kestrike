@@ -1031,6 +1031,13 @@ fn each_committed_guide_declares_the_read_role_of_each_read_its_text_makes() {
         let declared = listed.replace("`{state_dir}`.", "`{state_dir}`; `{ec2_read_role}`.");
         assert_eq!(lacks(&declared), Vec::<&str>::new(), "{mark}");
     }
+    let decoded = table.replace(
+        "the shard record's standby",
+        "the lines `kestrike-record 'shard#7'` prints",
+    );
+    assert_eq!(lacks(&decoded), ["kestrike-record"]);
+    let declared = decoded.replace("`{state_dir}`.", "`{state_dir}`; `kestrike-record`.");
+    assert_eq!(lacks(&declared), Vec::<&str>::new());
 }
 
 #[test]
