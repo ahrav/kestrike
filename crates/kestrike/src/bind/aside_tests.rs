@@ -23,11 +23,14 @@ const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f2001
 const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 fn root(name: &str) -> PathBuf {
-    crate::scratch::own_dir(
-        &super::fixture::temp_base(),
-        &format!("aside-{name}"),
-        0o700,
-    )
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+        .join(".tmp/kestrike-aside-tests");
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    super::prepare_state_dir(&base, owner).expect("premise: a base the move's path rule admits");
+    crate::scratch::own_dir(&base, &format!("aside-{name}"), 0o700)
 }
 
 fn directory(at: &Path) {
@@ -459,6 +462,7 @@ fn a_state_directory_another_user_can_write_is_refused_by_the_bind_s_path_rule()
 
 #[test]
 fn a_store_directory_whose_lock_a_store_value_holds_refuses_the_run_whole() {
+    let _live = super::fixture::Live::enter();
     let root = root("store-lock");
     let state = state_in(&root);
     let store = store_in(&state);
@@ -473,8 +477,8 @@ fn a_store_directory_whose_lock_a_store_value_holds_refuses_the_run_whole() {
         panic!("a run beside a store value that holds the store directory's lock: {ended:?}");
     };
     assert!(
-        causes[0].starts_with("Lock(Custom { kind: WouldBlock,") && causes[1].contains(STORE_DIR),
-        "a run that takes the owner lock alone moves a store's staging entry under a store value: {causes:?}"
+        causes[0] == "Lock(Kind(WouldBlock))" && causes[1].contains(STORE_DIR),
+        "a run that takes the owner lock alone moves a store's staging entry under a store value, and one that prints another code for a held store lock sends its operator to escalation: {causes:?}"
     );
     assert_eq!(freed, Ok(2));
 }
@@ -609,6 +613,7 @@ fn a_rename_that_fails_leaves_its_entry_and_ends_refused_first_and_stopped_behin
 
 #[test]
 fn a_sync_that_fails_stops_the_run_and_a_second_run_syncs_both_directories_with_nothing_to_move() {
+    let _live = super::fixture::Live::enter();
     let root = root("unsynced");
     let state = state_in(&root);
     let store = store_in(&state);
@@ -622,7 +627,7 @@ fn a_sync_that_fails_stops_the_run_and_a_second_run_syncs_both_directories_with_
     fs::remove_dir_all(&root).unwrap();
     let error = std::io::Error::from_raw_os_error(libc::EIO);
     let unsynced = format!(
-        "the sync of {state:?} failed: {error}; run the command again, and where it ends so twice, {ESCALATE}"
+        "the sync of {state:?} failed: {error}; {ESCALATE}: a later run that ends at 0 shows nothing of the renames this sync covered"
     );
     assert_eq!(
         (ended, lines.len()),
@@ -815,4 +820,100 @@ fn a_run_killed_ahead_of_its_rename_ahead_of_its_sync_or_behind_it_is_finished_b
             );
         }
     }
+}
+
+#[test]
+fn a_path_that_names_another_directory_behind_its_admission_is_refused_under_the_lock() {
+    let root = root("retargeted");
+    let state = state_in(&root);
+    file(&state.join("mappings.tmp"), b"abc");
+    let shared = root.join("shared");
+    directory(&shared);
+    file(&shared.join(LOCK_NAME), b"");
+    file(&shared.join("mappings.tmp"), b"abc");
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o770)).unwrap();
+    let (aside, named, target) = (root.join("aside"), state.clone(), shared.clone());
+    let swapped = super::replay_control::ahead_of("ownerLockOpen", move || {
+        fs::rename(&named, &aside).expect("premise: the admitted directory leaves its name");
+        symlink(&target, &named).expect("premise: a link takes the admitted name");
+    });
+    let (ended, lines) = run(&state);
+    drop(swapped);
+    let after = (names(&root.join("aside")), names(&shared));
+    fs::remove_dir_all(&root).unwrap();
+    let rule = format!(
+        "{} must be root's or the owner's, writable by them alone, on a local file system type",
+        shared.display()
+    );
+    assert_eq!(
+        (ended, lines),
+        (Err(Unmoved::Refused(vec![rule])), Vec::new()),
+        "a run that holds its path to the rule ahead of the lock alone renames entries in a directory that fails it"
+    );
+    let stood = [LOCK_NAME, "mappings.tmp"].map(OsString::from).to_vec();
+    assert_eq!(after, (stood.clone(), stood));
+}
+
+#[test]
+fn an_entry_whose_mount_is_unread_is_refused_ahead_of_its_read_and_nothing_is_renamed() {
+    let root = root("unplaced");
+    let state = state_in(&root);
+    file(&state.join("authority.tmp"), b"abc");
+    file(&state.join("mappings.tmp"), b"abc");
+    super::held_directory::UNREAD.set(Some(libc::EIO));
+    let (ended, lines) = run(&state);
+    let unused = super::held_directory::UNREAD.take();
+    let after = names(&state);
+    fs::remove_dir_all(root).unwrap();
+    let error = std::io::Error::from_raw_os_error(libc::EIO);
+    let cause = format!(
+        "its open failed: the mount of the file authority.tmp or of its directory could not be read: {error}"
+    );
+    assert_eq!(
+        (ended, lines, unused),
+        (
+            Err(Unmoved::Refused(vec![left(
+                OsStr::new("authority.tmp"),
+                &state,
+                &cause
+            )])),
+            Vec::new(),
+            None
+        ),
+        "a run that pins an entry with no look at its mount reads and renames a file mounted at a staging name"
+    );
+    assert_eq!(
+        after,
+        ["authority.tmp", LOCK_NAME, "mappings.tmp"].map(OsString::from)
+    );
+}
+
+#[test]
+fn a_store_directory_that_its_group_can_reach_is_refused_and_nothing_is_renamed() {
+    let root = root("store-mode");
+    let state = state_in(&root);
+    let store = store_in(&state);
+    file(&state.join("mappings.tmp"), b"abc");
+    file(&store.join("shard-1.tmp"), b"abc");
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o750)).unwrap();
+    let (ended, lines) = run(&state);
+    let after = (names(&state), names(&store));
+    fs::remove_dir_all(root).unwrap();
+    let cause = format!(
+        "the store directory {store:?}: its mode gives its group or other users a permission; {ESCALATE}"
+    );
+    assert_eq!(
+        (ended, lines),
+        (Err(Unmoved::Refused(vec![cause])), Vec::new()),
+        "a run that takes any directory at the store's name renames entries in one the soak refuses as its store"
+    );
+    assert_eq!(
+        after,
+        (
+            [LOCK_NAME, "mappings.tmp", STORE_DIR]
+                .map(OsString::from)
+                .to_vec(),
+            vec![OsString::from("shard-1.tmp")]
+        )
+    );
 }

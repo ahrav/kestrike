@@ -131,9 +131,11 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "`--move-kept --state-dir <dir>` moves each entry at a staging name of the state directory, and of its `soak-store`, to a name that ends in `.legacy` in the same directory. It binds and releases nothing, reads no device and no driver file, writes no record and keeps every entry in its directory.",
         "Where a bind, a release, a client, a soak or an owner holds the lock, the run refuses with `Lock(Kind(WouldBlock))`, as a second bind does, and moves nothing.",
         "It holds its locks until its last sync has returned, so no process that takes the lock runs between the run's first read of the directory and that sync.",
-        "Exit 0, with the last line `move-kept: <count> moved; \"<dir>\" synced` on standard output: every entry at a staging name is moved aside, and each directory is synced.",
+        "Exit 0, with the last line `move-kept: <count> moved; \"<dir>\" synced` on standard output: every entry at a staging name is moved aside, a whole staged `watermark` apart, and each directory is synced.",
         "Exit 1, with the last line `move-kept: refused, nothing moved` on standard error: the run renamed nothing.",
         "Exit 3, with the last line `move-kept: stopped after <count> renames with its directory syncs incomplete` on standard error: the run renamed that many entries and did not reach the end of its syncs.",
+        "Each of them goes to escalation: a later run that ends at exit 0 moves what still stands at a staging name and shows nothing of the renames this run made.",
+        "The lock excludes a process that takes it on the same `bind.lock`: nothing may remove or replace `bind.lock` or the state directory while the run lasts.",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
@@ -1287,6 +1289,19 @@ fn non_utf8_paths_and_valid_requests_pass_argument_validation() {
 
 const MOVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
+fn move_scratch(name: &str) -> PathBuf {
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+        .join(".tmp/kestrike-bind-cli-move");
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    kestrike::bind::prepare_state_dir(&base, owner)
+        .expect("premise: a base the move's path rule admits");
+    scratch::own_dir(&base, &format!("bind-cli-{name}"), 0o700)
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "the wait for the binary's process, which runs on the host, is bounded with host time"
@@ -1355,7 +1370,7 @@ const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495
 
 #[test]
 fn move_kept_takes_the_state_directory_alone() {
-    let dir = scratch("move-usage");
+    let dir = move_scratch("move-usage");
     let state = dir.join("state");
     state_dir(&state);
     fs::write(state.join("mappings.tmp"), b"abc").unwrap();
@@ -1402,7 +1417,7 @@ fn move_kept_takes_the_state_directory_alone() {
 #[test]
 fn move_kept_prints_each_name_escaped_on_one_line_for_a_directory_named_with_a_line_feed_a_dash_or_a_byte_outside_utf_8()
  {
-    let dir = scratch("move-names");
+    let dir = move_scratch("move-names");
     let entry = OsString::from_vec(b"mappings.tmp\xff".to_vec());
     let beside = [
         OsString::from("-mappings.tmp"),
@@ -1471,7 +1486,7 @@ fn move_kept_ends_at_0_inside_its_deadline_over_an_empty_file_a_fifo_with_no_wri
  {
     use std::os::unix::fs::{DirBuilderExt, symlink};
     for round in 0..20 {
-        let dir = scratch("move-types");
+        let dir = move_scratch("move-types");
         let state = dir.join("state");
         state_dir(&state);
         fs::write(state.join("mappings.tmp"), b"").unwrap();
@@ -1536,7 +1551,7 @@ fn move_kept_ends_at_0_inside_its_deadline_over_an_empty_file_a_fifo_with_no_wri
 fn move_kept_beside_a_process_that_holds_the_lock_exits_1_with_the_lock_s_code_and_renames_nothing()
 {
     for round in 0..20 {
-        let dir = scratch("move-held");
+        let dir = move_scratch("move-held");
         let state = dir.join("state");
         state_dir(&state);
         fs::write(state.join("mappings.tmp"), b"abc").unwrap();
@@ -1567,7 +1582,7 @@ fn move_kept_beside_a_process_that_holds_the_lock_exits_1_with_the_lock_s_code_a
 
 #[test]
 fn move_kept_exits_3_where_a_rename_fails_behind_one_that_moved_and_1_where_nothing_moved() {
-    let dir = scratch("move-stopped");
+    let dir = move_scratch("move-stopped");
     let state = dir.join("state");
     state_dir(&state);
     let long = OsString::from_vec([&b"mappings.tmp"[..], &[0xff; 240]].concat());
@@ -1611,7 +1626,7 @@ fn move_kept_exits_3_where_a_rename_fails_behind_one_that_moved_and_1_where_noth
 fn move_kept_exits_1_over_a_followed_link_or_a_directory_with_no_lock_file_and_0_with_nothing_to_move()
  {
     use std::os::unix::fs::{DirBuilderExt, symlink};
-    let dir = scratch("move-refused");
+    let dir = move_scratch("move-refused");
     let state = dir.join("state");
     state_dir(&state);
     let link =

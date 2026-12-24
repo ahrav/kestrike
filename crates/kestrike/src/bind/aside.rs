@@ -37,13 +37,13 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 
 use super::binder::{BindError, StateDirFault, StateDirRefusal, Trusted};
-use super::held_directory::{HeldDirectory, reopened};
+use super::held_directory::{HeldDirectory, Misplaced, reopened};
 use super::lock::{OwnerLock, owner_record};
 use super::mappings::{Mappings, staging_names};
 use super::record_step::{RecordStep, step};
 use super::{ASSIGNMENT_NAME, HOST_KEY_NAME};
 use crate::native::hosted::state_record;
-use crate::soak::store::{DirectoryLock, store_record};
+use crate::soak::store::{DirectoryLock, shard_record, store_record};
 use crate::soak::{STORE_DIR, digested};
 use crate::storage::store::FileLog;
 
@@ -190,28 +190,55 @@ struct Listed<'d> {
     shown: PathBuf,
     records: &'d dyn Fn(&[u8]) -> bool,
     followed: &'d dyn Fn(&[u8]) -> bool,
-    swept: &'d dyn Fn(&HeldDirectory, &OsStr, &File, &Metadata) -> bool,
+    swept: &'d Swept,
 }
+
+type Swept = dyn Fn(&HeldDirectory, &OsStr, &File, &Metadata) -> Result<bool, String>;
 
 const WATERMARK: &str = "watermark";
 
-fn log_sweeps(store: &HeldDirectory, name: &OsStr, pin: &File, meta: &Metadata) -> bool {
+fn log_sweeps(
+    store: &HeldDirectory,
+    name: &OsStr,
+    pin: &File,
+    meta: &Metadata,
+) -> Result<bool, String> {
     let staged = [WATERMARK.as_bytes(), super::STAGING_SUFFIX.as_bytes()].concat();
     if name.as_bytes() != staged || !meta.is_file() || meta.len() == 0 || meta.nlink() != 1 {
-        return false;
+        return Ok(false);
     }
-    if !store
-        .metadata()
-        .is_ok_and(|store| store.uid() == meta.uid())
-    {
-        return false;
+    let unread = |error: io::Error| format!("its judgment failed: {error}");
+    let owner = store.metadata().map_err(unread)?.uid();
+    if owner != meta.uid() {
+        return Ok(false);
+    }
+    let caller = std::fs::metadata("/proc/self").map_err(unread)?.uid();
+    if caller != owner {
+        return Err(format!(
+            "a staged watermark of user {owner}, which the store's sweep judges as that user; run the command as user {owner}"
+        ));
     }
     let judged = reopened(name, pin, false)
         .and_then(|file| FileLog::staged_bytes(&file, |_| true))
         .and_then(|bytes| {
             FileLog::in_dir(store.as_fd(), WATERMARK)?.judged(store.as_fd(), bytes, false)
         });
-    matches!(judged, Ok(Some(_)))
+    match judged {
+        Ok(judged) => Ok(judged.is_some()),
+        Err(error) if Misplaced::of(&error).is_some() => Err(unread(error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match store.link_metadata(OsStr::new(&shard_record())) {
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => Err(
+                    "it holds marks, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark"
+                        .to_owned(),
+                ),
+                Err(error) => Err(unread(error)),
+                Ok(_) => Ok(false),
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(false),
+        Err(error) => Err(unread(error)),
+    }
 }
 
 struct Pinned<'d> {
@@ -251,7 +278,10 @@ fn admitted(state_dir: &Path) -> Result<(), String> {
 
 fn unlocked(state_dir: &Path, error: io::Error) -> Vec<String> {
     let kind = error.kind();
-    let code = BindError::Lock(error).to_string();
+    let code = match kind {
+        io::ErrorKind::WouldBlock => BindError::Lock(kind.into()).to_string(),
+        _ => BindError::Lock(error).to_string(),
+    };
     let act = match kind {
         io::ErrorKind::WouldBlock => format!(
             "a bind, a release, a client, a soak or an owner holds the lock of {state_dir:?}; run the command again once that process has ended"
@@ -262,6 +292,40 @@ fn unlocked(state_dir: &Path, error: io::Error) -> Vec<String> {
         _ => format!("the lock of {state_dir:?} was not taken; {ESCALATE}"),
     };
     vec![code, act]
+}
+
+fn held_admitted(state_dir: &Path, lock: &OwnerLock) -> Result<(), String> {
+    let unread = |error: io::Error| format!("the state directory {state_dir:?}: {error}");
+    let held = lock.directory();
+    let trusted = Trusted::read(held.metadata().map_err(unread)?.uid()).map_err(unread)?;
+    let canonical = trusted.canonical(state_dir).map_err(|refused| {
+        let fault = StateDirFault::Untrusted(refused.fault);
+        StateDirRefusal::new(refused.path, fault).to_string()
+    })?;
+    match std::fs::metadata(&canonical).and_then(|named| held.is(&named)) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "the state directory {state_dir:?} names another directory than the one its lock holds; {ESCALATE}"
+        )),
+        Err(error) => Err(unread(error)),
+    }
+}
+
+fn store_placed(state: &HeldDirectory, store: &HeldDirectory) -> io::Result<Option<&'static str>> {
+    let (above, own) = (state.metadata()?, store.metadata()?);
+    if state.place()?.mount != store.place()?.mount {
+        return Ok(Some("it stands on another mount than the state directory"));
+    }
+    if own.nlink() == 0 {
+        return Ok(Some("it was removed"));
+    }
+    if own.uid() != above.uid() {
+        return Ok(Some("another user owns it than the state directory's"));
+    }
+    if own.mode() & 0o077 != 0 {
+        return Ok(Some("its mode gives its group or other users a permission"));
+    }
+    Ok(None)
 }
 
 fn store_of(state: &HeldDirectory) -> io::Result<Option<HeldDirectory>> {
@@ -300,8 +364,7 @@ impl<'d> Listed<'d> {
         names.sort();
         let mut pinned = Vec::new();
         for name in names {
-            let opened = directory.entry(&name, libc::O_PATH | libc::O_NOFOLLOW, 0);
-            let pin = match opened {
+            let pin = match directory.placed(&name) {
                 Ok(pin) => pin,
                 Err(error) => {
                     causes.push(left(&name, shown, format_args!("its open failed: {error}")));
@@ -320,11 +383,18 @@ impl<'d> Listed<'d> {
                 causes.push(left(&name, shown, link));
                 continue;
             }
-            if swept(directory, &name, &pin, &meta) {
-                awaited.push(format!(
-                    "left the staging entry {name:?} in {shown:?} for the store's next open, whose sweep writes the log beside it back and removes the entry"
-                ));
-                continue;
+            match swept(directory, &name, &pin, &meta) {
+                Ok(false) => {}
+                Ok(true) => {
+                    awaited.push(format!(
+                        "left the staging entry {name:?} in {shown:?} for the store's next open, whose sweep writes the log beside it back and removes the entry"
+                    ));
+                    continue;
+                }
+                Err(cause) => {
+                    causes.push(left(&name, shown, cause));
+                    continue;
+                }
             }
             let read = Entry::read(&name, &pin, &meta);
             pinned.push(Pinned {
@@ -425,6 +495,7 @@ pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(String)) -> Result<usize
     admitted(state_dir).map_err(|cause| Unmoved::Refused(vec![cause]))?;
     let lock = OwnerLock::acquire_unswept(state_dir)
         .map_err(|error| Unmoved::Refused(unlocked(state_dir, error)))?;
+    held_admitted(state_dir, &lock).map_err(|cause| Unmoved::Refused(vec![cause]))?;
     let state = lock.directory();
     let store_shown = state_dir.join(STORE_DIR);
     let unread = |error: io::Error| {
@@ -433,6 +504,13 @@ pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(String)) -> Result<usize
         )])
     };
     let store = store_of(state).map_err(unread)?;
+    if let Some(store) = &store
+        && let Some(misplaced) = store_placed(state, store).map_err(unread)?
+    {
+        return Err(Unmoved::Refused(vec![format!(
+            "the store directory {store_shown:?}: {misplaced}; {ESCALATE}"
+        )]));
+    }
     let _store_lock = match &store {
         Some(store) => Some(
             DirectoryLock::held(store)
@@ -445,7 +523,7 @@ pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(String)) -> Result<usize
         shown: state_dir.to_owned(),
         records: &state_name,
         followed: &digested,
-        swept: &|_, _, _, _| false,
+        swept: &|_, _, _, _| Ok(false),
     }];
     if let Some(store) = &store {
         listed.push(Listed {
@@ -487,7 +565,7 @@ pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(String)) -> Result<usize
     {
         Mappings::sync_in(directory).map_err(|error| {
             let unsynced = format!(
-                "the sync of {shown:?} failed: {error}; run the command again, and where it ends so twice, {ESCALATE}"
+                "the sync of {shown:?} failed: {error}; {ESCALATE}: a later run that ends at 0 shows nothing of the renames this sync covered"
             );
             Unmoved::Stopped(moved, unsynced)
         })?;

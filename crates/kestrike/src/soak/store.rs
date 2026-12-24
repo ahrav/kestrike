@@ -169,6 +169,10 @@ const STORE_RECORDS: [Family<'static>; 1] = [Family {
     },
 }];
 
+pub(crate) fn shard_record() -> String {
+    name_of(&Key::Shard(Shard::new(SHARD).expect("nonzero shard")))
+}
+
 pub(crate) fn store_record(name: &[u8]) -> bool {
     STORE_RECORDS.iter().any(|family| (family.names)(name)) || name == b"watermark"
 }

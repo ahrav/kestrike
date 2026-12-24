@@ -784,10 +784,16 @@ lock on the `bind.lock` that stands. It makes no lock file: a directory
 with no `bind.lock` is one whose lock no process has taken, and the run
 refuses it. Where a bind, a release, a client, a soak or an owner holds
 the lock, the run refuses with `Lock(Kind(WouldBlock))`, as a second bind
-does, and moves nothing. Where `soak-store` is a directory, the run takes
-that directory's lock as well. It holds its locks until its last sync has
+does, and moves nothing. Where `soak-store` is a directory, the run holds
+it to the state directory's mount and owner and to a mode that gives its
+group and other users nothing, and takes that directory's lock as well,
+which refuses with the same code while a store holds it. Behind the lock
+it holds the path to the rule once more, and to the directory the lock
+holds. It holds its locks until its last sync has
 returned, so no process that takes the lock runs between the run's first
-read of the directory and that sync.
+read of the directory and that sync. The lock excludes a process that
+takes it on the same `bind.lock`: nothing may remove or replace
+`bind.lock` or the state directory while the run lasts.
 
 Under the lock the run lists both directories and pins each entry at a
 staging name without following a link. Through the pin it reads the
@@ -815,18 +821,25 @@ rename which an earlier run made and did not sync stands across a power
 cut. The run ends in one of three ways:
 
 - Exit 0, with the last line `move-kept: <count> moved; "<dir>" synced`
-  on standard output: every entry at a staging name is moved aside, and
-  each directory is synced. `<count>` is 0 where no such entry stood.
+  on standard output: every entry at a staging name is moved aside, a
+  whole staged `watermark` apart, and each directory is synced. `<count>`
+  is 0 where the run renamed none.
 - Exit 1, with the last line `move-kept: refused, nothing moved` on
   standard error: the run renamed nothing. The lines ahead of it name
   each cause: the line of the path rule, the lock's code with a line that
-  says who acts, a failed listing, or
+  says who acts, a failed listing, a store directory that fails its
+  checks, or
   `left the staging entry "<name>" in "<directory>": <cause>; <act>` for
-  each entry the run did not take. `<cause>` is `its open failed`,
+  each entry the run did not take. `<cause>` is `its open failed`, as
+  where the entry stands on another mount than its directory,
   `its read failed`, `its rename to "<new name>" failed`, each with the
   error, `its name links another file than the one pinned`, as for an
   entry that a process outside the lock replaced,
-  `each name from "<first>" to "<last>" links an entry`, or
+  `each name from "<first>" to "<last>" links an entry`, for a staged
+  `watermark` `its judgment failed`, with the error,
+  `it holds marks, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark`
+  or `a staged watermark of user <uid>, which the store's sweep judges as that user`,
+  or
   `a symbolic link at a name where a soak's receipt check follows a link, under a .legacy name as well`:
   each name of `soak-store`, and each name of the state directory that
   opens with `authority-refused-` or `authority-unconfirmed-`, in any
@@ -837,8 +850,9 @@ cut. The run ends in one of three ways:
   the end of its syncs. The line ahead names the step: a `left` line for
   a later entry, `renamed the staging entry "<name>" to "<new name>" in
   "<directory>", and the read behind the rename did not confirm it`, or
-  `the sync of "<directory>" failed`. A second run moves each entry that
-  still stands at a staging name and syncs both directories.
+  `the sync of "<directory>" failed`. Each of them goes to escalation: a
+  later run that ends at exit 0 moves what still stands at a staging name
+  and shows nothing of the renames this run made.
 
 A run that a signal or a power cut ended is run again: an entry it had
 renamed stands under its `.legacy` name, or behind a power cut under its
@@ -856,23 +870,29 @@ name of a record the run creates. `kestrike-client` prints it behind
 `kestrike-client: the state directory:` for `ready.tmp` and `end.tmp` of
 its `--state` directory and ends at exit 1. A lab build's `init` names the
 host key's or the assignment's staging name in a line that holds
-`the staging name of`. For each of them `--state-dir` is the state
-directory of the command that printed the line, as that command's own
-arguments name it.
+`the staging name of`. For each of them `--state-dir` is the absolute
+path of the state directory of the command that printed the line, taken
+from that command's own arguments and working directory and never from
+the printed line, which shows a control character and a byte outside
+UTF-8 as escapes: the `--state-dir` of a bind or a release,
+`/run/kestrike` where it gave none; the directory of the mappings file
+that a soak's `KESTRIKE_MAPPINGS` names; the `--state` of a client; and
+the `state` of a lab configuration.
 
 A regular file of the binary's user with one name is what a record write
 leaves where a power cut ended it under an earlier build. An entry of
 another type, of another user or of more names is one that no write of
 these programs leaves. A name that ends in `.legacy` is no staging name:
-no sweep removes an entry under one, and no bind, release, client, soak or
-owner refuses over one. The move frees the staging name and shows nothing
-of a later run: a `kestrike-soak` run still makes its receipt check and
-its other checks. A lab build's `reset` removes each regular file of
-`soak-store`, and each regular file of the state directory whose name
-opens with `authority-refused-` or `authority-unconfirmed-`, a `.legacy`
-file among them. `reset` lists both directories by names that are text,
-and ends over an entry whose name holds a byte outside UTF-8, under a
-`.legacy` name as under a staging name.
+no staging sweep removes an entry under one, and no record write refuses
+over one. The move frees the staging name and shows nothing of a later
+run: a `kestrike-soak` run's receipt check and a lab build's `reset` read
+an entry under a `.legacy` name by their own rules. `reset` removes each
+regular file of `soak-store`, and each regular file of the state
+directory whose name opens with `authority-refused-` or
+`authority-unconfirmed-`, a `.legacy` file among them, and removes
+nothing where such an entry is no regular file. It lists `soak-store` by
+names that are text, and ends over an entry there whose name holds a byte
+outside UTF-8, under a `.legacy` name as under a staging name.
 
 The first line of a bind or a release that refused or failed names one of
 these codes:

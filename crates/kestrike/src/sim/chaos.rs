@@ -457,16 +457,17 @@ pub(crate) const DECLINED: [Candidate; 44] = [
         ),
     },
     Candidate {
-        function: "DirectoryLock::of",
+        function: "DirectoryLock::through",
         file: "soak/store.rs",
         kind: Attempt::TryLock,
         outcome: "`WouldBlock` with the directory's path while another store value holds \
                   the store directory's lock",
         disposition: Disposition::Declined(
             "no profile enters the function: by the callers in the source, only \
-             `LocalStore::over` calls it, once for a store value, and only the soak run's \
-             store open, the measure build's shared store and the crate's tests call that; \
-             no profile's plan runs them",
+             `LocalStore::over` calls it through `DirectoryLock::of`, once for a store value, \
+             and `move_kept` of the bind tool through `DirectoryLock::held`; only the soak \
+             run's store open, the measure build's shared store, the bind tool's move and the \
+             crate's tests call those; no profile's plan runs them",
         ),
     },
     Candidate {
