@@ -768,7 +768,8 @@ fn usage_rows() -> [(&'static str, Command); 4] {
 }
 
 #[test]
-fn a_standard_stream_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_the_write_s_bound() {
+fn a_standard_stream_whose_reader_has_stopped_leaves_each_run_its_exit_status_at_the_write_s_bound()
+{
     use std::io::Read;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
