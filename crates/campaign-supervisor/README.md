@@ -14,6 +14,16 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 
 `campaign` runs on 64-bit Linux only.
 
+`campaign --help` prints the command list, and `campaign <command> --help`
+prints the options of one command: a line `usage: campaign <command>`
+with each key its parser takes, or a written text for `corpus`, `admit`
+and `triage`. `campaign` with no command prints the list on standard
+error and exits 2. A count that parses and lies outside its option's
+range is refused with a line that names the option and the value, as in
+`--workers 0 is refused: it takes 1 to 1024 workers`; a value that does
+not parse as a count or a number of seconds is refused with a line that
+names no option.
+
 ## Host requirements
 
 - **Kernel.** Linux 5.14 or later. Attempt custody uses `cgroup.kill`, so
@@ -47,6 +57,17 @@ fuzz target under libFuzzer from a corpus that stays on disk.
   must be printable ASCII without `:`, `;` or `$`, since it becomes the
   worker's library search path. The process umask
   must keep every owner bit (`umask & 0700 == 0`), or the store is refused.
+  `campaign configure` makes the state directory and its missing parents.
+  `corpus add`, `corpus remove`, `triage`, `admit`, `calibrate` and
+  `dispatch` make neither: where the ancestor check passes and the
+  `--state` path names no directory, an absent entry and a regular file
+  alike, each exits 2 with `names no directory` and makes nothing. A
+  directory that stands and passes the checks above becomes a state where
+  it is empty or holds only what an interrupted start left; the store
+  refuses an unmarked directory whose `.staging` holds anything else. A
+  refused directory names its failed condition, as in
+  `the state directory is refused: its permission bits are 0755, and the
+  store takes 0700`.
 - **Delegated cgroup.** A user-owned cgroup-v2 directory whose
   `cgroup.controllers` lists `cpu`, `memory` and `pids`. Pass it as
   `--cgroup-root` or set `CAMPAIGN_CGROUP_ROOT`. Each command moves itself
@@ -65,7 +86,10 @@ fuzz target under libFuzzer from a corpus that stays on disk.
   `--workers` cgroups of each sweep or fuzz run plus the
   `slots + reserve_slots` attempts of each supervised command. When the sum
   reaches an ancestor's memory limit, the kernel can kill a run that stayed
-  below its own limit.
+  below its own limit. `sweep`, `confirm` and `fuzz` make their own scope
+  when they are given neither `--cgroup-root` nor `CAMPAIGN_CGROUP_ROOT`:
+  each runs itself again in a new systemd user scope with `Delegate=yes`.
+  Every other command that runs attempts needs the root named.
 
 One way to get a delegated cgroup from systemd:
 
@@ -128,6 +152,7 @@ CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive --output "$ARCHIVE"
 campaign sweep --root "$ROOT" --archive "$ARCHIVE" --campaign "$(hostname)" \
   --profiles cluster-swarm,cluster-pressure,upload --workers 180
 campaign sweep-status --root "$ROOT"
+campaign sweep-status --root "$ROOT" --summary
 campaign confirm --root "$ROOT" --archive "$ARCHIVE"
 ```
 
@@ -195,6 +220,37 @@ the `--set` values, compared as given, differ from it. Sweep a rebuilt
 archive, another campaign or other counts into a new root. `sweep-status`
 prints the campaign and the counts, which `admit` takes with a run number
 from `uncredited_runs`.
+
+`sweep-status --root DIR --summary` prints the root as text lines, about
+twenty for a sweep of three profiles, each derived from the status the
+command prints without the flag. It exits as `sweep-status` does and
+writes nothing: a root with no sweep exits 2, and a status that lacks a
+member a line reads exits 4 with `the sweep status lacks` and the
+member, while the command without the flag still prints that status.
+The lines, in order:
+
+| Line | Holds |
+| --- | --- |
+| `root:` | the campaign, the counts or `none`, the runs, the sweep seconds and the replays |
+| `verdict keys:` | each of `alarm`, `no_pass`, `unreached` and `no_window` the status carries, or `none`; then one line a key, or a profile of a key, with its first eight names |
+| `suspects:` | the suspects, the new ones and those under `known` rows |
+| `uncredited:` | the uncredited runs and the number of rules; then one `uncredited rule:` line for each of the eight rules with the most runs, summed over profiles |
+| `histories:` | the histories that ran of those the root lists, and their runs by ending |
+| `histories with no run:` | their number and the first eight names |
+| `histories with runs and none under pass or caught:` | their number and the first eight names |
+| `controls:` | the controls that ran of those the root lists, and their runs by ending |
+| `controls with runs and none caught:` | their number and the first eight names, each with its runs |
+| `controls with no run:` | their number and the first eight names |
+| `profile NAME:` | one line for each swept profile: its runs, passes, uncredited runs and suspects; its covered passes with the events no covered pass reached, or `with no event count`; and its crash windows with those at zero, or `no crash window counted` |
+| `rule texts caught by scope:` | for each scope, the texts caught of the texts cataloged, or `no rule catalog recorded` for a root whose checkpoint holds none |
+| `unlisted uncaught texts:` | their number by scope; `0` for a recorded catalog with no such text; or `not judged` with the number of histories with no run under `pass` or `caught` and of profiles with no history mark, which keep `unlisted_uncaught` out of the status, or with `the root records no rule catalog` |
+
+Every root prints each of these lines but a key's and a profile's, with
+a count of zero as 0. A control character in a name or a rule text
+prints as its escape, such as `\n` or `\u{1b}`, so each line holds one
+fact. The summary names what the full status counts: read
+the full status for a profile's `uncredited_runs`, its `suspect_keys` and
+the uncaught texts themselves.
 
 `sweep.json` holds at most 16 MiB. Every selected profile, its controls,
 and every automatically scheduled history contribute to that bound.
@@ -1241,8 +1297,20 @@ coverage counters. A root binds no build: build a new archive to follow
 `main` and run it on the same root, and the corpus carries over. The root
 and archive paths hold only the bytes `A-Za-z0-9/._=,-`, because
 libFuzzer passes them to a shell when it merges. `fuzz-status --root DIR`
-prints `fuzz.json`; it takes no lock and writes nothing, so it reads a
-root while a run holds it.
+prints the members of `fuzz.json` and `runs`; it takes no lock and writes
+nothing, so it reads a root while a run holds it. `runs` holds one entry
+for each kept run directory, oldest first. From the run's `run.json` an
+entry gives `ended`, `ending`, `failed`, `merge` (the merge's `adopted`,
+`null` for a run with no merge) and `keys`: under each key a worker of
+the run failed with, the run's `failures` and the `rerun` result where
+the run filed that key's first failure, `null` for a key an earlier run
+filed. A key that the merge filed, or a start filed from a killed run's
+files, stands in no entry's `keys`. A run directory with no `run.json`
+reads `"record": "absent"`: a
+run in flight, a killed run and a run that ended ahead of its record
+leave one. A `run.json` that the command cannot read or decode reads
+`"record": "unread"` with the `reason`; a record whose `merge`, or a
+worker's `key` or `rerun`, is absent is one.
 
 ### The fuzz root
 
@@ -1589,11 +1657,39 @@ A failed worker is filed under one key, the first of these that applies:
 | --- | --- |
 | the claim's text, cut at 256 bytes of its JSON form; a claim that is the text `other`, or starts with `claim: `, `worker: ` or `libfuzzer: `, is keyed `claim: ` and its text, cut alike | `first-failure.claim`: a violation, a harness defect or a panic that the worker judged and kept |
 | `worker: input without a claim` | `first-failure.input` and no claim |
+| `libfuzzer: crash in <place>: <error type>`, cut as a claim's text is | a `crash-` file that libFuzzer wrote, the one `timeout-`, `oom-` or `crash-` file of a worker's directory, and a report in the worker's output that names a place and an error type |
+| `libfuzzer: timeout in <place>: <error type>`, cut alike | a `timeout-` file in such a directory, and such a report |
 | `libfuzzer: timeout`, `libfuzzer: oom`, `libfuzzer: crash` | a `timeout-`, `oom-` or `crash-` file that libFuzzer wrote |
 | `libfuzzer: other artifact` | another file that libFuzzer wrote, other than a `slow-unit-` file |
 | `worker: killed at a bound` | nothing; the run killed it at the output or time bound |
 | `worker: out of memory` | nothing; the kernel killed a process of its cgroup for memory |
 | `worker: ended without an input` | nothing |
+
+The place and the error type come from the last report in the last
+64 KiB of the worker's output, `runs/N/wK.stderr`: the last line that
+holds `ERROR: ` and the first stack trace behind it. The error type is
+that line's words behind `ERROR: `, up to the first word that is `on`,
+`after` or `at` or holds a digit, such as
+`AddressSanitizer: heap-buffer-overflow` or `libFuzzer: deadly signal`.
+The place is the trace's first function outside the runtimes, read
+without its source position, offset, symbol version, hash and crate
+disambiguators, so one function keeps one key from build to build. The
+runtimes are the sanitizer's and libFuzzer's functions, the C library's
+signal, exit, start, allocation and comparison functions, each impl of
+`GlobalAlloc`, and `core`, `alloc` and `std`;
+`src/campaign/seeds/fuzz/intake/report.rs` holds their names. A defect
+inside one of them, an allocator's own body included, is keyed at its
+first caller. The worker's own functions print under its target's name,
+as `sim_worker::net::...`. The sanitizer names a frame through
+`llvm-symbolizer` on the worker's `PATH`, which is the command's; with
+none there every frame is unnamed. A report with no named frame outside
+the runtimes, or with no error type, keeps the kind key. So does an
+`oom-` file, whose report prints a heap profile in place of the failing
+stack; a merge's directory, whose processes share one directory and one
+output; and a directory that holds several such files. A root that an
+earlier `campaign` wrote keeps its `libfuzzer: crash` key with its count
+and directory, and a later crash whose report names a place files beside
+it.
 
 A worker that the run's stop signal ended is no failure. One memory cause
 can appear as `libfuzzer: oom` or as `worker: out of memory`. The
@@ -1660,6 +1756,7 @@ it holds every finding and the missed control's `control/`.
 | 2 | refused arguments, a root or archive path with a byte outside `A-Za-z0-9/._=,-`, a root inside the archive, a root that [the host requirements](#host-requirements) refuse, a cgroup root path that is relative, holds a `..` component or holds a non-printable byte, an archive inside the root, an archive that verification rejects, an archived worker that refuses the merge probe, workers whose summed limits reach a limit of the cgroup root or of an ancestor, or a control worker that printed no `inline 8-bit counters` line: the archive's worker has no coverage counters |
 | 3 | another command holds the root or the cgroup root |
 | 4 | a held record: a swap record or corpus directories that step 1 refuses, a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory or that left its name during its intake, a symlink at `failures/`, `corpus/`, `corpus.new/`, `corpus.intake/` or a run's directory where intake opens it, a `findings.jsonl` that is no regular file of one link, a `control/` that another entry replaced during the control, a `runs/N` that another entry replaced while a worker or the merge ran, a `failures/ID.tmp` that another entry replaced while its rerun ran, a failure's claim, input or bundle that changed between two of intake's reads, a key whose publication was refused earlier in the run, a file an earlier run left in `corpus.intake/` whose name the corpus holds, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
+| 4 | the run would have exited 0 and its standard output could not be written. Standard error holds `campaign: standard output:` and the system's error. A run that ends with another code keeps it and prints that line too. The unit's `Restart=on-success` starts no next run behind it |
 
 ## Run a supervised campaign
 
@@ -2067,9 +2164,66 @@ process inside the delegated cgroup:
 campaign findings --state "$STATE"
 campaign triage --state "$STATE" --from-run <finding> --step replay   # or rerun, reduce
 campaign dispose --state "$STATE" --finding <finding> \
-  --disposition resolved --evidence "fixed in <commit>"               # or harness, release-blocker
-campaign report --state "$STATE"
+  --disposition resolved \
+  --evidence "fixed in 3f2a9c1d, replay passes on build 7be0"        # or harness, release-blocker
+campaign report --state "$STATE" | jq '{release_blockers, regression_candidates}'
 ```
+
+`report` prints one JSON object of many members; read it by member, as
+the `jq` line does. The line's exit status is `jq`'s: a `report` that
+fails prints `campaign report:` and its reason on standard error and
+nothing on standard output, so a script checks the command's own status
+(`set -o pipefail`) before it reads the lists. `release_blockers` lists
+the findings that block a release, and `regression_candidates` the
+candidates triage published for a reproduced or reduced finding.
+`profiles` holds one row for each declaration, a profile of one build
+under one set of frozen counts, so one profile name can stand in several
+rows, and a row whose profile no verified listing declares stands there
+too. `unqualified` repeats the rows of `profiles` whose `qualified` is
+false, an undeclared row among them. An empty `unqualified` says that
+every row this report returned is qualified; it says nothing of a held
+declaration or of a state with no row.
+
+A finding's `<finding>` is the attempt it names. That attempt's files
+stand in `attempts/<xx>/<job>/<nnnn>/` of the state directory: the
+records `intent`, `started` and `finished`, the launcher's
+`launcher.stdout` and `launcher.stderr`, and under `artifacts/<attempt>/`
+the artifact record `artifact`, the frozen `manifest`, the run's `bundle`
+where it kept one, and `<phase>.stdout` and `<phase>.stderr` of each
+worker phase, as `run.stderr` and `inspect.stdout`. `collect` removes the
+bulk of a settled attempt, as below.
+
+Each `dispose` appends one numbered disposition to the finding and
+changes no earlier one. A finding is resolved while its latest
+disposition is `resolved`; a later `harness` or `release-blocker` ends
+that. An unresolved finding blocks release where its kind is `violation`,
+`panic` or `abort`, or where any of its dispositions is
+`release-blocker`, whatever its kind; a `watchdog`, `truncated` or
+`harness` finding blocks none by default. `harness` records a harness
+result, as the class table of `docs/agents/simulation.md` names one: it
+resolves nothing, and the report gives an ordinary attempt no credit
+while its finding's history holds one. Read the effective decision in a
+row's `blocker` and in `release_blockers`, which also list held rows and
+attempts whose outcome is not yet captured. A `resolved` disposition
+refuses evidence that holds a placeholder such as `<commit>` or
+`<path>`, with exit 2, and writes nothing: name the commit, the path or
+the run itself.
+
+`triage` prints each step's status. A reduce step that reached the
+worker and ended `unreducible` holds the worker's first standard-error
+line, cut to 256 bytes, in the `reason` of the step's artifact record
+under `triage/<finding>/steps/<nnnn>/`; a first line that is empty or no
+UTF-8 text leaves the fixed reason alone.
+
+`campaign status` joins findings that hold no failure identity into one
+failure group where their artifact records name one build: `panic`
+findings whose reason names one place of the form
+`<file>:<line>:<column>`, and `watchdog` findings of one profile. Such a
+group carries `build`, `reason` and, for a `panic` group, `place`; the
+three are null in every other group. A `panic` finding whose reason
+names `an unknown location` or no such place, a finding whose record
+names no build and a finding of any other kind keep a group of their
+own, and a finding with an identity stays in its identity group.
 
 `campaign collect --state "$STATE"` frees space. It removes empty probe
 directories and redundant finished admission probes whose reservation and
@@ -2300,6 +2454,7 @@ records and probes subtract from both, as step 3 states.
 | 2 | arguments or an input record were refused |
 | 3 | another controller holds the state directory, or another sweep holds the sweep's root, or another sweep or a fuzz run holds its cgroup root |
 | 4 | a record or the store is held, or `admit`, `calibrate`, `collect` or `dispatch` reached the scan bound or `backlog`, or `dispatch` exhausted an artifact limit after an empty completed collect pass; `dispatch` records the attempts it was running before it exits. Inspect before retrying |
+| 4 | the command would have exited 0 and its standard output could not be written: a full device, a pipe with no reader or another failed write. Standard error holds one line that names the stream and the system's error, as in `campaign: standard output: No space left on device (os error 28)`. What the command did stands: a sweep's totals are in `sweep.json`, and `sweep-status` prints them again. A command that ends with another code keeps it and prints that line too |
 
 `campaign fuzz` has [its own table](#fuzz-the-archived-worker).
 
@@ -2312,5 +2467,6 @@ records and probes subtract from both, as step 3 states.
 | 2 | refused arguments or inputs |
 | 3 | the archive build failed; for `sim archive`, this includes a workspace root that holds no `Cargo.lock` |
 | 4 | the run ended without a complete result; for `sim archive`, the archive earns no use |
+| 4 | `sim archive` would have exited 0 and its standard output could not be written; standard error holds `campaign: standard output:` and the system's error. A launch that stored its artifact record keeps its class as its exit code, since the supervisor reads that code beside the record, and prints the same line |
 | 5 | a signal stopped the run |
 | 6 | the run outlived its watchdog |

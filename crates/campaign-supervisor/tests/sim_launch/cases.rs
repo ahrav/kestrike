@@ -588,6 +588,35 @@ pub(crate) fn the_gate_starts_the_verified_worker_behind_a_replaced_name() {
 
 /// A summary claiming credit with no decision exits 4 although the
 /// worker exits 0.
+pub(crate) fn a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written() {
+    let case = Case::new("counting-unwritten");
+    let (archive, _) = archive();
+    let manifest = case.manifest();
+    let args = case.run_args(archive, &manifest, &["--run-id", "attempt-1"]);
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the full device opens");
+    let ended = case
+        .command(&args)
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("campaign starts");
+    assert_eq!(
+        String::from_utf8_lossy(&ended.stderr),
+        "campaign: standard output: No space left on device (os error 28)\n"
+    );
+    let dir = case.dir.join("artifacts/attempt-1");
+    let view = View::open(&dir).expect("the artifact directory opens");
+    let name = Name::new("artifact").expect("a name");
+    let stored = view
+        .read_record::<Artifact>(view.root(), &name)
+        .expect("the record reads")
+        .expect("the launch stored its record");
+    assert_eq!(stored.record().class.as_str(), "counts");
+    assert_eq!(ended.status.code(), Some(0));
+}
 pub(crate) fn counts_with_no_decision_is_incomplete() {
     let one = Case::new("one-decision");
     let printed = summary(&[("decisions: 61", "decisions: 1")]);
@@ -2768,6 +2797,53 @@ pub(crate) fn unreducible_inputs_and_passing_reruns_have_distinct_statuses() {
             assert_eq!(comparison.candidate, None);
         }
     }
+}
+pub(crate) fn an_unreducible_reason_carries_the_workers_first_standard_error_line() {
+    let failure = "the worker could not reduce the reproduced failure";
+    let long = format!("{}\u{e9}b", "a".repeat(255));
+    for (name, stream, reason) in [
+        (
+            "says-why",
+            &b"reduce: the scenario holds one record\nsecond line\n"[..],
+            format!("{failure}: reduce: the scenario holds one record"),
+        ),
+        ("says-nothing", b"", failure.to_owned()),
+        ("says-no-text", b"\xff\xfe\n", failure.to_owned()),
+        (
+            "says-much",
+            long.as_bytes(),
+            format!("{failure}: {}", "a".repeat(255)),
+        ),
+    ] {
+        let (case, source) = triage_case(name, true);
+        case.plan("reduce.exit", "1")
+            .plan("reduce.nobundle", "")
+            .plan("reduce.out", "");
+        fs::write(case.dir.join("reduce.err"), stream).expect("the plan is written");
+        let ended = case.ended(self::output(triage_command(&case, &source, "reduce")));
+        let artifact = ended.class(1, "complete");
+        let comparison = artifact.comparison.as_ref().expect("comparison");
+        assert_eq!(comparison.status.as_str(), "unreducible", "{name}");
+        assert_eq!(ended.reason(), reason, "{name}");
+    }
+
+    let (case, source) = triage_case("panic-says-why", false);
+    case.plan("inspect-original.out", &truncated_summary())
+        .plan(
+            "panic-original.out",
+            "run: the run panicked at src/x.rs:1:1: boom\n",
+        )
+        .plan("panic-original.exit", "3")
+        .plan("reduce.exit", "1")
+        .plan("reduce.out", "")
+        .plan("reduce.nobundle", "")
+        .plan("reduce.err", "reduce: no shorter history panics\n");
+    let ended = case.ended(self::output(triage_command(&case, &source, "reduce")));
+    ended.class(1, "complete");
+    assert_eq!(
+        ended.reason(),
+        "the worker could not reduce the reproduced panic: reduce: no shorter history panics"
+    );
 }
 pub(crate) fn a_disappearing_replay_input_is_incomplete() {
     let (case, source) = triage_case("unreadable-replay", true);
