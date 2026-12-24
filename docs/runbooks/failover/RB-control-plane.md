@@ -39,8 +39,9 @@
   ([the reconciler guide](../../agents/reconciler.md#exit-codes)).
 - A restarted service forgets its process memory: exposure clocks, dwells, the warm-up hold and the directory
   succession chain start again, and tick numbers count from 1. A volume's run of `error` observations starts
-  again with them, so one volume that stays lost pages `volume-lost` once for each start: `part.volumes.lost`
-  reads 0 on the new run's first status, which is the run's own count and no sign that the volume came back
+  again with them: `part.volumes.lost` reads 0 until the new run's `loss_ticks`-th complete volume listing in a
+  row, the second by default. That count is the run's own and no sign that the volume came back, and one volume
+  that stays lost can page `volume-lost` once for each start
   ([the device guide](RB-route-device.md) holds the whole reading).
 
 ### Step 1: Tell an outage from a stopped service

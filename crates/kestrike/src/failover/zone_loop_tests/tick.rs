@@ -1909,6 +1909,18 @@ fn a_volume_that_stays_lost_across_a_restart_of_the_loop_fires_volume_lost_once_
     assert_eq!((inputs.len(), refused), (12, vec![]));
     let fired = evaluate(&row(&catalog(), "volume-lost"), &inputs, Deltas::ResetAware);
     assert_eq!(fired.len(), 2);
+    let mut undelivered = inputs;
+    undelivered.remove(6);
+    let fired = evaluate(
+        &row(&catalog(), "volume-lost"),
+        &undelivered,
+        Deltas::ResetAware,
+    );
+    assert_eq!(
+        fired.len(),
+        1,
+        "the evaluator accepted no status of the second run that counts none lost"
+    );
 }
 
 fn lost_counts_across_refused_directories(
@@ -1942,6 +1954,7 @@ fn lost_counts_across_refused_directories(
         let part = (fixture.zone)
             .tick(directory, &mut fixture.world, now_us)
             .part;
+        assert_eq!(part.flags.store, !held, "step {step}");
         parts.push(part);
     }
     let lost = (parts.iter())
@@ -1956,11 +1969,13 @@ fn a_volume_that_stays_lost_fires_volume_lost_once_through_ticks_whose_directory
     let lost = (super::observe::error(), super::observe::error());
     for succession in [false, true] {
         for refused in [&[4][..], &[4, 5], &[4, 5, 6]] {
-            let (counts, fired) = lost_counts_across_refused_directories(refused, succession, lost);
+            let counted = lost_counts_across_refused_directories(refused, succession, lost);
+            let read_lost = |step: u64| u32::from(step > 0 && !refused.contains(&step));
+            let expected: Vec<u32> = (0..12).map(read_lost).collect();
             assert_eq!(
-                fired, 1,
-                "one volume, lost on every tick, refused on {refused:?} (succession {succession}): lost counts \
-                 {counts:?}"
+                counted,
+                (expected, 1),
+                "one volume, lost on every tick, refused on {refused:?} (succession {succession})"
             );
         }
     }
@@ -1986,4 +2001,36 @@ fn a_volume_that_changes_state_under_a_refused_directory_counts_by_the_listings_
             "a volume that turned lost under the refusal (succession {succession})"
         );
     }
+}
+
+#[test]
+fn a_volume_a_complete_listing_shows_recovered_under_a_failed_store_read_confirms_its_next_loss_anew()
+ {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::report::status::health_at;
+    use crate::storage::store::sim::Arm;
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    let error = super::observe::error();
+    let shown = [error, error, super::observe::in_use(), error, error];
+    let mut parts = Vec::new();
+    for (step, condition) in (0..).zip(shown) {
+        fixture.world.volume(volume(1), condition);
+        let unread = step == 2;
+        if unread {
+            fixture.store.schedule(Arm::Unavailable);
+        }
+        let part = tick(&mut fixture, START + (200 + step * 10) * S).part;
+        assert_eq!(
+            (part.flags.volumes, part.flags.store),
+            (true, !unread),
+            "step {step}"
+        );
+        parts.push(part);
+    }
+    let lost: Vec<u32> = (parts.iter())
+        .map(|part| part.volumes[health_at(Some(Health::Lost))])
+        .collect();
+    assert_eq!(lost, [0, 1, 0, 0, 1]);
+    assert_eq!(fired_on_parts("volume-lost", &parts), 2);
 }

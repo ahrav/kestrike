@@ -32,7 +32,8 @@
 //!   the kept active volume in state `error`, an impaired or unjudged health result for that volume counts as lost
 //!   and clears the shard's entry. A judgement
 //!   that reads the volume lost keeps the entry with its flag clear. A tick that cannot read the shard keeps the
-//!   entry and sets its flag.
+//!   entry and sets its flag while its volume listing failed or shows the kept volume in state `error`, and drops
+//!   the entry when its complete listing shows that volume in another state.
 //! - The [`Memory`] keeps, per shard with an exception row, the loop time it was first observed in its class (for a
 //!   served shard, served and past its target), per stale host and shard the loop time it was first observed
 //!   stale, and per shard of ENROLLING-PAST the loop time its run began, and drops every entry the tick left out but
@@ -93,7 +94,8 @@ pub struct Memory {
     /// whose runs fit the list's capacity allocates nothing for them.
     spare: Vec<(Shard, u64)>,
     /// LOST-CARRIED: per shard, the active volume its last judgement read lost, and whether the shard has passed a
-    /// tick since that judgement whose volume listing failed or that could not read the shard.
+    /// tick since that judgement whose volume listing failed or that could not read the shard. A tick that could
+    /// not read the shard drops the entry when its complete listing shows the volume out of state `error`.
     lost: BTreeMap<Shard, (VolumeId, bool)>,
 }
 
@@ -427,7 +429,9 @@ impl<'a> Builder<'a> {
             });
         }
         let Some(records) = records else {
-            if let Some(&(volume, _)) = self.memory.lost.get(&status.shard) {
+            if let Some(&(volume, _)) = self.memory.lost.get(&status.shard)
+                && (!self.part.flags.volumes || self.errored.contains(&volume))
+            {
                 self.lost.insert(status.shard, (volume, true));
             }
             return class;

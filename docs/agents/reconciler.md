@@ -305,19 +305,27 @@ Two readings wait on a tick that leaves a shard unread:
   health, so `volume-lost` keeps one firing across a run of failed
   listings and the one complete listing behind it for a volume that stays
   in state `error`. A tick whose directory file the loop refuses reads no
-  shard and no listing, and carries the kept volume the same way: its
-  status counts none lost beside `zones.flags.store` false, which the
-  row's guard skips, and the first complete listing behind the refusal
-  counts the kept volume lost while it shows state `error`. A failed
+  shard and no listing: its status counts none lost beside
+  `zones.flags.store` false, which the row's guard skips, and the first
+  complete listing behind the refusal counts the kept volume lost while
+  it shows state `error`. The carry covers that one listing: at the
+  default `loss_ticks` of 2 the loop's own judgement reads lost again on
+  the next one, and with a higher `loss_ticks` the row can fire again for
+  the same volume. A failed
   listing or a refused directory file right behind that complete listing
   finds no kept volume and counts none lost, so the row can fire again
   for the same volume. A loss that begins while the directory file stands
-  refused pages only once the file is admitted again, on the second
-  complete listing behind it; until then the tickets `sources-unread`,
-  `instances-unread` and `volumes-unread` are the sign. Each start of the service counts a volume's
-  `error` observations from its own first complete listing, so one
-  volume that stays lost pages once for each start: a count of 0 on a
-  run's first status is the run's own, and no sign that the volume came
+  refused pages only once the file is admitted again, on the
+  `loss_ticks`-th complete listing in a row behind it; until then the
+  tickets `sources-unread`, `instances-unread` and `volumes-unread` are
+  the sign. Each start of the service counts a volume's
+  `error` observations from its own first complete listing, so a run
+  counts none lost until its `loss_ticks`-th complete listing in a row.
+  The firing ends, and the volume pages again, where the evaluator
+  accepts one of those statuses that counts none lost beside
+  `zones.flags.store` true. So one volume that stays lost can page once
+  for each start, and a count of 0 early in a run is the run's own and no
+  sign that the volume came
   back ([the device guide](../runbooks/failover/RB-route-device.md) holds
   the whole reading). A volume that left state `error`
   counts by that listing's judgement at once, and a loss that begins while
