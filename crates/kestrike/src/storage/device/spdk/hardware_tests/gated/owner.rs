@@ -21,6 +21,8 @@
 //!   to read `Bound` before submitting the open record.
 //! - FALLBACK: The gated tenure runs through [`incarnate`], which settles a bring-up that ended short of `Live`
 //!   with one call of the cold fallback.
+//! - NAMESPACE-FIRST: A tenure calls [`time_namespace::check`] on its source ahead of its preflight, its clock
+//!   readings and its store requests. A refusal ends the tenure with the refusal's text as its code.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -71,7 +73,7 @@ use crate::host::incarnation::{
 use crate::host::link::Status;
 use crate::host::recover::Role;
 use crate::host::serve::{Attachment, Endpoint};
-use crate::host::{Exit, HostGate, Inputs, Lane, Refusal};
+use crate::host::{Exit, HostGate, Inputs, Lane, Refusal, Rerun, time_namespace};
 use crate::net::link::Faults;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::net::{Keys, OwnerConfig, PacketPool};
@@ -298,6 +300,7 @@ pub(crate) struct Gated<'g> {
     pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
     pub(crate) clock_us: &'g dyn Fn() -> Option<u64>,
     pub(crate) timed: &'g dyn Fn() -> bool,
+    pub(crate) time: &'g time_namespace::Source<'g>,
     pub(crate) publish: &'g Publisher<'g>,
     pub(crate) launch: Option<String>,
 }
@@ -666,6 +669,11 @@ fn exit_reason(exit: &Exit) -> Option<String> {
     }
 }
 
+fn time_refused(refused: &time_namespace::Refused, exit: &Exit) -> Ending {
+    let why = exit_reason(exit).unwrap_or_else(|| format!("Exit::{exit:?}"));
+    Ending::named(&refused.to_string())(why)
+}
+
 pub(super) fn records(
     (shard, holder, namespace): (Shard, &Holder, Namespace),
     sized: &Sized,
@@ -848,6 +856,10 @@ fn refused(
         Cause::Open(reason) if fallen.is_some() && !matches!(exit, Exit::Fault(_)) => {
             let why = exit_reason(exit).or_else(|| Some(exit_code(exit)));
             (reason.to_string(), why)
+        }
+        Cause::TimeNamespace(namespace) => {
+            let Ending { code, reason, .. } = time_refused(&namespace, exit);
+            (code, reason)
         }
         _ => {
             let why = exit_reason(exit).or_else(|| refusal.map(|refusal| format!("{refusal:?}")));
@@ -1242,6 +1254,9 @@ where
     R: CellRig<'a>,
     W: Inside<'a, R>,
 {
+    if let Err(refused) = time_namespace::check(gated.time) {
+        return Err(time_refused(&refused, &Exit::Rerun(Rerun::TimeNamespace)));
+    }
     let gate = HostGate::qualified();
     let Checked {
         limits,
@@ -1498,7 +1513,7 @@ where
         sink: &mut discarded,
         opens: &mut unprinted,
         patience_us: gated.patience_us,
-        time: &crate::host::time_namespace::Source::host(),
+        time: gated.time,
     };
     // The tests' hooks at the points inside the incarnation, and what the tenure reads of three of them. Like the
     // agent's caller, the gated owner takes a handed final status from its link's cell, at the hand-over: only a

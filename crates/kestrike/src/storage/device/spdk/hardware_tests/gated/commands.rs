@@ -1027,6 +1027,7 @@ fn tenure(
     };
     let intake = || (readying.borrow().as_ref()).is_some_and(Readying::confirmed);
     let timed = || in_host_time(Path::new("/proc")).unwrap_or(false);
+    let time = crate::host::time_namespace::Source::host();
     let mut rig = Spdk {
         lock: &lock,
         host: Host::system(),
@@ -1066,6 +1067,7 @@ fn tenure(
         ticks_ns: &ticks,
         clock_us: &clock_us,
         timed: &timed,
+        time: &time,
         publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
     };

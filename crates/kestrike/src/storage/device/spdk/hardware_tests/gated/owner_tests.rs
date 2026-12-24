@@ -230,6 +230,7 @@ pub(super) struct Run<'r> {
     pub(super) opened: &'r dyn Fn(&Setup),
     pub(super) ticks_ns: &'r dyn Fn() -> Option<u64>,
     pub(super) timed: bool,
+    pub(super) time: crate::host::time_namespace::Source<'static>,
     pub(super) clock_us: &'r dyn Fn() -> Option<u64>,
     pub(super) publish: &'r Publisher<'r>,
     pub(super) shape: Shape,
@@ -262,6 +263,7 @@ impl Run<'_> {
             opened: &|_| {},
             ticks_ns: &boot_ticks,
             timed: true,
+            time: crate::host::time_namespace::Source::INITIAL,
             clock_us: &super::super::cell::measure::clock_us,
             publish: &put,
             shape: shape(),
@@ -340,6 +342,7 @@ where
                 ticks_ns: run.ticks_ns,
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
+                time: &run.time,
                 publish: run.publish,
                 launch: run.launch.clone(),
             },
@@ -731,6 +734,69 @@ fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
 }
 
 const AHEAD_OF_THE_STORE: [&str; 4] = ["local", "pair", "sizing-pattern", "store"];
+
+#[test]
+fn a_tenure_outside_the_initial_time_namespace_ends_ahead_of_its_preflight_its_clocks_and_its_store()
+ {
+    use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
+    let other = PROC_TIME_INIT_INO + 1;
+    let unread = io::ErrorKind::PermissionDenied;
+    let refusals = [
+        (Source::reading(other), Refused::Other { inode: other }),
+        (
+            Source::unreadable(unread),
+            Refused::Unverified { kind: unread },
+        ),
+    ];
+    for (time, refused) in refusals {
+        let setup = owner_setup();
+        assert!(no_store(&setup), "premise: the setup holds no store");
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, drivers) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let readings = Cell::new(0);
+        let ticks = || {
+            readings.set(readings.get() + 1);
+            boot_ticks()
+        };
+        let clock = || {
+            readings.set(readings.get() + 1);
+            super::super::cell::measure::clock_us()
+        };
+        let run = Run {
+            time,
+            ticks_ns: &ticks,
+            clock_us: &clock,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+        let code = refused.to_string();
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.stopped),
+            (Opened::Refused, code.as_str(), &Stopped::Clean)
+        );
+        assert_eq!(
+            tenured.reason.as_deref(),
+            Some("Exit::Rerun(TimeNamespace)")
+        );
+        assert_eq!(
+            (doubled.issues.get(), readings.get()),
+            (0, 0),
+            "the preflight's call and the clock readings"
+        );
+        assert!(no_store(&setup), "the store's directory");
+        assert!(
+            absent(&setup.state.join("cell-gated.1")),
+            "the start record"
+        );
+        assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+        let open = record(&setup, "cell-open.1");
+        assert_eq!(
+            (&open["open"], &open["reason_code"]),
+            (&"refused".into(), &code.into())
+        );
+    }
+}
 
 #[test]
 fn a_store_with_no_volume_record_of_the_bound_volume_is_refused_absent_with_no_driver() {

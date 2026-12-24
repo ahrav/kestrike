@@ -2,11 +2,12 @@ use super::{Ending, HANDED, LANE_UNWOUND, Stopped, ended_of, refused};
 use crate::failover::report::Phase;
 use crate::failover::restart::tests::volume_id;
 use crate::failover::retire::Target;
-use crate::host::Exit;
 use crate::host::cause::Cause;
 use crate::host::fallback::Fallback;
 use crate::host::incarnation::Fell;
 use crate::host::link::Status;
+use crate::host::time_namespace::Refused;
+use crate::host::{Exit, Rerun};
 use crate::storage::store_tests::shard;
 use crate::storage::{AttachError, LoadCause, LoadRefusal, OpenReason};
 
@@ -46,6 +47,34 @@ fn a_refused_volume_attach_is_coded_by_its_fault_and_a_held_load_by_its_open_rea
     assert_eq!(
         (ending.code.as_str(), ending.reason.as_deref()),
         ("LoadRefusal::StaleWrite cause=Saved", Some("Exit::Held"))
+    );
+}
+
+#[test]
+fn an_incarnation_its_time_namespace_check_refused_is_coded_by_the_refusal_s_text_with_its_exit() {
+    let refusal = Refused::Unverified {
+        kind: std::io::ErrorKind::PermissionDenied,
+    };
+    let ended = |exit: Exit| {
+        let cause = Cause::TimeNamespace(refusal);
+        refused((&exit, cause, None), (None, Ok(())), (None, None, None))
+    };
+    let text = refusal.to_string();
+    let ending = ended(Exit::Rerun(Rerun::TimeNamespace));
+    assert_eq!(
+        (ending.code.as_str(), ending.reason.as_deref()),
+        (text.as_str(), Some("Exit::Rerun(TimeNamespace)"))
+    );
+    assert!(matches!(ending.stopped, Stopped::Clean));
+    let ending = ended(Exit::Rerun(Rerun::Unwound));
+    assert_eq!(
+        (ending.code.as_str(), ending.reason.as_deref()),
+        (text.as_str(), Some("Exit::Rerun(Unwound)"))
+    );
+    let ending = ended(Exit::Fault("lane".to_owned()));
+    assert_eq!(
+        (ending.code.as_str(), ending.reason.as_deref()),
+        (text.as_str(), Some("lane"))
     );
 }
 
