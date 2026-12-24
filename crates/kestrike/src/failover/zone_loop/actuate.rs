@@ -762,7 +762,7 @@ fn writes(step: &Step) -> bool {
 fn due(view: &ZoneView, (shard, volume): (Shard, VolumeId)) -> bool {
     let listed = view.shards.iter().any(|held| held.shard == shard);
     match records(view, shard) {
-        Some(held) => held.record.active != volume,
+        Some(held) => held.record.active != volume && held.record.storable(),
         None => !listed,
     }
 }
@@ -846,16 +846,21 @@ pub(super) struct Tick<'a> {
     pub(super) ended: BTreeSet<(Shard, Host)>,
     pub(super) fresh: BTreeMap<VolumeId, Vec<String>>,
     pub(super) named: BTreeSet<Shard>,
+    /// The shards whose named standby the survey read silent (SILENT-STANDBY in `zone_loop::silent`).
+    pub(super) silent: &'a BTreeSet<Shard>,
 }
 
 impl Tick<'_> {
     /// The loss evidence a reservation or a release of `shard`'s census entry takes for `host`: the host reads
-    /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`), or
-    /// this call ended its attach of the shard's active volume.
+    /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`),
+    /// the survey read it as the shard's silent standby (SILENT-STANDBY), or this call ended its attach of the
+    /// shard's active volume.
     fn lost(&self, shard: Shard, host: Host) -> bool {
         let held = records(self.view, shard);
         let yields = held.is_some_and(|held| drained(self.view, held, host));
-        lost(self.view, host) || yields || self.ended.contains(&(shard, host))
+        let named = held.is_some_and(|held| held.record.standby == Some(host));
+        let silent = named && self.silent.contains(&shard);
+        lost(self.view, host) || yields || silent || self.ended.contains(&(shard, host))
     }
 }
 
@@ -880,7 +885,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
     /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
     /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
-    /// `Plan::capped` and an `Alarm(Fence)` for each `Detach` in `Plan::relisted`.
+    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, an `Alarm(Fence)` for each
+    /// `ReleaseAttach` in `Plan::unlisted` whose fence stands at or past its deadline (`ZoneLoop::unlisted`), and an
+    /// `Alarm(Fence)` for each owner in `Plan::nominated` whose held `End` reaches or exceeds its fence deadline
+    /// (`ZoneLoop::held_ends`).
     ///
     /// # Errors
     ///
@@ -912,6 +920,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             ended: BTreeSet::new(),
             fresh: BTreeMap::new(),
             named: BTreeSet::new(),
+            silent: survey.silent(),
         };
         let config = self.bounds.config();
         let mut budget = Budget {
@@ -1045,6 +1054,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(reason) => Verdict::Alarm(reason),
                 None => self.failed(ReconcileError::Conflict),
             };
+            self.count(step, verdict, None, None);
+            lines.push(Outcome {
+                step,
+                verdict,
+                reply: None,
+                reclaim: None,
+                replaced: None,
+            });
+        }
+        let unlisted = survey.plan().unlisted.iter().copied();
+        let mut overdue: Vec<Step> = unlisted
+            .filter(|&step| self.unlisted(&tick, step))
+            .collect();
+        let ended = |step| {
+            let mut done = outcomes.iter().flatten();
+            done.any(|outcome| outcome.step == step && outcome.verdict == Verdict::Advance)
+        };
+        let held = self.held_ends(&tick, &survey.plan().nominated);
+        overdue.extend(held.into_iter().filter(|&step| !ended(step)));
+        for step in overdue {
+            let verdict = Verdict::Alarm(Reason::Fence);
             self.count(step, verdict, None, None);
             lines.push(Outcome {
                 step,
@@ -1944,7 +1974,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(read) => read.into_value(),
             Err(error) => return (self.failed(error.into()), None),
         };
-        let shared = tenure.reach == Reach::Shared;
+        let shared = tenure.reach == Reach::Shared && tenure.storable();
         if Target::of(&tenure) != target || tenure.active != volume || !shared {
             return (Verdict::Wait(Reason::Moved), None);
         }
