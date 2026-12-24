@@ -1392,7 +1392,7 @@ fn a_line_feed_comes_on_an_empty_status_end_and_one_alone_stands_unread() {
     let words = ["3", "4", "sleep", "30"];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
     let began = Instant::now();
-    let read = hold.read_within(Duration::from_secs(2), |bytes| bytes.len() >= 6);
+    let read = hold.read_within(PROMPT, |bytes| bytes.len() >= 6);
     let took = began.elapsed();
     assert_eq!(
         read.as_deref(),
