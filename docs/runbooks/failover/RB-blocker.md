@@ -377,9 +377,12 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
   it shows on the device read of this step's Action alone; a later judgment of each path can read it. A parked
   restart issues only role reads, and its park ends as the item on a park under
   [What the code does](#what-the-code-does) lists. One of those ends is a role read
-  that fails on a store client that has withdrawn, which ends the process as a rerun (`wait` and `wait_with` in
-  `host/serve.rs`). That rerun runs the restart again, its Report #1 judges the holder, and the entry then
-  reads that rerun's check, which step 3 routes. A tenure withdrawn `unheld` keeps its poll's cadence, with a
+  that fails on a store client that has withdrawn, which ends the park with a rerun request (`wait` and
+  `wait_with` in `host/serve.rs`). A park's end starts no process. Where a next incarnation starts and its role
+  read gives the restart role, its Report #1 judges the holder. A restart that refuses `unheld` again parks, and
+  the host code of this tree publishes no report entry for that park (`restart_exit` and `held_status` in
+  `host/recover.rs`), so an absent entry shows no outcome: route by step 3 an entry that a later report
+  carries. A tenure withdrawn `unheld` keeps its poll's cadence, with a
   Report and a listing read for each poll, until one retires or deposes (POST-WITHDRAWAL-POLL in
   `failover/poll.rs`), so a later poll judges a holder that appears; the rest of this Deviation reads its
   outcomes. The stop and restart of an owner process is `TBD - BLOCKS EXECUTION`. Escalate to

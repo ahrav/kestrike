@@ -75,7 +75,8 @@ When the named owner's attach of the active volume has ended, whichever write na
 and publishes nothing behind its `Starting` status; no row names it. One case differs. Where the record of the
 active volume names another shard while the shard record names this host owner and the volume active, the
 recovery by a fresh host that this section states does not hold: a survey that shows the name plans no attach
-step and no step of the shard's enrollment, and a takeover whose step 1 reads the name refuses. The park
+step and no step of the shard's enrollment, and a takeover whose step 1 reads the name refuses. The two
+counts read no shard name of a volume's record (`need_of`), so both can stay counted meanwhile. The park
 takes a parked status where its incarnation's role read or its own first role read returned the two records
 so, and the agent's silence rule sets aside a process whose parked status the agent took
 ([RB-handoff](RB-handoff.md#an-active-volume-whose-record-names-another-shard) gives the reads and the act).

@@ -639,6 +639,10 @@
   shard row reads `overdue` once its exposure is past `standby_target_us`, 600 s unless `{config}` sets it; that
   bound is no bound of the gate.
 - **Deviation:** the target refuses `Local::Ended`: see [a transfer to an ended target](#a-transfer-to-an-ended-target).
+  The shard record names the target owner and the target's entry does not read `serving`, with or without that
+  refusal: read the shard record and the record of its active volume, and where the volume's record names
+  another shard follow [its branch](#an-active-volume-whose-record-names-another-shard). A record that cannot
+  be read or decoded is unknown, and no clean pair.
   The target serves at `E + 1` without its own bump: the gate grades it `Takeover`; escalate.
   The target's entry at the record's tenure reads `entries.recovery.kind` `takeover`, at `E + 1` or above: the
   target holds the shard by a takeover, not by the transfer, and the gate grades it `Takeover` and keeps the action's
@@ -827,7 +831,10 @@ The reads that show the state: read the shard record, `shard#<shard>`, and the r
 [reading a store record](README.md#reading-a-store-record) states. The state stands where the shard record's
 `owner:` line names the parked process's host and the volume record's `shard:` line names a shard other than
 the one read. A volume record whose `shard:` line reads `none`, or names the shard read, is outside this
-branch. The two are separate reads of two items. They show the records as each was read, and neither what the
+branch, and a cleared name alone does not return the case to the paragraph above. Where that record's `state:`
+line reads `retired` or `deleted` while the shard record names the volume active, the two records contradict
+each other as well (`VolumeMismatch::RetiredNamedActive` of `volume_state`): escalate it by the act below.
+The two are separate reads of two items. They show the records as each was read, and neither what the
 park took at its own reads nor what the agent holds. A parked status with no entry seals no entry in a host
 report, so a report shows neither. This branch needs no further read.
 
@@ -840,11 +847,14 @@ operator's act: its first role read that returns both records with a volume reco
 none clears the parked status and ends the park `Rerun::RoleChanged`, whatever role that read returns. A park
 reads its role once a view period, and a read that fails on a usable store client keeps it. A park that took
 no status for the name does not end on the name's leaving: it ends as
-[RB-blocker](RB-blocker.md#what-the-code-does) lists for every park. The end of a park starts no process and
+[RB-blocker](RB-blocker.md#what-the-code-does) lists for every park. A correction of the shard record alone,
+to another owner or another active volume, leaves the name on this volume's record and ends neither park by
+itself. The end of a park starts no process and
 recovers nothing. The start of a next incarnation is its supervisor's act, and no supervisor ships on this
 tree; an operator's stop and start of an owner process reads `TBD - BLOCKS EXECUTION`. The agent keeps the
 last status it took of the volume until a later status of the volume replaces it or a sync drops the row
-(`receive` and `sync` in `host/agent.rs`). So a `Parked` row can outlast its park, and a park that ended ahead
+(`receive` and `sync` in `host/agent.rs`). So a `Parked` row can outlast its park, and the agent reads no
+silence from the ended process while it holds that row. A park that ended ahead
 of the agent's first take of a parked status leaves the `Starting` row under the silence rule. A next
 incarnation reads its role anew and runs the sequence that role selects, and this branch predicts no outcome
 of it.
