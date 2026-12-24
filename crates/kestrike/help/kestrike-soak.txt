@@ -1,14 +1,28 @@
 kestrike-soak
 kestrike-soak --help
+kestrike-soak --version
 
 Runs the bound soak of the volume the state directory's mappings record, or,
 with KESTRIKE_DEVICE_ACCEPTANCE set, the device acceptance mode. The program
 reads its inputs from the environment. Its command line takes one word,
---help or -h, which prints this text. Any other word, and a second word,
-ends the program with exit status 2 and one line on standard error that
-names the first word it refuses. The program reads its command line ahead of
-either mode: ahead of the mappings, the receipt, the state directory's lock
-and any device step.
+--help or -h, which prints this text, or --version or -V at any place among
+its words, which answers ahead of the help and of every refusal. On a
+command line with neither --version nor -V, any other word, and a second
+word, ends the program with exit status 2 and one line on standard error
+that names the first word it refuses. The program reads its command line
+ahead of either mode: ahead of the mappings, the receipt, the state
+directory's lock and any device step.
+
+--version or -V prints `kestrike-soak <revision>` on standard output, then
+one line for each format the program reads or writes,
+`family=<name> reads=<low>-<high> writes=<low>-<high>`. A line holds
+`reads=` for a format the program reads and `writes=` for one it writes,
+each with the lowest and the highest version, which are equal for one
+version. `<revision>` is the commit the build recorded, with `-dirty` behind
+it where a tracked file of the built tree differed from that commit. A build
+whose command gave no revision prints `kestrike-soak unrecorded` with the
+same format lines and names the build's variable on standard error. The help
+of `kestrike-bind` gives the build command that records the revision.
 
 The soak run:
 
@@ -188,7 +202,9 @@ Exit status, each with what stands behind it:
   0  The soak run drained with no failure, and the receipt holds the run's
      lines. In the device acceptance mode the driver attached and its
      record accepts every supply, and the record stands on standard
-     output. For --help or -h, this text stands on standard output.
+     output. For --help or -h, this text stands on standard output. For
+     --version or -V, the answer of a build that recorded a revision stands
+     on standard output.
   1  The soak run recorded a failure, a failed receipt write included, or
      ended inconclusive. The receipt holds the lines the run wrote, and a
      failed receipt write leaves it short of them. Where the first write
@@ -196,7 +212,8 @@ Exit status, each with what stands behind it:
      earlier run's bytes and none of this run's lines, and a second line
      on standard error names that receipt. In the device
      acceptance mode the attach or a supply is refused, and the refusal or
-     the record stands on standard output.
+     the record stands on standard output. For --version or -V, the build
+     recorded no revision or standard output refused the answer.
   2  The program ended on an error: a word of the command line it does not
      take, a usage error, a receipt the run cannot open or create, a
      composition error, a stop, unregistration or detach error, or a
@@ -229,7 +246,9 @@ Exit status, each with what stands behind it:
 A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status.
 
-The program writes each `kestrike-soak:` line to standard error within a
-bound of 30 seconds, and the line of the inputs in force within one second.
-A line that standard error refuses, or does not take within the bound,
-leaves the exit status as it stands.
+Outside the answer to --version or -V, the program writes each
+`kestrike-soak:` line to standard error within a bound of 30 seconds, and
+the line of the inputs in force within one second. A line that standard
+error refuses, or does not take within the bound, leaves the exit status as
+it stands. The answer's writes to standard output and standard error have
+no bound of their own.
