@@ -1480,23 +1480,16 @@ A run goes through these steps:
    `corpus/` gives another directory or none. A write of the record
    stages its bytes in `.corpus.swap.tmp`, syncs that file, renames it
    over `corpus.swap`, checks that `corpus.swap` gives the file it
-   synced, and syncs the root. Behind a failure of one of those steps
-   the root holds:
+   synced, and syncs the root. Up to the rename the write changes
+   `.corpus.swap.tmp` alone, so `corpus.swap` is as that write found
+   it, a record or none. Where no other party changes
+   `.corpus.swap.tmp`, a write that fails there leaves at that name:
 
-   - at the removal of an earlier entry at `.corpus.swap.tmp`:
-     `corpus.swap` as it stood, and that entry;
-   - at the staged file's exclusive create: `corpus.swap` as it stood,
-     and `.corpus.swap.tmp` vacant or held by the entry that refused
-     the create;
-   - at the staged file's write or sync, or at the rename:
-     `corpus.swap` as it stood, and the new staged file at
-     `.corpus.swap.tmp`;
-   - at the check, which fails with `another file took the staged name
-     ahead of its rename` where `corpus.swap` gives another entry than
-     the file the write synced: the entry that stands at `corpus.swap`
-     then, with no root sync behind the rename;
-   - at the root's sync: the new record at `corpus.swap`, with no root
-     sync behind the rename.
+   - at the removal of an earlier entry there: that entry;
+   - at the staged file's exclusive create: no entry, the entry that
+     refused the create, or a new empty file;
+   - at the staged file's write, at its sync or at the rename: the
+     staged file with the bytes written until then.
 
    A kill behind the
    rename leaves the entry the rename put at `corpus.swap`: the record,
@@ -1506,7 +1499,9 @@ A run goes through these steps:
    kill came ahead of the root's sync, and where that sync failed, no
    root sync made the rename durable, and a power loss can take it
    back. A write
-   whose check of the published name fails leaves what stands at
+   whose check of the published name fails, with the error `another
+   file took the staged name ahead of its rename` where `corpus.swap`
+   gives another file than the one the write synced, leaves what stands at
    `corpus.swap` then: the record where the check's read alone failed,
    another file where one took the staged or the published name, and
    none where the name is vacant; no root sync follows, so a power loss
