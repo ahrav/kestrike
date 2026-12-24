@@ -197,11 +197,11 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   lifecycle line; and last, behind the teardown, the `concluded` line, which reads `passed`, `failed` with the
   failure, or `error` with the error. A run refused ahead of its run line writes nothing to its receipt, and a
   parked run writes no `concluded` line. Read a receipt by its last line and the exit status together: a run
-  line with no `concluded` line is a park, a kill or a power cut, which concluded nothing; `passed` goes with
-  exit 0, `failed` with exit 1 and `error` with exit 2. A receipt that refuses the `concluded` line turns a
-  run with no failure into exit 1. At its open the run asks for room for one block of 4,096 bytes: it reserves
-  the block behind a standing receipt's end, with no byte written and the length kept, and reads the file size
-  limit; where the file system has no room for it, the run exits 2 with
+  line with no `concluded` line is a park, a kill, a power cut or a receipt line that failed, and no pass;
+  `passed` goes with exit 0, `failed` with exit 1 and `error` with exit 2. A receipt that refuses the
+  `concluded` line turns a run with no failure into exit 1. At its open the run asks for room for one block of
+  4,096 bytes: it reserves the block behind a standing receipt's end, with no byte written and the length kept,
+  and reads the file size limit; where the file system has no room for it, the run exits 2 with
   `has no room for a first line`, ahead of the soak store's attempt, and an earlier receipt keeps its bytes.
   A file system with no call that reserves a block opens a standing receipt with its room unread.
   The receipt grows by one cut line a window with no cap and no rotation: a test build over the simulated
@@ -216,17 +216,17 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   replacement, and a failed receipt line, whose act is to give the receipt's file system room or make it
   writable. For every other failure the receipt and the volume stay as they stand until someone has read them:
   start no run, release, bind or zeroing on the volume, and escalate to `{escalation_owner}` with the three
-  lines and the receipt. A failure raised behind a withdrawal on a volume that served reads `Withdrawn` with
-  the withdrawal's cause.
+  lines and the receipt. An operation refused behind a withdrawal on a volume that served reads `Withdrawn`
+  with the withdrawal's cause.
 - What a pass covers: ahead of its last cut the close reads back, once, each record the soak holds, and
   judges each read as every read of the run. Exit 0 with `concluded: passed` therefore states that the run
   recorded no failure, that every record the soak held at its close read back whole, and that the teardown
   ended. It shows nothing of a record that was evicted, expired or invalidated earlier, of a power cut, or of
-  an earlier run on the volume. A run whose authority withdrew ahead of the volume's close fails `Withdrawn`,
-  whether the withdrawal came ahead of the read-back, inside it, or in the cut or the drain behind it; a run
-  whose record window closed ahead of the read-back's end fails `Unrenewed`. The read-back and the drain
-  share one patience from the read-back's first read: a read still live at its end fails the run `Stalled`,
-  and a record with no read in flight there fails it `Inconclusive`.
+  an earlier run on the volume. A run that served and recorded no other failure, and whose authority withdrew
+  ahead of the volume's close, fails `Withdrawn`, whether the withdrawal came ahead of the read-back, inside
+  it, or in the cut or the drain behind it; a run whose record window closed ahead of the read-back's end fails
+  `Unrenewed`. The read-back and the drain share one patience from the read-back's first read: a read still
+  live at its end fails the run `Stalled`, and a record with no read in flight there fails it `Inconclusive`.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
   checks refuse a tmpfs or a ramfs state directory by the file system type `fstatfs` reports, the path's
   check ahead of the owner lock and the held directory's ahead of the mappings read and the soak store's

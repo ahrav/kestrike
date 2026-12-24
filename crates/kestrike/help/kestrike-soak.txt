@@ -160,10 +160,10 @@ refused ahead of its run line writes nothing, and a run that parks writes no
 `concluded` line. Read a receipt by its last line and the exit status
 together: no file means no run wrote at that path; a file with no run line
 comes from an earlier build, or from a first write that failed; a run line
-with no `concluded` line means a park, a kill or a power cut, which concluded
-nothing; `passed` goes with status 0, `failed` with status 1 and `error`
-with status 2. A receipt that ends `passed` ran for at least the seconds
-that its run line sets.
+with no `concluded` line means a park, a kill, a power cut or a receipt line
+that failed, and no pass; `passed` goes with status 0, `failed` with status 1
+and `error` with status 2. A receipt that ends `passed` ran for at least the
+seconds that its run line sets.
 
 The receipt grows by one cut line a window and is neither capped nor
 rotated. In a test build over the simulated device, three runs of 10
@@ -186,7 +186,8 @@ earlier run on the volume. The read-back and the drain share one patience
 from the read-back's first read: a read still live at its end fails the
 run `Stalled`, and a record with no read in flight there fails it
 `Inconclusive`. A withdrawal of the run's authority that the close learns
-of ahead of the volume's close fails the run `Withdrawn`.
+of ahead of the volume's close fails a run that served and recorded no other
+failure `Withdrawn`.
 
 The soak run opens the receipt after it acquires the state directory's owner
 lock and before it accesses a device. The open refuses a block device, a

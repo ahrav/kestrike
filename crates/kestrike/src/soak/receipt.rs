@@ -471,14 +471,15 @@ const ROOM: u64 = 4096;
 /// For a staged file, `room` attempts to write [`ROOM`] zero bytes at offset 0, then attempts to truncate the file
 /// to length 0, whether or not the write succeeded. For a standing file, `room` requests a reservation of
 /// [`ROOM`] bytes starting at the file's end with `FALLOC_FL_KEEP_SIZE`, which preserves the file's contents and
-/// length. After the reservation attempt, `room` restores the file's saved access and modification times.
+/// length. After a reservation, `room` restores the file's saved access and modification times where the caller may
+/// set them.
 ///
 /// # Errors
 ///
 /// For a staged file, `room` returns the write's error, or the truncation's error when the write succeeded. For
 /// a standing file, `room` returns `EFBIG` when the file's end plus [`ROOM`] exceeds the soft file size limit,
-/// the reservation's error except `EOPNOTSUPP`, which it reports as success, and the error of reading or
-/// restoring the file's times.
+/// the error of reading the file's times, and the reservation's error except `EOPNOTSUPP`, which it reports as
+/// success.
 fn room(file: &File, staged: bool) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     if staged {
@@ -515,12 +516,13 @@ fn room(file: &File, staged: bool) -> io::Result<()> {
     // SAFETY: `file` keeps its descriptor open throughout the `fallocate` call.
     let reserved = unsafe { libc::fallocate(file.as_raw_fd(), keep, offset, ROOM.cast_signed()) };
     let error = io::Error::last_os_error();
-    file.set_times(times).map_err(|error| {
-        let kept = format!("the receipt's times were not restored behind the reservation: {error}");
-        io::Error::new(error.kind(), kept)
-    })?;
     match (reserved, error.raw_os_error()) {
-        (0, _) | (_, Some(libc::EOPNOTSUPP)) => Ok(()),
+        (0, _) => {
+            // `futimens` refuses explicit times to a caller that can write the receipt and does not own it.
+            let _ = file.set_times(times);
+            Ok(())
+        }
+        (_, Some(libc::EOPNOTSUPP)) => Ok(()),
         _ => Err(error),
     }
 }
