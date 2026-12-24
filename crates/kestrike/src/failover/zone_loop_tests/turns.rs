@@ -614,6 +614,9 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
             client.create(Key::Replacement(shard(3)), ahead).unwrap();
         } else {
             open_with(&mut cell, &before, layout, true);
+            if short == Short::Attacher {
+                cell.drain(before.owner);
+            }
             let replacement = recorded_third(&mut cell);
             let read = client.read::<VolumeRecord>(Key::Volume(replacement));
             let read = read.unwrap();
@@ -635,13 +638,8 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
                     client.replace(&read, used).unwrap();
                 }
                 Short::Attacher => {
-                    cell.ends = false;
-                    cell.lose(event.host.get());
-                    let alarmed = |outcomes: &[Outcome]| {
-                        replace_of(outcomes, 3).map(|step| step.verdict) == Some(wanted)
-                    };
-                    let lost = (0..40).any(|_| alarmed(&cell.tick().1));
-                    assert!(lost, "the attaching host reads lost");
+                    assert_ne!(event.host, before.owner);
+                    cell.drain(event.host);
                 }
                 Short::Rejected => {
                     let foreign = InstanceId::new("i-0000beef").unwrap();

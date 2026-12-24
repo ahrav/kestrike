@@ -2424,7 +2424,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`Reconciler::create_replacement`] records the volume created with that receipt's token.
     pub fn replacement(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         shard: Shard,
         evidence: (VolumeId, Health),
         others: usize,
@@ -2450,7 +2450,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         }
                         let created = matches!(current.phase, Phase::Created(_));
                         if current.held && !current.released && created {
-                            self.hold_barrier(shard)?;
+                            self.hold_barrier(gate, shard)?;
                         }
                         return Ok(Some(read.clone()));
                     }
@@ -2492,7 +2492,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 None => self.client.create(Key::Replacement(shard), next)?,
             };
             if created && written.value().held {
-                self.hold_barrier(shard)?;
+                self.hold_barrier(gate, shard)?;
             }
             return Ok(Some(written));
         }
@@ -2539,7 +2539,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The store client's errors; [`ReconcileError::Stale`] when the receipt names another replacement.
     pub fn latch(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         request: Request,
     ) -> Result<Read<Receipt>, ReconcileError> {
         let read = self
@@ -2562,16 +2562,22 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 self.client.replace(&read, next)?
             }
         };
-        self.hold_barrier(request.shard)?;
+        self.hold_barrier(gate, request.shard)?;
         Ok(latched)
     }
 
-    /// HOLD-BARRIER: `Ok` means the shard version advanced after the barrier read, either through the write-back or
-    /// through a competing commit.
-    fn hold_barrier(&mut self, shard: Shard) -> Result<(), ReconcileError> {
+    /// HOLD-BARRIER: `Ok` means the shard version advanced after the barrier read: `Ok(true)` when the write-back
+    /// committed, `Ok(false)` when a competing commit refused it.
+    pub(crate) fn hold_barrier(
+        &mut self,
+        _gate: &StandbyGate,
+        shard: Shard,
+    ) -> Result<bool, ReconcileError> {
         let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        shared(read.value())?;
         match self.client.replace(&read, *read.value()) {
-            Ok(_) | Err(StoreError::Refused(Refusal::Condition)) => Ok(()),
+            Ok(_) => Ok(true),
+            Err(StoreError::Refused(Refusal::Condition)) => Ok(false),
             Err(error) => Err(error.into()),
         }
     }
@@ -2673,7 +2679,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     fn create_at(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         shard: Shard,
         others: usize,
         admitted: Option<(Request, u32)>,
@@ -2688,7 +2694,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if current.held {
             if !current.released && matches!(current.phase, Phase::Created(_)) {
                 *wrote = true;
-                self.hold_barrier(shard)?;
+                self.hold_barrier(gate, shard)?;
             }
             return Err(ReconcileError::Held);
         }
@@ -2700,7 +2706,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             };
             self.client.replace(&read, next)?;
             if matches!(current.phase, Phase::Created(_)) {
-                self.hold_barrier(shard)?;
+                self.hold_barrier(gate, shard)?;
             }
             return Err(ReconcileError::Held);
         }

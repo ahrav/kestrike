@@ -249,6 +249,34 @@ fn a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts
     }
 }
 
+#[test]
+fn a_fence_detach_ahead_of_the_owners_end_fails_the_order_check() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    let (volume, bound) = (cell.shard(1).active, instance(owner.get()));
+    assert!(cell.volume(1).live(owner).is_some());
+    cell.fixture.world.check_deposed(volume, bound);
+    let breaks = std::mem::take(&mut cell.fixture.world.breaks);
+    assert_eq!(breaks.len(), 1, "a fence detach of a live entry");
+    assert!(
+        breaks[0].contains("outside a takeover's fence"),
+        "{breaks:?}"
+    );
+    cell.lose(owner.get());
+    run(&mut cell, standby, TICKS, |cell| {
+        cell.volume(1).ended(owner)
+    });
+    let held = cell.volume(1);
+    let (seq, ended) = held.latest(owner).unwrap();
+    assert_eq!(
+        (ended.kind, ended.instance),
+        (EventKind::Ended, Some(bound))
+    );
+    assert!(held.pinned(owner, seq).is_some());
+    cell.fixture.world.check_deposed(volume, bound);
+    cell.clean();
+}
+
 /// Planning the owner's End requires the active volume's survey listing to include the nominated standby's
 /// instance. Until then, the owner stays attached whether live or lost; the End and the mark follow once the listing
 /// shows it.
