@@ -49,6 +49,12 @@ pub(super) struct Made {
     pub tail: String,
     pub log: String,
     pub inputs: Vec<(String, String)>,
+    /// The `inputs` member of the case's result: each input's SHA-256 by its file's name.
+    digests: String,
+    /// The exact count of states the case declares for its violation's trace.
+    pub trace: Option<usize>,
+    /// The count of states that the case's violating trace exceeds.
+    pub after: Option<usize>,
     /// The model constants the case runs under, as JSON text.
     pub constants: String,
 }
@@ -270,6 +276,11 @@ pub(super) fn runner() -> &'static Runner {
             let steps = steps.unwrap_or_else(|refusal| panic!("{refusal}"));
             let (tail, log) = facts(f, steps.as_deref(), &argv, distinct, &actions);
             let inputs = DISPATCH.inputs(case, &source);
+            let inputs = inputs.unwrap_or_else(|refusal| panic!("{refusal}"));
+            let digests: Vec<String> = inputs
+                .iter()
+                .map(|(file, text)| format!("\"{file}\": \"{}\"", hexdigest(text.as_bytes())))
+                .collect();
             let settings = DISPATCH.constants(case);
             let settings = settings.unwrap_or_else(|refusal| panic!("{refusal}"));
             let mut constants = Object::new();
@@ -287,7 +298,10 @@ pub(super) fn runner() -> &'static Runner {
                 command: json::line(&Value::Array(words.collect())),
                 tail,
                 log,
-                inputs: inputs.unwrap_or_else(|refusal| panic!("{refusal}")),
+                inputs,
+                digests: digests.join(", "),
+                trace: f.trace.as_ref().map(count),
+                after: f.after.as_ref().map(count),
                 constants: json::line_sorted(&Value::Object(constants)),
             });
         }
@@ -336,25 +350,21 @@ impl Runner {
 
 impl Made {
     /// The case's result with `members` replacing or adding to its own; a `None` removes a member.
+    /// The case's directory under `output` stands in the command as JSON text.
     pub(super) fn result(&self, output: &str, members: &[(&str, Option<&str>)]) -> String {
-        let digests: Vec<String> = self
-            .inputs
-            .iter()
-            .map(|(file, text)| format!("\"{file}\": \"{}\"", hexdigest(text.as_bytes())))
-            .collect();
         let (expected, status) = if self.violation {
             ("violation", 1)
         } else {
             ("ok", 0)
         };
         let port = self.port.map_or("null".to_owned(), |port| port.to_string());
+        let place = json::line(&Value::String(format!("{output}/{}", self.name).into()));
         let entry = format!(
             "{{\"case\": \"{}\", \"command\": {}, \"expected\": \"{expected}\", \"returncode\": \
              {status}, \"seconds\": 1.0, \"port\": {port}, \"inputs\": {{{}}}{}}}",
             self.name,
-            self.command
-                .replace("<case>", &format!("{output}/{}", self.name)),
-            digests.join(", "),
+            self.command.replace("<case>", &place[1..place.len() - 1]),
+            self.digests,
             self.tail
         );
         edited(&entry, members)
@@ -572,16 +582,13 @@ pub(super) struct Run {
     pub exit: Option<String>,
     pub text: Option<String>,
     pub head: Option<String>,
-    pub omit: Vec<String>,
     /// Each pair is a case's name and the result that stands in the place of its own.
     pub replace: Vec<(String, String)>,
-    pub append: Vec<String>,
     pub cases: Option<usize>,
     /// Each triple is a case, a file of its directory and the text the file holds.
     pub texts: Vec<(String, String, String)>,
     /// Each triple is a case, a file of its directory and the target the file links to.
     pub links: Vec<(String, String, String)>,
-    pub without: Vec<(String, String)>,
 }
 
 impl Run {
@@ -619,13 +626,10 @@ impl Run {
             exit: Some("0\n".into()),
             text: Some("All expected outcomes verified.\n".into()),
             head: None,
-            omit: Vec::new(),
             replace: Vec::new(),
-            append: Vec::new(),
             cases: Some(0),
             texts: Vec::new(),
             links: Vec::new(),
-            without: Vec::new(),
         }
     }
 
@@ -663,18 +667,15 @@ impl Run {
             }
         }
         if let Some(head) = &self.head {
-            let own = |case: &&Made| !self.omit.contains(&case.name);
-            let mut results: Vec<String> = runner
+            let results: Vec<String> = runner
                 .selected(self.select)
                 .into_iter()
-                .filter(own)
                 .map(|case| {
                     let replaced = self.replace.iter().find(|(name, _)| *name == case.name);
                     replaced
                         .map_or_else(|| case.result(&self.output, &[]), |(_, text)| text.clone())
                 })
                 .collect();
-            results.extend(self.append.iter().cloned());
             let record = format!("{{{head}, \"results\": [{}]}}\n", results.join(", "));
             put(&self.directory.join("results.json"), &record);
         }
@@ -697,11 +698,7 @@ impl Run {
                 let path = directory.join(file);
                 if let Some((_, _, target)) = self.links.iter().find(|held| own(held, file)) {
                     symlink(target, &path).expect("the link is made");
-                } else if !self
-                    .without
-                    .iter()
-                    .any(|(held, left)| held == name && left == file)
-                {
+                } else {
                     let own_text = self.texts.iter().find(|held| own(held, file));
                     put(&path, own_text.map_or(text, |(_, _, text)| text));
                 }

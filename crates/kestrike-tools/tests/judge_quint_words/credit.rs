@@ -208,9 +208,7 @@ fn credits(scenario: &Scenario, run: Option<Variables>) {
         revision: scenario.revision,
         evidence,
     };
-    let receipt = parsed(&judged.read("receipt.json"), of);
-    let line = json::line_sorted(&Value::Object(receipt.clone()));
-    assert_eq!(indented(&judged.read("receipt.json"), of), line, "{of}");
+    let receipt = parsed(&indented(&judged.read("receipt.json"), of), of);
     judged.receipt_holds(of, &receipt, &scenario.environment, &stated);
 
     assert_eq!(

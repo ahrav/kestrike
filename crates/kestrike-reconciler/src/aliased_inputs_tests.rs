@@ -64,6 +64,55 @@ fn a_link_in_the_state_directory_to_a_file_outside_it_is_refused_and_stands() {
 }
 
 #[test]
+fn an_input_whose_path_passes_a_link_that_stands_in_the_state_directory_is_refused() {
+    let scratch = Scratch::new("aliased-component");
+    let path = configured(&scratch, |config, state| {
+        config["directory"] = json!(state.join(JSON).join("directory.json"));
+    });
+    let state = scratch.path().join("state");
+    symlink(scratch.path(), state.join(JSON)).unwrap();
+    let service = load(&path).expect("the path resolves to the directory file");
+    let locked = LockedState::open(&state).unwrap();
+    let refused = service.outside(&locked).unwrap_err();
+    assert_eq!(refused.to_string(), refusal("directory", &state));
+}
+
+#[test]
+fn an_input_whose_path_reaches_the_state_directory_s_link_through_a_link_outside_it_is_refused() {
+    let scratch = Scratch::new("aliased-hop");
+    let hop = scratch.path().join("hop");
+    let path = configured(&scratch, |config, _| {
+        config["status_key"] = json!(hop.join("status.key"));
+    });
+    let state = scratch.path().join("state");
+    symlink(scratch.path(), state.join(SEALED)).unwrap();
+    symlink(state.join(SEALED), &hop).unwrap();
+    let service = load(&path).expect("the path resolves to the key file");
+    let locked = LockedState::open(&state).unwrap();
+    let refused = service.outside(&locked).unwrap_err();
+    assert_eq!(refused.to_string(), refusal("status_key", &state));
+}
+
+#[test]
+fn a_link_that_named_a_file_in_the_state_directory_at_the_load_is_refused_behind_its_new_target() {
+    let scratch = Scratch::new("aliased-load");
+    let link = scratch.path().join("key.link");
+    let path = configured(&scratch, |config, _| {
+        config["status_key"] = json!(link);
+    });
+    let state = scratch.path().join("state");
+    let outside = scratch.path().join("status.key");
+    fs::copy(&outside, state.join(SEALED)).unwrap();
+    symlink(state.join(SEALED), &link).unwrap();
+    let service = load(&path).expect("the link resolves to a key file");
+    fs::remove_file(&link).unwrap();
+    symlink(&outside, &link).unwrap();
+    let locked = LockedState::open(&state).unwrap();
+    let refused = service.outside(&locked).unwrap_err();
+    assert_eq!(refused.to_string(), refusal("status_key", &state));
+}
+
+#[test]
 fn a_key_file_under_the_staged_watermark_s_name_is_refused_ahead_of_the_sweep_and_stays() {
     let scratch = Scratch::new("aliased-init");
     let path = configured(&scratch, |config, state| {

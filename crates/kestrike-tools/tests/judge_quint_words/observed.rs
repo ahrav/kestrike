@@ -38,7 +38,8 @@ pub(super) struct Ended {
     pub err: String,
 }
 
-/// Of [`RUN_VARIABLES`], the child's environment holds those of `variables` alone.
+/// Of [`RUN_VARIABLES`], the child's environment holds those of `variables` alone. An instrumented
+/// child writes its coverage profile to `/dev/null`, so the profile is no entry of a snapshot.
 pub(super) fn started(directory: &Path, args: &[&str], variables: &[(&str, &str)]) -> Ended {
     let mut command = Command::new(BINARY);
     command
@@ -51,6 +52,7 @@ pub(super) fn started(directory: &Path, args: &[&str], variables: &[(&str, &str)
         command.env_remove(name);
     }
     command.envs(variables.iter().copied());
+    command.env("LLVM_PROFILE_FILE", "/dev/null");
     let output = bounded(command, WITHIN);
     Ended {
         code: output.status.code(),
@@ -59,7 +61,8 @@ pub(super) fn started(directory: &Path, args: &[&str], variables: &[(&str, &str)
     }
 }
 
-/// `snapshot` maps each entry below `root` to its kind, with a file's SHA-256 or a link's target.
+/// `snapshot` maps each entry below `root` to its kind, with a regular file's SHA-256 or a link's
+/// target. It opens regular files alone.
 pub(super) fn snapshot(root: &Path) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
     let mut pending = vec![root.to_owned()];
@@ -76,11 +79,13 @@ pub(super) fn snapshot(root: &Path) -> BTreeMap<String, String> {
             } else if kind.is_dir() {
                 pending.push(path.clone());
                 "directory".to_owned()
-            } else {
+            } else if kind.is_file() {
                 format!(
                     "file {}",
                     hexdigest(&fs::read(&path).expect("the file reads"))
                 )
+            } else {
+                "other".to_owned()
             };
             found.insert(below.display().to_string(), held);
         }
@@ -105,13 +110,23 @@ pub(super) struct Observed<'a> {
     pub joined: bool,
 }
 
+/// The commit the tool reads where no revision is given: the ref `HEAD` of the checkout's top,
+/// under none of the environment's Git variables.
 pub(super) fn head_commit() -> &'static str {
     static HEAD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HEAD.get_or_init(|| {
         let mut git = Command::new("git");
-        git.arg("-C").arg(top()).args(["rev-parse", "HEAD"]);
+        git.arg("-C")
+            .arg(top())
+            .args(["show-ref", "--verify", "--hash", "HEAD"])
+            .env_clear();
+        for name in ["PATH", "HOME"] {
+            if let Some(value) = std::env::var_os(name) {
+                git.env(name, value);
+            }
+        }
         let output = bounded(git, Duration::from_secs(60));
-        assert!(output.status.success(), "git rev-parse HEAD");
+        assert!(output.status.success(), "git show-ref --verify --hash HEAD");
         String::from_utf8(output.stdout)
             .expect("UTF-8")
             .trim_end()
@@ -286,7 +301,8 @@ impl Observed<'_> {
     ) {
         let variable = |name: &str| environment.iter().find(|(held, _)| *held == name);
         let minted = |(_, name): &&(&str, &str)| name.starts_with("host-");
-        let alone = self.joined && environment.len() == 1;
+        let github = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"];
+        let alone = self.joined && github.iter().all(|name| variable(name).is_none());
         let host = variable("QUINT_HOST_RUN").filter(|held| alone && minted(held));
         let ci = |name: &str| match (host, variable(name)) {
             (None, Some((_, value))) => quoted(value),
