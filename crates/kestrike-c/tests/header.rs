@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike::net::FetchConfig;
-use languages::{LANGUAGES, STRICT, compiled, include};
+use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
 /// The names of the probe's lines, in the order it prints them.
 const LINES: [&str; 29] = [
@@ -326,9 +326,7 @@ type Call = (String, Vec<String>);
 /// `void` alone holds none. The rule reads names and their order: a
 /// parameter's type and width are the ABI table's to hold.
 fn declared(header: &str) -> Vec<Call> {
-    let code: String = (header.split("/*"))
-        .map(|piece| piece.split_once("*/").map_or(piece, |(_, code)| code))
-        .collect();
+    let code = uncommented(header);
     let name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
     let named = |parameter: &str| {
         let parameter = parameter.trim();

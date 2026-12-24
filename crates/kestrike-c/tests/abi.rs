@@ -48,7 +48,7 @@ use kestrike::native::hosted::{
 use kestrike::native::{ReleaseReport, ReleaseStage, Stage as Up};
 use kestrike::net::{EndpointConfigError, FetchConfig, FetchLadderError, PacketPoolError};
 use kestrike::storage::{BufferConfigError, EngineBudgetExceeded, HugepageSize, PoolKind};
-use languages::{LANGUAGES, STRICT, compiled, include};
+use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
 /// The committed layout of every struct of the header on aarch64 Linux, in
 /// the rows' closed form.
@@ -214,16 +214,9 @@ fn header() -> String {
     fs::read_to_string(include().join("kestrike.h")).expect("the header")
 }
 
-/// `header` without its comments.
-fn uncommented(header: &str) -> String {
-    (header.split("/*"))
-        .map(|piece| piece.split_once("*/").map_or(piece, |(_, code)| code))
-        .collect()
-}
-
 /// The name of the member `text` declares, where it is of the one closed
-/// form: a type's one word, `const` ahead of it or not, and a name, with a
-/// `*` ahead of the name or a count in brackets behind it or neither.
+/// form: a type's one word, `const` ahead of it or not, and a name, which a
+/// `*` may stand ahead of and a count in brackets behind.
 fn member(text: &str) -> Result<String, String> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let name = match words[..] {
@@ -264,7 +257,12 @@ fn declared(header: &str) -> Result<Vec<(String, Vec<String>)>, String> {
         let members = body.split(';').map(str::trim).filter(stated).map(member);
         structs.push((name.to_owned(), members.collect::<Result<_, _>>()?));
     }
-    let foreign = |word: &&str| outside.iter().any(|text| text.contains(*word));
+    let word = |byte: char| !(byte.is_ascii_alphanumeric() || byte == '_');
+    let foreign = |kind: &&str| {
+        outside
+            .iter()
+            .any(|text| text.split(word).any(|w| w == *kind))
+    };
     match ["struct", "union", "enum"].into_iter().find(foreign) {
         Some(word) => Err(format!("a `{word}` outside the structs' one form")),
         None => Ok(structs),
@@ -437,8 +435,8 @@ fn stage(stage: Stage) -> i32 {
 }
 
 /// The number a start returns for a refusal at `stage` of the bring-up.
-fn up(stage: Up) -> i32 {
-    self::stage(Stage::Dataplane(stage))
+fn up(of: Up) -> i32 {
+    stage(Stage::Dataplane(of))
 }
 
 /// A budget's refusal no number reads.
@@ -460,9 +458,8 @@ macro_rules! values {
 
 /// The table of values: every number the header defines, in the header's
 /// order. Zero is the number of `KESTRIKE_OK` alone: no presence member and
-/// no enumeration holds it. The containment's outcome and its cause, which
-/// no Rust enumerator holds yet, the two key lengths and the caps a Rust
-/// item does not name stand on their literals and the two compilers.
+/// no enumeration holds it. The rows of [`LITERAL`] stand on their literals
+/// and the two compilers.
 const VALUES: &[Value] = values! {
     KESTRIKE_ABI_VERSION = 1, boundary::VERSION;
     KESTRIKE_OK = 0, boundary::OK;
@@ -579,6 +576,37 @@ const VALUES: &[Value] = values! {
 /// header's constant, the second head word its initializer writes and the
 /// version call's answer.
 const GENERATION: &str = "KESTRIKE_ABI_VERSION";
+
+/// The two readings of the generation a compiler's probe prints behind the
+/// values, each under its own expression: the second head word the header's
+/// initializer writes, and the version call's answer.
+const READINGS: [&str; 2] = ["config.version", "kestrike_version()"];
+
+/// The rows no Rust item reads: the containment's outcome and its cause,
+/// which no enumerator holds yet, and the two key lengths, which the
+/// boundary writes as an array's length. A row joins or leaves this list
+/// in the change that writes it.
+const LITERAL: [&str; 4] = [
+    "KESTRIKE_OUTCOME_CONTAINED",
+    "KESTRIKE_CAUSE_CONTAINED",
+    "KESTRIKE_OBJECT_KEY_LEN",
+    "KESTRIKE_KEY_LEN",
+];
+
+/// Names every outcome and every cause with no catch-all arm, so the
+/// enumerator a later change adds stops the build here until its row of
+/// [`VALUES`] gains its Rust reading and leaves [`LITERAL`].
+const fn every_member_has_its_reading(outcome: Outcome, cause: Refusal) {
+    use Outcome as O;
+    match outcome {
+        O::Complete | O::Missing | O::Published | O::Acknowledged | O::NotStarted | O::Failed => {}
+        O::Pressure | O::Unknown | O::OwnerUnavailable | O::Expired | O::Cancelled => {}
+        O::Stopped => {}
+    }
+    match cause {
+        Refusal::Busy | Refusal::Invalid | Refusal::Stopped => {}
+    }
+}
 
 /// The table's rows of the calls: for each name of [`EXPORTS`], in its
 /// order, the result's type, the name and each parameter's type in order,
@@ -713,21 +741,18 @@ fn items() -> Vec<String> {
 
 /// The text of the table's probe for `values` and `calls`, valid as C11 and
 /// as C++17: a program that includes the header and prints `<name>
-/// <number>` for each value as its compiler reads the name, and then, under
-/// [`GENERATION`] twice more, the second head word the header's initializer
-/// writes and the version call's answer. For each call it holds a pointer
-/// of the row's type to the name the header declares, which a compiler
-/// refuses where the header declares the call with another type.
+/// <number>` for each value as its compiler reads the name, and then each
+/// of [`READINGS`] under its own expression. For each call it holds a
+/// pointer of the row's type to the name the header declares, which a
+/// compiler refuses where the header declares the call with another type.
 fn table<Call: AsRef<str>>(values: &[Value], calls: &[Call]) -> String {
     let mut text = String::from("#include <kestrike.h>\n#include <stdio.h>\n\nint main(void)\n{\n");
     text.push_str("\tkestrike_config config = KESTRIKE_CONFIG_INIT;\n");
-    let line =
-        |name: &str, read: &str| format!("\tprintf(\"{name} %lld\\n\", (long long)({read}));\n");
-    for (name, ..) in values {
-        text.push_str(&line(name, name));
+    for name in values.iter().map(|(name, ..)| *name).chain(READINGS) {
+        text.push_str(&format!(
+            "\tprintf(\"{name} %lld\\n\", (long long)({name}));\n"
+        ));
     }
-    text.push_str(&line(GENERATION, "config.version"));
-    text.push_str(&line(GENERATION, "kestrike_version()"));
     for row in calls {
         let (result, rest) = row.as_ref().split_once(' ').unwrap_or_default();
         let (name, list) = rest.split_once('(').unwrap_or_default();
@@ -770,14 +795,14 @@ fn compiler_reads(compiler: &str, language: &[&str], text: &str) -> String {
 
 /// Holds `printed`, what a probe of the table printed, to `values`: each
 /// line is of the one closed form, a name and a number, and the lines are
-/// the rows' names and numbers in order, with the generation's twice more
-/// behind them. Names each line of another form or another number, and the
-/// first row that has no line.
+/// the rows' names and numbers in order, with each of [`READINGS`] at the
+/// generation's number behind them. Names each line of another form or
+/// another number, and the first row that has no line.
 fn read_alike(printed: &str, values: &[Value]) -> Result<(), String> {
     let generation = values.iter().find(|(name, ..)| *name == GENERATION);
-    let generation = generation.map(|(name, number, _)| (*name, *number));
+    let readings = generation.map(|(_, number, _)| READINGS.map(|name| (name, *number)));
     let rows = values.iter().map(|(name, number, _)| (*name, *number));
-    let mut rows = rows.chain(generation).chain(generation);
+    let mut rows = rows.chain(readings.into_iter().flatten());
     let mut others = Vec::new();
     for line in printed.lines() {
         let words: Vec<&str> = line.split(' ').collect();
@@ -814,8 +839,8 @@ fn rust_reads(values: &[Value]) -> Result<(), String> {
 /// The names `header` defines as numbers, in its order, read through the
 /// one closed form of a definition: `#define`, a name and a decimal number.
 /// It passes the header's guard and its initializer, which define no
-/// number, and the directives that include and that open and close a
-/// condition; it names the first directive of another form.
+/// number, its include of `<stdint.h>` and the two conditions it opens and
+/// closes; it names the first directive of another form.
 fn stated(header: &str) -> Result<Vec<String>, String> {
     let code = uncommented(header);
     let directives = code
@@ -834,7 +859,8 @@ fn stated(header: &str) -> Result<Vec<String>, String> {
                 names.push(name.to_owned());
             }
             ["#define", "KESTRIKE_H"] | ["#define", "KESTRIKE_CONFIG_INIT", "\\"] => {}
-            ["#include" | "#ifndef" | "#ifdef", _] | ["#endif"] => {}
+            ["#include", "<stdint.h>"] | ["#ifndef", "KESTRIKE_H"] => {}
+            ["#ifdef", "__cplusplus"] | ["#endif"] => {}
             _ => return Err(format!("a directive of another form: `{line}`")),
         }
     }
@@ -916,6 +942,7 @@ mod pins {
             members(&pinned)
         );
         assert_eq!(declared, pinned);
+        assert_eq!(declared, laid_out(&rust()), "the records Rust lays out");
     }
 
     /// The symbol pin. The defined dynamic symbols of the shipped library,
@@ -1064,9 +1091,7 @@ mod pins {
     fn control_the_flag_s_read_is_red_on_an_object_linked_without_it() {
         let flags = " 0x000000006ffffffb (FLAGS_1)            Flags: NOW";
         assert!(!kept(flags) && kept(&format!("{flags} NODELETE")));
-        assert!(!kept(
-            " 0x0000000000000001 (NEEDED)   Shared library: [NODELETE]"
-        ));
+        assert!(!kept(" 0x000000000000001e (FLAGS)              NODELETE"));
         let own = shipped::own_dir("abi");
         let source = own.join("planted.c");
         let text = "unsigned kestrike_version(void) { return 1; }\n";
@@ -1137,10 +1162,15 @@ mod pins {
             let refused = declared(&header.replacen(member, other, 1)).expect_err(other);
             assert!(refused.contains("of another form"), "{other}: {refused}");
         }
-        let outside = format!("{header}\nenum planted {{ PLANTED }};\n");
-        assert_eq!(
-            declared(&outside),
-            Err("a `enum` outside the structs' one form".to_owned())
+        for kind in ["struct", "union", "enum"] {
+            let outside = format!("{header}\n{kind} planted;\n");
+            let refused = format!("a `{kind}` outside the structs' one form");
+            assert_eq!(declared(&outside), Err(refused));
+        }
+        let named = format!("{header}\nvoid kestrike_enumerate(void);\n");
+        assert!(
+            declared(&named).is_ok(),
+            "a name that holds `enum` is no enumeration"
         );
         let more = header.replacen(member, &format!("{member}\tuint32_t spare;\n"), 1);
         let more = declared(&more).expect("a member of the closed form");
@@ -1150,6 +1180,8 @@ mod pins {
             "#define KESTRIKE_OK (0)",
             "#if 0",
             "# define A 1",
+            "#include \"more.h\"",
+            "#ifdef KESTRIKE_WIDE",
         ] {
             let refused = stated(&format!("{header}\n{other}\n")).expect_err(other);
             assert!(refused.contains(other), "{refused}");
@@ -1161,8 +1193,9 @@ mod pins {
 /// their own names, and their control.
 mod table {
     use super::{
-        CALLS, EXPORTS, GENERATION, LANGUAGES, VALUES, Value, compiled, compiler_reads, header,
-        items, read, read_alike, root, rust_reads, stated, table, written,
+        CALLS, EXPORTS, GENERATION, LANGUAGES, LITERAL, Outcome, Refusal, VALUES, Value, compiled,
+        compiler_reads, every_member_has_its_reading, header, items, read, read_alike, root,
+        rust_reads, stated, table, written,
     };
 
     /// Rust reads the table as the library's own: each value that a Rust
@@ -1201,6 +1234,10 @@ mod table {
         let zero = VALUES.iter().filter(|(_, number, _)| *number == 0);
         let zero: Vec<&str> = zero.map(|(name, ..)| *name).collect();
         assert_eq!(zero, ["KESTRIKE_OK"]);
+        let literal = VALUES.iter().filter(|(.., rust)| rust.is_none());
+        let literal: Vec<&str> = literal.map(|(name, ..)| *name).collect();
+        assert_eq!(literal, LITERAL);
+        every_member_has_its_reading(Outcome::Complete, Refusal::Busy);
         let named = CALLS
             .iter()
             .filter_map(|row| row.split_once(' ')?.1.split_once('('));
@@ -1245,6 +1282,14 @@ mod table {
                 refused.contains("`KESTRIKE_CAUSE_BUSY 1`"),
                 "{compiler}: {refused}"
             );
+            let short = printed
+                .trim_end()
+                .rsplit_once('\n')
+                .map_or("", |(ahead, _)| ahead);
+            let lacking = Err("the probe printed no line `kestrike_version()`".to_owned());
+            assert_eq!(read_alike(short, VALUES), lacking, "{compiler}");
+            let other = read_alike(&printed.replacen(" 0\n", " nothing\n", 1), VALUES);
+            assert!(other.is_err_and(|other| other.contains("`KESTRIKE_OK nothing`")));
         }
     }
 }

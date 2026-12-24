@@ -1,13 +1,9 @@
 diff --git a/crates/kestrike-c/include/kestrike.h b/crates/kestrike-c/include/kestrike.h
 --- a/crates/kestrike-c/include/kestrike.h
 +++ b/crates/kestrike-c/include/kestrike.h
-@@ -548,8 +548,8 @@ typedef struct kestrike_start_result {
-  * with the outcome present, the device is stopped and the process may end.
-  */
+@@ -550,4 +550,4 @@
  typedef struct kestrike_stop_report {
 -	uint32_t outcome_present;
  	uint32_t held_present;
 +	uint32_t outcome_present;
  	uint32_t held;
- 	uint8_t outcome;
- } kestrike_stop_report;

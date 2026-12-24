@@ -1,7 +1,7 @@
 //! The two languages the header is valid as, for the targets that compile
 //! against it: each language's compiler and words, the words that make a
-//! warning an error, the header's directory, and a compile that reports the
-//! compiler's refusal.
+//! warning an error, the header's directory, its text without comments, and
+//! a compile that reports the compiler's refusal.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,6 +21,14 @@ pub const STRICT: [&str; 4] = ["-pedantic", "-Wall", "-Wextra", "-Werror"];
 /// The directory of the header, which a program names to its compiler.
 pub fn include() -> PathBuf {
     shipped::crate_dir().join("include")
+}
+
+/// `header` without its block comments, the one kind the header writes: the
+/// text from each `/*` to the next `*/` is left out.
+pub fn uncommented(header: &str) -> String {
+    (header.split("/*"))
+        .map(|piece| piece.split_once("*/").map_or(piece, |(_, code)| code))
+        .collect()
 }
 
 /// Compiles `source` alone with `compiler` under `language`'s words and
