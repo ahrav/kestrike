@@ -17,7 +17,7 @@ pub enum Handshake {
     Io,
     Certificate(Certificate),
     /// The peer's fatal `handshake_failure` alert.
-    NoSharedCipher,
+    HandshakeFailure,
     /// The code of any other fatal alert from the peer.
     Alert(u8),
     Other,
@@ -26,7 +26,7 @@ pub enum Handshake {
 pub(crate) fn of(error: &Error) -> Handshake {
     match error {
         Error::InvalidCertificate(fault) => Handshake::Certificate(certificate(fault)),
-        Error::AlertReceived(AlertDescription::HandshakeFailure) => Handshake::NoSharedCipher,
+        Error::AlertReceived(AlertDescription::HandshakeFailure) => Handshake::HandshakeFailure,
         Error::AlertReceived(alert) => Handshake::Alert(u8::from(*alert)),
         _ => Handshake::Other,
     }
@@ -48,6 +48,7 @@ fn certificate(fault: &CertificateError) -> Certificate {
 
 #[cfg(test)]
 mod tests {
+    use rustls::pki_types::ServerName;
     use rustls::{AlertDescription, CertificateError, Error};
 
     use super::{Certificate, Handshake, of};
@@ -73,12 +74,19 @@ mod tests {
                 Handshake::Certificate(Certificate::NotValidForName),
             ),
             (
+                certificate(CertificateError::NotValidForNameContext {
+                    expected: ServerName::try_from("store.invalid").unwrap(),
+                    presented: Vec::new(),
+                }),
+                Handshake::Certificate(Certificate::NotValidForName),
+            ),
+            (
                 certificate(CertificateError::BadSignature),
                 Handshake::Certificate(Certificate::Other),
             ),
             (
                 Error::AlertReceived(AlertDescription::HandshakeFailure),
-                Handshake::NoSharedCipher,
+                Handshake::HandshakeFailure,
             ),
             (
                 Error::AlertReceived(AlertDescription::UnknownCA),

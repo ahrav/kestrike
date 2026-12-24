@@ -2630,6 +2630,11 @@
      "path": "crates/kestrike-reconciler/src/run.rs",
      "symbol": "pub fn serve",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike-aws/src/handshake.rs",
+     "symbol": "pub enum Handshake",
+     "sha256": null
     }
    ],
    "alarms": [

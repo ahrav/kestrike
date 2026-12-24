@@ -1776,9 +1776,9 @@ fn a_call_lost_at_each_stage_names_the_stage_in_the_open_error_and_in_the_count(
         assert!(line.starts_with(&head), "{line}");
         let mut table = table_at(wire(), &host, deadline);
         let faults = table.faults();
-        for _ in 0..2 {
-            assert_eq!(table.get("shard#7"), Err(class.clone()), "{named}");
-        }
+        assert_eq!(table.get("shard#7"), Err(class.clone()), "{named}");
+        let written = table.write("shard#7", &Write::Create(Vec::new()));
+        assert_eq!(written, Err(class), "{named}");
         let counted = faults.take().unwrap();
         assert_eq!(counted.count, 2, "{named}");
         let text = counted.to_string();

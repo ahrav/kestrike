@@ -166,11 +166,11 @@ impl Faults {
     fn counted(&self, failure: Failure) -> Failure {
         if let Failure::Call(fault) = &failure {
             let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            let (count, first) = held.map_or((0, *fault), |faults| (faults.count, faults.first));
-            *held = Some(CallFaults {
-                count: count.saturating_add(1),
-                first,
+            let faults = held.get_or_insert(CallFaults {
+                count: 0,
+                first: *fault,
             });
+            faults.count = faults.count.saturating_add(1);
         }
         failure
     }

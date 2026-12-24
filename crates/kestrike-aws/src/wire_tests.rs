@@ -15,7 +15,9 @@ use super::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Wire, lost};
 use crate::config::MAX_DEADLINE;
 use crate::dial::{Dial, LOOKUPS, Lookup};
 use crate::handshake::{Certificate, Handshake};
-use crate::loopback::{Answer, CAP, Resend, accept_one, refused, reply, reset, serve, silent};
+use crate::loopback::{
+    Answer, CAP, Resend, accept_one, header, refused, reply, reset, serve, silent,
+};
 use kept_threads::detaches::detaches;
 
 fn send_with(
@@ -590,7 +592,12 @@ fn tls_peer(
         while !head.ends_with(b"\r\n\r\n") && matches!(tls.read(&mut byte), Ok(1)) {
             head.push(byte[0]);
         }
-        let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let text = String::from_utf8_lossy(&head);
+        let length = header(&text, "content-length").and_then(|length| length.parse().ok());
+        let mut body = vec![0; length.unwrap_or(0)];
+        let whole = head.ends_with(b"\r\n\r\n") && tls.read_exact(&mut body).is_ok();
+        let status = if whole { "200 OK" } else { "400 Bad Request" };
+        let _ = tls.write_all(&reply(status, b""));
         None
     });
     (address, handshake)
@@ -604,12 +611,7 @@ fn trusting(address: SocketAddr) -> Vec<u8> {
     roots
         .add(CertificateDer::from(UNTRUSTED_CERTIFICATE.to_vec()))
         .unwrap();
-    #[allow(
-        deprecated,
-        reason = "every rustls release from the manifest's minimum builds the ring provider through this function, and 0.23.48 marks it deprecated"
-    )]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(ring()))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_root_certificates(roots)
@@ -651,6 +653,21 @@ fn a_certificate_from_no_trusted_root_is_refused_before_the_request() {
 }
 
 #[test]
+fn a_request_over_tls_reaches_a_peer_whose_certificate_the_wire_trusts() {
+    let (address, handshake) = untrusted_tls();
+    let wire = Https::trusting(&UNTRUSTED_CERTIFICATE);
+    let (outcome, _) = send_to(&wire, &address.to_string(), Duration::from_secs(2));
+    assert_eq!(
+        outcome,
+        Ok(Reply {
+            status: 200,
+            body: Vec::new()
+        })
+    );
+    assert_eq!(handshake.join().unwrap(), None);
+}
+
+#[test]
 fn a_certificate_outside_its_validity_names_the_check_it_fails() {
     let faults = [
         (&EXPIRED_CERTIFICATE[..], Certificate::Expired),
@@ -672,7 +689,7 @@ fn a_certificate_outside_its_validity_names_the_check_it_fails() {
 
 /// The peer's sole cipher suite requires RSA server authentication.
 #[test]
-fn a_peer_that_shares_no_cipher_suite_ends_the_handshake_as_no_shared_cipher() {
+fn a_peer_that_shares_no_cipher_suite_ends_the_handshake_with_its_handshake_failure_alert() {
     let rsa_only = CryptoProvider {
         cipher_suites: vec![
             rustls::crypto::ring::cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
@@ -684,7 +701,7 @@ fn a_peer_that_shares_no_cipher_suite_ends_the_handshake_as_no_shared_cipher() {
     assert_eq!(
         outcome,
         Err(Lost {
-            at: LostAt::Handshake(Handshake::NoSharedCipher),
+            at: LostAt::Handshake(Handshake::HandshakeFailure),
             kind: io::ErrorKind::InvalidData
         })
     );
@@ -727,8 +744,6 @@ fn refused_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
     Ok(vec![refused()])
 }
 
-/// Every connection attempt starts with one lookup of the named host and
-/// its port, so the lookups are the attempts the send made.
 #[test]
 fn a_refused_connect_is_tried_once() {
     let wire = Https::resolving(refused_lookup);
@@ -806,20 +821,23 @@ fn named_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
 #[test]
 fn a_kept_answer_serves_the_host_and_port_it_was_resolved_for() {
     let (first, second) = (kept_open(), kept_open());
-    let name = |host: &str, server: &crate::loopback::Server| {
+    let target = |host: &str, server: &crate::loopback::Server| {
         format!("{host}.invalid:{}", server.address.port())
     };
-    let (first_name, second_name) = (name("first", &first), name("second", &second));
+    let targets = [
+        target("first", &first),
+        target("second", &first),
+        target("second", &second),
+    ];
     let wire = Https::resolving(named_lookup);
-    for host in [&first_name, &first_name, &second_name, &second_name] {
-        let (outcome, _) = send_to(&wire, host, Duration::from_secs(1));
-        assert_eq!(outcome.unwrap().status, 200);
+    for host in &targets {
+        for _ in 0..2 {
+            let (outcome, _) = send_to(&wire, host, Duration::from_secs(1));
+            assert_eq!(outcome.unwrap().status, 200);
+        }
     }
-    assert_eq!(
-        *NAMED_LOOKUPS.lock().unwrap(),
-        [first_name.clone(), second_name.clone()]
-    );
-    assert_eq!(first.served.requests(), 2);
+    assert_eq!(*NAMED_LOOKUPS.lock().unwrap(), targets);
+    assert_eq!(first.served.requests(), 4);
     assert_eq!(second.served.requests(), 2);
 }
 
@@ -1073,6 +1091,14 @@ fn only_an_unsent_error_reports_connect() {
         Lost {
             at: LostAt::Exchange,
             kind: ErrorKind::ConnectionRefused
+        }
+    );
+    let alert = rustls::Error::AlertReceived(rustls::AlertDescription::BadRecordMac);
+    assert_eq!(
+        lost(ureq::Error::Io(Error::new(ErrorKind::InvalidData, alert))),
+        Lost {
+            at: LostAt::Exchange,
+            kind: ErrorKind::InvalidData
         }
     );
     assert_eq!(

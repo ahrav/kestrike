@@ -207,11 +207,14 @@ consistent `GetItem` with a deadline of 1 s
 Each AWS client resolves its endpoint's name through the host's resolver
 and keeps the answer for 5 s (`IDLE_AGE` in
 `crates/kestrike-aws/src/wire.rs`), the age to which it reuses a
-connection. The store client and each of the two EC2 listing clients
-therefore make one name lookup in a tick whose reads end within 5 s, and
-one more for each further 5 s of reads. A lookup that fails or returns no
-address leaves no answer, and a connect or a TLS handshake that fails ends
-the kept one, so the next read asks the resolver again.
+connection. A read on a client whose kept answer is younger than 5 s
+makes no lookup, so the reads of the store client, and of each of the two
+EC2 listing clients, make one lookup for each 5 s they last. The kept
+answer serves a new connection alone: a connection that stays in use keeps
+its peer. A lookup that fails or returns no address leaves no answer, and
+a connect or a TLS handshake that fails ends the kept one, so the next
+read asks the resolver again. The age counts on the monotonic clock, which
+stands still while the host is suspended.
 
 A tick reads its shards once round the directory's list and, while the
 directory lists the same shards, starts one shard on from the start of the
@@ -277,7 +280,7 @@ at (`Stage` in `crates/kestrike-aws/src/client.rs`):
 | Stage | The call ended |
 | --- | --- |
 | `Credentials` | at the read of the instance role's credentials, before any request to the store. |
-| `Resolve` | at the name lookup through the host's resolver: the lookup failed, returned no usable address, or did not answer within the call's deadline (`kind: TimedOut`). |
+| `Resolve` | at the name lookup through the host's resolver: the lookup failed, returned no usable address, did not answer within the call's deadline (`kind: TimedOut`), or was not started because the client's lookup helpers were busy (`kind: WouldBlock`). |
 | `Connect` | at the TCP connect to an address the resolver returned, or before it for a call whose deadline had passed. |
 | `Handshake(<cause>)` | in the TLS handshake, with the cause the TLS stack gave (`crates/kestrike-aws/src/handshake.rs`). |
 | `Exchange` | behind its first request byte, before a complete reply. |
@@ -290,9 +293,10 @@ wrote no request byte. The handshake's cause is one of:
   validity checks compare the certificate with the host's wall clock, so a
   host whose clock is wrong reads a sound certificate as `Expired` or
   `NotValidYet`.
-- `NoSharedCipher`: the peer's fatal `handshake_failure` alert, which a
-  peer sends when it shares no cipher suite, key exchange group or
-  signature scheme with the client.
+- `HandshakeFailure`: the peer's fatal `handshake_failure` alert. A peer
+  sends it when it shares no cipher suite, key exchange group or signature
+  scheme with the client, and for other refusals that have no alert of
+  their own.
 - `Alert(<code>)`: any other fatal alert of the peer, by its code in the
   TLS alert registry.
 - `Io`: the connection under the handshake failed or ran out of time, and
@@ -300,7 +304,9 @@ wrote no request byte. The handshake's cause is one of:
   for one that closes.
 - `Other`: any other TLS error, such as a reply that is no TLS record.
 
-`kind` is the I/O error kind of the call. The service connects directly
+`kind` is the I/O error kind of the call. A call has one deadline for all
+its stages, so `kind: TimedOut` names the stage in which that deadline ran
+out, and not the stage that spent it. The service connects directly
 and verifies each certificate against the trust anchors its binary
 bundles: the host's trust store and its proxy variables change neither.
 
@@ -311,7 +317,9 @@ The run prints the stage in two lines:
 - Under a running service, a tick on which a store read ended before a
   complete reply prints one line on standard error behind its reads:
   `tick <n>: store calls that ended before a complete reply: <count>; the first: Fault { action: "GetItem", stage: <stage>, kind: <kind>, elapsed: <time> }`.
-  The line counts every such call of the tick and names the first.
+  The line counts every such call of the tick and names the first. The
+  count is of calls and not of shards: a tick whose census read is lost
+  makes that one call and counts 1.
 
 A reply that carries an error code, a throttle or a denial among them, is
 a complete reply: its shard reads `Unobserved` from `Store` and the tick

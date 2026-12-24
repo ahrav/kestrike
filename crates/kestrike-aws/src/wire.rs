@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use ureq::Agent;
 use ureq::http::uri::Authority;
 use ureq::http::{Response, StatusCode, Version, header};
+use ureq::tls::TlsConfig;
 
 use crate::config::MAX_DEADLINE;
 use crate::dial::{Lookup, unsent_at};
@@ -133,22 +134,31 @@ pub struct Https {
 
 impl Https {
     pub fn new() -> Self {
-        Self::build(true, Lookup::default())
+        Self::build(true, Lookup::default(), TlsConfig::default())
     }
 
     #[cfg(test)]
     pub(crate) fn plain() -> Self {
-        Self::build(false, Lookup::default())
+        Self::build(false, Lookup::default(), TlsConfig::default())
     }
 
     #[cfg(test)]
     pub(crate) fn resolving(resolve: fn(&str) -> io::Result<Vec<std::net::SocketAddr>>) -> Self {
-        Self::build(false, Lookup::new(resolve))
+        Self::build(false, Lookup::new(resolve), TlsConfig::default())
     }
 
-    fn build(https: bool, lookup: Lookup) -> Self {
+    #[cfg(test)]
+    pub(crate) fn trusting(root: &'static [u8]) -> Self {
+        use ureq::tls::{Certificate, RootCerts};
+        let roots = RootCerts::Specific(std::sync::Arc::new(vec![Certificate::from_der(root)]));
+        let tls = TlsConfig::builder().root_certs(roots).build();
+        Self::build(true, Lookup::default(), tls)
+    }
+
+    fn build(https: bool, lookup: Lookup, tls: TlsConfig) -> Self {
         let config = Agent::config_builder()
             .https_only(https)
+            .tls_config(tls)
             .proxy(None)
             .max_redirects(0)
             .http_status_as_error(false)

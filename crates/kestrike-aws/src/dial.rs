@@ -75,9 +75,6 @@ impl Kept {
     }
 }
 
-/// `Dial` opens a connection through ureq's default TCP and TLS chain. It
-/// returns an `Unsent` `TimedOut` error when no connect time is left, and
-/// marks each I/O or timeout error from the chain `Unsent`.
 #[derive(Debug)]
 pub(crate) struct Dial {
     tcp: TcpConnector,
@@ -224,16 +221,16 @@ impl Lookup {
     fn wait(&self, target: String, timeout: NextTimeout) -> Result<Vec<SocketAddr>, ureq::Error> {
         let cutoff = Instant::now().checked_add(*timeout.after);
         let resolve = self.resolve;
+        let lost = |kind| unsent(LostAt::Resolve, kind);
         let (sender, receiver) = mpsc::sync_channel(1);
         self.helpers
             .run(move || {
                 let _ = sender.send(resolve(&target));
             })
-            .map_err(|error| unsent(LostAt::Resolve, error.kind()))?;
+            .map_err(|error| lost(error.kind()))?;
         let left = cutoff.map_or(*timeout.after, |cutoff| {
             cutoff.saturating_duration_since(Instant::now())
         });
-        let lost = |kind| unsent(LostAt::Resolve, kind);
         match receiver.recv_timeout(left) {
             Ok(found) => found.map_err(|error| lost(error.kind())),
             Err(RecvTimeoutError::Timeout) => Err(lost(io::ErrorKind::TimedOut)),
