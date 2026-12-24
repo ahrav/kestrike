@@ -2433,11 +2433,12 @@ fn ib_cidr_admission_malformed_text_refuses() {
 }
 
 /// The metadata's one address for the ENI is an address the ENI can hold in its subnet: one inside the subnet
-/// that is neither the unspecified address nor a multicast one. `0.0.0.0` lies in `0.0.0.0/24` and
-/// `233.252.0.1` in `233.252.0.0/24`, so a resolution that holds the address to its subnet alone admits both;
-/// `198.51.100.5` is of neither class and lies outside `192.0.2.0/24`. `127.0.0.1` in `127.0.0.0/8` is a
-/// loopback address and `255.255.255.255` in `255.255.255.0/24` the limited broadcast address, each inside its
-/// subnet. Each refuses the resolution at the
+/// that is none of the unspecified address, a loopback address, a multicast address and the limited broadcast
+/// address. `0.0.0.0` lies in `0.0.0.0/24`, `233.252.0.1` in `233.252.0.0/24`, `127.0.0.1`, a loopback
+/// address, in `127.0.0.0/8` and `255.255.255.255`, the limited broadcast address, in `255.255.255.0/24`, so a
+/// resolution that holds the address to its subnet alone admits all four; `198.51.100.5` is of none of the
+/// four classes and lies outside `192.0.2.0/24`, so a resolution that holds the address to the four classes
+/// alone admits it. Each refuses the resolution at the
 /// address field. `192.0.2.5` in `192.0.2.0/24` resolves with that address and subnet, and so do that subnet's
 /// network address `192.0.2.0` and its broadcast address `192.0.2.255`: the rule does not refuse an address for
 /// being one of the two.

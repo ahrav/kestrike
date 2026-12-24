@@ -2579,7 +2579,8 @@ fn the_mappings_file_s_rule_judges_the_file_whose_bytes_a_start_decodes() {
 /// interface's. A file that records neither device is no mappings to the
 /// reader, whose own line refuses it ahead of the rule. So is a client's
 /// inventory that is whole but for one well-formed value the mappings read
-/// refuses, the ENI's address outside its subnet or a group MAC as the
+/// refuses, the ENI's address outside its subnet, the ENI's address that
+/// none of the record's saved addresses holds, or a group MAC as the
 /// ENI's or as a next hop's: the reader's line names the field. Each
 /// refused start
 /// gives its locks back, so with a wait of no time the client's own
@@ -2588,7 +2589,7 @@ fn the_mappings_file_s_rule_judges_the_file_whose_bytes_a_start_decodes() {
 ///
 /// The case rejects a rule that stands in the linked start alone, one that
 /// reads the controller alone, one that refuses every inventory, and a
-/// start whose read takes those three values by structure alone.
+/// start whose read takes those values by structure alone.
 #[test]
 fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_behind_it() {
     // A child another case forks while a lock's file is open here would hold the lock until it executes.

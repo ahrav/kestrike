@@ -1745,8 +1745,10 @@ impl<K: Kernel> Binder<K> {
     /// record of `others` was refused. The refusal changes nothing, and
     /// the record stays as it is. A record that an older build wrote is
     /// released by that build's own checked release, with the full list
-    /// of the other owners. Every other case goes by the escalation of
-    /// the bind runbook (`docs/runbooks/failover/RB-bind-volume.md`), and
+    /// of the other owners. The bind runbook
+    /// (`docs/runbooks/failover/RB-bind-volume.md`) holds no procedure
+    /// for a release. Every other case goes, with the record as it is,
+    /// to the owner that runbook's Escalation row names, and
     /// nothing is restored by hand on the record's word: a record that
     /// does not read can name a PCI address that another device holds
     /// now.

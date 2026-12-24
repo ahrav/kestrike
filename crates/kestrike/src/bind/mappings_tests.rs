@@ -419,18 +419,20 @@ fn read_by_both(
 }
 
 /// A record's `eni.ipv4` is an address the ENI can hold in the subnet `eni.cidr` records: one inside that
-/// subnet that is neither the unspecified address nor a multicast one. Each row replaces those two lines, and
+/// subnet that is none of the unspecified address, a loopback address, a multicast address and the limited
+/// broadcast address. Each row replaces those two lines, and
 /// the record's one saved address by the row's own so that the saved addresses hold it and the answer turns on
 /// the address in its subnet alone,
 /// in the encoder's text of a client's and of an owner's record, and the read by the file's path and the read
 /// under the owner lock answer alike over the same bytes. `0.0.0.0` lies in `0.0.0.0/24` and is unspecified,
-/// `233.252.0.1` lies in `233.252.0.0/24` and is multicast, and `198.51.100.5` is neither and lies outside
-/// `192.0.2.0/24`: each is refused naming the field. So are `127.0.0.1` in `127.0.0.0/8`, a loopback address,
-/// and `255.255.255.255` in `255.255.255.0/24`, the limited broadcast address, each inside its subnet and
-/// neither unspecified nor multicast. `192.0.2.5` in `192.0.2.0/24` is read as written, and so
+/// `233.252.0.1` lies in `233.252.0.0/24` and is multicast, `127.0.0.1` lies in `127.0.0.0/8` and is a
+/// loopback address, `255.255.255.255` lies in `255.255.255.0/24` and is the limited broadcast address, and
+/// `198.51.100.5` is of none of the four classes and lies outside `192.0.2.0/24`: each is refused naming the
+/// field. `192.0.2.5` in `192.0.2.0/24` is read as written, and so
 /// are that subnet's network address `192.0.2.0` and its broadcast address `192.0.2.255`, which the rule does
-/// not refuse for being one of the two. A decode that holds the address to its subnet alone admits the first
-/// two rows, one that holds it to the two classes alone admits the third, and one that also refused a subnet's
+/// not refuse for being one of the two. A decode that holds the address to its subnet alone admits the four
+/// rows of a refused class, one that holds it to the four classes alone admits the row outside its subnet, one
+/// that leaves out one class's test admits that class's row, and one that also refused a subnet's
 /// network or broadcast address refuses one of the last two.
 #[test]
 fn an_eni_address_that_is_unspecified_multicast_or_outside_its_recorded_subnet_is_refused_by_both_reads()
