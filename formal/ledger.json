@@ -12,14 +12,12 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::fallback_decide",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::fallback_decide",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
-      "bounds": "one call of host::fallback::decide on any Account: every value of each of its eight fields, outcome, cause, unread_units, unread_blocks, authority, identity, covered and cold_root; decide holds no loop, so the harness sets no unwind bound",
-      "hypotheses": [
-        "decide-drops-before-fencing-boundary"
-      ],
+      "bounds": "one call of host::fallback::decide on any Account: every value of each of its eight fields, outcome, cause, unread_units, unread_blocks, authority, identity, covered and cold_root; the one loop decide holds is the scan of its seven condition rows, a fixed count, and the harness states the unwind value that covers it",
+      "hypotheses": [],
       "rationale": "decide is one function of one Account value on one thread: seven comparisons of the fields in a fixed order, which a code backend checks on the shipped lines for every input"
     },
     {
@@ -32,9 +30,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::serving_machine_steps",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::serving_machine_steps",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "one Machine on the Report basis or the record basis, built by Machine::gated under any Bounds that Bounds::new accepts and taken across the fencing boundary; up to 4 events stepped from Recovering or Serving, each of any variant, any cause and any u64 time; the harness's one loop is the 4 steps: unwind 5",
       "hypotheses": [
@@ -56,9 +54,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::serving_token_and_retry",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::serving_token_and_retry",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "two Machines built by Machine::gated from one Session and one pair; one operation of any kind issued under the first machine's token and offered to the second at any u64 time; one call of Machine::retry_at for every u16 status value; no loop, so the harness sets no unwind bound",
       "hypotheses": [
@@ -77,9 +75,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::withhold_first_failure_mark",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::withhold_first_failure_mark",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "one Withhold value; up to 4 calls in any order among a failed read, a refresh and a peer's successful read, each with any u64 send time; unwind 5",
       "hypotheses": [
@@ -97,9 +95,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::admission_local_record",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::admission_local_record",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "one run of the fresh admission path, the attempt check and then kept_or_drawn: every attempt count, every reading of the existing record (absent, valid for the binding and key, valid for another, failing its decode) and every draw; no loop, so the harness sets no unwind bound",
       "hypotheses": [
@@ -119,9 +117,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::owner_poll_verdicts",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::owner_poll_verdicts",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "one call of the owner's poll over one set of reads: a Report of at most 4 registrants or a count above N_reg, N_reg from 1 to 4, a volume record of at most 3 recorded pairs and 2 entries of other hosts (attach, ended or gone), a listing of at most 3 records, at most 2 bound peers, and a shard record at any (g, owner, E) beside the owner's target or none; unwind 5",
       "hypotheses": [
@@ -141,9 +139,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::capture_cut_accounting",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::capture_cut_accounting",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "one Cut under one budget of any byte size; one walk turn of 41 pushes (UNIT_ENTRIES) whose members each own the same extent count, any count from 1 to 256, started with the chunk in use at any fill; then up to 2 save calls of side lists of at most 2 entries, with or without a recycle between them; unwind covers 41 pushes and the copy of one member's words",
       "hypotheses": [
@@ -163,9 +161,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::slot_decode_chunk_estimate",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::slot_decode_chunk_estimate",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "one evaluation of the window count the chunk state estimate charges and of the window count a slot touches: every unit count from 1 to 4,096, every slot length from that count to 4,096 and every read window of 1 to 64 units; no loop, so the harness sets no unwind bound",
       "hypotheses": [
@@ -185,9 +183,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::checkpoint_encode_rules",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::checkpoint_encode_rules",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "one encode of 1 to 3 capture entries into a slot of 2 to 4 units of 41 rows a data unit: each entry owns 1 to EXTENT_LIMIT + 1 extents and any tail below 65,536, and the rows of the set run from below the slot's room to above it; the compact unit 0 rule for every row count up to 164 and every named unit count from 1 to 5; the unwind bound is the harness's, sized for 4 units of 4 KiB",
       "hypotheses": [
@@ -207,9 +205,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::checkpoint_slot_regroup",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::checkpoint_slot_regroup",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "one decode of one slot of 2 to 5 units, in form 0 and in the compact form, read in windows of 1 or 2 units: at most 4 entries of 1 to 6 rows each; any one or two data units fail their check or their read, and one intact unit may carry a nonzero reserved byte or name the other form; the unwind bound is the harness's, sized for 5 units of 4 KiB",
       "hypotheses": [
@@ -231,9 +229,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::delta_replay_fates",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::delta_replay_fates",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "one replay with no hole over one or two tenure levels: at most 4 whole records of INSERT, REMOVE and REPLACE over at most 2 keys, 2 slots and 3 payload units, each entry with one extent, identities free to repeat; the unwind bound is the harness's, sized for 4 records",
       "hypotheses": [
@@ -254,9 +252,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::capture_pass_admission",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::capture_pass_admission",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "one Capture under a policy that CapturePolicy::new accepts: n_max and q_cap from 1 to 4, extent_words from its floor to 16; one pass over at most 4 members of 1 to 3 extents each, with the suffix log closed and not required or open; up to 4 removals of snapshot members ahead of the cursor; unwind 5",
       "hypotheses": [
@@ -275,9 +273,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::suffix_log_extension_signal",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::suffix_log_extension_signal",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "one SuffixLog opened under limits its constructor accepts, with a reservation step and a margin of 1 to 8 blocks and a head anywhere below the reserved end; one record of any admitted width, 1 to EXTENT_LIMIT extents, appended once from any fill of the open block; the unwind bound is the harness's, sized for the widest record",
       "hypotheses": [
@@ -295,9 +293,9 @@
       "kind": "code",
       "artifact": "crates/kestrike",
       "selector": {
-        "harness": "harnesses::activation_record_checksum",
         "covers": "1",
-        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys"
+        "harness": "harnesses::activation_record_checksum",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
       },
       "bounds": "one 4 KiB activation unit: every value of the header's fields, and a tail of zeros but for one byte of any value at any offset from the header's end to the unit's last byte; for the own-record test, a written unit of the step's own volume and tenure and a read-back that differs from it in at most that one byte; the unwind bound is the harness's, sized for 4,096 bytes",
       "hypotheses": [
@@ -1055,19 +1053,6 @@
       "statement": null
     },
     {
-      "id": "fallback-decide-holds-before-the-fencing-boundary",
-      "target": "fallback-decide",
-      "name": "decide holds before the fencing boundary",
-      "text": "decide returns Drop only for a tenure whose authority crossed its fencing boundary: for an Account whose authority is PreBoundary it returns Hold.",
-      "intent": {
-        "kind": "inferred"
-      },
-      "status": "unchecked",
-      "bounds": null,
-      "check": null,
-      "statement": null
-    },
-    {
       "id": "serving-failed-read-before-window-start-leaves-the-window",
       "target": "serving-machine-steps",
       "name": "a failed read sent at or before the window start leaves the window",
@@ -1510,6 +1495,14 @@
     }
   ],
   "uncovered": [
+    {
+      "item": "the Kani source audit of the pinned judge build, for every target of this contract",
+      "why": "The Kani adapter of the pinned judge build audits the sources of crates/kestrike and of the selectors' inputs before it starts Kani, and refuses an include, include_str or include_bytes call whose argument is not one string literal, because it cannot read which file the call loads. At the pinned commit a text search finds 34 such calls in 28 files: 16 in crates/kestrike, 13 in crates/kestrike-tools and 5 in crates/spdk-sys, the two of crates/spdk-sys/src/lib.rs loading build output. With the selectors' inputs as they stand, the audit's first refusal names crates/kestrike/src/failover/endbind_replay_tests.rs. So a check of any target ends with exit 2 and no verdict before Kani runs, and no property of this contract can leave unchecked yet. No selector lifts the refusal. What lifts it is a judge build whose audit reads these calls, entered under judge_builds with its own digest, or sources without them at a moved pin with every citation resolved again. One check of a target that passes the audit and reaches Kani shows that it is lifted. The inputs of each selector name the harness directory, the workspace manifest and lock, the six local packages that Cargo builds crates/kestrike with, and each file that a source under them loads by a literal path at the pinned commit; the list is shown only as far as the audit runs, up to that first refusal."
+    },
+    {
+      "item": "decide-drops-before-fencing-boundary",
+      "why": "A question for the owner. decide returns Drop for an Account whose authority is PreBoundary and whose every other condition holds, and the test the_decision_drops_exactly_when_every_condition_holds (crates/kestrike/src/host/fallback_tests.rs:120) asserts that verdict for the three standing authority states, PreBoundary among them. The selection also gave the target an inferred property that such an Account holds; it contradicts the test-backed property of the same target, so it is left out, and the hypothesis stays open here until the owner says which rule holds."
+    },
     {
       "item": "fallback-unwind-drops-retained-held-status",
       "why": "About `fall_back` in crates/kestrike/src/host/fallback.rs: ended_short stores a verdict of Drop and retains the held load's final status, fall_back takes that status out of the result before its owner step, and the device loss query of that step unwinds ahead of any store request: the retained status drops with the unwinding frame, so the record keeps its checkpoint, the incarnation ends Rerun::Unwound, and the held load reaches neither the status cell nor Unbrought::unpublished although the clear certainly did not commit. Needs an unwind inside fall_back between the take of the retained status (fallback.rs:154) and its return. No backend of this build follows an unwind to its catch boundary: Kani ends the run at the panic, and a model would restate each boundary by hand. The readers cite no line that panics there. A test whose driver panics in the loss query decides it."
