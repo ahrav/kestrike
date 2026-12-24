@@ -1803,7 +1803,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 71);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 73);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2108,6 +2108,7 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
             "completed".into(),
         ),
         ("publication-stuck", "entries.role", "standby".into()),
+        ("capture-side-list", "entries.role", "standby".into()),
         ("census-near-cap", "zones.flags.cap-below", false.into()),
         ("sources-unread", "zones.flags.reports", true.into()),
         ("sources-unread", "zones.flags.instances", true.into()),
@@ -4198,7 +4199,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 18, "{covered:?}");
+    assert_eq!(covered.len(), 19, "{covered:?}");
     for signal in unread {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();

@@ -24,8 +24,10 @@ use crate::guest_binder::{
     console_reports, console_summary, namespace_gaps, ordered, overflowed, passing_summary,
 };
 use crate::json::{Integer, Object, Text, Value};
+use crate::measure::sha256::is_hex;
 use crate::qualified_envelope::{
-    self, Basis, Domain, deadline_gaps, guest_resource_gaps, host_gaps,
+    self, Basis, Domain, REFERENCE_LINE, UNPROTECTED_REFERENCE, deadline_gaps, guest_resource_gaps,
+    host_gaps, protected_reference,
 };
 use crate::text::{newlines, text};
 use crate::{paths, python};
@@ -133,6 +135,11 @@ const LINEAGE_LINES: [&str; 2] = ["Source: ", "Patches: "];
 
 /// Each matching line measures a single build.
 const MEASUREMENT_LINES: [&str; 4] = ["Build inputs: ", "Compilers: ", "Configure: ", "Archive: "];
+
+/// A lane's receipt binds the SHA-256 of its archive rows file under this key in `inputs`.
+pub(super) const ARCHIVE_ROWS: &str = "native-archive-rows.txt";
+
+const UNPROTECTED: &str = "the envelope holds no native.archives_sha256: unprotected, an archive of its install outside native-archives.txt can change under it";
 
 pub(super) fn get<'a>(members: &'a Object, name: &str) -> &'a Value {
     members.get(name).unwrap_or(&Value::Null)
@@ -537,6 +544,108 @@ pub(super) fn lineage_gaps_with(
     )])
 }
 
+fn reference_lines(receipt: &Object) -> Vec<&Text> {
+    let Some(Value::Object(tool)) = receipt.get("tool") else {
+        return Vec::new();
+    };
+    let Some(Value::Array(pins)) = tool.get("provenance") else {
+        return Vec::new();
+    };
+    let prefix = Text::from(REFERENCE_LINE);
+    pins.iter()
+        .filter_map(|pin| match pin {
+            Value::String(pin) if pin.starts_with(&prefix) => Some(pin),
+            _ => None,
+        })
+        .collect()
+}
+
+fn rows_gaps(domain: Domain, receipt: &Object, envelope: &Object) -> Vec<Text> {
+    let native = dict_of(get(envelope, "native"));
+    let inputs = dict_of(get(receipt, "inputs"));
+    let bound = inputs.get(ARCHIVE_ROWS);
+    let lines = match domain {
+        Domain::Qemu => reference_lines(receipt),
+        Domain::Asan => Vec::new(),
+    };
+    if lines.len() > 1 {
+        return vec![text!(
+            "the receipt's tool.provenance holds ",
+            lines.len(),
+            " lines for the artifact reference's archives_sha256"
+        )];
+    }
+    let stated = lines.first().copied();
+    let Some(named) = native.get("archives_sha256") else {
+        return match (stated, bound) {
+            (None, None) => Vec::new(),
+            (Some(line), Some(_)) if *line == UNPROTECTED_REFERENCE => Vec::new(),
+            (_, Some(_)) => vec![text!(
+                "the receipt binds ",
+                *ARCHIVE_ROWS,
+                " and the envelope holds no native.archives_sha256"
+            )],
+            (Some(_), None) => vec![text!(
+                "the receipt's tool.provenance holds a line for the artifact reference's \
+                 archives_sha256, and the receipt binds no digest of ",
+                *ARCHIVE_ROWS
+            )],
+        };
+    };
+    let digest = match named {
+        Value::String(digest) if digest.to_str().is_some_and(is_hex) => digest,
+        _ => {
+            return vec![text!(
+                "the envelope's archives_sha256 ",
+                shown(named),
+                " is no SHA-256 digest"
+            )];
+        }
+    };
+    let mut gaps = match bound {
+        None => vec![text!(
+            "the envelope names archives_sha256 ",
+            digest,
+            ", and the receipt binds no digest of ",
+            *ARCHIVE_ROWS
+        )],
+        Some(bound) if python::equal(named, bound) => Vec::new(),
+        Some(bound) => vec![text!(
+            "the envelope's archives_sha256 ",
+            digest,
+            " is not ",
+            said(bound),
+            ", the SHA-256 of the ",
+            *ARCHIVE_ROWS,
+            " the receipt binds"
+        )],
+    };
+    if domain == Domain::Qemu && stated != Some(&protected_reference(digest)) {
+        gaps.push(text!(
+            "the envelope names archives_sha256 ",
+            digest,
+            ", and no line of the receipt's tool.provenance states it as the artifact reference's"
+        ));
+    }
+    gaps
+}
+
+/// `unprotected` returns [`UNPROTECTED`] for a receipt whose `qualified` envelope is an object
+/// with no `native.archives_sha256`, and `None` for every other receipt.
+pub fn unprotected(receipt: &Value) -> Option<&'static str> {
+    let Value::Object(receipt) = receipt else {
+        return None;
+    };
+    let Some(Value::Object(envelope)) = receipt.get("qualified") else {
+        return None;
+    };
+    let native = dict_of(get(envelope, "native"));
+    native
+        .get("archives_sha256")
+        .is_none()
+        .then_some(UNPROTECTED)
+}
+
 /// `run_gap` returns why the envelope's `field` does not name the run or the attempt that `ran`
 /// is in the receipt's `ci`: `absent` for a Python-falsy `field`, and a sentence that names
 /// both values where `ran` is present, is not null and differs from the field as a text.
@@ -569,8 +678,8 @@ fn run_gap(
 /// `attempt`, or one other than the receipt's `ci.GITHUB_RUN_ATTEMPT`; no `run`, or one other
 /// than the receipt's `ci.GITHUB_RUN_ID`; the Python-falsy fields of [`ENVELOPE`] and of the
 /// domain, in one sentence; each filled field that is off its one admissible value or whose
-/// record leaves a member unfilled; the gaps of [`basis_gaps`] and of
-/// [`lineage_gaps`]; and each target under the inventory's `required` of the domain for which
+/// record leaves a member unfilled; the gaps of [`basis_gaps`], [`lineage_gaps`] and
+/// [`rows_gaps`]; and each target under the inventory's `required` of the domain for which
 /// the receipt's `bounds.targets` attribute no executed test to a required module.
 ///
 /// # Errors
@@ -660,6 +769,7 @@ pub fn envelope_gaps(
     }
     gaps.extend(basis_gaps(domain, envelope, &missing, inventory)?);
     gaps.extend(lineage_gaps(envelope, top)?);
+    gaps.extend(rows_gaps(domain, receipt, envelope));
     gaps.extend(unattributed(receipt, member(inventory, job)?)?);
     Ok(gaps)
 }
