@@ -1,4 +1,10 @@
+use std::collections::BTreeMap;
+
 const ERROR: &str = "ERROR: ";
+
+const WRITTEN: &str = "Test unit written to ";
+
+const TIMED_OUT: &str = "libFuzzer: timeout";
 
 const RUNTIMES: [&str; 14] = [
     "__sanitizer",
@@ -48,11 +54,20 @@ const ALLOCATOR: &str = " as core::alloc::global::GlobalAlloc>::";
 
 const STANDARD: [&str; 3] = ["core", "alloc", "std"];
 
+fn stated(line: &str) -> Option<&str> {
+    let marked = line.strip_prefix("==").and_then(|process| {
+        let behind = process.trim_start_matches(|digit: char| digit.is_ascii_digit());
+        let numbered = behind.len() < process.len();
+        behind.strip_prefix("==").filter(|_| numbered)
+    });
+    marked.map_or(line, str::trim_start).strip_prefix(ERROR)
+}
+
 fn last(output: &str) -> Option<(&str, std::str::Lines<'_>)> {
     let mut lines = output.lines();
     let mut found = None;
     while let Some(line) = lines.next() {
-        if let Some((_, stated)) = line.split_once(ERROR) {
+        if let Some(stated) = stated(line) {
             found = Some((stated, lines.clone()));
         }
     }
@@ -84,12 +99,37 @@ fn named(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
-/// In `frame`, ` /` introduces a source position and ` (` introduces a
-/// module. A trailing `+0x<hex>` is an offset, `@` introduces a symbol
+fn unmoduled(frame: &str) -> &str {
+    let built = frame.rsplit_once(" (BuildId: ").filter(|(_, id)| {
+        let id = id.strip_suffix(')');
+        id.is_some_and(|id| id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    });
+    let frame = built.map_or(frame, |(head, _)| head);
+    let module = frame.rsplit_once(" (").filter(|(_, module)| {
+        let offset = module.strip_suffix(')');
+        let offset = offset.and_then(|module| module.rsplit_once("+0x"));
+        offset.is_some_and(|(path, offset)| {
+            !path.is_empty()
+                && !offset.is_empty()
+                && offset.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    });
+    module.map_or(frame, |(head, _)| head)
+}
+
+/// In `frame`, ` /` introduces a source position, and a closing
+/// ` (<module>+0x<hex>)`, optionally followed by ` (BuildId: <id>)`,
+/// names the module. A trailing `+0x<hex>` is an offset, `@` introduces a symbol
 /// version, a trailing `::h<16 hex>` is a legacy hash and `[<hex>]`
 /// behind a name is a crate disambiguator.
 fn function(frame: &str) -> String {
-    let cuts = [" /", " ("].iter().filter_map(|cut| frame.find(cut));
+    let frame = unmoduled(frame);
+    let relative = frame.rsplit_once(' ').and_then(|(name, word)| {
+        let (path, number) = word.rsplit_once(':')?;
+        let numbered = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+        (numbered && !path.is_empty() && !path.ends_with(':')).then_some(name.len())
+    });
+    let cuts = frame.find(" /").into_iter().chain(relative);
     let name = &frame[..cuts.min().unwrap_or(frame.len())];
     let name = unmarked(name, "+0x", None);
     let name = name.split_once('@').map_or(name, |(name, _)| name);
@@ -97,17 +137,13 @@ fn function(frame: &str) -> String {
     let mut plain = String::with_capacity(rest.len());
     while let Some((head, tail)) = rest.split_once('[') {
         plain.push_str(head);
-        let hash = tail.split_once(']').filter(|(hash, _)| {
-            !hash.is_empty()
-                && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                && plain.ends_with(named)
-        });
-        rest = match hash {
-            Some((_, behind)) => behind,
-            None => {
-                plain.push('[');
-                tail
-            }
+        let digits = tail.bytes().take_while(u8::is_ascii_hexdigit).count();
+        let hash = digits > 0 && tail[digits..].starts_with(']') && plain.ends_with(named);
+        rest = if hash {
+            &tail[digits + 1..]
+        } else {
+            plain.push('[');
+            tail
         };
     }
     plain.push_str(rest);
@@ -141,7 +177,7 @@ fn passed(function: &str) -> bool {
         || bare.is_some() && (function.contains(ALLOCATOR) || standard())
 }
 
-pub(super) fn place(output: &str) -> Option<String> {
+fn place(output: &str) -> Option<String> {
     let (_, lines) = last(output)?;
     lines
         .skip_while(|line| frame(line).is_none())
@@ -154,7 +190,7 @@ pub(super) fn place(output: &str) -> Option<String> {
 /// An `ERROR: ` line names its error ahead of the word `on`, `after` or
 /// `at` and ahead of its first address, count or time, as in
 /// `AddressSanitizer: heap-buffer-overflow on address 0x...`.
-pub(super) fn error_type(output: &str) -> Option<String> {
+fn error_type(output: &str) -> Option<String> {
     let (stated, _) = last(output)?;
     let words = stated.split_whitespace().take_while(|word| {
         !["on", "after", "at"].contains(word)
@@ -162,6 +198,61 @@ pub(super) fn error_type(output: &str) -> Option<String> {
     });
     let named = words.collect::<Vec<_>>().join(" ");
     (!named.is_empty()).then_some(named)
+}
+
+pub(super) fn paired(output: &str) -> BTreeMap<String, (String, String)> {
+    let mut pairs = BTreeMap::new();
+    let mut pair = |file: &str, report: &str| {
+        if let Some(named) = place(report).zip(error_type(report)) {
+            pairs.entry(file.to_owned()).or_insert(named);
+        }
+    };
+    let (mut report_awaiting_file, mut timeout_awaiting_report) = (None, None);
+    let mut end = 0;
+    for line in output.split_inclusive('\n') {
+        if !line.ends_with('\n') {
+            break;
+        }
+        let start = end;
+        end += line.len();
+        let written = line.split_once(WRITTEN);
+        let file = written.and_then(|(_, path)| path.trim_end().rsplit('/').next());
+        let header = stated(line);
+        if file.is_none() && header.is_none() {
+            continue;
+        }
+        if let Some((timeout, Some(report))) = timeout_awaiting_report {
+            pair(timeout, &output[report..start]);
+            timeout_awaiting_report = None;
+        }
+        match file {
+            Some(file) if file.starts_with("timeout-") => {
+                report_awaiting_file = None;
+                timeout_awaiting_report = Some((file, None));
+            }
+            Some(file) => {
+                if let Some(report) = report_awaiting_file.take() {
+                    pair(file, &output[report..start]);
+                }
+                timeout_awaiting_report = None;
+            }
+            None => match timeout_awaiting_report {
+                Some((timeout, _))
+                    if header.is_some_and(|header| header.starts_with(TIMED_OUT)) =>
+                {
+                    timeout_awaiting_report = Some((timeout, Some(start)));
+                }
+                _ => {
+                    timeout_awaiting_report = None;
+                    report_awaiting_file = Some(start);
+                }
+            },
+        }
+    }
+    if let Some((timeout, Some(report))) = timeout_awaiting_report {
+        pair(timeout, &output[report..end]);
+    }
+    pairs
 }
 
 #[cfg(test)]
