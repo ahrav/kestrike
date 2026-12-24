@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use super::burst::{Port, Unproven};
 use super::dma::DmaReport;
-use super::ena::{EnaConfig, EnaPort, PortError, PortReport};
+use super::ena::{EnaConfig, EnaPort, PortError, PortReading, PortReport};
 use super::env::{Environment, PciAddress};
 use super::mempool::PacketMempool;
 use super::pci::{BUS_MASTER, Command};
@@ -316,7 +316,7 @@ impl Claimed {
     }
 }
 
-/// Checks the inventory against the running host, then attaches and leases the recorded ENA port.
+/// Checks the inventory against the running host, then attaches and leases the recorded ENA port. `read` takes what the attach's own reading of that port shows, where the attach made it; a refusal ahead of that reading leaves `read` as it stood.
 ///
 /// # Errors
 ///
@@ -328,13 +328,14 @@ pub fn attach_port<'e>(
     mappings: &Mappings,
     rx_buffers: u32,
     supervisor: Arc<dyn Supervisor>,
+    read: &mut PortReading,
 ) -> Result<EnaPort<'e>, DataplaneError> {
     let eni = &current_eni(host, mappings)?.eni;
     let config = EnaConfig {
         mac: eni.mac,
         rx_buffers,
     };
-    EnaPort::attach(env, registration, host, &eni.bdf, config, supervisor)
+    EnaPort::attach(env, registration, host, &eni.bdf, config, supervisor, read)
         .map_err(DataplaneError::Port)
 }
 

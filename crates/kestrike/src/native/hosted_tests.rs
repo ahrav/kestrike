@@ -1346,7 +1346,7 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
             assert_eq!(shown.clears, 1, "{history}: one clear");
             let _ = std::fs::remove_dir_all(&state);
         }
-        // The asking at the environment's stage finds no port. The attach then reads the port at the recorded address with its driver's name and the recorded MAC, and refuses at a later step, its read of the queue placement: the start is shown to control the function by the attach's own reading.
+        // The reading at the environment's stage finds no port. The bring-up's reading ahead of the attach and the attach's own then find the port at the recorded address with its driver's name and the recorded MAC, and the attach refuses at a later step, its read of the queue placement: the start is shown to control the function by those two readings.
         let state = scratch("unstopped-late");
         let late = Scene {
             late: true,
@@ -1363,7 +1363,7 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
             &counts,
             true,
         );
-        let history = "an attach refused behind its own reading of the port";
+        let history = "an attach refused behind the readings that found its port";
         assert!(!shown.ok && !shown.reported, "{history}");
         assert_eq!(
             failed_and_held(&state),
@@ -1469,7 +1469,7 @@ fn a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record() 
         assert_eq!(failed_and_held(&state), ["PortAttach", "none", "false"]);
         let _ = std::fs::remove_dir_all(&state);
 
-        // A port stands at the recorded address with the ENA driver's name and another MAC than the inventory records, at the environment's reading and at the attach's: it is not the recorded port, and the attach refuses its identity.
+        // A port stands at the recorded address with the ENA driver's name and another MAC than the inventory records, at each of the three readings: it is not the recorded port, and the attach refuses its identity.
         let state = scratch("unshown-foreign");
         let foreign = Scene {
             foreign: true,
@@ -1485,6 +1485,26 @@ fn a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record() 
             parked.command,
             Some(LIVE),
             "a port with another MAC shows no control, so no write"
+        );
+        assert_eq!(failed_and_held(&state), ["PortAttach", "none", "false"]);
+        let _ = std::fs::remove_dir_all(&state);
+
+        // The reading at the environment's stage shows the recorded port. The bring-up's reading ahead of the attach finds no port at the address, and neither does the attach's own, which refuses its identity: the port has left the environment, and that ends what the first reading showed, as the port's close does.
+        let state = scratch("unshown-left");
+        let left = Scene {
+            seen: Some([Seen::Own, Seen::Gone, Seen::Gone]),
+            ..Scene::default()
+        };
+        let ended = started_over(left, false, start, &state, UNROUTED, identity, &counts);
+        let Ended::Parked(parked) = ended else {
+            panic!("a port that left the environment: the start ended in place of parking");
+        };
+        assert!(parked.stood, "a port that left the environment");
+        assert_eq!(parked.clears, 1, "a port that left the environment");
+        assert_eq!(
+            parked.command,
+            Some(LIVE),
+            "a port that left shows no control any more, so no write"
         );
         assert_eq!(failed_and_held(&state), ["PortAttach", "none", "false"]);
         let _ = std::fs::remove_dir_all(&state);

@@ -28,7 +28,7 @@ use super::dataplane::{
 };
 use super::dataplane_tests::{bound, host, mappings};
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError};
+use super::ena::{EnaPort, PortError, PortReading};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
@@ -189,7 +189,7 @@ pub(super) enum Seen {
     Own,
     /// No port at the address.
     Gone,
-    /// A reading that failed.
+    /// A reading that failed: it shows nothing either way.
     Failed,
 }
 
@@ -249,7 +249,7 @@ pub(super) struct Script {
     pub(super) driver: Cell<Option<&'static str>>,
     /// Whether the scripted environment holds no port at the recorded address, where a case sets it: the start is then shown to control no function.
     pub(super) unheld: Cell<bool>,
-    /// Whether the port at the recorded address stands only from the port's attach on, where a case sets it: the asking at the environment's stage finds none, and the attach reads the port with its driver's name and the recorded MAC ahead of the step that refuses it.
+    /// Whether the port at the recorded address stands only from the bring-up's reading ahead of the attach on, where a case sets it: the reading at the environment's stage finds none, and that later reading and the attach's own find the port with its driver's name and the recorded MAC, ahead of the step that refuses the attach.
     pub(super) late: Cell<bool>,
     /// Whether the port at the recorded address reports another MAC than the inventory records, where a case sets it: the driver's name is the ENA's, so only the MAC tells the port from the recorded one.
     pub(super) foreign: Cell<bool>,
@@ -338,11 +338,32 @@ struct Scripted {
     armed: u32,
     /// What a hosted start claimed ahead of its bring-up, over the scripted host and the scripted function's file-backed register, and what shows it to control that function: the bring-up's own custody, which the script gives its port's reading alone.
     custody: Custody,
-    /// How often the start in hand read the port at the claimed address: the reading at the environment's stage is the first.
+    /// How often the start in hand read the port at the claimed address: the reading at the environment's stage is the first, the bring-up's reading ahead of the attach the second, and the attach's own the third.
     readings: u32,
 }
 
 impl Scripted {
+    /// The script's port at the recorded address as the next reading gives it: what the case set for that reading, where it set the readings one by one; else the ENA driver's name with the recorded MAC, or with another where the script says so; none where the script holds none; and none at the first reading, the environment's, where the port stands only from the later readings on. What a reading shows of the start's control is the custody's own judgment.
+    fn reading(&mut self) -> PortReading {
+        let at = self.readings as usize;
+        self.readings += 1;
+        let own = || PortReading::Port(c"net_ena".to_owned(), PORT_MAC);
+        if let Some(seen) = self.script.seen.get() {
+            return match seen[at.min(seen.len() - 1)] {
+                Seen::Own => own(),
+                Seen::Gone => PortReading::Absent,
+                Seen::Failed => PortReading::Failed,
+            };
+        }
+        if self.script.unheld.get() || (at == 0 && self.script.late.get()) {
+            PortReading::Absent
+        } else if self.script.foreign.get() {
+            PortReading::Port(c"net_ena".to_owned(), OTHER_MAC)
+        } else {
+            own()
+        }
+    }
+
     /// Passes the teardown watchdog's deadline where the script plants `expiry`.
     fn expire(&self, expiry: Plant) {
         if self.script.plants(expiry) {
@@ -568,7 +589,10 @@ impl Stages<TestPlatform> for Scripted {
         _: &Mappings,
         receive: u32,
         supervisor: Arc<dyn Supervisor>,
+        read: &mut PortReading,
     ) -> Result<EnaPort<'e>, DataplaneError> {
+        // The attach's own reading of its port, which the port's attach makes first and hands out whatever it then answers.
+        *read = self.reading();
         if self.script.up(Stage::PortAttach) {
             let Some(Plant::Attach(refusal)) = self.script.plant.get() else {
                 return Err(DataplaneError::NoEni);
@@ -958,24 +982,12 @@ impl Stages<TestPlatform> for Scripted {
     }
 
     fn shown(&mut self, _: &Environment) {
-        // The script's port at the recorded address as a reading gives it: the ENA driver's name with the recorded MAC, or with another where the script says so; none where the script holds none; and none at the first reading, the environment's, where the port stands only from the attach on. What the reading shows is the custody's own judgment.
-        let first = self.readings == 0;
-        self.readings += 1;
-        if let Some(seen) = self.script.seen.get() {
-            // A reading that failed and one that found no port both come to the bring-up as no port.
-            let own = matches!(seen[if first { 0 } else { 1 }], Seen::Own);
-            self.custody
-                .shown(|_| own.then(|| (c"net_ena".to_owned(), PORT_MAC)));
-            return;
-        }
-        let absent = self.script.unheld.get() || (first && self.script.late.get());
-        let mac = if self.script.foreign.get() {
-            OTHER_MAC
-        } else {
-            PORT_MAC
-        };
-        self.custody
-            .shown(|_| (!absent).then(|| (c"net_ena".to_owned(), mac)));
+        let reading = self.reading();
+        self.custody.shown(|_| reading);
+    }
+
+    fn attached(&mut self, reading: PortReading) {
+        self.custody.record(reading);
     }
 
     fn stop_function(&mut self) -> std::io::Result<()> {

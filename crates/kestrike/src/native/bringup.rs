@@ -84,7 +84,6 @@
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
 //! the one coordinator runs without native environment state.
 
-use std::ffi::CString;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::net::Ipv4Addr;
@@ -98,7 +97,7 @@ use super::dataplane::{
     start_port, stations, stop_port,
 };
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError, identified};
+use super::ena::{EnaPort, PortError, PortReading, identified};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::pci::Command;
@@ -544,6 +543,7 @@ pub(crate) trait Stages<P: Platform> {
         mappings: &Mappings,
         receive: u32,
         supervisor: Arc<dyn Supervisor>,
+        read: &mut PortReading,
     ) -> Result<EnaPort<'e>, DataplaneError>;
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError>;
     fn verify(
@@ -647,8 +647,10 @@ pub(crate) trait Stages<P: Platform> {
     ///
     /// The refusal of the dataplane's `claim`: a stale inventory, one that records no network interface, a function that does not stand on `vfio-pci` or shows another device than an ENA, or a `config` that refuses its open.
     fn claim(&mut self, mappings: &Mappings) -> Result<(), DataplaneError>;
-    /// Reads the port at the claimed address for a hosted start's claim, and keeps whether it shows the start to control the function: the port reports the ENA driver's name and the recorded MAC. The bring-up calls this where the environment's stage completed and again ahead of the port's attach, and the later answer stands; stages that claimed nothing read no port.
+    /// Reads the port at the claimed address for a hosted start's claim, and keeps what the reading shows of the start's control of the function, as [`Custody::record`] judges it. The bring-up calls this where the environment's stage completed and again ahead of the port's attach; stages that claimed nothing read no port.
     fn shown(&mut self, env: &Environment);
+    /// Keeps what `reading`, the attach's own reading of its port, shows of a hosted start's control of the function, as the two readings of [`shown`](Self::shown) are kept. The bring-up calls this behind the port's attach, whatever the attach answered.
+    fn attached(&mut self, reading: PortReading);
     /// Shows the claimed function's bus mastering off for a hosted start that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering and reads the clear back. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off. The bring-up calls this nowhere: its release clears a function's bus mastering through an attached port's stop alone.
     ///
     /// # Errors
@@ -666,7 +668,7 @@ pub(crate) trait Stages<P: Platform> {
 
 /// A hosted start's claim of its network function, with what shows the start to control that function.
 ///
-/// SHOWN CONTROL: a port of this process's environment at the claimed address that reports the ENA driver's name and the recorded MAC shows the start to control the function, while the environment holds that port. The bring-up has its stages read that port twice, where the environment's initialization returned and again ahead of the port's attach, by the reading the attach itself makes first, and the later answer stands. So a start refused at its registration has the answer, and so has one whose attach read its port and then refused at a later step. The answer ends with the port's close. A start that claimed nothing reads no port and is shown to control none.
+/// SHOWN CONTROL: the start writes the clear only to a function it is shown to control. Control is shown once the start has read its own recorded port in this environment: a port at the claimed address that reports the ENA driver's name and the recorded MAC. It lasts until a reading shows another port there, a reading finds no port there, which is the port having left the environment, or the port is closed. A reading that fails shows nothing either way, so it changes nothing. The bring-up has the port read three times: where the environment's initialization returned, again ahead of the port's attach, and by the attach itself, whose own reading it records whatever the attach then answers. So a start refused at its registration has the answer, and so has one whose attach read its port and then refused at a later step. A start that claimed nothing reads no port and is shown to control none.
 #[derive(Debug, Default)]
 pub(crate) struct Custody {
     claimed: Option<Claimed>,
@@ -680,11 +682,26 @@ impl Custody {
         self.held = false;
     }
 
-    /// Records what `read` gives for the port at the claimed address, its driver's name and its MAC, or `None` where no port stands there: control is shown where [`identified`] takes them for the ENA driver's and the recorded MAC. `read` is not called where nothing was claimed.
-    pub(crate) fn shown(&mut self, read: impl FnOnce(&str) -> Option<(CString, [u8; 6])>) {
-        self.held = self.claimed.as_ref().is_some_and(|claimed| {
-            read(claimed.bdf()).is_some_and(|(driver, mac)| identified(&driver, mac, claimed.mac()))
-        });
+    /// Records what `read` gives for the port at the claimed address, as [`record`](Self::record) judges it. `read` is not called where nothing was claimed.
+    pub(crate) fn shown(&mut self, read: impl FnOnce(&str) -> PortReading) {
+        if let Some(claimed) = &self.claimed {
+            let reading = read(claimed.bdf());
+            self.record(reading);
+        }
+    }
+
+    /// Records one reading of the port at the claimed address. A port there shows control where [`identified`] takes its driver's name and its MAC for the ENA driver's and the recorded MAC, and ends it where not. No port there ends it. A reading that failed changes nothing. Nothing is recorded where nothing was claimed.
+    pub(crate) fn record(&mut self, reading: PortReading) {
+        let Some(claimed) = &self.claimed else {
+            return;
+        };
+        match reading {
+            PortReading::Port(driver, mac) => {
+                self.held = identified(&driver, mac, claimed.mac());
+            }
+            PortReading::Absent => self.held = false,
+            PortReading::Failed => {}
+        }
     }
 
     /// A closed port is the environment's hold of the function no longer.
@@ -781,9 +798,18 @@ impl<P: Platform> Stages<P> for Native {
         mappings: &Mappings,
         receive: u32,
         supervisor: Arc<dyn Supervisor>,
+        read: &mut PortReading,
     ) -> Result<EnaPort<'e>, DataplaneError> {
         let host = Host::system();
-        attach_port(env, registration, &host, mappings, receive, supervisor)
+        attach_port(
+            env,
+            registration,
+            &host,
+            mappings,
+            receive,
+            supervisor,
+            read,
+        )
     }
 
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError> {
@@ -943,6 +969,10 @@ impl<P: Platform> Stages<P> for Native {
 
     fn shown(&mut self, env: &Environment) {
         self.custody.shown(|bdf| EnaPort::read(env, bdf));
+    }
+
+    fn attached(&mut self, reading: PortReading) {
+        self.custody.record(reading);
     }
 
     fn stop_function(&mut self) -> std::io::Result<()> {
@@ -1285,15 +1315,19 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         caller.completed(Stage::CallerAttach);
         let supervisor = Arc::clone(&self.supervisor);
         let mappings = self.mappings;
-        // SHOWN CONTROL: read again ahead of the attach, by the reading the attach itself makes first, so that an attach which reads its port and then refuses at a later step leaves the answer that reading gives.
+        // SHOWN CONTROL: read again ahead of the attach, by the reading the attach itself makes first, and then by the attach, whose own reading is recorded whatever the attach answers: an attach that reads its port and then refuses at a later step leaves what its reading shows. A reading the attach did not make stands as one that failed, and changes nothing.
         self.stages.shown(env);
-        let mut port = match self.stages.attach_port(
+        let mut own = PortReading::Failed;
+        let attached = self.stages.attach_port(
             env,
             &mut registration,
             mappings,
             config.receive,
             supervisor,
-        ) {
+            &mut own,
+        );
+        self.stages.attached(own);
+        let mut port = match attached {
             Ok(port) => port,
             Err(error) => {
                 let release = self.descend(caller, registration, true, None, [None, None, None]);
