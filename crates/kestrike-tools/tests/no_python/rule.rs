@@ -1626,6 +1626,20 @@ fn a_star_in_a_repetition_of_a_use_leaves_no_word_to_rename() {
     assert_eq!(launched(&source), [start]);
 }
 
+/// A name spelled `r#as` is a name, and as the first piece of a repetition of a `use` it
+/// renames nothing: the import here brings `P` under no other name, so the start by `TOOL`
+/// draws no line. A reader that takes the word for the keyword whatever spells it refuses
+/// the source. With the keyword in the name's place the import renames `P`, and the start
+/// draws its line, written by hand.
+#[test]
+fn a_name_spelled_as_renames_nothing_where_it_opens_a_repetition_of_a_use() {
+    let values = ["python3", "git"];
+    let (source, _) = started("P", values, "use crate::P$(r#as TOOL)?;", "TOOL");
+    assert_eq!(launched(&source), [] as [&str; 0]);
+    let (source, start) = started("P", values, "use crate::P$(as TOOL)?;", "TOOL");
+    assert_eq!(launched(&source), [start]);
+}
+
 /// A word `use` opens an import only where it is the keyword. A constant may be named
 /// `r#use` and a macro's parameter `$use`, and in the path of a `use` each is a piece of that
 /// import as any other name and parameter. In the first source the constant `r#use` stands
