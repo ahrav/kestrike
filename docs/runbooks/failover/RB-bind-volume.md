@@ -1433,7 +1433,7 @@ What the read does not see:
     the approved manifest on a file system of that list, as a regular file that root owns and root alone can
     write, and run step 1's second block, step 2 and this step again with that path as `{wc_manifest}`. The
     same line with
-    `Manifest("file")`: the path names a symbolic link, a FIFO, a directory or a device, or the tool's open,
+    `Manifest("file")`: the path names a symbolic link, a FIFO, a socket, a directory or a device, or the tool's open,
     its read of the file system type, its `fstat` or its read of the file failed; the tool wrote nothing
     there either. Give the path of the regular file itself, and where the path names one, escalate to
     `{escalation_owner}` with the output.
@@ -2099,7 +2099,8 @@ What the read does not see:
       owner's client name as well: change nothing at the refused path, which another user could have written, and
       escalate to `{escalation_owner}` with the output.
     - `kestrike-bind: write-combining manifest <file>: Manifest("file")`: no regular file the tool can read stands
-      at the path (no file, a symbolic link, a directory, an entry above it that is no directory, a denied open or
+      at the path (no file, a symbolic link, a directory, a FIFO, a socket, a device, an entry above it that is no
+      directory, a denied open or
       read, bytes outside UTF-8). `Manifest("mode")` or `Manifest("owner")`: its group or other users can write it,
       or another user than root owns it. `Manifest("line")`, `Manifest("key")`, `Manifest("kernel")`,
       `Manifest("config_sha256")`, `Manifest("patch")` or `Manifest("module")`: a line is missing, stands twice, or
