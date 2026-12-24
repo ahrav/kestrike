@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -376,22 +376,28 @@
   stopped unit, and [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it may start.
   The directory proof fails: stop. Every stop of this step ahead of the restart resumes the deploy dispatch
   from the stop that this step set. With `{directory_lock}` held, and behind a rename of the file where the
-  operator made one, read `date -u +%s` on `{reconciler_host}` first, and hold the document's whole seconds
-  against that reading and against the two counts that the target proof takes from `stat`. Where the
-  document's whole seconds read at or below one of the three, it says nothing of the file on disk, whatever its
+  operator made one, read the baseline first: the unit's `InvocationID`, which
+  `systemctl show -p InvocationID --value kestrike-reconciler` prints, and the `tick` of the document in place.
+  `tick` is the loop's count of its ticks in one run, from 1, so it orders two documents of one run on no
+  clock. The document's whole seconds and the two counts that the target proof takes from `stat` are readings
+  of the wall clock, which can step: record them, and order no refusal by them. Where a document's `tick`
+  reads less than two above the baseline `tick`, it says nothing of the file on disk, whatever its
   `directory_version` and its shard rows read: change nothing, and read the proof again on the next tick's
-  document. A refusal is one of this file only on a document whose whole seconds read above that reading and
-  above both counts, since no rename follows the reading under the lock and the loop takes a tick's time ahead
-  of its read of the file. Where such a document reads `directory_version` null, or a shard
+  document. Read the `InvocationID` and the document together at each reading. Under another `InvocationID`
+  the unit has started again and counts its ticks from 1: take a new baseline under that run and read the
+  proof again from it. A refusal is one of this file only on a document whose `tick` reads two or more above
+  the baseline `tick`, read under the baseline `InvocationID`, since no rename follows the baseline under the
+  lock, the tick one above it can have read the file ahead of the baseline, and each later tick reads the
+  file behind the document of the tick before it. Where such a document reads `directory_version` null, or a shard
   `Unobserved` with source `Succession` or `Directory`, read the journal's line for that tick, which names
   the cause, since the document reads the same for a file that the loop could not read: where the line names
   a failed read, or cannot be read, keep the file as it is and escalate to `{escalation_owner}`, and follow
   the rule of
   [editing the directory file](README.md#editing-the-directory-file) for a refused file only where it names a
   check that this file failed. The wait for a later document ends behind two ticks: then release
-  `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the counts and the last
-  document. Where a document
-  later than the reading and both counts reads another `directory_version` than the file's `version`, the
+  `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the baseline, the counts and
+  the last document. Where a document
+  two or more above the baseline reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
   value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
