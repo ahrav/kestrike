@@ -27,7 +27,7 @@ use crate::net::driver::{Refusal, Request, Submit, Terminal};
 
 #[cfg(all(test, not(loom)))]
 thread_local! {
-    /// A case's script of the runtime's clock on the case's own thread. While it holds a reading, [`Shared::now_us`] answers that reading there in the timer's place, so a caller's instant and the reading a turn takes with a note are the case's to set. The readings the lock's own sections take, a turn's time among them, stay the timer's.
+    /// A case's script of the runtime's clock on the case's own thread. While it holds a reading, [`Shared::now_us`] answers that reading there in the timer's place, so a caller's instant and the reading a turn takes with a note are the case's to set. The readings the lock itself takes stay the timer's: a section's, a turn's time among them, and those a turn and an idle take with no section.
     pub(crate) static SCRIPTED_US: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
@@ -573,13 +573,14 @@ impl<T: Timer> Shared<T> {
         returned
     }
 
-    /// The polling thread's sleep between turns: returns at once while work waits or admission is closed, and where `until_us` is not ahead of the timer's clock, with no timed wait; else at a signal or at `until_us` on that clock, whichever comes first, marked as parked while it waits. A polling thread whose idle sleep is zero asks for a time at its turn's own reading, so it turns again with no wait and no system call for one. AN EMPTY TURN TAKES NO LOCK: a time that has come at the call's entry returns it there, with no section.
+    /// The polling thread's sleep between turns: returns at once while work waits or admission is closed, and where `until_us` is not ahead of the timer's clock, with no timed wait; else at a signal or at `until_us` on that clock, whichever comes first, marked as parked while it waits. A polling thread whose idle sleep is zero asks for a time at its turn's own reading, so it turns again with no wait and no system call for one. AN EMPTY TURN TAKES NO LOCK: the call returns at its entry, with no section, where its time has come by then.
     pub(crate) fn idle(&self, until_us: u64) {
         // A time that has come asks for no wait, whatever the table holds.
         if until_us <= self.timer.now_us() {
             return;
         }
         let table = self.lock();
+        // The time can come between the entry's read and the lock: read again here, it asks for no wait, and the thread parks only at a time still ahead.
         if table.waiting() || until_us <= self.timer.now_us() {
             return;
         }

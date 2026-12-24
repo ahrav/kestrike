@@ -1418,7 +1418,7 @@ struct Probe {
 
 type Beside = fn(&Shared<Probing>, &Probe);
 
-/// The production clock, whose armed read asks for the table's lock from another thread and notes whether that thread got it within the armed bound while the read stood. A read under the lock keeps the prober out for the whole of the bound; a read ahead of the lock lets it through. Where the case names calls for the prober to make in place of that ask, the read notes whether they returned within the bound: under a read that stands inside a section, a call that takes no lock returns and one that asks for it stands for the whole of the bound. The case arms [`HELD`] where it expects the prober kept out and [`PROMPT`] where it expects it to return, so a prober that a stalled host holds back can let a wrong read pass and fails no right one.
+/// The production clock, whose armed read asks for the table's lock from another thread and notes whether that thread got it within the armed bound while the read stood. A read under the lock keeps the prober out for the whole of the bound; a read ahead of the lock lets it through. Where the case names calls for the prober to make in place of that ask, the read notes whether they returned within the bound: under a read that stands inside a section, a call that takes no lock returns and one that asks for it stands for the whole of the bound. The case arms [`HELD`] where it expects the prober kept out and [`PROMPT`] where it expects it to return. A prober that a stalled host holds back past `HELD` lets a wrong read pass where the case expects it kept out, and one held back past `PROMPT` fails a right read where the case expects it to return.
 struct Probing(Monotonic, Arc<Probe>);
 
 impl Timer for Probing {
