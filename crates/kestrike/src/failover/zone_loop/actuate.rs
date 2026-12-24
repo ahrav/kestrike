@@ -872,7 +872,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
     /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
     /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
-    /// `Plan::capped` and an `Alarm(Fence)` for each `Detach` in `Plan::relisted`.
+    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, and an `Alarm(Fence)` for each
+    /// `ReleaseAttach` in `Plan::unlisted` whose fence stands past its deadline.
     ///
     /// # Errors
     ///
@@ -1045,6 +1046,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 reclaim: None,
                 replaced: None,
             });
+        }
+        for &step in &survey.plan().unlisted {
+            let Step::ReleaseAttach { shard, host } = step else {
+                continue;
+            };
+            if let Some(verdict) = self.unlisted(&tick, shard, host) {
+                self.count(step, verdict, None, None);
+                lines.push(Outcome {
+                    step,
+                    verdict,
+                    reply: None,
+                    reclaim: None,
+                    replaced: None,
+                });
+            }
         }
         Ok(outcomes.into_iter().flatten().chain(lines).collect())
     }
