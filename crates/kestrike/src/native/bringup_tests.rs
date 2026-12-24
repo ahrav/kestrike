@@ -144,6 +144,8 @@ pub(super) enum Plant {
     /// The port's stop stage refuses, as a stop repeated behind a proven one
     /// does where its write to the function fails.
     NoRepeat,
+    /// The port's driver fails its close with [`CLOSE_STATUS`].
+    FailedClose,
     /// The burst's hand-back stops the port, as a burst that settles a
     /// quarantined chain does.
     SettledBack,
@@ -175,6 +177,9 @@ const CORE: u32 = 5;
 
 /// The code the planted unmap refusals return.
 const KEPT: OsCode = OsCode(libc::EBUSY);
+
+/// The status the port's driver gives its close under [`Plant::FailedClose`].
+const CLOSE_STATUS: i32 = -libc::EIO;
 
 /// How many acquisition and release steps a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread.
 #[derive(Default)]
@@ -504,9 +509,14 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::Unleased) {
             return Ok(port);
         }
+        let closed = match self.script.plants(Plant::FailedClose) {
+            true => CLOSE_STATUS,
+            false => 0,
+        };
         Ok(port
             .leased(registration.device_attached())
-            .driver_stop(move |_| if unproven { -libc::EIO } else { 0 }))
+            .driver_stop(move |_| if unproven { -libc::EIO } else { 0 })
+            .driver_close(closed))
     }
 
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError> {
@@ -1905,6 +1915,51 @@ fn each_refused_release_stage_ends_the_release_there() {
             "{plant:?}: a port the release did not stop stops as its drop stops it"
         );
     }
+}
+
+/// A served start under `plant` whose release is required held at the
+/// port's close with the driver's status as the port's cause: each stage
+/// ahead of the port's close ran and is reported so, the port's close is
+/// called and is not among them, no stage behind it is called, the arena
+/// makes no unmap call and stays mapped, one teardown watchdog covers the
+/// release, and nothing asks for containment, since the port's stop was
+/// proven.
+fn held_at_the_failed_close(plant: Option<Plant>) {
+    let mut process = Process::new();
+    let (ended, log) = process.served(None, plant);
+    ended.body.expect("the start reached its body");
+    let stage = ReleaseStage::PortClose;
+    let at = DOWN.iter().position(|(down, _)| *down == stage).unwrap();
+    let ran: Vec<_> = DOWN[..at].iter().map(|(down, _)| *down).collect();
+    let held = match ended.release {
+        Err(held) => held,
+        Ok(report) => panic!(
+            "the release names the port's close among the stages that ran: {:?}",
+            report.stages
+        ),
+    };
+    let called: Vec<_> = ran.iter().copied().chain([stage]).collect();
+    let cause = Cause::Port(PortError::Native("close", CLOSE_STATUS));
+    assert_eq!(held, Held { stage, cause, ran });
+    assert_eq!(downs(&log), called, "no stage behind the close is called");
+    assert_eq!(process.unmaps(), 0, "the arena makes no unmap call");
+    assert_eq!(process.mapped(), 1, "the held arena stays mapped");
+    assert_eq!(process.stages.armed, 1, "one teardown watchdog");
+    assert_eq!(process.supervisor.requests(), 0, "the stop was proven");
+}
+
+/// A start whose port's driver fails its close ends with the release held
+/// at the port's close, with the driver's status as the port's cause: the
+/// caller's detach and every later stage are not called, so the caller
+/// keeps what its detach gives up, and the port's close is not among the
+/// stages the release reports as ran.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_port_whose_driver_fails_its_close_holds_the_release_at_the_port_s_close() {
+    held_at_the_failed_close(Some(Plant::FailedClose));
 }
 
 /// A watched release stage that refuses behind the teardown's deadline is

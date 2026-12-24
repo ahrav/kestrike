@@ -281,10 +281,12 @@ impl Drop for PortClaim {
 }
 
 /// The driver's queue stop, which [`Port::stop`] calls after bus mastering
-/// is off and read back clear, and its re-initialization, which a restart
-/// runs over the reset function.
+/// is off and read back clear, its re-initialization, which a restart
+/// runs over the reset function, and its close, which
+/// [`EnaPort::close`] runs over the stopped port.
 enum Driver {
-    /// `rte_eth_dev_stop` and `rte_eth_dev_reset` on the port.
+    /// `rte_eth_dev_stop`, `rte_eth_dev_reset` and `rte_eth_dev_close` on
+    /// the port, the close behind the unregistration of the reset callback.
     Native,
     /// A test's scripts.
     #[cfg(test)]
@@ -295,6 +297,8 @@ enum Driver {
         /// Returns the re-initialization's result and the log its probe
         /// wrote.
         reset: Box<dyn FnMut() -> (c_int, String)>,
+        /// The close's result.
+        close: c_int,
     },
 }
 
@@ -840,16 +844,7 @@ impl<'e> EnaPort<'e> {
         if self.state != State::Stopped || !undone.undid(self.registration) {
             return Err(Box::new((self, PortError::State)));
         }
-        // SAFETY: the port is stopped; the flag stays allocated whatever the unregister returns.
-        unsafe {
-            sys::rte_eth_dev_callback_unregister(
-                self.id,
-                sys::rte_eth_event_type_RTE_ETH_EVENT_INTR_RESET,
-                Some(on_reset),
-                std::ptr::from_ref(self.reset).cast_mut().cast(),
-            );
-            sys::rte_eth_dev_close(self.id);
-        }
+        self.close_driver();
         Ok(())
     }
 }
@@ -1113,6 +1108,25 @@ impl EnaPort<'_> {
         }
     }
 
+    /// Unregisters the reset callback and runs the driver's close over the
+    /// stopped port, and returns the close's result.
+    fn close_driver(&self) -> c_int {
+        match &self.driver {
+            // SAFETY: the port is stopped; the flag stays allocated whatever the unregister returns.
+            Driver::Native => unsafe {
+                sys::rte_eth_dev_callback_unregister(
+                    self.id,
+                    sys::rte_eth_event_type_RTE_ETH_EVENT_INTR_RESET,
+                    Some(on_reset),
+                    std::ptr::from_ref(self.reset).cast_mut().cast(),
+                );
+                sys::rte_eth_dev_close(self.id)
+            },
+            #[cfg(test)]
+            Driver::Scripted { close, .. } => *close,
+        }
+    }
+
     /// Marks the stop unproven and, when the port's queues may name arena memory, asks the supervisor to contain.
     fn lost(&mut self) {
         self.state = State::Lost;
@@ -1171,6 +1185,7 @@ impl EnaPort<'_> {
             driver: Driver::Scripted {
                 stop: Box::new(|_| 0),
                 reset: Box::new(|| (-libc::ENODEV, String::new())),
+                close: 0,
             },
             _env: PhantomData,
         }
@@ -1194,6 +1209,16 @@ impl EnaPort<'_> {
             unreachable!("a detached port's driver is scripted");
         };
         *scripted = Box::new(stop);
+        self
+    }
+
+    /// Makes the port's driver close return `rc`. A detached port's driver
+    /// close otherwise returns zero.
+    pub(crate) fn driver_close(mut self, rc: c_int) -> Self {
+        let Driver::Scripted { close, .. } = &mut self.driver else {
+            unreachable!("a detached port's driver is scripted");
+        };
+        *close = rc;
         self
     }
 
