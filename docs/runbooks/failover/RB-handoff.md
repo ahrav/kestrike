@@ -614,7 +614,8 @@
 
   Four readings of the target's entry end the grade before these conditions are read, and halt the gate while the
   action stands unreleased (`took_over` and `unhealthy` in `failover/rollout/grade.rs`, `Gate::action_halt` in
-  `failover/rollout/gate.rs`): `entries.recovery.kind` `takeover`, while the record names the target owner at the
+  `failover/rollout/gate.rs`), the takeover ahead of the other three: `entries.recovery.kind` `takeover`, while the
+  record names the target owner at the
   admitted generation and the entry stands at the record's tenure, halts `takeover` at any attempt counter above
   `E` (the Deviation below); `entries.recovery.outcome` `refused` halts `restart-refused`, except under the
   `entries.recovery.kind` `fresh` on an entry that names no `entries.tenure`, where the refusal halts nothing;
