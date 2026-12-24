@@ -15,16 +15,29 @@ const OPENING_TURNS: u32 = 400;
 
 const PROBES_PAST_THE_FIFTH_BLOCK: usize = 40;
 
-#[test]
-fn at_a_margin_of_the_widest_span_an_adopted_step_samples_the_handoff_due_ahead_of_the_exhausted_append()
- {
-    assert_eq!(wide().admitted(), Ok(()));
-    assert_eq!(wide().margin, 5);
+const OFFERS: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Offer {
+    head: u64,
+    reserved_end: u64,
+    extension_needed: bool,
+    handoff_sampled: bool,
+    steps_adopted: u64,
+    refusal: Option<SuffixRefusal>,
+}
+
+fn offered(
+    under: SuffixBounds,
+    probes: usize,
+    on_every_idle_turn: bool,
+) -> (Vec<Offer>, (Option<bool>, bool)) {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties(&stage, None);
+        duties.bounds = under;
         let storage = stage.storage;
         let ended = Cell::new(false);
-        let mut offers = Vec::new();
+        let (mut offers, mut steps_adopted) = (Vec::new(), 0);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 if ended.get() {
@@ -39,43 +52,121 @@ fn at_a_margin_of_the_widest_span_an_adopted_step_samples_the_handoff_due_ahead_
                 }
                 tick_fills(storage, now);
                 let adopted = was_stepping && (!duties.stepping || duties.step_at != at);
-                let (idle, head) = storage
-                    .with_suffix(|log| (log.idle(), log.head()))
+                steps_adopted += u64::from(adopted);
+                let (idle, head, reserved_end, extension_needed) = storage
+                    .with_suffix(|log| {
+                        let needed = log.needs_extension(under.margin);
+                        (log.idle(), log.head(), log.recorded().end, needed)
+                    })
                     .expect("the capture mutex is free on the owner thread");
-                if !(adopted && idle) {
+                if !idle || !(adopted || on_every_idle_turn) {
                     return exit;
                 }
-                let due = duties
-                    .suffix_due()
-                    .expect("the adopted step sampled the log");
+                let handoff_sampled = duties.suffix_due().is_some_and(|due| due.handoff);
                 if !offers.is_empty() {
-                    for _ in 0..PROBES_PAST_THE_FIFTH_BLOCK {
+                    for _ in 0..probes {
                         let probe = storage.probe_append(nanos(now));
                         assert!(matches!(probe, Some(Ok(_))), "head {head}: {probe:?}");
                     }
                 }
-                let answer = storage
+                let refusal = storage
                     .probe_widest(nanos(now))
-                    .expect("the capture mutex is free on the owner thread");
-                ended.set(answer.is_err());
-                offers.push((head, answer.err(), due.handoff));
+                    .expect("the capture mutex is free on the owner thread")
+                    .err();
+                offers.push(Offer {
+                    head,
+                    reserved_end,
+                    extension_needed,
+                    handoff_sampled,
+                    steps_adopted,
+                    refusal,
+                });
+                let exhausted = refusal == Some(SuffixRefusal::Exhausted);
+                ended.set(exhausted || offers.len() >= OFFERS);
                 exit
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        assert_eq!(
-            offers,
-            [
-                (23, None, false),
-                (28, None, false),
-                (34, None, false),
-                (40, Some(SuffixRefusal::Exhausted), true),
-            ],
-            "each offer's head, its refusal and the handoff signal sampled ahead of it"
-        );
         let due = duties.suffix_due().map(|due: SuffixDue| due.handoff);
-        assert_eq!((due, duties.roll_due()), (Some(true), true));
-    });
+        (offers, (due, duties.roll_due()))
+    })
+}
+
+#[test]
+fn at_a_margin_of_the_widest_span_an_adopted_step_samples_the_handoff_due_ahead_of_the_exhausted_append()
+ {
+    assert_eq!(wide().admitted(), Ok(()));
+    assert_eq!(wide().margin, 5);
+    let (offers, due) = offered(wide(), PROBES_PAST_THE_FIFTH_BLOCK, false);
+    let offers: Vec<_> = offers
+        .iter()
+        .map(|offer| (offer.head, offer.refusal, offer.handoff_sampled))
+        .collect();
+    assert_eq!(
+        offers,
+        [
+            (23, None, false),
+            (28, None, false),
+            (34, None, false),
+            (40, Some(SuffixRefusal::Exhausted), true),
+        ],
+        "each offer's head, its refusal and the handoff signal sampled ahead of it"
+    );
+    assert_eq!(due, (Some(true), true));
+}
+
+#[test]
+fn at_a_step_one_block_past_the_widest_span_one_adopted_step_admits_each_record_refused_reserved() {
+    let under = SuffixBounds {
+        step: 6,
+        margin: 5,
+        ..wide()
+    };
+    assert_eq!(under.admitted(), Ok(()));
+    let (part_full, _) = offered(under, PROBES_PAST_THE_FIFTH_BLOCK, false);
+    let part_full: Vec<_> = part_full
+        .iter()
+        .map(|offer| (offer.head, offer.reserved_end, offer.refusal))
+        .collect();
+    assert_eq!(
+        part_full,
+        [
+            (23, 29, None),
+            (28, 34, None),
+            (34, 40, None),
+            (40, 44, Some(SuffixRefusal::Exhausted)),
+        ],
+        "behind a part-full open block: each offer's head, the reserved end and its refusal"
+    );
+    let (offers, _) = offered(under, 0, true);
+    let (last, earlier) = offers.split_last().expect("the tenure took an offer");
+    assert_eq!(
+        (last.head, last.refusal),
+        (43, Some(SuffixRefusal::Exhausted))
+    );
+    let landed: Vec<_> = earlier
+        .iter()
+        .filter(|offer| offer.refusal.is_none())
+        .map(|offer| (offer.head, offer.reserved_end))
+        .collect();
+    assert_eq!(landed, [(23, 29), (28, 34), (33, 39), (38, 44)]);
+    let refused: Vec<_> = earlier
+        .iter()
+        .filter(|offer| offer.refusal.is_some())
+        .collect();
+    assert!(!refused.is_empty(), "no offer fell between two steps");
+    for offer in refused {
+        assert_eq!(offer.refusal, Some(SuffixRefusal::Reserved), "{offer:?}");
+        assert!(offer.extension_needed, "{offer:?}");
+        let admitted = earlier
+            .iter()
+            .find(|later| later.head == offer.head && later.refusal.is_none())
+            .unwrap_or_else(|| panic!("no offer landed at the head of {offer:?}"));
+        assert!(
+            admitted.steps_adopted <= offer.steps_adopted + 1,
+            "{offer:?} landed behind more than one step: {admitted:?}"
+        );
+    }
 }
 
 #[test]

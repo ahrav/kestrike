@@ -2768,7 +2768,7 @@ fn a_restart_that_unwinds_inside_recover_fails_the_incarnation() {
     let fleet = seeded(&config);
     let cell = &fleet.cells[0];
     let member = cell.placement.owner;
-    let grounds = Grounds::over(storage_shared(1, fleet.share_on(member)));
+    let grounds = Grounds::shared(fleet.share_on(member));
     let store = Unwinding(fleet.store.clone());
     let log = crate::storage::store::sim::MemLog::default();
     let mut client =
@@ -3313,7 +3313,7 @@ fn an_owner_refuses_to_rise_on_a_thread_without_inline_recovery() {
         let mut draws = Draws::record(config.root);
         let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
         let owner = fleet.cells[6].placement.owner;
-        let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
+        let grounds = Grounds::shared(fleet.share_on(owner));
         let pools = Pools::new(&grounds);
         let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
         fleet.recover(&mut live, (&grounds, &pools), (6, false), &mut draws)

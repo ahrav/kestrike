@@ -1178,15 +1178,141 @@ fn named(record: &ShardRecord) -> (Host, Option<Host>, ShardGeneration, u32) {
 
 type Stored = fn() -> Storage<TestPlatform>;
 
-fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 6] {
+fn under(change: fn(&mut crate::storage::checkpoint::SuffixBounds)) -> Serving {
+    let mut bounds = crate::host::lane::tests::bounds();
+    change(&mut bounds);
+    Serving { bounds, ..linked() }
+}
+
+fn role_worlds() -> [(&'static str, World); 3] {
+    let unnamed = World::warm(false);
+    rewrite(&unnamed.store, |record| ShardRecord {
+        owner: c_host(),
+        standby: None,
+        ..record
+    });
+    [
+        ("fresh", World::fresh()),
+        ("retired", World::retired()),
+        ("unnamed", unnamed),
+    ]
+}
+
+fn shard_of(world: &World) -> ShardRecord {
+    match world.media {
+        Some(_) => shard_now(&world.store),
+        None => fresh_tests::shard_now(&world.store),
+    }
+}
+
+#[test]
+fn suffix_bounds_refused_from_the_inputs_alone_start_no_incarnation_of_a_fresh_a_retired_or_an_unnamed_role()
+ {
+    type Row = (
+        &'static str,
+        fn(&mut crate::storage::checkpoint::SuffixBounds),
+    );
+    let rows: [Row; 3] = [
+        ("suffix Margin { margin: 4, span: 5 }", |bounds| {
+            bounds.margin = 4
+        }),
+        ("suffix Step { step: 5, span: 5 }", |bounds| bounds.step = 5),
+        ("suffix Limits", |bounds| bounds.limits.uncertified = 0),
+    ];
+    for (text, change) in rows {
+        for (role, world) in role_worlds() {
+            let case = format!("{role}: {text}");
+            let link = Link::default();
+            let before = shard_of(&world);
+            let connected = Rc::new(Cell::new(false));
+            let connecting = Rc::clone(&connected);
+            let drive = Drive {
+                serving: under(change),
+                connecting: Box::new(move || connecting.set(true)),
+                ..Drive::plain()
+            };
+            let ran = incarnation(&world, &link, drive);
+            let lines: Vec<String> = open_lines(&ran).into_iter().map(str::to_owned).collect();
+            let ending = ran.ending.expect("refused bounds end the incarnation");
+            let fault = Exit::Fault(text.to_owned());
+            let line = format!(
+                "open volume=vol-0123456789abcdef0 incarnation=3 refused Exit::Fault {text}"
+            );
+            assert_eq!(lines, [line], "{case}");
+            assert_eq!(
+                (ending.exit, ending.stopped, ending.left),
+                (fault, Stopped::Nothing(()), None),
+                "{case}"
+            );
+            assert_eq!(ran.events, ["told"], "{case}: no stop, no lane, no turn");
+            assert_eq!(ran.waits, None, "{case}");
+            assert_eq!(link.status.take(), None, "{case}: no Starting status");
+            let requests = ran.recorder.take();
+            assert!(requests.is_empty(), "{case}: store requests {requests:?}");
+            assert!(!connected.get(), "{case}: no connect");
+            let issued = commands(&world.registry);
+            assert!(issued.is_empty(), "{case}: reservation commands {issued:?}");
+            assert_eq!(shard_of(&world), before, "{case}: the shard record");
+        }
+    }
+    for (role, world) in role_worlds() {
+        let link = Link::default();
+        let ran = incarnation(&world, &link, Drive::plain());
+        let ended = ran.ending.map(|ending| ending.exit);
+        let (exit, waits) = match role {
+            "fresh" => (Some(Exit::Stopped), None),
+            "retired" => (Some(Exit::Retired), None),
+            _ => (None, Some(Role::Unnamed)),
+        };
+        assert_eq!((ended, ran.waits), (exit, waits), "{role}: the control");
+    }
+}
+
+#[test]
+fn suffix_bounds_that_the_volume_s_delta_region_refuses_leave_a_restart_role_to_its_sequence_and_its_serving()
+ {
+    type Change = fn(&mut crate::storage::checkpoint::SuffixBounds, u64);
+    let rows: [(&str, Change); 2] = [
+        ("a step past the region", |bounds, region| {
+            bounds.step = region + 1
+        }),
+        ("a margin at the region", |bounds, region| {
+            bounds.margin = region
+        }),
+    ];
+    let region = 22;
+    assert_eq!(crate::storage::warm_sim::region(), region);
+    for (case, change) in rows {
+        let (world, link) = (World::warm(false), Link::default());
+        let mut bounds = crate::host::lane::tests::bounds();
+        change(&mut bounds, region);
+        assert_eq!(bounds.admitted(), Ok(()), "{case}");
+        assert!(bounds.admitted_over(region).is_err(), "{case}");
+        let before = shard_now(&world.store);
+        let drive = Drive {
+            serving: Serving { bounds, ..linked() },
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert!(
+            matches!(ending.open, Opening::Warm(..)),
+            "{case}: {:?}",
+            ending.open
+        );
+        assert_eq!(ending.exit, Exit::Stopped, "{case}");
+        assert_eq!(ran.events, ["told", "turn", "stop", "lane"], "{case}");
+        let after = shard_now(&world.store);
+        assert_eq!(after.attempts, before.attempts + 1, "{case}");
+        assert_eq!(
+            after.ancestry, before.ancestry,
+            "{case}: a suffix of the tenure is recorded"
+        );
+    }
+}
+
+fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 9] {
     let plain: Stored = || storage(1);
-    let margined = |margin| Serving {
-        bounds: crate::storage::checkpoint::SuffixBounds {
-            margin,
-            ..crate::host::lane::tests::bounds()
-        },
-        ..linked()
-    };
     let captured = |change: fn(&mut CaptureConfig, &mut EngineBudget)| {
         let mut serving = capturing();
         let (config, headroom) = serving
@@ -1199,8 +1325,23 @@ fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 6] {
     [
         (
             "suffix Margin { margin: 4, span: 5 }",
-            (margined(4), plain),
-            margined(5),
+            (under(|bounds| bounds.margin = 4), plain),
+            under(|bounds| bounds.margin = 5),
+        ),
+        (
+            "suffix Step { step: 5, span: 5 }",
+            (under(|bounds| bounds.step = 5), plain),
+            under(|bounds| bounds.step = 6),
+        ),
+        (
+            "suffix Step { step: 0, span: 5 }",
+            (under(|bounds| bounds.step = 0), plain),
+            under(|bounds| bounds.step = 6),
+        ),
+        (
+            "suffix Limits",
+            (under(|bounds| bounds.limits.queue_blocks = 0), plain),
+            under(|bounds| bounds.limits.queue_blocks = 1),
         ),
         (
             "capture InvalidConfig",
