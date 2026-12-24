@@ -998,22 +998,30 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "Each job of write, the rated section, holds sync=dsync: fio opens DEVICE with \
              O_DSYNC, so each write completes once the storage behind DEVICE has reported its \
              data durable, and raw-write-p99 holds the write up to that completion.",
-            "What that asks of a block device follows its write cache: a write marked forced unit \
-             access, a cache flush behind the write, or the write alone.",
+            "What that asks of a block device follows what the device reports: a write marked \
+             forced unit access where it reports a volatile write cache and takes the mark, a \
+             cache flush behind the write where it reports the cache and takes no such mark, or \
+             the write alone where it reports no volatile cache.",
             "fio's output holds no sync and no count of flushes for write: measure-judge fio holds \
-             the section to sync=dsync among the options that fio reports for it and to no sync, \
-             and reads no figure of a flush.",
+             the section to sync=dsync among the options that fio reports for it and to a sync \
+             side of no request and no latency sample, and reads no other member of that side \
+             and no figure of a flush.",
             "write-rate, which holds no rate, holds fsync=1 and end_fsync=1: fio issues a sync \
-             behind each write and reports it on the job's sync side, where its lat_ns counts \
-             from the submission of the write before it, and raw-write-rate holds the write and \
-             its sync.",
+             behind each write and reports it on the job's sync side. Where the job's last \
+             request is a write, fio runs one more sync behind it and leaves that sync out of \
+             the sync side. A sync's lat_ns counts from the stamp fio takes as it submits the \
+             write before it to the sync's return, and raw-write-rate holds the write and its \
+             sync.",
+            "fio times a read or a write on its own clock, from the moment it has prepared the \
+             request to the moment it reaps the completion.",
             "offsets past that take a smaller size of the split",
             "fio holds a job of one size to the length of DEVICE alone, so fio-job and \
              measure-judge fio refuse a split of several sizes in which the write job of a size \
-             that leaves a remainder of the span could move more than a pass's whole blocks in \
-             seconds * 1000 + 1 ms, the time in which fio issues the job's requests, at its rate \
-             plus 1 percent and two blocks; no write of such a job then ends past the span while \
-             fio paces the job.",
+             that leaves a remainder of the span could move the block behind a pass's whole \
+             blocks in seconds * 1000 + 1 ms, the time in which fio issues the job's requests, at \
+             its rate plus 1 percent and two blocks. The job moves whole blocks, so a bound in \
+             bytes that ends inside that block is taken; no write of a taken job then ends past \
+             the span while fio paces the job.",
             "fio 3.32 handles SIGUSR1, its status signal, and runs on: the signal ends the sleep \
              that paces a job, and fio issues the job's next request ahead of its due time, so \
              SIGUSR1 sent again and again lets such a job write the block that ends past the span \
@@ -1060,7 +1068,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "a split of three or more sizes whose table for the check of a byte total would hold \
              more than 4,194,304 entries",
             "The table holds (D - 1) * E + 1 entries",
-            "Every split of two sizes is taken.",
+            "That rule takes every split of two sizes.",
             "reports a lat_ns whose min is above its max, whose mean is more than 1 ns below its min \
              or more than 1 ns above its max",
             "or whose max is above N times the mean less N - 1 times the min",
@@ -1194,7 +1202,8 @@ fn the_usage_text_states_one_job_a_size_for_every_rated_section_of_several_sizes
                    O_DSYNC,";
     assert_eq!(flat.matches(flushed).count(), 1, "{flushed}: {text}");
     let unsynced = "measure-judge fio holds the section to sync=dsync among the options that fio \
-                    reports for it and to no sync, and reads no figure of a flush.";
+                    reports for it and to a sync side of no request and no latency sample, and \
+                    reads no other member of that side and no figure of a flush.";
     assert_eq!(flat.matches(unsynced).count(), 1, "{unsynced}: {text}");
     let synced = "- under raw_flush, a write-rate job that reports a count of syncs outside its \
                   count of writes less one up to that count, or a count of sync latency samples \

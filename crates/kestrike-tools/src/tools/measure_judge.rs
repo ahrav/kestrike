@@ -91,7 +91,8 @@ const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE
        measure-judge fio-run --workload FILE --device PATH --fio PATH --job FILE --output FILE
                              --receipt FILE
        measure-judge fio-shape --workload FILE --shape FILE --devices FILE --output FILE
-The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
+The raw- figures are fio's: fio times a read or a write on its own clock, from the moment it has
+prepared the request to the moment it reaps the completion. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
 holds no wait for a free slot of the queue depth. A raw latency line is fio's own percentile value,
 which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket.
@@ -99,12 +100,17 @@ raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max,
 windows in which a byte completed. Under raw_flush every write job runs at depth 1. Each job of
 write, the rated section, holds sync=dsync: fio opens DEVICE with O_DSYNC, so each write completes
 once the storage behind DEVICE has reported its data durable, and raw-write-p99 holds the write up
-to that completion. What that asks of a block device follows its write cache: a write marked
-forced unit access, a cache flush behind the write, or the write alone. fio's output holds no sync
+to that completion. What that asks of a block device follows what the device reports: a write
+marked forced unit access where it reports a volatile write cache and takes the mark, a cache flush
+behind the write where it reports the cache and takes no such mark, or the write alone where it
+reports no volatile cache. fio's output holds no sync
 and no count of flushes for write: measure-judge fio holds the section to sync=dsync among the
-options that fio reports for it and to no sync, and reads no figure of a flush. write-rate, which
+options that fio reports for it and to a sync side of no request and no latency sample, and reads
+no other member of that side and no figure of a flush. write-rate, which
 holds no rate, holds fsync=1 and end_fsync=1: fio issues a sync behind each write and reports it on
-the job's sync side, where its lat_ns counts from the submission of the write before it, and
+the job's sync side. Where the job's last request is a write, fio runs one more sync behind it and
+leaves that sync out of the sync side. A sync's lat_ns counts from the
+stamp fio takes as it submits the write before it to the sync's return, and
 raw-write-rate holds the write and its sync.
 read is capped at requests_per_second, read-large at the share of that rate its class's weight
 gives, and write at requests_per_second times rates.miss_share, each cap rounded up to at least one
@@ -128,9 +134,10 @@ where the pass before it ended.
 In a job that draws its sizes a block of L bytes starts only at an offset up to span - L; offsets
 past that take a smaller size of the split. fio holds a job of one size to the length of DEVICE
 alone, so fio-job and measure-judge fio refuse a split of several sizes in which the write job of a
-size that leaves a remainder of the span could move more than a pass's whole blocks in
+size that leaves a remainder of the span could move the block behind a pass's whole blocks in
 seconds * 1000 + 1 ms, the time in which fio issues the job's requests, at its rate plus 1 percent
-and two blocks; no write of such a job then ends past the span while fio paces the job. fio 3.32
+and two blocks. The job moves whole blocks, so a bound in bytes that ends inside that block is
+taken; no write of a taken job then ends past the span while fio paces the job. fio 3.32
 handles SIGUSR1, its status signal, and runs on: the signal ends the sleep that paces a job, and
 fio issues the job's next request ahead of its due time, so SIGUSR1 sent again and again lets such
 a job write the block that ends past the span of a longer DEVICE. measure-judge fio-run starts fio
@@ -148,7 +155,7 @@ span's end forced, a span above 2^63 - 1 bytes, the largest size fio reads, and 
 2,147,418,112 bytes. They refuse a split of three or more sizes whose table for the check of a byte
 total would hold more than 4,194,304 entries. The table holds (D - 1) * E + 1 entries, where D and
 E are the largest and the second largest distance of a size from the least size, counted in steps
-of the greatest common divisor of those distances. Every split of two sizes is taken.
+of the greatest common divisor of those distances. That rule takes every split of two sizes.
 The rules of measure-judge fio were measured on fio 3.32, and an output of another release is
 refused: its fio version reads exactly fio-3.32. For the rules below a section's run time is its
 job_runtime where the section is one job. For a section of one job a size, of K jobs, it is
