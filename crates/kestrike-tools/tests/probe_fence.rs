@@ -60,6 +60,12 @@ const PLACE: &str = "chaos/receipts/fences/one-fence.json";
 const KILLED: &str = "/bin/sh  killed.sh";
 /// The file [`KILLED`] makes in the top level as it starts.
 const ENDED: &str = "killed.started";
+/// The id of a second fence, which a ledger of one fence does not hold.
+const OTHER: &str = "other-fence";
+/// The receipt of [`OTHER`], from the top level.
+const OTHER_PLACE: &str = "chaos/receipts/fences/other-fence.json";
+/// The files the stand-ins of a fence make as they start.
+const MADE: [&str; 2] = [ASKED, STARTED];
 /// The receipt the tool writes for [`IDENTITY`] and [`REFUSED`], ahead of and behind the time of
 /// its write: sorted keys, two spaces a level and one line feed at the end, the identity's output
 /// without the line feed at its end, and the probe's standard output with its standard error
@@ -180,9 +186,26 @@ fn receipts(top: &Path) -> Vec<String> {
     listing_top(&top.join("chaos/receipts/fences"))
 }
 
+/// `seeded` puts a receipt of an earlier attempt at `place` under `top`.
+fn seeded(top: &Path, place: &str) {
+    fs::write(top.join(place), "{}\n").expect("the earlier receipt is written");
+}
+
 /// `earlier` puts a receipt of an earlier attempt at the fence's place.
 fn earlier(top: &Path) {
-    fs::write(top.join(PLACE), "{}\n").expect("the earlier receipt is written");
+    seeded(top, PLACE);
+}
+
+/// `kept` is the text at `place` under `top`, which is `{}` and a line feed where a receipt that
+/// [`seeded`] put there stands as it was.
+fn kept(top: &Path, place: &str) -> Option<String> {
+    fs::read_to_string(top.join(place)).ok()
+}
+
+/// `made` is the files of [`MADE`] that stand in `top`: one for each stand-in that started there.
+fn made(top: &Path) -> Vec<&'static str> {
+    let stands = |file: &&str| top.join(file).exists();
+    MADE.into_iter().filter(stands).collect()
 }
 
 /// `judged` runs the contract's validator over `top` and returns its findings on [`FENCE`], each
@@ -727,4 +750,18 @@ fn the_earlier_receipt_is_gone_when_the_identity_starts() {
         tree.0.join(STOOD).exists(),
         "the stand-in makes its file over a receipt that stands"
     );
+}
+
+/// A fence the ledger does not hold ends the tool ahead of its removal: a receipt that stands
+/// under the name the unknown id would take holds its bytes behind the refusal, and neither
+/// stand-in made its file. A tool that removes the receipt of the id it is given ahead of its
+/// read of the row takes that receipt away.
+#[test]
+fn an_unknown_fence_leaves_a_receipt_under_its_name_as_it_stands() {
+    let tree = tree(IDENTITY, REFUSED, EXPECT);
+    seeded(&tree.0, OTHER_PLACE);
+    let name = "an unknown fence over a receipt under its name";
+    stopped(&probed(&tree.0, OTHER), 2, name);
+    assert_eq!(kept(&tree.0, OTHER_PLACE).as_deref(), Some("{}\n"));
+    assert_eq!(made(&tree.0), NONE);
 }
