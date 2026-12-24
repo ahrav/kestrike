@@ -1114,6 +1114,68 @@ fn an_action_anchor_in_test_code_reads_stale() {
     case_rows("an_action_anchor_in_test_code_reads_stale", 1);
 }
 
+/// `check_action` refuses an action whose anchor's path ends in `.py` as STALE, with the frame's
+/// sentence on a Python file, by the path's text alone and ahead of either stand-in's start:
+/// `scripts/tool.py` holds the bytes of a Rust source that declares the symbol, and
+/// `scripts/gone.py` names no file. A readiness check that took the refused anchor as resolved,
+/// that took its reason from the file behind the path or from the path's lookup, or that listed
+/// the file first gives another outcome for one of the two. The same action on
+/// `crates/x/src/store.rs` passes and starts the lister.
+#[test]
+fn an_action_anchored_on_a_python_path_is_refused_and_starts_no_lister() {
+    let planted = base_planted();
+    let rust = "crates/x/src/store.rs";
+    let bytes = fs::read(planted.root.join(rust)).expect("the Rust source reads");
+    fs::write(planted.root.join("scripts/tool.py"), bytes).expect("the Python path is written");
+    let action = |path: &str| {
+        object_of(&[
+            ("path", text_value(path)),
+            ("symbol", text_value("pub fn text")),
+            ("sha256", Value::Null),
+        ])
+    };
+    let name = Text::from("demo");
+    let mut sources = built(&planted.root, &planted.tools);
+    for (path, wrong) in [
+        ("scripts/tool.py", "a check that judges the file there"),
+        ("scripts/gone.py", "a check that looks up the missing file"),
+    ] {
+        let refusal = check_action(
+            &name,
+            &action(path),
+            false,
+            &mut Seen::default(),
+            &mut sources,
+        )
+        .expect_err("an action on a Python path is refused");
+        assert_eq!(refusal.kind(), Kind::Refused, "{path}");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!(
+                "malformed runbook index: runbook demo is STALE: its action anchor {path} 'pub fn \
+                 text' does not resolve as production code: source {path} is a Python file, and \
+                 this check reads Rust sources alone"
+            ),
+            "{wrong} words the refusal otherwise"
+        );
+    }
+    assert_eq!(
+        starts(&planted.tools.log),
+        Vec::<String>::new(),
+        "a check that lists the file first starts a stand-in"
+    );
+    let passed = check_action(
+        &name,
+        &action(rust),
+        false,
+        &mut Seen::default(),
+        &mut sources,
+    );
+    assert_eq!(passed.expect("the Rust action is checked"), None);
+    let logged = starts(&planted.tools.log);
+    assert!(logged.iter().any(|start| start == "lister"), "{logged:?}");
+}
+
 /// The anchor held twice reads the source once, and so does its control, a second symbol of the same
 /// source. With a fresh `Seen` for each call, the held anchor triggers one source read per call.
 #[test]
