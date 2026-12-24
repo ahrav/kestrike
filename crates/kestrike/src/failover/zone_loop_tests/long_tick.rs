@@ -231,7 +231,7 @@ impl Service {
         let survey = (fixture.zone).survey(Ok(directory), &mut fixture.world, self.now_us);
         let count = reads(&fixture.world).len();
         let ended_us = self.now_us + count as u64 * self.read_us;
-        fixture.zone.ended(fixture.zone.ticks, ended_us);
+        fixture.zone.ended(ended_us);
         let tick_us = fixture.zone.bounds.config().tick_us;
         self.now_us = ended_us.max(self.now_us + tick_us) + rest_us;
         (survey, count)
@@ -398,4 +398,25 @@ fn an_end_for_another_tick_or_a_second_end_that_differs_changes_nothing() {
     let hour = START + 3_600 * S;
     assert_eq!(reported(&[(1, ended), (1, hour)], ended), lost, "the first");
     assert_eq!(reported(&[(1, ended), (1, hour)], hour), impaired);
+}
+
+#[test]
+fn an_end_reported_behind_a_survey_made_early_reaches_its_listing() {
+    let mut service = Service::new(3, 2, S, 0);
+    for _ in 0..30 {
+        service.tick(0);
+    }
+    let numbered = service.fixture.zone.ticks;
+    service.now_us -= S / 2 + 1;
+    let (early, _) = service.tick(0);
+    assert_eq!(service.fixture.zone.ticks, numbered, "inside half a period");
+    assert_eq!(early.status().tick, numbered + 1, "the survey's own count");
+    service.read_us = 400 * MS;
+    service.fixture.world.volume(volume(1), error());
+    let (first, _) = service.tick(0);
+    assert_eq!(health(&first, 1), Some(Health::Impaired));
+    let (second, count) = service.tick(0);
+    assert_eq!(count, 7, "a tick of 2.8 s under a tick period of 1 s");
+    assert_eq!(health(&second, 1), Some(Health::Lost));
+    assert_eq!(state_of(second.plan(), 1), REPLACING);
 }

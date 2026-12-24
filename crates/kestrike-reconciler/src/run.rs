@@ -391,7 +391,7 @@ where
                  period ({bound_us} us), so its listings count from its start"
             ));
         } else {
-            zone_loop.ended(number, done_us);
+            zone_loop.ended(done_us);
             previous = Some(gap_origin(now_us, done_us, tick_us));
         }
         let deadline = zone_loop
