@@ -1322,19 +1322,6 @@ What the read does not see:
   again on the status, and the line's item below names the check or the repair. Status `2`: the request was
   refused with the usage line, and the tool read nothing. A unit or a script starts the tool again on no status
   alone.
-  - `kestrike-bind: instance metadata: <error>`: the tool's token request to the instance metadata service
-    failed. The tool took no lock and wrote no record and no driver attribute; a bind may have made
-    `{bind_state_dir}`. With status `75` the connection timed out, was refused or found the host or the network
-    unreachable: run step 2 and this step again once `{bind_wait}` has passed, and where the line returns,
-    escalate to `{escalation_owner}` with the output. With status `1`, escalate with the output.
-  - `kestrike-bind: the state directory "<directory>" does not stand, and a release makes none`, or
-    `kestrike-bind: the directory "<parent>" above the state directory "<directory>" does not stand, and a bind makes the state directory alone`:
-    the tool made no directory and took no lock. The line prints the name between quotes with each byte outside
-    printable ASCII escaped, so a blank at its end and a byte such as `\xc2\xa0` show. For the bind of this
-    step, where the printed name differs from `{bind_state_dir}` as the operator file gives it, run step 2 and
-    this step again with that directory; where the two agree, escalate to `{escalation_owner}` with the output
-    and that of `ls -lnd -- {bind_state_dir}` and of the same read of the directory above it. For a release, run
-    no release under another name: escalate to `{escalation_owner}` with the output and those two reads.
   - `kestrike-bind: write-combining manifest {wc_manifest}: Manifest("file system")`: the manifest stands on a
     file system type outside the Entry conditions' list, as an NFS mount is. The tool read no line of the
     manifest, wrote no driver attribute and no mappings record, and the controller is still on `nvme`. Place
@@ -1962,7 +1949,9 @@ What the read does not see:
     output, since another bind's record may stand in the directory by then. Behind a release that printed `released`
     and exited 0, start again at step 1, whatever its read had printed. Where the attach behind the new bind prints
     this line again, run no second release and escalate to `{escalation_owner}` with both outputs.
-  - `kestrike-bind: instance metadata: <error>`, with exit 1, for a bind that takes the ENI: the tool could not open
+  - `kestrike-bind: instance metadata: <error>`, with exit 75 where the connection for the token request timed out,
+    was refused or found the host or the network unreachable and with exit 1 for every other error, for a bind
+    that takes the ENI: the tool could not open
     its session with the instance metadata service, ahead of the bind's checks and of every device write.
     `kestrike-bind: Eni(Metadata("<path>"))`: the session stood, and the service gave no answer for that path. Run
     step 1's metadata read again in this shell and follow its Deviation; where it prints `200` and `exit 0`, run
@@ -2008,6 +1997,15 @@ What the read does not see:
       directory the operator file names fails the tool's check, which the other owners' `--other-state-dir` and the
       owner's client name as well: change nothing at the refused path, which another user could have written, and
       escalate to `{escalation_owner}` with the output.
+    - `kestrike-bind: the state directory "<directory>" does not stand, and a release makes none`, or
+      `kestrike-bind: the directory "<parent>" above the state directory "<directory>" does not stand, and a bind makes the state directory alone`,
+      with a cause that names the path at which no entry stands:
+      the tool made no directory and took no lock. The line prints the name between quotes with each byte outside
+      printable ASCII escaped, so a blank at its end and a byte such as `\xc2\xa0` show. For the bind of this
+      step, where the printed name differs from `{bind_state_dir}` as the operator file gives it, run step 2 and
+      this step again with that directory; where the two agree, escalate to `{escalation_owner}` with the output
+      and that of `ls -lnd -- {bind_state_dir}` and of the same read of the directory above it. For a release, run
+      no release under another name: escalate to `{escalation_owner}` with the output and those two reads.
     - `kestrike-bind: write-combining manifest <file>: Manifest("file")`: no regular file the tool can read stands
       at the path (no file, a symbolic link, a directory, an entry above it that is no directory, a denied open or
       read, bytes outside UTF-8). `Manifest("mode")` or `Manifest("owner")`: its group or other users can write it,

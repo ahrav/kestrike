@@ -638,7 +638,7 @@ apart:
 
 | Status | Kind | Ends |
 | --- | --- | --- |
-| 0 | go | A bind or a release that completes. |
+| 0 | go | A bind or a release that completes, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. |
 | 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused or found the host or the network unreachable. The refusal comes ahead of every record and driver write, and the same command may pass later. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
@@ -757,7 +757,9 @@ lines:
   the manifest lists is absent or unreadable, has another owner than
   root, or grants its group or other users write permission.
 - `instance metadata: <error>`: a bind of an ENI could not open its
-  session with the instance metadata service.
+  session with the instance metadata service; exit 75 where the
+  connection for the token request timed out, was refused or found the
+  host or the network unreachable, and exit 1 for every other error.
 
 Behind a bind or a release that took the state directory's lock, the tool
 prints `owner lock: <report>` on standard error, once for each staging
@@ -778,7 +780,8 @@ these codes:
 
 - `Lock(<error>)`: the state directory's lock or a device's lock was not
   taken. `Lock(Kind(WouldBlock))` stands for a bind, a release or an owner
-  that holds it. Any other error stands for a check, a read or a create
+  that holds it, with exit 75 at a bind and exit 1 at a release. Any
+  other error stands for a check, a read or a create
   that failed on the way to the lock. An error that carries a text
   names the check in it, as a lock directory of another owner does. A
   bare kind or operating system error names none:

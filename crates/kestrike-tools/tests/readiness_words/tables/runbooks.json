@@ -2019,7 +2019,7 @@
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "3", "field": "Deviation"}],
    "in": [
-          "- `kestrike-bind: instance metadata: <error>`, with exit 1, for a bind that takes the ENI: the tool could not open its session with the instance metadata service, ahead of the bind's checks and of every device write. `kestrike-bind: Eni(Metadata(\"<path>\"))`: the session stood, and the service gave no answer for that path. Run step 1's metadata read again in this shell and follow its Deviation; where it prints `200` and `exit 0`, run step 2 and this step again, and where the refusal stays, escalate to `{escalation_owner}` with both outputs. In a bind that takes the volume too, `Eni(Metadata(\"<path>\"))` can come from the ENI's second check behind the controller's move to `vfio-pci` and its return to `nvme`: there run step 1 again from its first block ahead of step 2, and take no name from the earlier run."
+          "- `kestrike-bind: instance metadata: <error>`, with exit 75 where the connection for the token request timed out, was refused or found the host or the network unreachable and with exit 1 for every other error, for a bind that takes the ENI: the tool could not open its session with the instance metadata service, ahead of the bind's checks and of every device write. `kestrike-bind: Eni(Metadata(\"<path>\"))`: the session stood, and the service gave no answer for that path. Run step 1's metadata read again in this shell and follow its Deviation; where it prints `200` and `exit 0`, run step 2 and this step again, and where the refusal stays, escalate to `{escalation_owner}` with both outputs. In a bind that takes the volume too, `Eni(Metadata(\"<path>\"))` can come from the ENI's second check behind the controller's move to `vfio-pci` and its return to `nvme`: there run step 1 again from its first block ahead of step 2, and take no name from the earlier run."
          ]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
@@ -2067,8 +2067,8 @@
          "Remove no route and no rule. Where `--eni` named another interface than the operator file gives for `{bind_host}`, give that one with the `--peer` values the file gives for it. Otherwise escalate to `{escalation_owner}` with the output: the tool takes the interface only while no class holds an entry, and no run shows what keeps the entries away (What has been run).",
          "Where all three classes read `none`, no class explains the refusal, and the escalation is the same.",
          "- `kestrike-bind: Eni(Unverifiable(\"<what>\"))` with any other word: the cause names the condition the word stands for. Where `--eni` named another interface than the operator file gives, give that one with the `--peer` values the file gives for it; otherwise escalate to `{escalation_owner}` with the output."],
-   "count": {"escalate to `{escalation_owner}`": 15,
-             "- `kestrike-bind:": 18,
+   "count": {"escalate to `{escalation_owner}`": 17,
+             "- `kestrike-bind:": 19,
              "- A usage line": 1}},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
@@ -2230,8 +2230,6 @@
           "Status `75` is necessary for a new start and does not permit one by itself: follow the line's item below, and start the command again only as that item states.",
           "Status `1`: no caller starts the command again on the status, and the line's item below names the check or the repair.",
           "A unit or a script starts the tool again on no status alone.",
-          "`kestrike-bind: instance metadata: <error>`: the tool's token request to the instance metadata service failed.",
-          "With status `75` the connection timed out, was refused or found the host or the network unreachable: run step 2 and this step again once `{bind_wait}` has passed, and where the line returns, escalate to `{escalation_owner}` with the output.",
           "`kestrike-bind: the state directory \"<directory>\" does not stand, and a release makes none`",
           "the tool made no directory and took no lock.",
           "For a release, run no release under another name: escalate to `{escalation_owner}` with the output and those two reads.",
