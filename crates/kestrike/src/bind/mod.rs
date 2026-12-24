@@ -32,8 +32,8 @@
 //!   shared IOMMU group refuses. A failed step restores the recorded driver
 //!   and override where it can and reports the device's actual state.
 //! - A failed bind restores only the devices it moved. Release runs only
-//!   while no process holds the owner lock, and only on the running kernel
-//!   and VFIO modules the record approves. It opens a guard on the VFIO
+//!   while no process holds the owner lock, and restores only on the running
+//!   kernel and VFIO modules the record approves. It opens a guard on the VFIO
 //!   group file of each recorded device on `vfio-pci`, which the kernel
 //!   grants while no process holds the group or one of its devices, checks
 //!   the opened file against the group device sysfs names and the group's
@@ -41,6 +41,11 @@
 //!   restores. It restores exactly the recorded driver and override,
 //!   verifies them, and reports each device's actual state when a step
 //!   fails.
+//! - For an earlier-boot record from the same instance, release removes the
+//!   record when each recorded device has its kind's kernel driver and a PCI
+//!   pair the record admits at its recorded address. Release keeps the
+//!   record otherwise. Every device keeps its driver, override and network
+//!   state.
 //! - The [`Mappings`] file is written atomically and records the instance,
 //!   the boot, and each bound device's identity, geometry and original
 //!   driver and override, and names its one format; the binder and the
@@ -410,9 +415,9 @@ pub(crate) use authority::{
     state_file_cause,
 };
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EniRequest, PathFault, RELEASE_SCOPE,
-    StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
-    private_state_dir,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
+    Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
+    private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};

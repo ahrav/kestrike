@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -297,7 +297,9 @@
   `stat -L -c %Y -- {directory_file}` print the last modification of the name and of the file it resolves
   to. The tick is later only where its whole seconds read above both counts. The three counts are readings
   of one clock, the wall clock of `{reconciler_host}`, where that host's kernel stamped each file time at a
-  write: a time that a tool set or a file server stamped is no such reading and shows no order. Record each
+  write: a time that a tool set or a file server stamped is no such reading and shows no order. Neither do counts
+  between which the wall clock stepped: where a step cannot be ruled out, this proof is unmet until the rule
+  for that case in [editing the directory file](README.md#editing-the-directory-file) is met. Record each
   count with its time in UTC, which `date -u -d @<seconds>` prints for a count of `stat`. The version
   comparison binds the document to the file. Without it the two other
   checks pass on a file written before a tick and renamed into place after it, since a rename keeps the write's

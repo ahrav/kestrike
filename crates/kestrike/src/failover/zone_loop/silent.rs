@@ -118,7 +118,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let standby = record.standby.filter(|_| record.reach == Reach::Shared)?;
                 let attach = active.live(standby)?;
                 let enrolled = (attach, active.pinned(standby, attach)?);
-                let enrolled = Some(enrolled).filter(|_| active.volume == record.active)?;
+                let enrolled = (active.volume == record.active).then_some(enrolled)?;
                 Some((records, standby, enrolled))
             });
             let run = runs.get(&held.shard).copied();

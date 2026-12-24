@@ -1251,14 +1251,15 @@ fn an_issued_receipt_at_the_shard_s_generation_keeps_a_record_less_volume_unknow
     assert_eq!(state(&survey, 1), replacing(), "beside an available volume");
 }
 
-/// Two calls at one instant share a tick at the smallest admitted period, so they count one error observation and
-/// one complete view.
+/// With `tick_us = 1`, two calls at the same instant share a tick, so they count one error observation and one
+/// complete view.
 #[test]
 fn calls_at_one_instant_share_a_tick_at_a_one_microsecond_period() {
     let mut fixture = roomy_fixture(6, 2);
     let mut config = config_of(8);
     config.tick_us = 1;
-    let bounds = config.validate().unwrap();
+    let floor_us = crate::failover::zone_loop::config::DETACH_SETTLE_FLOOR_US;
+    let bounds = config.validate_under_settle_floor(floor_us).unwrap();
     assert_eq!(bounds.config().loss_ticks, 2);
     let recording = Recording {
         inner: AsReconciler(fixture.store.clone()),
