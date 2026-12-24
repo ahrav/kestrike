@@ -29,8 +29,12 @@ pub use measurement::{
     ACCELERATORS, Basis, DEADLINES, Domain, FIGURE_BOUND, GUEST_RESOURCES, Kinds, figures,
     measured_host, measurement_gaps, positive,
 };
+pub use records::{RowsGap, archive_rows_gap};
 pub use refusal::{Refusal, WriterFault};
-pub use writer::{Accel, Args, AsanArgs, QemuArgs, Run, envelope, envelope_text};
+pub use writer::{
+    Accel, ArchiveRows, Args, AsanArgs, QemuArgs, REFERENCE_LINE, Run, UNPROTECTED_REFERENCE,
+    envelope, envelope_text, protected_reference, reference_rows,
+};
 
 #[cfg(test)]
 #[path = "gaps_tests.rs"]
