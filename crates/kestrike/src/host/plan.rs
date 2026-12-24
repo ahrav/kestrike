@@ -24,6 +24,13 @@
 //! object, and every other value of the sizing stands here; the members a host gate compares are the attach
 //! shape's own ([`AttachShape::EBS`]). No run on a device has shown that an attach admits them; the storage's
 //! own constructors, its engine budget and the gate's comparison of the shape are what a build checks.
+//!
+//! The plan builds no sequence arena, so the storage holds objects of one extent: the duties refuse a capture
+//! policy over a storage that carries one, and a tenure that captures is what a warm restart needs. The
+//! configuration still admits an `object_bytes` above one extent's payload, and the storage then refuses each
+//! fill of two extents or more at its reservation. A refusal of such a configuration ahead of any access would
+//! be the storage configuration's own constructor's, which holds an object to its ceiling and to no extent
+//! count.
 
 use std::fmt;
 use std::net::Ipv4Addr;
@@ -45,9 +52,8 @@ use crate::storage::store::{Client, Key, Store, WatermarkLog};
 use crate::storage::{
     AttachShape, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, EXTENT_PAYLOAD,
     EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask, PlacementConfig,
-    Platform, PoolKind, PoolSpec, ROOT_BYTES, RecordConfig, RecoveryLimits, SpdkConfig, Storage,
-    StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
-    block_bytes, block_order,
+    Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, SpdkConfig, Storage, StorageCharges,
+    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -319,6 +325,8 @@ impl Plan {
             metadata_retries: 4,
             clock: CLOCK,
             feed: FEED,
+            // No sequence arena: the duties refuse a capture policy over a storage that carries one, and without
+            // one the storage holds objects of one extent and refuses a fill of more at its reservation.
             block_roots: 0,
             reserve_units: 1,
             record: RecordConfig { chunk_len: 8192 },
@@ -326,7 +334,7 @@ impl Plan {
             maintenance: None,
             recovery: self::recovery(recovery, slots, payload).map_err(&sizing)?,
         };
-        let mut storage = StorageConfig {
+        let storage = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
             body_cap: body,
@@ -336,20 +344,8 @@ impl Plan {
             reader_limit: 2,
             volume,
         };
-        let refusal = |error| sizing(format!("storage config: {error:?}"));
-        // The storage's validation holds the largest object to its ceiling, so the extent count it returns lies
-        // inside the domain of the sequence block's order. The roots that follow from it are validated in turn.
-        let admitted = storage.validate().map_err(refusal)?;
-        let extents = u64::from(admitted.largest_geometry().extents());
-        let large = match extents {
-            0 | 1 => 0,
-            _ => (slots as u64).min((payload * IO_UNIT) as u64 / EXTENT_PAYLOAD),
-        };
-        let roots = (large.checked_mul(block_bytes(block_order(extents.max(2)))))
-            .and_then(|bytes| usize::try_from(bytes.div_ceil(ROOT_BYTES)).ok())
-            .ok_or_else(|| words("the sequence arena passes its type"))?;
-        storage.volume.block_roots = roots;
-        let storage = storage.validate().map_err(refusal)?;
+        let storage =
+            (storage.validate()).map_err(|error| sizing(format!("storage config: {error:?}")))?;
         let planned = Self {
             layout,
             storage,

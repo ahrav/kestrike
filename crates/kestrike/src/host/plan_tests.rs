@@ -78,7 +78,11 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     // The index admits a visible entry for each of the 1,024 keys the entry cap is laid out for, and no more.
     assert_eq!(plan.indexed(|index| index.shards()[0].visible), Ok(1024));
     let storage = plan.storage(TestPlatform::heap(4096));
-    drop(storage.expect("the storage initializes"));
+    let storage = storage.expect("the storage initializes");
+    // The storage carries no sequence arena, which the duties require of a tenure that captures, although the
+    // configuration's largest object spans five extents.
+    assert!(!storage.has_sequence_arena());
+    drop(storage);
     let dataplane = plan.dataplane().expect("node 0");
     let arena = dataplane.arena.validate().expect("the arena validates");
     assert_eq!(
