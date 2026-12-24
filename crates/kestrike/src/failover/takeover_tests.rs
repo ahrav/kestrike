@@ -3112,7 +3112,7 @@ fn a_holder_of_the_set_unmarked_at_report_1_refuses_unfenced_before_the_preempt(
     let reservation = a_holds_c_registered();
     let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
     let (st, rs) = (store.clone(), reservation.clone());
-    card.on_report = Some(Box::new(move || {
+    card.before_report = Some(Box::new(move || {
         attach_b(&st);
         let mut table = rs.borrow_mut();
         for entry in &mut table.entries {
@@ -3129,11 +3129,36 @@ fn a_holder_of_the_set_unmarked_at_report_1_refuses_unfenced_before_the_preempt(
         (Check::Unfenced, Some(own_target()))
     );
     assert_eq!(card.log, TO_REPORT, "no Register and no preempt");
-    let holders: Vec<Pair> = (reservation.borrow().entries.iter())
+    let table = reservation.borrow();
+    let holders: Vec<Pair> = (table.entries.iter())
         .filter(|entry| entry.holder)
         .map(|entry| entry.pair)
         .collect();
     assert_eq!(holders, [b_pair()]);
+    assert_eq!(table.entries.len(), 3, "no registration left the table");
+    assert!(volume_now(&store).live(b_host()).is_some());
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
+#[test]
+fn a_bystander_attached_during_report_2_refuses_unfenced_at_its_reread() {
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let reservation = a_holds_c_registered();
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+    let st = store.clone();
+    card.on_second = Some(Box::new(move || attach_b(&st)));
+    let path = takeover_of(&store, c_host());
+    let refused = path
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.recovery),
+        (Check::Unfenced, Some(own_target()))
+    );
+    assert_eq!(card.log, FULL, "the refusal follows Report #2");
+    let unmarked = crate::failover::records::Unmarked::Host(b_host());
+    assert_eq!(volume_now(&store).fenced_beside(c_host()), Err(unmarked));
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
 }
 

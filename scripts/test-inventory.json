@@ -3286,7 +3286,9 @@
             "failover::restart::tests::a_restart_refused_unfenced_preempts_its_holder_once_the_fence_has_marked_it",
             "failover::restart::tests::a_recorded_ended_holder_that_report_2_shows_refuses_recorded_holder_at_the_bumped_target",
             "failover::zone_loop::tests::takeover_set::behind_the_owner_s_mark_a_named_spare_defers_no_mark_of_a_second_displaced_host",
-            "failover::reconcile_deposition_tests::a_deposition_of_the_named_standby_refuses_conflict_beside_a_witness_of_another_host"
+            "failover::reconcile_deposition_tests::a_deposition_of_the_named_standby_refuses_conflict_beside_a_witness_of_another_host",
+            "failover::takeover::tests::a_bystander_attached_during_report_2_refuses_unfenced_at_its_reread",
+            "failover::zone_loop::tests::takeover_set::a_second_displaced_host_is_detached_and_marked_after_the_nomination_lapses"
           ]
         },
         "inspect_cli": {

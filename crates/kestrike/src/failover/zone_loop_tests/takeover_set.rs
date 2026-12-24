@@ -93,9 +93,6 @@ fn the_fence_marks_the_owner_an_ended_holder_and_an_attached_standby_before_the_
     let mut behind = 0;
     for _ in 0..TICKS {
         let now = fenced(&cell);
-        for (mark, _) in marks.iter_mut().zip(now).filter(|(_, fenced)| *fenced) {
-            mark.get_or_insert(cell.now_us);
-        }
         if now == [true; 3] {
             break;
         }
@@ -119,18 +116,29 @@ fn the_fence_marks_the_owner_an_ended_holder_and_an_attached_standby_before_the_
         let at = cell.now_us;
         let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
         seen.push((at, outcomes));
+        let marked = fenced(&cell);
+        for (mark, _) in marks.iter_mut().zip(marked).filter(|(_, fenced)| *fenced) {
+            mark.get_or_insert(at);
+        }
     }
     assert_eq!(fenced(&cell), [true; 3], "no fence within {TICKS} ticks");
     assert!(behind >= 3, "Y stayed attached behind A's and X's marks");
     for (host, mark) in displaced.into_iter().zip(marks) {
-        let detach = first_at(&seen, requested(host)).expect("a detach request");
         let mark = mark.expect("a mark");
+        let requests = seen
+            .iter()
+            .filter(|(at, outcomes)| *at < mark && outcomes.iter().any(requested(host)));
+        let last = requests.map(|(at, _)| *at).max().expect("a detach request");
         assert!(
-            mark >= detach + 2 * settle,
-            "{host:?}: the mark at {mark}, the detach at {detach}"
+            mark >= last + 2 * settle,
+            "{host:?}: the mark at {mark}, its last detach request at {last}"
         );
         assert!(!lists(&cell, volume, host), "{host:?} is listed");
     }
+    let repeats = seen
+        .iter()
+        .filter(|(_, outcomes)| outcomes.iter().any(requested(other)));
+    assert!(repeats.count() > 1, "Y's detach was requested once");
     for host in [owner, other] {
         let end = first_at(&seen, advanced_end(host)).expect("an End");
         let detach = first_at(&seen, requested(host)).unwrap();
@@ -794,5 +802,38 @@ fn behind_the_owner_s_mark_a_named_spare_defers_no_mark_of_a_second_displaced_ho
             "marked {marked}"
         );
     }
+    cell.clean();
+}
+
+#[test]
+fn a_second_displaced_host_is_detached_and_marked_after_the_nomination_lapses() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    cell.drops = false;
+    let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+    for host in [owner, third] {
+        assert!(outcomes.iter().any(advanced_end(host)), "{outcomes:?}");
+        assert_eq!(detach_calls(&cell, host), 0, "{host:?}");
+    }
+    let lapsed = cell.now_us;
+    let both = |cell: &Cell| cell.volume(1).fenced(owner) && cell.volume(1).fenced(third);
+    let seen = run(&mut cell, None, TICKS, both);
+    assert!(
+        both(&cell),
+        "no fence within {TICKS} ticks with no nomination"
+    );
+    let detach = first_at(&seen, requested(third)).expect("the second host's detach");
+    assert!(
+        detach >= lapsed,
+        "the detach at {detach}, the last nomination at {lapsed}"
+    );
+    let held = cell.volume(1);
+    assert!(
+        held.deposed(third).is_some(),
+        "a mark with the pair recorded"
+    );
+    assert_eq!(detach_calls(&cell, third), 1);
     cell.clean();
 }
