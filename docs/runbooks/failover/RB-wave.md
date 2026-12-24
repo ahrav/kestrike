@@ -1475,7 +1475,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   action is shown to stand, from before the read until the `Resume` is decided, or is shown to have ended as step 2's action states: a hold that is neither shown to stand nor shown to have ended so counts as a list that cannot be read. Then,
   before the `Resume`, where a wave is installed, read step 1's two
   lists again and apply its stops to the installed release's target; for an installed rollback, read both lists of [RB-rollback](RB-rollback.md)
-  step 1 and apply its two history-list stops to the earlier artifact (its step 3). That read takes with it,
+  step 1 and apply its two history-list stops and its stop on a writer of a wide shard format to the earlier
+  artifact (its step 3). That read takes with it,
   under the hold of step 2's Action, the read of every shard row's shard record and step 1's stored-format
   stop for the same target, for an installed rollback those of RB-rollback step 1; a record that cannot be
   read, or a shard row of the current directory that read did not reach, counts as a list that cannot be

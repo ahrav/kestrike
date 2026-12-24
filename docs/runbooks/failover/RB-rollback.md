@@ -681,7 +681,8 @@ generations only rise across it. A shard record that names no checkpoint where t
   leave the halt latched, move no host of the color outside the gate and escalate to
   `{escalation_owner}`. The read below and the stop it can call for are made in both cases, whether or not
   these checks withheld the `Resume`. That read counts only while the hold of step 2's action is shown to stand, from before the read until the `Resume` is decided, or is shown to have ended as step 2's action states: a hold that is neither shown to stand nor shown to have ended so counts as a list that cannot be read. Ahead of a `Resume` of this wave,
-  read both lists of step 1 again and apply its two history-list stops to the earlier artifact, as
+  read both lists of step 1 again and apply its two history-list stops and its stop on a writer of a wide
+  shard format to the earlier artifact, as
   [RB-wave](RB-wave.md) step 6 states, and with that read, under the hold of step 2's action, step 1's read of
   every shard row's shard record and its stored-format stop for the earlier artifact, where a record that
   cannot be read, or a shard row of the current directory that read did not reach, counts as a list that
@@ -706,14 +707,16 @@ generations only rise across it. A shard record that names no checkpoint where t
   A host of the color that owns no shard takes no restart
   of the wave: its move to the earlier artifact is the controller's act outside the gate
   (`TBD - BLOCKS EXECUTION`), and that act reads neither list. Ahead of each such move read both lists of step 1
-  again and apply its two history-list stops to the earlier artifact, with the hold of step 2's action standing from
+  again and apply its two history-list stops and its stop on a writer of a wide shard format to the earlier
+  artifact, with the hold of step 2's action standing from
   before that read until the move has ended; where a list cannot be read, a stop holds or the hold is not shown to stand, the host is not moved. A hold shown to have ended as step 2's action states counts as standing for that read and that move: the move is withheld, and the wave taken to the end below, only at a hold that is neither shown to stand nor shown to have ended so. That read takes in every stored shard record in the same way. That read takes with it, under the same hold, step 1's read of every shard
   row's shard record and its stored-format stop for the earlier artifact; where a record cannot be read, a
   shard row of the current directory is not reached or that stop holds, the host is not moved, and a change
   of the directory's shard list behind that read takes it again before the move. Record the
   `directory_version` and the shard list of the shard record read. That read counts for the move only with
-  the controller's evidence that both stay in force, and that each record it read stays in a format inside
-  the earlier artifact's shard record read range, until the move has ended: `TBD - BLOCKS EXECUTION`. The
+  the controller's evidence that both stay in force, and that each record it read stays in a format inside the
+  earlier artifact's shard record read range, and inside its write range or on the park list `{approver}`
+  accepted, until the move has ended: `TBD - BLOCKS EXECUTION`. The
   read of the two lists and of the shard records counts for the move only under the rule step 2's Action
   states for a send on each run and each attach admitted before the hold, with that rule's proof. Where
   that evidence or that proof cannot be shown or the hold is not shown to stand, the host is not moved, and the read
