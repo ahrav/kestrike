@@ -733,20 +733,23 @@ const TIGHT: usize = 120 << 20;
 ///   blob passes the reader's bound.
 /// - `S + B > L`: `B` alone exceeds `L`, 125,829,121 > 125,829,120 bytes for the shorter blob,
 ///   so the blob does not fit whatever the tool holds.
-/// - `S + A + margin <= L`: the tool reaches its judgment. `MALLOC_ARENA_MAX=1` makes `A` zero.
-///   On the two kinds of host the lanes use, a dev-profile build holds about 69 MiB on x86-64
-///   and about 59 MiB on aarch64, and a build with the workspace lane's profile values about
-///   42 MiB and about 37 MiB, so more than 40 MiB remain under `L`. These figures were read
-///   when the case was written: `S` grows with the tool's binary, and the margin shrinks by
-///   as much.
+/// - `S + A + margin <= L`: the tool reaches its judgment. `MALLOC_ARENA_MAX=1` makes `A` zero,
+///   and the case first takes the host's allocator settings out of the tool's environment,
+///   `GLIBC_TUNABLES` and each name that opens with `MALLOC_`: an arena bound in
+///   `GLIBC_TUNABLES` overrides `MALLOC_ARENA_MAX`. On the two kinds of host the lanes use, a
+///   dev-profile build holds about 69 MiB on x86-64 and about 59 MiB on aarch64, and a build
+///   with the workspace lane's profile values about 42 MiB and about 37 MiB, so more than
+///   40 MiB remain under `L`. These figures were read when the case was written: `S` grows
+///   with the tool's binary, and the margin shrinks by as much.
 ///
-/// Without that variable glibc gives each thread that allocates an arena of its own. It asks
-/// for 128 MiB with no access, which `L` refuses, and then for 64 MiB, which `L` grants while
-/// the tool holds 57,344 KiB or less. glibc unmaps those 64 MiB again unless they start at a
+/// Without that bound glibc can give an allocating thread an arena of its own. It asks for
+/// 128 MiB with no access, which `L` refuses, and then for 64 MiB, which `L` grants while the
+/// tool holds 57,344 KiB or less. glibc unmaps those 64 MiB again unless they start at a
 /// multiple of 64 MiB. A dev-profile build for aarch64 holds about 55 MiB when they are
-/// granted, so less than one thread's stack remains while they stand: the kernel refuses a
-/// stack of one of the tool's next threads, and the tool ends with another sentence before it
-/// reads the blob.
+/// granted, so less than one thread's stack remains while they stand. A stack that the tool
+/// asks for in that time is refused, and the tool then ends with another sentence before it
+/// reads the blob. Where `L` refuses the 64 MiB as well, or glibc unmaps them before the tool
+/// asks for a stack, the tool reaches the blob.
 #[test]
 fn a_file_within_the_bound_that_fits_no_memory_has_no_verdict_in_one_line() {
     assert!(u64::try_from(TIGHT).is_ok_and(|tight| tight < WHOLE));
@@ -755,12 +758,15 @@ fn a_file_within_the_bound_that_fits_no_memory_has_no_verdict_in_one_line() {
     let unfit = |path: &str, opens: &[u8]| {
         let blob = filled_to(&repo, opens, TIGHT);
         repo.stage("100644", &blob, path.as_bytes());
-        let run = finished(spawn_with_input(
-            limited(&repo, "122880")
-                .env("MALLOC_ARENA_MAX", "1")
-                .arg("--staged"),
-            "",
-        ));
+        let mut command = limited(&repo, "122880");
+        for (name, _) in &repo.env {
+            let bytes = name.as_encoded_bytes();
+            if bytes == b"GLIBC_TUNABLES" || bytes.starts_with(b"MALLOC_") {
+                command.env_remove(name);
+            }
+        }
+        command.env("MALLOC_ARENA_MAX", "1").arg("--staged");
+        let run = finished(spawn_with_input(&mut command, ""));
         let size = opens.len() + TIGHT;
         let sentence = format!("the blob {blob} of {size} bytes does not fit in memory\n");
         assert_eq!(
