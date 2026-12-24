@@ -1026,8 +1026,8 @@ that the evaluator holds a
 reader for it, built from the status contract of that executable's build,
 beside its reader for the schema the running service seals
 ([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
-makes this a check ahead of the start and holds the start until the
-reader is shown). The reader comes with the alarm catalog of the same
+makes this a check ahead of the install and holds the install until the
+reader is shown; it holds no start). The reader comes with the alarm catalog of the same
 build, which pins that build's status contract by path, schema and SHA-256
 (`contracts.status` of `crates/kestrike/src/failover/report/alarms.json`):
 a catalog's rows read the fields of the contract it pins. The check is the default of every such start: it covers
@@ -1037,13 +1037,11 @@ waived only where both schemas are read and equal: the schema read from
 that executable and the schema the running service seals, read from the
 running invocation's line as the paragraph above states. A waived check
 covers the reader alone: it reads no alarm catalog at an equal schema, and
-two builds of one schema can carry two catalogs. A start of the executable
-that a stopped unit last ran on its state directory is no first start,
-since it seals the schema the unit sealed there before: the status reader
-entry of RB-activation step 11 shows such a start by the file's SHA-256
-against a recorded one, or by the unit's last `status_schema=` line in the
-journal beside the line the file prints with `schema`, and a unit for
-which neither read holds stays held. An executable
+two builds of one schema can carry two catalogs. A start behind a stop, a
+failure or a boot takes no reader check: it runs the file at the unit's
+path, and it is a first start only where the same change placed another
+file there. Where the evaluator holds no reader of the schema a run
+seals, `status-absent` fires and the service keeps running. An executable
 that answers `schema` with `unknown command` and exit 2 is of a build
 earlier than the command, and its schema is unread from the file. The one
 other read of such a file's schema is made while it runs: the SHA-256 of
@@ -1345,7 +1343,11 @@ systemctl enable --now kestrike-reconciler
 
 `enable` links the unit under `multi-user.target`, as the `[Install]`
 section of the unit file states, so the service starts at each boot, and
-`--now` starts it at once. A boot starts an enabled unit also where a
+`--now` starts it at once. On a host that takes a zone over from another
+host, first stop and disable the unit on that host
+(`systemctl disable --now kestrike-reconciler` there), or show that host
+gone: the state directory's lock holds one process to one directory, and
+it keeps no second host's loop off the zone. A boot starts an enabled unit also where a
 runbook step stopped it: a stop holds a unit until the next boot of its
 host alone, and a step that must hold a unit across a boot disables it, as
 step R1 of `docs/runbooks/failover/RB-store-degraded.md` does. A unit that

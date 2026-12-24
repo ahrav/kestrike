@@ -303,10 +303,9 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`.
 - **Action:** on each of them, first record the unit's state, `systemctl is-active kestrike-reconciler`, with
-  its read time, and whether a boot starts it, `systemctl is-enabled kestrike-reconciler`. For a unit that reads
-  `active`, take the running-file record that the status reader entry of
-  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
-  names, so that a record covers this step's rollback start of the same file. Then, for a unit that read
+  its read time, and whether a boot starts it, `systemctl is-enabled kestrike-reconciler`. A unit that reads
+  `disabled` while step R1's evidence, read as the Rollback reads it, shows a record of another run that still
+  holds the unit was disabled by that run: record that run's reading as this run's own. Then, for a unit that read
   `enabled`, `sudo systemctl disable kestrike-reconciler`, and behind it
   `sudo systemctl stop kestrike-reconciler`. The stop alone holds a unit until the next boot of its host,
   which starts an enabled unit (`WantedBy=multi-user.target` in the unit file); the disable takes the unit out
@@ -362,20 +361,19 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   Ahead of its starts the rollback enables again each unit whose record read `enabled`,
   `sudo systemctl enable kestrike-reconciler`, under the same read of step R1's evidence as a start: a unit
   that the read shows still held by another run, or does not show free of such a hold, stays disabled, and the
-  rollback's record names it.
-  The rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk. Immediately ahead
-  of it, hold that file to the status reader entry of
-  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares):
-  the running-file record that this step's Action took covers the file while its SHA-256 reads the same, and a
-  file that no record covers takes the entry first. A unit whose start the entry holds gets no start from the
-  rollback, and
-  the rollback's record names it among the units it left as they were, with the entry's record.
+  rollback's record names it. A run carries a reading it took from another run as its own, so the last hold to
+  clear enables a unit that the first run read `enabled`.
+  The rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk and waits for no
+  reader check: the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+  gates an install and holds no start. Behind the start, take the entry's running-file record where no record
+  covers the file.
   A run that this rollback starts prints `status_schema=<n>` ahead of the status line of the first tick whose
   sealed status it published, so the journal shows at that line that the run opened the table and published a
   sealed status.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
   run the journal shows admitted on `{store_table}`, and the three fields with their read time. Whether each
-  unit read `enabled`, its running-file record where one was taken, and each disable. Each unit's
+  unit read `enabled`, with the record of another run where this run took that run's reading, its running-file record where one was taken, and each disable. Each unit's
   state at the Action's later read with its read time and, for each unit found started at that read, the time
   of its second stop. Where this
   step's rollback ran: its time, and each unit it started or left as it was, with the time of the rollback's

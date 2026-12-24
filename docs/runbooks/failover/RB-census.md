@@ -316,17 +316,13 @@
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
-  The restart starts the file that the unit's `ExecStart=` names as it stands on disk. Ahead of the edit, hold
-  that file to the status reader entry of
-  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares):
-  the unit runs, so a running-file record shows whether the file on disk is the one that runs, and a file that
-  no record covers takes the entry first. Where the entry holds the start, stop before the edit, release
-  `{directory_lock}` where this step holds it, resume the deploy dispatch from the stop that this step set,
-  and escalate to `{escalation_owner}` with the entry's record. The same holds ahead of each further start
-  that this step issues, the start behind an exit 2 with the previous file restored and the restart that
-  returns the previous value among them, on a digest read again ahead of that start: where the entry holds
-  such a start, the previous configuration stays in place and the unit stays as it stands, and this step
-  releases `{directory_lock}`, resumes the dispatch and escalates the same way.
+  The restart starts the file that the unit's `ExecStart=` names as it stands on disk and waits for no reader
+  check: the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+  gates an install and holds no start. The same holds for each further start that this step issues, the start
+  behind an exit 2 with the previous file restored and the restart that returns the previous value among them.
+  Behind each start, read the run's `status_schema=` line and take the entry's running-file record where no
+  record covers the file.
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
   directory does not list that the census keeps. The cap counts every entry, those among them (What the code
   does). On a document with no `Unobserved` row, `census` less the shard rows that print a `target` is the number
@@ -405,8 +401,7 @@
   document. Where a document
   later than the reading and both counts reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
-  value failed a check; restore the previous file and start, behind the read of the status reader entry that
-  the Action states for each further start. After the raise a row that reads `Enrolling` or
+  value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
   opens no procedure: a shard with no held restart, no hold on its owner's entry and no standby that suspects
   itself has none (`Zone::host_side`). A row that carries one of the blockers below shows that blocker's reading,
@@ -423,9 +418,10 @@
   [a lost owner whose standby cannot gather a quorum](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
-  be returned. The previous file and a restart, behind the read of the status reader entry that the Action
-  states for each further start, return the configured value alone; each entry the raised cap
-  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. A restart resets
+  be returned. The previous file and a restart return the configured value alone; each entry the raised cap
+  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. While a record of
+  [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1 holds the
+  unit, read as that step's Rollback reads it, this undo restores the file and starts nothing. A restart resets
   the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
 - **Evidence:** both configuration values.
 
