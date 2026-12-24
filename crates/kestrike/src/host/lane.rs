@@ -96,7 +96,7 @@ pub enum Job {
         volume: VolumeId,
         sent_at: u64,
     },
-    /// The requests of the page writes in flight, one per page, which the lane issues in order.
+    /// Each request represents an in-flight write to a distinct page.
     Page { requests: Vec<PageRequest> },
     /// Runs one store step of the tenure's open suffix over `read`, which shows `own`, under `bounds`.
     Step {
@@ -305,9 +305,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             }
         }
         Job::Page { requests } => Done::Page {
-            replies: (requests.into_iter())
-                .map(|request| request.run(client))
-                .collect(),
+            replies: PageRequest::run_all(requests, client),
         },
         Job::Step {
             mut possible,

@@ -47,6 +47,15 @@ pub trait Exchange {
     /// with the old item's `ver + 1`, or 1 when the reply carries no old item.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault>;
 
+    /// `write_all` applies [`Exchange::write`] to each element and returns the results in input order. An
+    /// implementation may send the requests of one call concurrently. This default sends them in order.
+    fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
+        writes
+            .iter()
+            .map(|(key, write)| self.write(key, write))
+            .collect()
+    }
+
     /// The store-instance identity of the table the exchange read when it was built, with the contract of
     /// `Store::namespace` for that instance. An exchange that addresses its table by name keeps this value after the
     /// name is bound to a restored or repointed table, so its holder builds a new exchange before using the
@@ -63,16 +72,33 @@ impl<X: Exchange> Store for Dynamo<X> {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        match self.0.write(&text(key), write) {
-            Ok(version) => Outcome::Committed(version),
-            Err(Fault::Error(code)) => classify(&code),
-            Err(Fault::Unsent) => Outcome::NotCommitted(Refusal::Unsent),
-            Err(Fault::Transport) => Outcome::Unknown,
-        }
+        outcome(self.0.write(&text(key), write))
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        let named: Vec<(String, &Write)> = writes
+            .iter()
+            .map(|(key, write)| (text(key), write))
+            .collect();
+        let results = self.0.write_all(&named);
+        let mut results = results.into_iter();
+        writes
+            .iter()
+            .map(|_| results.next().map_or(Outcome::Unknown, outcome))
+            .collect()
     }
 
     fn namespace(&self) -> Namespace {
         self.0.namespace()
+    }
+}
+
+fn outcome(written: Result<Version, Fault>) -> Outcome {
+    match written {
+        Ok(version) => Outcome::Committed(version),
+        Err(Fault::Error(code)) => classify(&code),
+        Err(Fault::Unsent) => Outcome::NotCommitted(Refusal::Unsent),
+        Err(Fault::Transport) => Outcome::Unknown,
     }
 }
 

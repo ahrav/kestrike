@@ -1116,10 +1116,13 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(written)
     }
 
-    /// Writes each `(read, next)` pair in order as [`Client::replace`] does, and makes every mark the acknowledged
-    /// writes raised durable with one log write after the last reply; the results return after that write completes.
-    /// Once a result withdraws the client, every later pair returns [`StoreError::Withdrawn`] at the client. A step
-    /// that unwinds, the iteration of `writes` included, withdraws the client before the unwind leaves the call.
+    /// The client checks each `(read, next)` pair as [`Client::replace`] does, submits the writes that pass in one
+    /// [`Store::write_all`] call and judges the outcomes in order. One log write after the call makes every mark
+    /// the acknowledged writes raised durable; the results return after that write completes.
+    /// A pair checked after a withdrawal returns [`StoreError::Withdrawn`] at the client. Once a result withdraws
+    /// the client, the client reports [`StoreError::Unknown`] for each later commit or unknown outcome.
+    /// A step that unwinds, the iteration of `writes` included, withdraws the client before the unwind leaves the
+    /// call.
     ///
     /// # Errors
     ///
@@ -1130,13 +1133,47 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
     ) -> Vec<Result<Read<R>, StoreError>> {
-        let results = self.batch(|client| {
-            writes
-                .into_iter()
-                .map(|(read, next)| client.replace_one(read, next))
-                .collect()
-        });
+        let results = self.batch(|client| client.exact_all(writes));
         self.settle(results)
+    }
+
+    /// Runs the steps of [`Client::replace_all`] that precede its log write, leaving raised marks in memory for
+    /// the settle step.
+    fn exact_all<'r, R: Tracked + 'r>(
+        &mut self,
+        writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
+    ) -> Vec<Result<(Read<R>, bool), StoreError>> {
+        let mut checked = Vec::new();
+        let mut issued = Vec::new();
+        for (read, mut next) in writes {
+            let lent = self
+                .admit()
+                .and_then(|()| next.succeeds(&read.value).map_err(StoreError::Successor))
+                .and_then(|()| self.namespaced(&next))
+                .and_then(|()| {
+                    next.lend(&read.key, sealed::Loan(()))
+                        .map_err(StoreError::Codec)
+                });
+            checked.push(lent.map(|value| {
+                let expect = read.version;
+                issued.push((read.key, Write::Exact { expect, value }));
+                next
+            }));
+        }
+        let mut outcomes = self.store.write_all(&issued).into_iter();
+        let mut issued = issued.into_iter();
+        checked
+            .into_iter()
+            .map(|next| {
+                let mut next = next?;
+                let (key, write) = issued.next().expect("one write for each checked pair");
+                let outcome = outcomes.next().unwrap_or(Outcome::Unknown);
+                let judged = self.judge(&key, &write, outcome);
+                let (Write::Create(value) | Write::Exact { value, .. }) = write;
+                next.restore(value, sealed::Loan(()));
+                self.adopt(key, judged?, next)
+            })
+            .collect()
     }
 
     /// `replace_one` leaves raised marks in memory for the settle step to persist.
@@ -1487,13 +1524,20 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// create commits at [`Version::FIRST`] and an exact-version write at the version after its condition's; a
     /// commit at any other version is a regression.
     fn submit(&mut self, key: &Key, write: &Write) -> Result<Version, StoreError> {
-        let version = match self.store.write(key, write) {
-            Outcome::Committed(version) => version,
+        let outcome = self.store.write(key, write);
+        self.judge(key, write, outcome)
+    }
+
+    /// If an earlier outcome withdraws the client, the client counts each later commit in the same
+    /// [`Store::write_all`] call as unknown.
+    fn judge(&mut self, key: &Key, write: &Write, outcome: Outcome) -> Result<Version, StoreError> {
+        let version = match outcome {
+            Outcome::Committed(version) if self.alarm == Alarm::Clear => version,
             Outcome::NotCommitted(refusal) => {
                 self.tally.add(key, Tallied::Refused);
                 return Err(StoreError::Refused(refusal));
             }
-            Outcome::Unknown => {
+            Outcome::Committed(_) | Outcome::Unknown => {
                 self.tally.add(key, Tallied::Unknown);
                 return Err(StoreError::Unknown);
             }
