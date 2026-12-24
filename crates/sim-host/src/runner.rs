@@ -3046,8 +3046,46 @@ mod tests {
                 runner.probe.is_none() && !runner.probed.contains_key(&pair),
                 "a probe that ran across the fetch is dropped: {returned:?}"
             );
+            runner.start_probe();
+            let fresh = runner.probe.take();
+            let started = fresh.as_ref().map(|probing| probing.pair.clone());
+            if let Some(probing) = fresh {
+                let _ = probing.handle.join();
+            }
+            assert_eq!(
+                started,
+                Some(pair),
+                "the pair is probed again behind the returned fetch: {returned:?}"
+            );
             std::fs::remove_dir_all(&dir).expect("cleanup");
         }
+    }
+
+    #[test]
+    fn a_copy_in_force_whose_build_left_the_disk_starts_no_probe() {
+        let dir = crate::file::scratch("probe-off-disk");
+        let mut runner = runner(&dir);
+        crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
+        let commit = installed(&mut runner);
+        let first = document(vec!["a".into()]);
+        admit(&mut runner, &first, &commit);
+        runner.latest = Some((first, commit.clone()));
+        runner.compose().expect("the stint composes");
+        assert_eq!(in_force(&runner), Some(&commit));
+        std::fs::remove_dir_all(build::dir(&dir, &commit.build)).expect("the build leaves");
+        runner.latest = Some((document(vec!["b".into()]), commit.clone()));
+        runner.start_probe();
+        let started = runner.probe.take();
+        let probed = started.is_some();
+        if let Some(probing) = started {
+            let _ = probing.handle.join();
+        }
+        assert!(!probed, "no probe starts on a build that is off the disk");
+        assert!(runner.probe_after.is_none(), "no retry wait is set");
+        assert_eq!(runner.copy_error, None);
+        runner.compose().expect("the stint composes");
+        assert_eq!(in_force(&runner), Some(&commit), "the copy in force stays");
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
