@@ -4,9 +4,11 @@
 //!     --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>
 //! kestrike-inspect bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
+//! kestrike-inspect --version
 //! ```
 //!
-//! The first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
+//! `main` answers `--version` or `-V` anywhere among the arguments through `version::answer` and returns its
+//! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. The image scan runs for every other command line.
 //!
@@ -31,7 +33,16 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use kestrike::failover::rollout::Family;
 use kestrike::storage::{Crc32c, RecordConfig, Window, inspect};
+use kestrike::version::{self, Access, Format};
+
+const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
+const FORMATS: [Format; 2] = [
+    Format::Family(Family::RecordHeader, Access::Reads),
+    Format::Family(Family::Mappings, Access::Reads),
+];
 
 mod clock_probe {
     //! `kestrike-inspect clock-probe`: the three preflight reads of the bounded-clock reader, on one host.
@@ -800,7 +811,11 @@ fn usage(message: &str) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1).peekable();
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if version::asked(&words) {
+        return ExitCode::from(version::answer("kestrike-inspect", REVISION, &FORMATS));
+    }
+    let mut args = words.into_iter().peekable();
     // The command words, one arm each; a first argument that is none of them belongs to the image scan.
     match args.peek().and_then(|word| word.to_str()) {
         Some("bind-record") => {
