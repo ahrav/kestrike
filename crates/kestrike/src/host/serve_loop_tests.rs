@@ -469,6 +469,7 @@ fn staged_reading_by<R>(
                 mut unbrought,
                 rounds,
                 given,
+                ..
             }) => {
                 REFUSED.with(|observer| {
                     if let Some(observer) = observer.borrow_mut().as_mut() {
@@ -489,6 +490,7 @@ pub(crate) struct Shorted<'w> {
     pub(crate) unbrought: Box<Unbrought<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>>,
     pub(crate) rounds: Rounds<'w>,
     pub(crate) given: Option<crate::failover::records::NamedCheckpoint>,
+    pub(crate) arena: &'w BufferArena<TestPlatform>,
 }
 
 pub(crate) fn staged_unsettled_as<R>(
@@ -610,6 +612,7 @@ fn staged_unsettled_by<R>(
                 unbrought,
                 rounds,
                 given,
+                arena: &arena,
             }));
         }
     };

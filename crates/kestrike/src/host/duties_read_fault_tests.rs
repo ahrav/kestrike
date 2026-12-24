@@ -547,6 +547,7 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
         unbrought,
         rounds,
         given,
+        arena,
     } = shorted;
     let (outcome, warm) = match &unbrought.custody {
         Custody::Driver { .. } => (None, None),
@@ -572,6 +573,16 @@ fn short(shorted: Shorted<'_>, link: &Link, store: &Shared) -> ShortEnd {
     );
     entries.extend(link.status.take().and_then(|status| status.entry));
     entries.extend(settled.unpublished.as_ref().and_then(|status| status.entry));
+    assert!(
+        matches!(settled.held, crate::host::incarnation::Held::Driver { .. }),
+        "the settled start releases its custody down to the driver"
+    );
+    let pool = arena.report(crate::storage::PoolKind::Maintenance);
+    assert_eq!(
+        (pool.free, pool.held_high_water > 0),
+        (pool.count, true),
+        "the settled start gave back each maintenance buffer its reads held"
+    );
     let fell = match &settled.fallback {
         Fell::Back(Fallback::Dropped(_)) => "Dropped".to_owned(),
         Fell::Back(other) => format!("{other:?}"),
