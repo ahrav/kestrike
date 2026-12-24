@@ -196,8 +196,7 @@ fn decoded(mut file: File, path: &Path) -> Result<String, PathError> {
     close(file).and(read).map_err(|e| PathError::new(path, e))?;
     if bytes.len() as u64 > LIMIT {
         let words = format!("the file holds more than {LIMIT} bytes");
-        let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-        return Err(PathError::new(path, error));
+        return Err(generated::too_large(path, words));
     }
     String::from_utf8(bytes).map_err(|_| {
         let words = "stream did not contain valid UTF-8";
@@ -505,8 +504,7 @@ impl Siblings {
             if self.charged > LIMIT {
                 let words =
                     format!("the root includes sibling files of more than {LIMIT} bytes in all");
-                let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-                return Err(PathError::new(&self.root, error));
+                return Err(generated::too_large(&self.root, words));
             }
         }
         let read = found.map(|body| {
