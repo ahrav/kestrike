@@ -6906,13 +6906,25 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
             Some(42),
             "premise: the floor passed the suffix's start"
         );
-        for head in [42, 43] {
-            let case = format!("{write:?}, head {head}, floor 42");
-            if head == 43 {
+        for (head, durable) in [(42, 42), (43, 43), (44, 43)] {
+            let case = format!("{write:?}, head {head}, durable {durable}, floor 42");
+            if (head, durable) == (43, 43) {
                 write_blocks(2..3).unwrap();
             }
+            if head > durable {
+                let sealed = attached.with_suffix(|log| {
+                    let insert = Record::Insert(entry(3, 1, 24));
+                    log.append(0, &insert).expect("premise: a reserved block");
+                    log.seal_cut()
+                });
+                assert_eq!(
+                    sealed,
+                    Ok(head),
+                    "premise: {case}: a block sealed and unwritten"
+                );
+            }
             let cursors = || attached.with_suffix(|log| (log.head(), log.durable()));
-            assert_eq!(cursors(), Ok((head, head)), "premise: {case}");
+            assert_eq!(cursors(), Ok((head, durable)), "premise: {case}");
             let before = record_state(&store, shard());
             let again = open_suffix(
                 &mut host,
@@ -6924,7 +6936,7 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
             .0;
             assert_eq!(
                 cursors(),
-                Ok((head, head)),
+                Ok((head, durable)),
                 "{case}: reopen preserves both cursors"
             );
             assert_eq!(again.map(|(_, opened)| opened), Ok(false), "{case}");
@@ -6946,9 +6958,11 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
     let layout = *suffix_set(1).layout();
     let region = crate::storage::recovery::delta::blocks(&layout);
     assert_eq!(region, 16, "premise: the delta region holds 16 blocks");
-    let rows = [BlockWrite::Atomic, BlockWrite::Sealed].map(|write| [(write, region), (write, 4)]);
-    for (write, step) in rows.into_iter().flatten() {
-        let case = format!("{write:?}, a reservation of {step} blocks");
+    // An unwritten last block leaves `durable` one block behind `head`.
+    let rows = [BlockWrite::Atomic, BlockWrite::Sealed]
+        .map(|write| [(write, region, false), (write, 4, false), (write, 4, true)]);
+    for (write, step, unwritten) in rows.into_iter().flatten() {
+        let case = format!("{write:?}, a reservation of {step} blocks, unwritten {unwritten}");
         let bounds = SuffixBounds {
             step,
             ..open_bounds()
@@ -6970,6 +6984,9 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
                 let insert = Record::Insert(entry(at as usize, 1, 8 * at));
                 log.append(0, &insert).expect("premise: a reserved block");
                 log.seal_cut();
+                if unwritten && at + 1 == step {
+                    break;
+                }
                 let lsn = log.take(&mut unit).expect("premise: the sealed block");
                 log.written(lsn);
             }
@@ -7000,7 +7017,8 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
         );
         let before = (record_state(&store, shard()), log_state(&attached));
         let cursors = || attached.with_suffix(|log| (log.head(), log.durable()));
-        assert_eq!(cursors(), Ok((end, end)), "premise: {case}");
+        let durable = end - u64::from(unwritten);
+        assert_eq!(cursors(), Ok((end, durable)), "premise: {case}");
         let again = open_suffix(
             &mut host,
             &mut possible,
@@ -7011,7 +7029,7 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
         .0;
         assert_eq!(
             cursors(),
-            Ok((end, end)),
+            Ok((end, durable)),
             "{case}: reopen preserves both cursors"
         );
         let second = again.map(|(read, opened)| (*read.value(), opened));
@@ -7296,18 +7314,18 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
                 "premise: a settled set names the record's floor, its cut, and a busy set names none"
             );
             let before = record_state(&store, shard());
-            let opened = open_suffix(
+            let (opened, spent) = open_suffix(
                 &mut host,
                 &mut possible,
                 (current, own()),
                 (&attached, ends),
                 open_bounds(),
-            )
-            .0;
+            );
             let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
             let after = (record_state(&store, shard()), log_state(&attached));
             let case =
                 format!("{write:?}, cut {cut}, {over} past the region, ends {ends:?}, busy {busy}");
+            assert!(!spent, "{case}: the opening found a spent tenure");
             let unplaced = (false, suffix(0, 0, 0, 0));
             let kept = Ancestry::new(&[recorded]).unwrap();
             let below_floor = recorded.start < cut;
@@ -7363,17 +7381,16 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
                     );
                     let current = read(&mut host);
                     let before = record_state(&store, shard());
-                    let retry = open_suffix(
+                    let (retry, spent) = open_suffix(
                         &mut host,
                         &mut possible,
                         (current, own()),
                         (&attached, &[]),
                         open_bounds(),
-                    )
-                    .0;
+                    );
                     assert_eq!(
-                        retry.map(|(_, opened)| opened),
-                        Err(WriteRefused::Manifest),
+                        (retry.map(|(_, opened)| opened), spent),
+                        (Err(WriteRefused::Manifest), false),
                         "{case}: retry"
                     );
                     assert_eq!(
@@ -7383,6 +7400,55 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
                     );
                 }
                 row => unreachable!("{case}: no expectation for {row:?}"),
+            }
+        }
+        let predecessor = suffix(SESSION, 40, 40, 44);
+        let second = Target {
+            attempts: 2,
+            ..own()
+        };
+        for over in [1, 0] {
+            let recorded = suffix(LATER, 44, 44, 44 + region + over);
+            let store = Shared::new();
+            let seeded = ShardRecord {
+                attempts: 2,
+                checkpoint: Some(prior()),
+                cut: 40,
+                ancestry: Ancestry::new(&[predecessor, recorded]).unwrap(),
+                ..record()
+            };
+            client(&store).create_shard(seeded).unwrap();
+            let mut host = client(&store);
+            let mut possible = PossiblyNamed::new((shard(), LATER), layout, Some(prior()));
+            let attached = attached_as(write, Some((shard(), LATER)));
+            let current = read(&mut host);
+            let before = record_state(&store, shard());
+            let (opened, spent) = open_suffix(
+                &mut host,
+                &mut possible,
+                (current, second),
+                (&attached, &[(SESSION, 42)]),
+                open_bounds(),
+            );
+            let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
+            let after = (record_state(&store, shard()), log_state(&attached));
+            let case = format!("{write:?}, a predecessor's suffix, {over} past the region");
+            assert!(!spent, "{case}: the opening found a spent tenure");
+            if over == 1 {
+                assert_eq!(opened, Err(WriteRefused::Manifest), "{case}");
+                let unplaced = (false, suffix(0, 0, 0, 0));
+                assert_eq!(after, (before, unplaced), "{case}: no request, no log");
+            } else {
+                let certified = suffix(SESSION, 40, 42, 44);
+                let chain = Ancestry::new(&[certified, recorded]).unwrap();
+                assert_eq!(opened, Ok((chain, true)), "{case}: the control certifies");
+                let admitted = suffix(LATER, 44, 44, 40 + region);
+                assert_eq!(
+                    after.1,
+                    (true, admitted),
+                    "{case}: the control's log, reserved to the capacity `floor + J`"
+                );
+                assert_eq!(after.0.1, before.1 + 1, "{case}: the control's one request");
             }
         }
     }

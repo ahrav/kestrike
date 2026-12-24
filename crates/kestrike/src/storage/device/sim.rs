@@ -2124,6 +2124,11 @@ impl SimControl {
         }
     }
 
+    /// `delivered_status` returns the status of the latest captured completion for `token`.
+    ///
+    /// # Panics
+    ///
+    /// `delivered_status` panics when the capture overflowed.
     pub(crate) fn delivered_status(&self, token: CommandToken) -> Option<DeviceStatus> {
         let core = self.0.borrow();
         assert!(
@@ -2138,6 +2143,28 @@ impl SimControl {
                 Captured::Delivered { token: of, status } if of == token => Some(status),
                 _ => None,
             })
+    }
+
+    /// `submitted_write_len` returns the byte length of the captured write submit for `token`.
+    ///
+    /// # Panics
+    ///
+    /// `submitted_write_len` panics when the capture overflowed.
+    pub(crate) fn submitted_write_len(&self, token: CommandToken) -> Option<u32> {
+        let core = self.0.borrow();
+        assert!(
+            !core.capture.overflow,
+            "the capture holds every device event"
+        );
+        core.capture.events.iter().find_map(|event| match *event {
+            Captured::Submitted {
+                token: of,
+                operation: Operation::Write,
+                device,
+                ..
+            } if of == token => Some(device.byte_len()),
+            _ => None,
+        })
     }
 
     /// `lost_at` returns the captured event count at the device's first loss latch since the capture was last emptied.
