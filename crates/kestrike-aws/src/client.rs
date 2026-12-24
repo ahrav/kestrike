@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use crate::clock::Clock;
 use crate::config::Config;
 use crate::credentials::Role;
+use crate::handshake::Handshake;
 use crate::sign::{ADDED, Scope, sign};
 use crate::wire::{BODY_HEADERS, LostAt, Reply, Request, Wire};
 
@@ -31,8 +32,10 @@ pub enum Stage {
     /// The credential refresh failed, and the call ended before
     /// `Wire::send`.
     Credentials,
+    Resolve,
     /// The call ended before its first request-byte write.
     Connect,
+    Handshake(Handshake),
     /// The call may have written request bytes, so the request may have
     /// reached the service, and the call ended before a complete reply
     /// arrived.
@@ -187,7 +190,9 @@ impl<W: Wire, C: Clock> Client<W, C> {
         };
         self.wire.send(&request, deadline).map_err(|lost| {
             let stage = match lost.at {
+                LostAt::Resolve => Stage::Resolve,
                 LostAt::Connect => Stage::Connect,
+                LostAt::Handshake(cause) => Stage::Handshake(cause),
                 LostAt::Exchange => Stage::Exchange,
             };
             fault(stage, lost.kind)

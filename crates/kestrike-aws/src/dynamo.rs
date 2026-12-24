@@ -17,7 +17,8 @@
 //!   `ReturnValues = ALL_OLD`, or 1 when the reply is empty. An HTTP 4xx
 //!   whose whole body parses as JSON with a `__type` of at most `CODE_MAX`
 //!   visible ASCII characters is `Fault::Error` with that code. A call that
-//!   `Client::send` ended at `Stage::Credentials` or `Stage::Connect`, before
+//!   `Client::send` ended at `Stage::Credentials`, `Stage::Resolve`,
+//!   `Stage::Connect` or `Stage::Handshake`, before
 //!   its first request-byte write, is `Fault::Unsent`. Every other reply, a
 //!   coded 5xx included, and a call fault at `Stage::Exchange` are
 //!   `Fault::Transport`, so a write whose reply was lost or unusable reads
@@ -48,6 +49,7 @@
 //!   namespace, and a `Table` opened afterwards reads the new one.
 
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -91,6 +93,7 @@ pub struct Table<W, C = SystemClock> {
     namespace: Namespace,
     nonce: [u8; 8],
     writes: u64,
+    faults: Faults,
 }
 
 impl<W, C> fmt::Debug for Table<W, C> {
@@ -132,6 +135,47 @@ impl fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
+/// The `get` and `write` calls that ended before a complete reply since
+/// the last `Faults::take`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallFaults {
+    pub count: u64,
+    pub first: CallFault,
+}
+
+impl fmt::Display for CallFaults {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "store calls that ended before a complete reply: {}; the first: {:?}",
+            self.count, self.first
+        )
+    }
+}
+
+/// A handle on a `Table`'s count of call faults, for a holder that has
+/// given the `Table` to a store client.
+#[derive(Debug, Clone, Default)]
+pub struct Faults(Arc<Mutex<Option<CallFaults>>>);
+
+impl Faults {
+    pub fn take(&self) -> Option<CallFaults> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    fn counted(&self, failure: Failure) -> Failure {
+        if let Failure::Call(fault) = &failure {
+            let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let (count, first) = held.map_or((0, *fault), |faults| (faults.count, faults.first));
+            *held = Some(CallFaults {
+                count: count.saturating_add(1),
+                first,
+            });
+        }
+        failure
+    }
+}
+
 enum Failure {
     Call(CallFault),
     /// A 4xx reply's error code.
@@ -141,7 +185,8 @@ enum Failure {
     Unparsed,
 }
 
-/// A call that ended at `Stage::Credentials` or `Stage::Connect` wrote no request byte and is `Fault::Unsent`.
+/// A call ending at `Stage::Credentials`, `Stage::Resolve`, `Stage::Connect` or `Stage::Handshake` ends before its
+/// first request-byte write and is `Fault::Unsent`.
 /// A call fault at `Stage::Exchange` may follow a delivered request, and a coded 5xx can follow a committed
 /// write, so both are `Fault::Transport`.
 impl From<Failure> for Fault {
@@ -149,7 +194,9 @@ impl From<Failure> for Fault {
         match failure {
             Failure::Code(code) => Fault::Error(code),
             Failure::Call(fault) => match fault.stage {
-                Stage::Credentials | Stage::Connect => Fault::Unsent,
+                Stage::Credentials | Stage::Resolve | Stage::Connect | Stage::Handshake(_) => {
+                    Fault::Unsent
+                }
                 Stage::Exchange => Fault::Transport,
             },
             Failure::Server(_) | Failure::Unparsed => Fault::Transport,
@@ -187,6 +234,10 @@ impl<W: Wire, C: Clock> Table<W, C> {
         Self::open_with(client, name, boot_nonce)
     }
 
+    pub fn faults(&self) -> Faults {
+        self.faults.clone()
+    }
+
     /// `open` with the nonce drawn by `draw`, after the reply checks pass.
     fn open_with(
         mut client: Client<W, C>,
@@ -216,6 +267,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
             namespace,
             nonce,
             writes: 0,
+            faults: Faults::default(),
         })
     }
 
@@ -239,7 +291,8 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
             "Key": { "pk": { "S": key } },
             "ConsistentRead": true,
         });
-        let reply = call(&mut self.client, "GetItem", "Item", &request)?;
+        let reply = call(&mut self.client, "GetItem", "Item", &request)
+            .map_err(|failure| self.faults.counted(failure))?;
         member(&reply, "Item", key)
     }
 
@@ -281,7 +334,8 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         if let Some(values) = values {
             request["ExpressionAttributeValues"] = values;
         }
-        let reply = call(&mut self.client, "PutItem", "Attributes", &request)?;
+        let reply = call(&mut self.client, "PutItem", "Attributes", &request)
+            .map_err(|failure| self.faults.counted(failure))?;
         match member(&reply, "Attributes", key)? {
             Some(old) => old.version.next().ok_or(Fault::Transport),
             None => Ok(Version::FIRST),

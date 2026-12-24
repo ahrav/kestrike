@@ -16,16 +16,17 @@ use ureq::config::Config;
 use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{
-    ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
+    ConnectionDetails, Connector, NextTimeout, RustlsConnector, TcpConnector, Transport,
 };
 
-use crate::wire::IDLE_AGE;
+use crate::handshake::{self, Handshake};
+use crate::wire::{IDLE_AGE, LostAt};
 
 pub(crate) const LOOKUPS: usize = 4;
 
 /// `Unsent` marks an I/O error raised before the first request byte.
 #[derive(Debug)]
-struct Unsent;
+struct Unsent(LostAt);
 
 impl fmt::Display for Unsent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -35,12 +36,13 @@ impl fmt::Display for Unsent {
 
 impl error::Error for Unsent {}
 
-fn unsent(kind: io::ErrorKind) -> ureq::Error {
-    ureq::Error::Io(io::Error::new(kind, Unsent))
+fn unsent(at: LostAt, kind: io::ErrorKind) -> ureq::Error {
+    ureq::Error::Io(io::Error::new(kind, Unsent(at)))
 }
 
-pub(crate) fn is_unsent(error: &io::Error) -> bool {
-    error.get_ref().is_some_and(|inner| inner.is::<Unsent>())
+pub(crate) fn unsent_at(error: &io::Error) -> Option<LostAt> {
+    let marker = error.get_ref()?.downcast_ref::<Unsent>()?;
+    Some(marker.0)
 }
 
 #[derive(Debug)]
@@ -78,8 +80,29 @@ impl Kept {
 /// marks each I/O or timeout error from the chain `Unsent`.
 #[derive(Debug)]
 pub(crate) struct Dial {
-    chain: DefaultConnector,
+    tcp: TcpConnector,
+    tls: RustlsConnector,
     kept: Arc<Kept>,
+}
+
+impl Dial {
+    fn failed(&self, error: ureq::Error, at: fn(&io::Error) -> LostAt) -> ureq::Error {
+        self.kept.end();
+        let error = match error {
+            ureq::Error::Timeout(_) => io::Error::from(io::ErrorKind::TimedOut),
+            ureq::Error::Io(error) => error,
+            error => return error,
+        };
+        unsent(at(&error), error.kind())
+    }
+}
+
+fn handshake_at(error: &io::Error) -> LostAt {
+    let cause = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .map_or(Handshake::Io, handshake::of);
+    LostAt::Handshake(cause)
 }
 
 impl Connector<()> for Dial {
@@ -91,16 +114,17 @@ impl Connector<()> for Dial {
         chained: Option<()>,
     ) -> Result<Option<Self::Out>, ureq::Error> {
         if details.timeout.after.is_zero() {
-            return Err(unsent(io::ErrorKind::TimedOut));
+            return Err(unsent(LostAt::Connect, io::ErrorKind::TimedOut));
         }
-        self.chain.connect(details, chained).map_err(|error| {
-            self.kept.end();
-            match error {
-                ureq::Error::Timeout(_) => unsent(io::ErrorKind::TimedOut),
-                ureq::Error::Io(error) => unsent(error.kind()),
-                error => error,
-            }
-        })
+        let opened = self
+            .tcp
+            .connect(details, chained)
+            .map_err(|error| self.failed(error, |_| LostAt::Connect))?;
+        let secured = self
+            .tls
+            .connect(details, opened)
+            .map_err(|error| self.failed(error, handshake_at))?;
+        Ok(secured.map(|transport| Box::new(transport) as Box<dyn Transport>))
     }
 }
 
@@ -130,7 +154,8 @@ impl Lookup {
     /// A `Dial` whose failed connect ends this lookup's kept answer.
     pub(crate) fn dial(&self) -> Dial {
         Dial {
-            chain: DefaultConnector::default(),
+            tcp: TcpConnector::default(),
+            tls: RustlsConnector::default(),
             kept: Arc::clone(&self.kept),
         }
     }
@@ -204,14 +229,15 @@ impl Lookup {
             .run(move || {
                 let _ = sender.send(resolve(&target));
             })
-            .map_err(|error| unsent(error.kind()))?;
+            .map_err(|error| unsent(LostAt::Resolve, error.kind()))?;
         let left = cutoff.map_or(*timeout.after, |cutoff| {
             cutoff.saturating_duration_since(Instant::now())
         });
+        let lost = |kind| unsent(LostAt::Resolve, kind);
         match receiver.recv_timeout(left) {
-            Ok(found) => found.map_err(|error| unsent(error.kind())),
-            Err(RecvTimeoutError::Timeout) => Err(unsent(io::ErrorKind::TimedOut)),
-            Err(RecvTimeoutError::Disconnected) => Err(unsent(io::ErrorKind::Other)),
+            Ok(found) => found.map_err(|error| lost(error.kind())),
+            Err(RecvTimeoutError::Timeout) => Err(lost(io::ErrorKind::TimedOut)),
+            Err(RecvTimeoutError::Disconnected) => Err(lost(io::ErrorKind::Other)),
         }
     }
 }

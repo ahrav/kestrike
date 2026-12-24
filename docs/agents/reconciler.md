@@ -154,10 +154,10 @@ later read stays charged until the debt's evidence or its bound ends it.
 A write that sent nothing or
 that the store refused, behind a failed read of the record or a record
 that conflicts, leaves the debts as they stand. So does a write whose
-call ended before its first request byte, at the credential refresh or
-at the connect: the store client returns it as refused
-(`Refusal::Unsent`), and an error behind which a write can still commit
-is one whose request may have reached the store. The
+call ended before its first request byte, at the credential refresh, the
+name lookup, the connect or the TLS handshake: the store client returns
+it as refused (`Refusal::Unsent`), and an error behind which a write can
+still commit is one whose request may have reached the store. The
 plan leaves that debt out where it places the same volume again, on the
 host the debt charges: a write that returned an error and did not commit
 keeps that host's slot for its retry, and every other attachment on the
@@ -268,6 +268,55 @@ list: a shard stays `Unobserved` for about as many ticks in a row as the
 table leaves shards unread on a tick, and its row's `ticks` counts them.
 `store-unread` fires on the sixth consecutive status that counts an unread
 shard.
+
+### Store call faults
+
+A store call that ends before a complete reply names the stage it ended
+at (`Stage` in `crates/kestrike-aws/src/client.rs`):
+
+| Stage | The call ended |
+| --- | --- |
+| `Credentials` | at the read of the instance role's credentials, before any request to the store. |
+| `Resolve` | at the name lookup through the host's resolver: the lookup failed, returned no usable address, or did not answer within the call's deadline (`kind: TimedOut`). |
+| `Connect` | at the TCP connect to an address the resolver returned, or before it for a call whose deadline had passed. |
+| `Handshake(<cause>)` | in the TLS handshake, with the cause the TLS stack gave (`crates/kestrike-aws/src/handshake.rs`). |
+| `Exchange` | behind its first request byte, before a complete reply. |
+
+A call that ends at `Credentials`, `Resolve`, `Connect` or `Handshake`
+wrote no request byte. The handshake's cause is one of:
+
+- `Certificate(<fault>)`: the peer's certificate failed a check, `Expired`,
+  `NotValidYet`, `UnknownIssuer`, `NotValidForName` or `Other`. The
+  validity checks compare the certificate with the host's wall clock, so a
+  host whose clock is wrong reads a sound certificate as `Expired` or
+  `NotValidYet`.
+- `NoSharedCipher`: the peer's fatal `handshake_failure` alert, which a
+  peer sends when it shares no cipher suite, key exchange group or
+  signature scheme with the client.
+- `Alert(<code>)`: any other fatal alert of the peer, by its code in the
+  TLS alert registry.
+- `Io`: the connection under the handshake failed or ran out of time, and
+  `kind` names how: `TimedOut` for a peer that stays silent, `UnexpectedEof`
+  for one that closes.
+- `Other`: any other TLS error, such as a reply that is no TLS record.
+
+`kind` is the I/O error kind of the call. The service connects directly
+and verifies each certificate against the trust anchors its binary
+bundles: the host's trust store and its proxy variables change neither.
+
+The run prints the stage in two lines:
+
+- A store table that fails to open ends the run with exit 1 and
+  `store table "<table>": DescribeTable call failed: Fault { action: "DescribeTable", stage: <stage>, kind: <kind>, elapsed: <time> }`.
+- Under a running service, a tick on which a store read ended before a
+  complete reply prints one line on standard error behind its reads:
+  `tick <n>: store calls that ended before a complete reply: <count>; the first: Fault { action: "GetItem", stage: <stage>, kind: <kind>, elapsed: <time> }`.
+  The line counts every such call of the tick and names the first.
+
+A reply that carries an error code, a throttle or a denial among them, is
+a complete reply: its shard reads `Unobserved` from `Store` and the tick
+prints no such line for it. The EC2 listings print no such line either: a
+listing that fails leaves its source out of `complete`.
 
 ## Exit codes
 

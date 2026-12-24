@@ -16,6 +16,7 @@ use crate::client::{Call, Client, Stage};
 use crate::clock::{Clock, basic, parse_utc};
 use crate::config::{Config, Service};
 use crate::credentials::{REFRESH_WAIT, Role};
+use crate::handshake::Handshake;
 use crate::wire::{Lost, Reply, Request, Wire};
 
 pub(crate) enum Answer {
@@ -614,7 +615,7 @@ pub(crate) fn faults(deadline: Duration) -> Vec<Scripted> {
                 "TLS failure",
                 greet(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
                 0,
-                Expect::Lost(Stage::Connect, ErrorKind::InvalidData),
+                Expect::Lost(Stage::Handshake(Handshake::Other), ErrorKind::InvalidData),
             )
         },
         Scripted {
@@ -623,7 +624,7 @@ pub(crate) fn faults(deadline: Duration) -> Vec<Scripted> {
                 "silent TLS peer",
                 greet(b""),
                 0,
-                Expect::Lost(Stage::Connect, ErrorKind::TimedOut),
+                Expect::Lost(Stage::Handshake(Handshake::Io), ErrorKind::TimedOut),
             )
         },
         reset(),

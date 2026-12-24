@@ -34,6 +34,7 @@ use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike::storage::store::{Client, WatermarkLog};
+use kestrike_aws::CallFaults;
 
 use crate::config::Service;
 use crate::sources::{NoReports, Sources};
@@ -129,15 +130,16 @@ fn loop_us(clock: &mut impl FnMut() -> io::Result<u64>, origin: u64) -> Result<u
 /// takes its watermark log and loads the watermark, then calls `table` for the store exchange, so a refused state
 /// directory or a watermark that fails to load ends the run before any store request. `clock` reads the loop's
 /// clock in microseconds; the binary passes [`signal::boot_us`].
-pub fn serve<X, I, V>(
+pub fn serve<X, F, I, V>(
     service: &Service,
-    table: impl FnOnce() -> Result<X, String>,
+    table: impl FnOnce() -> Result<(X, F), String>,
     instances: I,
     volumes: V,
     clock: impl FnMut() -> io::Result<u64>,
 ) -> Exit
 where
     X: Exchange,
+    F: FnMut() -> Option<CallFaults>,
     I: InstanceSource,
     V: VolumeSource,
 {
@@ -162,8 +164,8 @@ where
     if let Err(error) = log.unshared() {
         return Exit::State(error);
     }
-    let exchange = match table() {
-        Ok(exchange) => exchange,
+    let (exchange, faults) = match table() {
+        Ok(opened) => opened,
         Err(error) => return Exit::Open(error),
     };
     let mut sources = Sources {
@@ -171,7 +173,14 @@ where
         instances,
         volumes,
     };
-    run(service, &directory, log, exchange, &mut sources, clock)
+    run(
+        service,
+        &directory,
+        log,
+        (exchange, faults),
+        &mut sources,
+        clock,
+    )
 }
 
 /// The store client uses `log` for its watermark. The loop publishes each tick's status to the state directory
@@ -180,16 +189,17 @@ where
 /// succession. The loop checks each reread against the directory it last admitted, so a refused file that stays
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
 /// store reads.
-fn run<X, I, V>(
+fn run<X, F, I, V>(
     service: &Service,
     state: &File,
     log: Watermarks,
-    exchange: X,
+    (exchange, mut faults): (X, F),
     sources: &mut Sources<NoReports, I, V>,
     mut clock: impl FnMut() -> io::Result<u64>,
 ) -> Exit
 where
     X: Exchange,
+    F: FnMut() -> Option<CallFaults>,
     I: InstanceSource,
     V: VolumeSource,
 {
@@ -234,6 +244,9 @@ where
         previous = Some(now_us);
         let wall_us = wall_us();
         let tick = zone_loop.tick(read_directory(&directory_path, zone), sources, now_us);
+        if let Some(faults) = faults() {
+            cli::report(format_args!("tick {}: {faults}", tick.survey.status().tick));
+        }
         let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
         if let Err(error) = &sealed {
             cli::report(format_args!("the tick's status did not seal: {error:?}"));

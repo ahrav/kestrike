@@ -50,6 +50,7 @@ use kestrike::failover::zone_loop::status::Blocker;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
+use kestrike_aws::{CallFaults, Fault as CallFault, Stage};
 use kestrike_reconciler::{config, part, process, run, signal};
 use serde_json::{Value, json};
 
@@ -62,6 +63,7 @@ const SCENARIO: &str = "KESTRIKE_RECONCILER_SCENARIO";
 const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
 /// The tick in whose volume listing the `steady` child waits for the parent's stop signal.
 const PAUSED_TICK: usize = 3;
+const FAULTED_TICK: usize = 2;
 const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
 /// The largest backward step of the wall clock during a run that the cases accept, in microseconds.
 const WALL_STEP_US: u64 = 60_000_000;
@@ -580,7 +582,7 @@ mod runs {
         let state = scratch.join("state");
         let mut block = None;
         let pause = match scenario.as_str() {
-            "steady" => Some(PAUSED_TICK),
+            "steady" | "faulted" => Some(PAUSED_TICK),
             "regression" => {
                 table.once.push("shard#1".to_owned());
                 None
@@ -643,6 +645,20 @@ mod runs {
             relist: scenario == "relisted",
         };
         let instances = FakeInstances(log.clone());
+        let mut asked = 0;
+        let faulted = scenario == "faulted";
+        let faults = move || {
+            asked += 1;
+            (faulted && asked == FAULTED_TICK).then_some(CallFaults {
+                count: 2,
+                first: CallFault {
+                    action: "GetItem",
+                    stage: Stage::Resolve,
+                    kind: std::io::ErrorKind::TimedOut,
+                    elapsed: Duration::from_secs(1),
+                },
+            })
+        };
         let opener = || {
             log.borrow_mut().push("DescribeTable".to_owned());
             match scenario.as_str() {
@@ -654,9 +670,9 @@ mod runs {
                     // raises SIGTERM.
                     assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
                     assert!(signal::stopping());
-                    Ok(table)
+                    Ok((table, faults))
                 }
-                _ => Ok(table),
+                _ => Ok((table, faults)),
             }
         };
         // The `clock` and `withdrawn-clock` scenarios fail each clock read after the second read of shard 1's
@@ -735,6 +751,24 @@ mod runs {
             }
             published_each_tick(&scratch, began_us);
         }
+    }
+
+    #[test]
+    fn a_tick_names_its_lost_store_calls_on_standard_error_once() {
+        let scratch = Scratch::new("faulted");
+        let mut child = spawn(&scratch, "faulted");
+        await_pause(&scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        let named: Vec<&str> = (log.lines())
+            .filter(|line| line.contains("store calls"))
+            .collect();
+        let line = format!(
+            "kestrike-reconciler: tick {FAULTED_TICK}: store calls that ended before a complete reply: 2; the first: \
+             Fault {{ action: \"GetItem\", stage: Resolve, kind: TimedOut, elapsed: 1s }}"
+        );
+        assert_eq!(named, [line], "{log}");
     }
 
     #[test]

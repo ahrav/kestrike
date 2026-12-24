@@ -17,7 +17,8 @@ use ureq::http::uri::Authority;
 use ureq::http::{Response, StatusCode, Version, header};
 
 use crate::config::MAX_DEADLINE;
-use crate::dial::{Lookup, is_unsent};
+use crate::dial::{Lookup, unsent_at};
+use crate::handshake::{self, Handshake};
 
 /// `IDLE_AGE` bounds the age at which a send still reuses an idle
 /// connection.
@@ -61,13 +62,16 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 
-/// `LostAt` is the delivery evidence a lost send carries.
+/// A send lost at `Resolve`, `Connect` or `Handshake` wrote zero request
+/// bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LostAt {
-    /// A refused request or a failed name lookup, connect or TLS handshake.
-    /// `Connect` marks a send that ended before its first request byte.
-    /// The store classifies such a write as `Refusal::Unsent`.
+    /// The name lookup failed or returned no usable address.
+    Resolve,
+    /// `Connect` includes local request validation failures and connection
+    /// failures.
     Connect,
+    Handshake(Handshake),
     /// The send may have written request bytes, so the request may have
     /// reached the service.
     Exchange,
@@ -102,7 +106,7 @@ pub trait Wire {
     /// # Errors
     ///
     /// `send` returns `Lost` if it ends before receiving a complete reply.
-    /// An implementation reports `LostAt::Connect` only for a send that wrote no request byte.
+    /// An implementation reports `LostAt::Exchange` whenever the send may have written a request byte.
     fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost>;
 }
 
@@ -269,25 +273,21 @@ fn framing<B>(response: &Response<B>) -> Framing {
         .map_or(Framing::Unframed, Framing::Length)
 }
 
-/// `lost` classifies a ureq 3.5.2 error raised while the request is sent
-/// and its reply head read. `Connect` covers an error `Dial` or `Lookup`
-/// marked `Unsent`, an empty address list, and a URI, header or TLS
-/// configuration refusal, all raised before the first request byte. Every
-/// other error reports `Exchange`.
+/// `lost` classifies errors from sending the request and reading the
+/// response head. A marked I/O error retains its recorded stage.
 fn lost(error: ureq::Error) -> Lost {
     use io::ErrorKind;
     use ureq::Error;
     let (at, kind) = match &error {
-        Error::Io(io) if is_unsent(io) => (LostAt::Connect, io.kind()),
-        Error::HostNotFound => (LostAt::Connect, ErrorKind::NotFound),
+        Error::Io(io) => (unsent_at(io).unwrap_or(LostAt::Exchange), io.kind()),
+        Error::HostNotFound => (LostAt::Resolve, ErrorKind::NotFound),
         Error::BadUri(_) | Error::Http(_) => (LostAt::Connect, ErrorKind::InvalidInput),
-        Error::ConnectionFailed
-        | Error::RequireHttpsOnly(_)
-        | Error::TlsRequired
-        | Error::Tls(_)
-        | Error::Rustls(_) => (LostAt::Connect, ErrorKind::Other),
+        Error::ConnectionFailed | Error::RequireHttpsOnly(_) | Error::TlsRequired => {
+            (LostAt::Connect, ErrorKind::Other)
+        }
+        Error::Tls(_) => (LostAt::Handshake(Handshake::Other), ErrorKind::Other),
+        Error::Rustls(error) => (LostAt::Handshake(handshake::of(error)), ErrorKind::Other),
         Error::Timeout(_) => (LostAt::Exchange, ErrorKind::TimedOut),
-        Error::Io(io) => (LostAt::Exchange, io.kind()),
         Error::BodyExceedsLimit(_) | Error::LargeResponseHeader(..) => {
             (LostAt::Exchange, ErrorKind::FileTooLarge)
         }
