@@ -85,6 +85,7 @@ fn edited(base: &str, edits: &[Value]) -> Value {
         panic!("the recorded file holds its bases");
     };
     let mut arguments = bases.get(base).expect("the base stands").clone();
+    ended(&mut arguments);
     for edit in edits {
         let Value::Array(edit) = edit else {
             panic!("an edit is an array, not {edit:?}");
@@ -92,6 +93,28 @@ fn edited(base: &str, edits: &[Value]) -> Value {
         apply(&mut arguments, edit);
     }
     arguments
+}
+
+/// The lane records behind each case the digest its mappings file then has, as `mappings_after`.
+/// The recording's script read no such member, so its bases hold none: `ended` gives each recorded
+/// case of a base that holds `mappings` that `sha256` as the member, ahead of a row's edits.
+fn ended(arguments: &mut Value) {
+    let section = object(object(arguments).get("section").expect("a base's section"));
+    let Some(Value::Array(cases)) = section.get("cases") else {
+        panic!("a base's section holds its cases");
+    };
+    let digests: Vec<(usize, Value)> = cases
+        .iter()
+        .enumerate()
+        .filter_map(|(at, case)| match object(case).get("mappings") {
+            Some(Value::Object(mappings)) => Some((at, mappings.get("sha256")?.clone())),
+            _ => None,
+        })
+        .collect();
+    for (at, digest) in digests {
+        let path = value(&format!(r#"["section", "cases", {at}, "mappings_after"]"#));
+        apply(arguments, &[path, digest]);
+    }
 }
 
 fn judged(arguments: &Value) -> Result<Vec<Text>, Text> {
@@ -477,6 +500,71 @@ fn a_path_input_without_a_mappings_identity_is_the_defect() {
     let edits = r#"[[["section", "cases", 0, "mappings", "sha256"], "x"],
         [["role", "cases", 0, "inputs"], []], [["section", "cases", 0, "inputs"], {}]]"#;
     assert_eq!(defects("pair", edits), Vec::<String>::new());
+}
+
+const ENDED: &str =
+    "names a mappings file that has another digest at the case's end than before it, or none";
+
+/// The lane reads a case's mappings file ahead of the case and again behind it, and a bind between
+/// the two reads gives the case another file than the one `mappings` records. A case that names
+/// `KESTRIKE_MAPPINGS` ends on the digest it started on: another digest, a null and an absent
+/// member are each the one defect. A rule that reads no `mappings_after` passes all three, and one
+/// that compares only where the member is a string passes the null and the absent member.
+#[test]
+fn a_mappings_digest_that_differs_at_the_case_s_end_is_the_defect() {
+    let other = "cd".repeat(32);
+    for edit in [
+        format!(r#"[["section", "cases", 0, "mappings_after"], "{other}"]"#),
+        r#"[["section", "cases", 0, "mappings_after"], null]"#.to_owned(),
+        r#"[["section", "cases", 0, "mappings_after"]]"#.to_owned(),
+    ] {
+        assert_eq!(
+            alone("pair", &format!("[{edit}]")),
+            format!("{A} {ENDED}"),
+            "{edit}"
+        );
+    }
+}
+
+/// A case that names `KESTRIKE_RELEASE_STATE_DIR` and no `KESTRIKE_MAPPINGS` releases its binding,
+/// and a release that restores every device unlinks the mappings file, so the lane reads none
+/// behind the case: a null `mappings_after`, or an absent one, is no defect there, and another
+/// digest still is. Where the case names `KESTRIKE_MAPPINGS` as well, the null is the defect. A rule
+/// that refuses every null takes the credit of a run that released, and a rule that passes a null
+/// wherever the state directory is named passes it for a file the case names itself.
+#[test]
+fn a_case_of_the_release_state_directory_alone_may_end_with_no_mappings_file() {
+    let directory = r#""KESTRIKE_RELEASE_STATE_DIR": "/var/lib/kestrike""#;
+    let file = r#""KESTRIKE_MAPPINGS": "/var/lib/kestrike/mappings""#;
+    let named = |declared: &str, recorded: &str, after: &str| {
+        format!(
+            r#"[[["role", "cases", 0, "inputs"], [{declared}]],
+                [["section", "cases", 0, "inputs"], {{{recorded}}}]{after}]"#
+        )
+    };
+    let alone_named = |after: &str| named(r#""KESTRIKE_RELEASE_STATE_DIR""#, directory, after);
+    for after in [
+        "",
+        r#", [["section", "cases", 0, "mappings_after"], null]"#,
+        r#", [["section", "cases", 0, "mappings_after"]]"#,
+    ] {
+        assert_eq!(
+            defects("pair", &alone_named(after)),
+            Vec::<String>::new(),
+            "{after}"
+        );
+    }
+    let other = format!(
+        r#", [["section", "cases", 0, "mappings_after"], "{}"]"#,
+        "cd".repeat(32)
+    );
+    assert_eq!(alone("pair", &alone_named(&other)), format!("{A} {ENDED}"));
+    let both = named(
+        r#""KESTRIKE_MAPPINGS", "KESTRIKE_RELEASE_STATE_DIR""#,
+        &format!("{file}, {directory}"),
+        r#", [["section", "cases", 0, "mappings_after"], null]"#,
+    );
+    assert_eq!(alone("pair", &both), format!("{A} {ENDED}"));
 }
 
 #[test]

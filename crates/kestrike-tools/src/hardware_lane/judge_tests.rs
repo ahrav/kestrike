@@ -1241,6 +1241,44 @@ fn a_line_that_holds_a_lone_surrogate_is_rejected_input() {
     }
 }
 
+/// The lane reads the owner's mappings file ahead of its case and again behind it, and the case
+/// waits and runs between the two reads. Where the receipt's `mappings_after` is another digest
+/// than `mappings.sha256`, or null, the recorded identity is not that of the file the case ran on,
+/// and the judge credits nothing. The unedited pair credits. A judge that reads no `mappings_after`
+/// credits both edited receipts, and one that compares only a string credits the null.
+#[test]
+fn a_mappings_file_with_another_digest_at_the_case_s_end_or_none_earns_no_credit() {
+    let id = "net::host_pair_tests::the_owner_serves_the_volume";
+    let refused = format!(
+        "host-pair: not credited: role owner uncredited by its evidence: {id} names a mappings \
+         file that has another digest at the case's end than before it, or none\n"
+    );
+    let credited = "host-pair: credited on platform row x86_64-nitro-ebs\n";
+    let section = object(member(object(receipt("paired-owner")), "hardware"));
+    let recorded = array(member(section, "cases"));
+    let other = Value::String(Text::from("e".repeat(64)));
+    for (after, code, line) in [
+        (None, 0, credited),
+        (Some(other), 1, refused.as_str()),
+        (Some(Value::Null), 1, refused.as_str()),
+    ] {
+        let mut cases = recorded.to_vec();
+        if let (Value::Object(case), Some(after)) = (&mut cases[0], after.clone()) {
+            case.insert("mappings_after", after);
+        }
+        let owner = with_section("paired-owner", "cases", Value::Array(cases));
+        let mut written = Written::new();
+        let path = written_receipt(&written, "ended.json", &json::text(&owner));
+        let args = credited_args(&mut written, path);
+        let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+        assert_eq!(
+            (judged.code, judged.out.as_str(), judged.err.as_str()),
+            (code, line, ""),
+            "{after:?}"
+        );
+    }
+}
+
 const MAPPINGS: &str = "{'address': None, 'format': '4', 'functions': ['0000:00:00.0'], 'path': '/recorded/stopped/mappings', 'sha256': '7aa901e0e96aee4abd46330e72876b1f6121d84de5b9d323a619d3025e11194c', 'volume': None}";
 
 fn with_section(name: &str, key: &str, value: Value) -> Value {
