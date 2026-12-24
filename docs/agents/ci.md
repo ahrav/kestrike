@@ -32,7 +32,8 @@ Pull requests and pushes to `main` run, in dependency order:
    `contract.txt` in the evidence and fails without the case's passing
    line there; the workspace receipt binds that file, and credit reads
    the line from it again, so a completed receipt whose `contract.txt`
-   lacks the line is refused. Cargo starts each test binary of the suite
+   lacks the line is refused. The lab step for the owner binary's
+   package, which follows the contract case, is stated at the end of this item. Cargo starts each test binary of the suite
    through the tool `peak-rss`, by the path of the tools' binary that
    the step `tool` built, `target/tools/<host>/debug/kestrike-tools`,
    and its `run` records two figures of the binary's peak resident
@@ -430,8 +431,11 @@ Pull requests and pushes to `main` run, in dependency order:
    outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
    lane whose target directory holds no tools' binary those seconds
    stand in the line of `fmt`, the lane's first step with a `deadline`,
-   ahead of that step's 1 minute. The step `tool`'s 1 minute holds the
-   launcher's check of the built tools and the tool's start; the lane's
+   ahead of that step's 1 minute; in a hand run at two Cargo jobs in a
+   runner service's cgroup on an aarch64 host of 16 CPUs `fmt` itself
+   took 25 seconds. The step `tool`'s 1 minute holds the
+   launcher's check of the built tools and the tool's start, which took
+   under a second in that hand run; the lane's
    `tool took` line on the runner class that runs the job is the figure
    to judge that deadline by. The step `measure`, behind `check`, runs
    `cargo check --locked -p kestrike --features measure --bin kestrike-measure`
@@ -560,6 +564,64 @@ Pull requests and pushes to `main` run, in dependency order:
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
    of 5.1 GiB resident in its largest process. Its 10 minutes hold
    twice that.
+
+   The lab step follows the contract case. Its first two commands, the
+   steps `lab-clippy` and `lab-test`, run `clippy --all-targets` and
+   `test --bins` for `-p kestrike-aws`, the one package whose
+   `src/bin/` holds the owner binary, each with
+   `CARGO_ENCODED_RUSTFLAGS` unset, `RUSTFLAGS` of
+   `--cfg kestrike_lab -D warnings` and `CARGO_TARGET_DIR` and
+   `CARGO_BUILD_BUILD_DIR` set to the workspace target directory with
+   `-lab` appended, so Cargo's intermediate units and its build lock
+   stand in the step's directory whatever build directory the
+   environment or a configuration file names. On aarch64 the
+   flags end with `-C target-feature=+lse`: a set `RUSTFLAGS` replaces
+   the flags of `.cargo/config.toml`, and the lab cfg is no exemption
+   of the kernel crate's LSE guard. `kestrike_lab` is the build cfg
+   under which `HostGate::lab` and `StandbyGate::lab` compile. The
+   commands that follow those two, in the step and in the lane case
+   behind it, take it from the same flags, and no other command of the
+   lane sets it: the tools crate's case
+   `the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_and_block`
+   holds the script to the one setting. No manifest, Cargo
+   configuration, workflow, unit file or build script sets it either:
+   the kernel crate's `gates_closed_tests` holds the files it reads to
+   that. The lane prints one
+   line ahead of the step with those two commands' flags, their package
+   and their target and build directory, writes their output to
+   `lab-clippy.txt` and
+   `lab-test.txt` in the evidence, and fails without the passing line
+   of each case of `LAB_CASES` in `lab-test.txt`, since a run that
+   selects no case exits 0.
+
+   The step's limits. Under the cfg clippy lints the targets of that
+   one package and the library of each workspace crate it depends on,
+   the kernel crate's among them, so a lab item of the kernel crate's
+   library is held by the compiler's warnings, which the flags deny,
+   and by clippy; the kernel crate's test targets stand outside the
+   build, and no lint reads them under the cfg.
+   Those two commands run no doctest, and the step's third command,
+   `lab-doc`, selects none of the `compile_fail` doctests that name a
+   lab constructor: they pass only where the cfg is unset, and the default
+   build's doctest run holds them. The lab cases are unit tests of the
+   binary's own target, because a lab build of the package compiles
+   the kernel crate without its test build. The workspace receipt
+   binds no file of the step, and no obligation record cites a
+   lab case. No receipt credits a case behind the lab cfg, and a
+   record that comes to cite one needs completion evidence of the lab
+   commands first. An artifact in the step's target directory is a lab
+   build: it stays on the host that built it, and no release command
+   reads that directory. In a hand run from an empty target directory
+   at two Cargo jobs, in a cgroup with a runner service's four-CPU
+   quota and 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16
+   CPUs), `lab-clippy` took 24 seconds and `lab-test` 65; they have 1
+   and 3 minutes. Those two figures and the figures of `fmt`, `check`
+   and `tool`, whose deadlines gave the step its five minutes, are an
+   aarch64 host's, and neither x64 runner class of the lane is
+   measured. The `took` lines of the first `workspace` job on each
+   class are the figures these five deadlines are judged by: a step
+   whose run there stands under the multiple its deadline is stated
+   to hold is rebalanced inside the lane's sum of 298 minutes.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -593,12 +655,12 @@ not run yet is named as one, with the commands it takes.
 | `workspace` | the atomic-site census check and the census library's cases | every landing: `bash scripts/tool.sh classify-atomics check`, and `cargo test -p kestrike-tools --lib -- classify_atomics::` |
 | `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
-| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
+| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lab step's lints and lab cases, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
 | `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool builds the suite's test programs in one build step, runs the suite as three streams side by side, takes its two listings and then judges once, in its own process, the selector's `run --cfg ordinary --arch ARCH` over the listings, the streams' output and the suite's status |
 | `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
 | `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
-| `fuzz-smoke` | the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
+| `fuzz-smoke` | the doctests of the crates that hold `compile_fail` blocks under the pinned nightly, the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
 | `rust-gate` | the job results and the receipts of one run | the workflow's own runs alone: `gate` and `aggregate` read what only a workflow run holds |
 
 The selection entry at a landing reads three files: the suite's judged text
@@ -1412,7 +1474,15 @@ when the step's test selection or the nightly pin changes.
   the record of a native sanitized install,
   `x86_64-unknown-linux-gnu-native-asan`, holds the header digest of one
   host's `-march=native` build. The portable record holds one header digest,
-  taken on Amazon Linux 2023 with GCC 11.5.0; the build of a runner whose
+  taken on Amazon Linux 2023 with GCC 11.5.0 from an install under
+  `/opt/spdk-v25.05.1-asan`. Where the install's include root is its prefix
+  and `/include`, as the record's is, the build takes a runner's digest with
+  the install's prefix replaced by the record's, so the same headers under
+  another prefix have the record's digest, apart from a prefix that leads a
+  path a header holds as a fixed literal, the exception that
+  `crates/spdk-sys/src/lib.rs` states under "Prerequisite install"; of an
+  install of another layout it compares the digest of the raw bytes. The
+  build of a runner whose
   install's headers digest otherwise fails, naming the record. The record
   holds its target line, header digest and output and no lineage. A
   record's lineage is two lines, `Source` and `Patches`: the pinned SPDK
@@ -1651,6 +1721,12 @@ when the step's test selection or the nightly pin changes.
   the 18 standbys reach cases of a planned transfer past a root's prefix,
   which took 187 case-seconds at four workers four at a time on that host
   under those builds,
+  the 251 standbys cases that check the model whose end writes the shard
+  record back, which took 4,869 case-seconds at eight workers, two at a time,
+  on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0, Apalache 0.62.1
+  and that host's aarch64 builds of Temurin 21.0.12.1 and Node.js v24.22.3,
+  beside the same 251 cases of the model before that write-back, which ran at
+  once with them in the same way and took 4,734, one run of each,
   the three standbys cases of the fresh contender's order, which took 22
   case-seconds one case at a time on that host under those builds with
   Node.js v24.22.3, beside other checks,
@@ -2038,7 +2114,11 @@ share one attachment mode, since its one volume admits one: the `single`
 profiles need Multi-Attach disabled, and the `-multi-attach` profiles need
 Multi-Attach enabled with exactly one settled attachment, the declared one.
 The controller's cases with the `aws` stand-in cover that guard; they are no hardware or
-provider qualification. A campaign lists the other mode's profiles as unrun,
+provider qualification. An owner's attach under kind `ebs` refuses a controller that reports
+bit 0 of CTRATT clear, and the repository holds no record of what a volume of that kind
+with Multi-Attach disabled reports: the attach makes that check, which the crate documentation
+states with the host requirement (`crates/kestrike/src/lib.rs`), whatever the volume's attachment
+mode. A campaign lists the other mode's profiles as unrun,
 so with the checked-in manifest the matrix is covered once the campaigns on
 hosts of each mode together leave every profile with a HELD receipt. The
 module comments of `crates/kestrike-tools/src/hardware_run/` and
@@ -3657,6 +3737,31 @@ The `search-nightly` lane also runs the fleet's scheduled roots in its row
 `fleet-scheduled-roots`: the ignored library cases that run a fleet scenario's
 further roots and crash cells. It is the nightly lane that selects ignored
 tests of the `kestrike` library target.
+
+The two fuzz lanes also run, under the pinned nightly, the doctests of the
+crates whose documentation holds `compile_fail` blocks, in the step `doctests`
+of the function `fuzz` of `scripts/rust-lane.sh`, ahead of the frame run:
+`cargo "+$NIGHTLY" test --locked --doc` with one `-p` word for each such
+crate. The pinned nightly's rustdoc fails a `compile_fail` block whose stated
+error code the compiler does not give; the pinned stable's, under which the
+workspace lane runs the doctests, checks only that the block fails to compile.
+A failing run fails the lane ahead of the frame run and leaves its output in
+`doctests.txt` in the evidence; the step stands behind the lane's seeds-only
+`fuzz.json` and the removal of a former `exit.txt`, so in an evidence
+directory that an earlier attempt filled a failing run leaves neither that
+attempt's count of runs in `fuzz.json` nor its `exit.txt`; that attempt's
+fuzz logs, `run.txt` among them, stay. A fuzz lane's receipt binds no digest of
+`doctests.txt`, and the step credits no obligation record. The step's
+6-minute deadline holds four times its longest cold run on an aarch64 host,
+and the comment at the step states the figures. The x86-64 runner classes
+that run the two lanes are unmeasured, and there the `took` line of a job
+whose fuzz target directory held no build is the figure to judge the deadline
+by; a built directory's line says nothing of the cold build. The case
+`the_doctest_step_names_exactly_the_packages_whose_sources_hold_a_compile_fail_block`
+of `crates/kestrike-tools/tests/rust_lane_text.rs` holds the step's packages
+to the crates that hold such a block, and a case of
+`crates/kestrike-tools/tests/rust_lane_fuzz.rs` holds the step's command in
+both lanes.
 
 Lane policy lives once, in `FAST_JOBS`, `HEAVY_JOBS`, `ADVISORY_JOBS`,
 `PENDING_JOBS`, and `EVENT_HEAVY` of the tool `verify-receipts`; its `gate`
@@ -5287,7 +5392,13 @@ files of other case modules that select no row, a `mod.rs` as its directory,
 with the paths that the row's sentence above names. It fails where the two
 differ and where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
-`crate::` path does not. The library's
+`crate::` path does not. A helper that a game-day case takes from another
+case module selects no row for the game-day cases: they take their limit
+helper from `crates/kestrike-tools/tests/limit_support.rs`, their limited
+start from `crates/kestrike-tools/tests/pre_push_checks/file_size.rs`, the
+checked scratch helper from `crates/kestrike-tools/tests/paths/` and their
+scratch root from `crates/kestrike-tools/tests/scratch_support.rs`. Run the
+game-day row's command by hand for changes to these helpers. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers
 from `crates/kestrike-tools/tests/restart/` and
 `crates/kestrike-tools/tests/stand_in/` and shared token code from
@@ -6260,16 +6371,30 @@ pull request that cites a mutation report, follow
   before the next merge that touches the same Cargo package. Start the tool
   from the checkout's top: its working directory is the tree it records, and
   its record goes under `target/reproduce` of that directory unless
-  `--artifacts` names another. In the PR, cite
+  `--artifacts` names another. A start in a directory below the top ends as
+  `rejected input: DIRECTORY is not the top level of its repository, TOP`
+  and makes no directory. In the PR, cite
   the run's result line and, from its `artifact.json`, each of these members
   that the record holds: the `revision` with the `dirty` mark and whether
   `untracked` is empty, the `release:` line of `toolchain.rustc`, the
   recorded `environment`, `attempts_requested`, `lane` and the executable's
-  `sha256`. A run that ends ahead of a step leaves that step's members out,
-  as a failed build leaves out the executable's. Cite neither the record's
-  path nor a value, the result line's among them, that names the host, the
-  checkout's place or a user's directory, as `host.uname`,
-  `executable.path` and `package_root` do; a lane's own setting, such as
+  `sha256`. The tool takes that `sha256` behind its build and again behind
+  its last start of the executable, which it starts by its path for both
+  listings and each attempt. Where the second reading differs, the run ends
+  as `rejected input` and names both digests, so a verdict of the listings
+  and attempts stands beside the digest of the bytes found at that path at
+  both readings. A file that another build replaced and then restored
+  between the readings passes: start no other Cargo command on the run's
+  Cargo target directory until the run has ended. A run that ends ahead of a step leaves that step's members out,
+  as a failed build leaves out the executable's. The record names no host:
+  its `host` holds the machine's architecture, the kernel's release, the
+  count of processors online and the CPU model, and it spells
+  `package_root`, `executable.path` and the first word of each recorded
+  `command` from the tree's top where the path lies below it and by its
+  last name otherwise. Cite neither the record's own path nor a value that
+  names the checkout's place or a user's directory, as the result line does
+  where a refusal quotes a path and as a recorded `environment` value or a
+  failed probe's words can; a lane's own setting, such as
   the `SPDK_PKG_CONFIG_PATH` below, is cited as set. The result line is the
   tool's verdict: `not reproduced in N attempts` means that N attempts
   passed, and `reproduced: reproduced on attempt K` means that the case
@@ -6293,24 +6418,21 @@ pull request that cites a mutation report, follow
   build holds and that fails under the lane's variables alone, and
   `rejected input` for a case that only a lane's cfg compiles, as
   `--cfg protocol_contract` and `--cfg loom` do; neither is evidence about
-  the failure. `--target` takes `lib` or an
+  the failure. A case that failed in the workspace lane's suite,
+  `cargo test --locked --workspace`, is run with `--workspace`: the tool then
+  builds the target over every package of the workspace, so the case's
+  package has the features that the workspace's members ask of it, as the
+  suite built it. A case that failed in a step or a lane that tests one
+  package, as `cargo test -p` does, is run without the option, in the build
+  of that one package. `--target` takes `lib` or an
   integration test. A case of a binary's own unit tests, which the inventory
   lists under a target such as `campaign`, `source_anchors` or
-  `kestrike_bind`, reads `build failure: the build exited 101` there; run it
-  by `cargo test -p NAME --bin BIN -- --exact CASE`, with BIN Cargo's name of
-  the binary, as `source-anchors` or `kestrike-bind`, and with
-  `--include-ignored` behind the case for an ignored one. Such a run is an
-  attempt only where its summary counts one case passed or failed, since a
-  filter that selects no case exits 0 too; cite its command, the count of
-  runs and each run's summary line, with the revision, whether the tree was
-  clean, the `release:` line of `rustc -vV` under the run's toolchain and the
-  lane's variables that were set, under the same bar on a host's values. The
-  command is a reproduction by hand and no recipe of a quarantine row: the
-  quarantine lane runs a `reproduce-test` recipe alone, and one that names a
-  binary's target ends in that build failure, so either turns the lane red,
-  and such a case takes no `flaky-quarantine` row until the tool builds a
-  binary's target. Set the failing lane's compiler and environment ahead of
-  either command:
+  `kestrike_bind`, is run with `--bin BIN` in the place of `--target`, with
+  BIN Cargo's name of the binary, as `source-anchors` or `kestrike-bind`;
+  `--target` with such a name reads `build failure: the build exited 101`.
+  The tool's `--registry-key` names the target of a `--bin` run as the
+  registry does, BIN with each `-` as `_`. Set the failing lane's compiler
+  and environment ahead of the command:
   `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
   to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults

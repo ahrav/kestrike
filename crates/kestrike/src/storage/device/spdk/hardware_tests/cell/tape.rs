@@ -78,15 +78,25 @@ fn row(line: &str, section: Section, due_us: Option<u64>) -> Option<Row> {
     let op = match op.as_str()? {
         "fill" => Op::Fill,
         "get" => Op::Get,
+        "invalidate" => Op::Invalidate,
+        "replace" => Op::Replace,
         _ => return None,
     };
     if (op == Op::Fill) != (section == Section::Load) {
         return None;
     }
+    let mutation = matches!(op, Op::Invalidate | Op::Replace);
+    if mutation && section != Section::Open {
+        return None;
+    }
+    let versioned = |version: &u64| match op {
+        Op::Replace => *version >= 2,
+        Op::Get | Op::Fill | Op::Invalidate => *version == 1,
+    };
     let request = Request {
         op,
         key: key.as_u64()?,
-        version: version.as_u64().filter(|&version| version == 1)?,
+        version: version.as_u64().filter(versioned)?,
         class: usize::try_from(class.as_u64()?).ok()?,
     };
     let offset = offset_us.map_or("null".to_owned(), |offset| offset.to_string());
