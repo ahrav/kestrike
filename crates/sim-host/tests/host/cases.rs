@@ -503,6 +503,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_service_record_the_store_cannot_give_ends_the_report_and_an_empty_or_long_one_is_missing,
     ),
     (
+        "a_service_record_is_judged_at_the_reading_behind_its_own_download",
+        a_service_record_is_judged_at_the_reading_behind_its_own_download,
+    ),
+    (
         "an_unreadable_bucket_exits_3_and_an_unreadable_object_flags_its_root",
         an_unreadable_bucket_exits_3_and_an_unreadable_object_flags_its_root,
     ),
@@ -6379,6 +6383,68 @@ fn a_service_record_the_store_cannot_give_ends_the_report_and_an_empty_or_long_o
                     .iter()
                     .all(|call| call["op"] != "get-object" || call["key"] != key),
                 "{name} of {size} bytes costs no download"
+            );
+        }
+    }
+}
+
+fn a_service_record_is_judged_at_the_reading_behind_its_own_download() {
+    let record = sim_host::publish::RECORD;
+    let latest = "reports/latest.json";
+    for (delayed, flagged) in [(record, "publisher"), (latest, "watch")] {
+        let case = Case::new(&format!("report-own-read-{flagged}"));
+        fs::write(
+            case.dir
+                .join(format!("aws.delay.{}", delayed.replace('/', "_"))),
+            "8000",
+        )
+        .expect("a slow download");
+        let mut judged = None;
+        for _ in 0..3 {
+            let now = sim_host::host::now_s();
+            let (published, reported) = (now - 117, now - 116);
+            let publishing = json!({"format": 1, "written": published, "interval": 1,
+                                    "head": null, "outcome": "current", "reason": null});
+            case.put(record, publishing.to_string().as_bytes());
+            if delayed == latest {
+                let watching = json!({"document": {}, "interval": 60, "previous_seconds": null,
+                                      "seconds": 1.5, "written": reported});
+                case.put(latest, watching.to_string().as_bytes());
+            }
+            let from = calls(&case, "aws").len();
+            let (code, _, output, stderr) = report(&case, &[]);
+            let began = |key: &str| {
+                calls(&case, "aws")[from..]
+                    .iter()
+                    .find(|call| call["op"] == "get-object" && call["key"] == key)
+                    .and_then(|call| call["unix_ms"].as_u64())
+                    .map(|at| at / 1_000)
+            };
+            let fresh = began(record).is_some_and(|at| at < published + 122)
+                && (delayed == record || began(latest).is_some_and(|at| at < reported + 121));
+            if fresh {
+                judged = Some((code, output, stderr));
+                break;
+            }
+        }
+        let (code, output, stderr) =
+            judged.expect("a report that began each download inside the record's bound");
+        let flags: Vec<&Value> = output["flags"]
+            .as_array()
+            .expect("flags")
+            .iter()
+            .map(|flag| &flag["flag"])
+            .collect();
+        assert_eq!(
+            (code, &output["exit"], flags),
+            (Some(2), &json!(2), vec![&json!(flagged)]),
+            "the record whose download passed its bound is flagged alone: {stderr}{output:#}"
+        );
+        assert_eq!(output[flagged]["stale"], true, "{output:#}");
+        if delayed == latest {
+            assert_eq!(
+                output["publisher"]["stale"], false,
+                "the publisher's record is judged at its own earlier read: {output:#}"
             );
         }
     }

@@ -3002,6 +3002,17 @@ mod tests {
             "a binary installed under the stored build waits for its own verdict"
         );
         assert!(!restarted.probed.contains_key(&pair));
+        restarted.start_probe();
+        let asked = restarted.probe.take();
+        let asked_pair = asked.as_ref().map(|probing| probing.pair.clone());
+        if let Some(probing) = asked {
+            let _ = probing.handle.join();
+        }
+        assert_eq!(
+            asked_pair,
+            Some(pair),
+            "the runner asks the installed binary for its verdict"
+        );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
