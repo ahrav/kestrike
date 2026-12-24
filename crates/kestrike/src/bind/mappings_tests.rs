@@ -150,6 +150,10 @@ fn incomplete_sections_are_refused() {
             good.replace("eni.mac=0a:11:22:33:44:55", "eni.mac=0a:11"),
             "eni.mac",
         ),
+        (
+            good.replace("eni.ipv4=10.0.1.5", "eni.ipv4=10.0.1"),
+            "eni.ipv4",
+        ),
         (good.replace("@0a:00:00:00:01:00", "@zz"), "eni.next_hops"),
         (
             good.replace("eni.original_driver=ena", "eni.original_driver=e/na"),
