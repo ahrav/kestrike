@@ -92,13 +92,15 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   Where the versions differ, go back to this step under the lock to read the hold and look for its setter
   again, whatever `holds.operator` reads.
   After this run sets the hold, expect one repeat at the raised version; if the hold still reads true, that pass
-  writes nothing.
+  writes no flag.
   If a fresh document cannot be read, record that and stay paused. If `directory_version` is null, record the
   displayed hold but do not use it to start a host or edit the hold.
   Take step 2's directory refusal route even with no shard rows; after repair read a fresh admitted tick.
   Repeat step 2 once the hold reads true on a sample that does not send the run back to this step's read under
   the lock.
-  Each read of `holds.operator` in a status document is a sample: it shows the hold as that document read it
+  Each read of `holds.operator` in a status document is a sample unless it confirms this run's own clear in
+  step 5 or at this step's rollback by reading the new `directory_version` and `holds.operator` false as step 1
+  of RB-zone-hold requires: it shows the hold as that document read it
   and does not keep it set. Where an
   admitted sample reads false, start no host and run this step again: where its read under the lock still shows
   false, it sets the hold as this run's own; where it reads true, it writes nothing, and the hold is inherited
@@ -111,7 +113,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Timeout:** one tick.
 - **Deviation:** as that runbook.
 - **Retry or reconcile:** none, but the repeat that the Action states.
-- **Rollback or roll-forward:** clear the hold where this run is the run that set it, as step 1 of RB-zone-hold
+- **Rollback or roll-forward:** if this run stops on a repeat of this step while a host it started in step 3
+  still awaits step 4's verification, leave the hold set and any claim standing; record a stop, not a rollback.
+  At rollback, clear the hold where this run is the run that set it, as step 1 of RB-zone-hold
   finds that run under the lock. An inherited hold stays set at this rollback,
   unless its original reason is accounted for and the two persons of this step agree to clear it, as step 1 of
   RB-zone-hold states.
@@ -544,11 +548,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   of the batch already started, with the whole serving check of a later entry. Repeat step 2 once more right
   before starting the remaining hosts in step 3's order, and verify the whole batch by this step.
   On an admitted sample that sends the run back to step 1, start no further batch and follow that step.
-  On a display of false with `directory_version` null, take step 2's directory refusal route; after either
+  On a document with `directory_version` null, take step 2's directory refusal route; after either
   interruption, once a fresh admitted sample reads true without calling for another read under the lock, repeat
-  step 2; repeat this step's reads as well unless every sample in the interruption read true, every pass through
-  step 1 in it found the hold true and wrote no flag, and step 1 links the hold to this run's last read under the
-  lock before the first sample that interrupted these reads, without an intervening clear.
+  step 2 and this step's reads.
   Keep any running `{restart_wait}` deadline.
   An owner entry that serves and does not show the warm load: the batch is not verified; start no further batch,
   keep the hold and escalate to `{escalation_owner}` with the entry. `entries.retention` reads null: the tenure ran
@@ -633,11 +635,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   including later reads of a pending entry and the further read for no advance, sample and record the hold by
   step 1.
   On an admitted sample that sends the run back to step 1, clear nothing and follow that step.
-  On a display of false with `directory_version` null, take step 2's directory refusal route; after either
+  On a document with `directory_version` null, take step 2's directory refusal route; after either
   interruption, once a fresh admitted sample reads true without calling for another read under the lock, repeat
-  step 2; repeat the rest of this precondition as well unless every sample in the interruption read true, every
-  pass through step 1 in it found the hold true and wrote no flag, and step 1 links the hold to this run's last
-  read under the lock before the first sample that interrupted these reads, without an intervening clear.
+  step 2 and the rest of this precondition.
   Keep any running `{restart_wait}` deadline.
   Each of these clears nothing, and step 2 is repeated in full once it ends:
   - A row in another state than the six, as a replacement state for a volume that reads lost since its shard's
@@ -692,7 +692,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   reads under the directory lock is this run's own: this run is the run that set it, as step 1 of RB-zone-hold
   finds that run. Under the directory lock of that runbook's edit and ahead of the write, record again the hold's
   value as read, the reason recorded for it, and whether this run changes it.
-  Before clearing the hold or recording completion, the two persons compare the `version` now read under the
+  If the hold reads false under the lock, take the false branch below.
+  If it reads true, before clearing the hold or recording completion, the two persons compare the `version`
+  now read under the
   lock with the `version` this run read with the hold under the lock before any write on its latest pass through
   step 1; where they differ, write nothing, record no completion, release the lock and run step 1 again, then
   repeat this step's full precondition once a fresh admitted sample reads true without calling for another read
