@@ -30,10 +30,12 @@
 //!
 //! At an owner, `KESTRIKE_OWNER_KEYS` sets the room of its storage: the
 //! limit of its index's visible keys, with one object slot more in the
-//! volume, which maintenance keeps free. A storage of room `N` holds `N`
+//! volume, which maintenance keeps free. `N` is the most visible keys the
+//! storage can hold, an upper bound: a storage of room `N` holds up to `N`
 //! objects that are each published once, the owner's four records among
 //! them, where the volume's 64 MiB of payload and its watermarks hold their
-//! bytes; the start refuses a word that is no count or is below four. At `N`
+//! bytes, and a full bucket chain of its index can refuse a new key below
+//! `N`; the start refuses a word that is no count or is below four. At `N`
 //! objects every further fill is refused, a put of a held key among them,
 //! and maintenance evicts nothing to admit one, so a run that puts a held
 //! key again counts that put as one more object. Without the word the
