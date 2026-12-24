@@ -1377,6 +1377,51 @@ fn a_lookup_in_a_file_that_is_no_rust_file_by_its_name_starts_no_lister() {
     assert!(planted.starts() > 0, "the Rust file is listed");
 }
 
+/// A file named `.rs` alone is no Rust file for a lookup and for a crate's scan. A direct lookup in
+/// `q/src/.rs`, which holds a declaration of `B` and has a stand-in reply for its bytes, is refused
+/// by that name and starts no lister, beside the same bytes in `q/src/a.rs`, which give 9: a lookup
+/// that tested the name's ending alone would list the file. `p/src/.rs` holds a second declaration
+/// of `B` beside the one in `p/src/layout.rs`: the scan of the crate leaves the file out, so
+/// `MIDDLE` reads 7, where a walk that tested the ending alone would file `.rs` under `B`. With a
+/// second declaration in `p/src/extra.rs`, a Rust file, `MIDDLE` has no value.
+#[test]
+fn a_file_named_rs_alone_is_refused_by_a_lookup_and_left_out_of_its_crate_s_table() {
+    let dotted: [Edit; 2] = [
+        ("q/src/.rs", LINKED[5].1, None),
+        ("p/src/.rs", LINKED[5].1, None),
+    ];
+    let planted = checkout(&with(&LINKED, &dotted), &[]);
+    let (mut sources, name) = (planted.sources(), Text::from("B"));
+    let named = constant(
+        &mut sources,
+        &mut Constants::new(),
+        &planted.path("q/src/.rs"),
+        &name,
+    );
+    assert_eq!(
+        refused_source(&planted, named),
+        "Rust source <root>/q/src/.rs: source <root>/q/src/.rs resolves to <root>/q/src/.rs, \
+         which is no Rust file",
+        "a name test of the suffix alone lists the file and refuses its declaration's anchor"
+    );
+    assert_eq!(planted.starts(), 0);
+    let listed = constant(
+        &mut sources,
+        &mut Constants::new(),
+        &planted.path("q/src/a.rs"),
+        &name,
+    );
+    assert_eq!(listed, Ok(Some(9)));
+    assert!(planted.starts() > 0, "the Rust file is listed");
+    assert_eq!(
+        middle(&planted, LINKED_ASKED),
+        Ok(Some(7)),
+        "a walk that tests the suffix alone files `p/src/.rs` under `B`"
+    );
+    let control = checkout(&with(&LINKED, &[EXTRA]), &[]);
+    assert_eq!(middle(&control, LINKED_ASKED), Ok(None));
+}
+
 /// The crate's scan reads `lib.rs` and `inner.rs` below `p/src`. The walk of `inner.rs` reads
 /// `lib.rs`, which places it, and then `p/src.rs`. With `p/src.rs` in UTF-8, both declarations of
 /// `B` count and `MIDDLE` has no value. With the byte 0xFF in `p/src.rs`, the lookup refuses;

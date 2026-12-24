@@ -97,14 +97,16 @@ type Found = Vec<(Text, Option<Arc<Text>>)>;
 /// `Constants` instance's lifetime: `files` holds the first `Items` successfully produced for each
 /// path, and `anchors` holds the first [`Anchor`] stored for each `(path, symbol)` pair: a
 /// `classed` result, or the refusal of a path that does not resolve below the root or resolves to
-/// a name that ends in anything other than `.rs`. A fault leaves the pair's entry empty. `crates`
+/// a name that is `.rs` alone or ends in anything other than `.rs`. A fault leaves the pair's
+/// entry empty. `crates`
 /// holds the first table
 /// read under each text of a crate's directory. A lookup of a file's constants or of a crate's files
 /// propagates
 /// refusals and faults from reads, listings, and walks. A lookup of an anchor keeps the problem
 /// `resolve` returns, the sentence of a refused read among them, and propagates the faults of
 /// `resolve`. `unlisted` holds, by the path text of a lookup of a file's constants, the problem of
-/// a path that resolves outside the root or whose resolved name ends in anything other than `.rs`,
+/// a path that resolves outside the root or whose resolved name is `.rs` alone or ends in anything
+/// other than `.rs`,
 /// from the first lookup of that
 /// path, where no table of `files` stood for it; an anchor on that path text for which `anchors`
 /// holds no answer gets the same problem. The first call binds the root and blob limit
@@ -153,7 +155,8 @@ impl Constants {
 
 /// `anchored` returns the problem [`resolve`] gives for the producer anchor of `path` and `symbol`,
 /// or `None` for a production declaration. A read of the file that [`resolve`] refuses is such a
-/// problem, and `constants` keeps it like any other. A `path` whose resolved name ends in
+/// problem, and `constants` keeps it like any other. A `path` whose resolved name is `.rs` alone or
+/// ends in
 /// anything other than `.rs` has the problem `source <path> resolves to <target>, which is no
 /// Rust file`. `anchored` returns the resolution problem if `path` fails to resolve.
 ///
@@ -210,10 +213,12 @@ fn kept(
     Ok(class)
 }
 
-/// `unrusted` returns the problem of a source at `path` whose resolved text `target` ends in
-/// anything other than `.rs`.
+/// `unrusted` returns the problem of a source at `path` whose resolved text `target` names no Rust
+/// file: its last name is `.rs` alone or ends in anything other than `.rs`.
 fn unrusted(path: &Text, target: &Text) -> Option<Text> {
-    (!target.as_bytes().ends_with(b".rs")).then(|| {
+    let last = target.as_bytes().rsplit(|byte| *byte == b'/').next();
+    let last = last.unwrap_or_default();
+    (!(last.len() > ".rs".len() && last.ends_with(b".rs"))).then(|| {
         text!(
             "source ",
             path,
@@ -331,7 +336,7 @@ fn rust_constants(
 /// text after ` = ` in the last production `value` row whose prefix before ` = ` equals the item's
 /// row text, or `None` without such a row. When a matching row exists, items with the same row text
 /// share the same `Arc<Text>`. `production` refuses a file whose path resolves outside the root of
-/// `sources`, or to a name that ends
+/// `sources`, or to a name that is `.rs` alone or ends
 /// in anything other than `.rs` by that name, with `Rust source <path>: <problem>` and the problem
 /// of [`unlisted`], ahead of the file's read and of the lister, unless `constants` holds the
 /// file's table from an earlier lookup.
@@ -392,7 +397,8 @@ fn production(
 /// Where that walk ends with the file itself unplaced, the anchor is [`Anchor::Unplaced`] and
 /// `declared` skips the declaration. The faults
 /// of the read, the lister and [`resolve`] pass through.
-/// `declared` refuses a file whose path resolves to a name that does not end in `.rs` with
+/// `declared` refuses a file whose path resolves to a name that is `.rs` alone or does not end in
+/// `.rs` with
 /// `Rust source <path>: source <path> resolves to <target>, which is no Rust file`, ahead of the
 /// file's read and of the lister.
 /// `declared` refuses a file whose path resolves outside the root of `sources` with
@@ -601,7 +607,8 @@ enum Entry {
     /// error code, `EACCES` or `EPERM`. The variant stands first, so it sorts ahead of another
     /// mark of the same entry.
     Denied(&'static str, i32),
-    /// A name that ends in `.rs` and whose status, links followed, is a regular file.
+    /// A name longer than `.rs` that ends in it and whose status, links followed, is a regular
+    /// file.
     Source,
     /// An entry whose own kind is a symbolic link and whose status, links followed, is a directory.
     Linked,
@@ -612,7 +619,8 @@ fn denied(query: &'static str, error: &io::Error) -> Option<Entry> {
     matches!(code, libc::EACCES | libc::EPERM).then_some(Entry::Denied(query, code))
 }
 
-/// `walked` returns each regular file, links followed, whose name ends in `.rs` in `directory`
+/// `walked` returns each regular file, links followed, whose name is longer than `.rs` and ends in
+/// it, in `directory`
 /// and in the directories below it, each entry there that is a symbolic link to a directory, and
 /// each entry there whose listing, kind or status fails with `EACCES` or `EPERM`,
 /// each with its names below `directory` and its [`Entry`], sorted together by those names.
@@ -701,7 +709,8 @@ fn walked(
                     None => return Err(fault(error, &path)),
                 },
             }
-            if name.as_encoded_bytes().ends_with(b".rs") && regular(&path)? {
+            let name = name.as_encoded_bytes();
+            if name.len() > ".rs".len() && name.ends_with(b".rs") && regular(&path)? {
                 found.push((inner, path, Entry::Source));
             }
         }
@@ -1050,7 +1059,8 @@ fn value(
 /// Where that walk ends with the file itself unplaced, the anchor is [`Anchor::Unplaced`] and
 /// `constant` skips the declaration. The faults of the reads, the walk
 /// of a crate, the lister and [`resolve`] pass through.
-/// `constant` refuses a file whose path resolves to a name that does not end in `.rs` with
+/// `constant` refuses a file whose path resolves to a name that is `.rs` alone or does not end in
+/// `.rs` with
 /// `Rust source <path>: source <path> resolves to <target>, which is no Rust file`, ahead of the
 /// file's read and of the lister.
 /// `constant` refuses a file whose path resolves outside the root of `sources` with
