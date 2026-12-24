@@ -488,7 +488,7 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
-const LISTED_BY_ANOTHER_CRATE: [&str; 11] = [
+const LISTED_BY_ANOTHER_CRATE: [&str; 16] = [
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
     "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
@@ -500,6 +500,11 @@ const LISTED_BY_ANOTHER_CRATE: [&str; 11] = [
     "probe_fence::a_ledger_of_another_checkout_ends_the_tool_ahead_of_both_commands",
     "probe_fence::a_fence_id_that_stands_twice_ends_the_tool_ahead_of_both_commands",
     "probe_fence::a_receipt_for_another_command_than_its_row_s_reads_stale",
+    "verify_receipts_replay::declaration::the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable",
+    "verify_receipts_replay::declaration::a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no_run",
+    "verify_receipts_replay::declaration::a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling",
+    "verify_receipts_replay::admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_while_the_upload_lists_no_shards_directory",
+    "verify_receipts_replay::declaration::an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

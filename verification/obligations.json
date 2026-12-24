@@ -17903,6 +17903,26 @@
       "reference": "tla/Lifecycle.tla at the bounds tla/Lifecycle.cfg and each case's settings state"
     },
     {
+      "id": "receipt-admission-reads-the-quint-declaration-as-its-judge-and-only-where-it-stands",
+      "property": "ADMISSION-QUINT-DECLARATION",
+      "transition": "one run of verify-receipts admit over a checkout, through the built tool: the one read of verification/quint/expected.json that the catalog's lookup of a Quint record's names and the check of the blocked mapping share, the read of the evidence-quint upload's path list in the committed workflow, and the saved-join-only notice",
+      "invariant": "the admission reads the Quint declaration as the lane's judge reads it and judges none that is absent where no Quint record asks for it: a declaration that holds blocked twice at its top level ends the run at exit 2 in the crash unreadable <path>: repeated member blocked, under an upload that lists the directory of the shard runs and under one that lists the join's five saved files in its place; a FIFO at the declaration's path, with no writer, ends the run at exit 2 in the crash it is no regular file inside the 120 seconds the cases' runner gives a run, so the read waits on no writer; over a catalog with no Quint record and a workflow that credits no quint lane, a checkout with no entry at the declaration or none at its directory is admitted at exit 0 with no crash and no notice, under an upload that lists the directory, under one that lists the five saved files and under one that spells the directory as the glob shards/**, and a declaration that stands there with an empty gate in its blocked mapping still ends the run at exit 2 in the lane's validation; the glob keeps its answer, since the admission expands none: over one Quint record that no gate withholds, a list that holds the glob, or the join's report alone, ends the run at exit 0 with the record under saved-join-only in the report and one notice line, whose reason is that the path list of the evidence-quint upload names no shards directory, and a list that names the directory ends it with no notice and no record under that name",
+      "job": "workspace",
+      "tests": [
+        "verify_receipts_replay::declaration::the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable",
+        "verify_receipts_replay::declaration::a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no_run",
+        "verify_receipts_replay::declaration::a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling",
+        "verify_receipts_replay::admit_prints_the_saved_join_only_notice_over_one_unwithheld_quint_record_while_the_upload_lists_no_shards_directory"
+      ],
+      "controls": [
+        {
+          "test": "verify_receipts_replay::declaration::an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_crash",
+          "violation": "a Quint record stands in the catalog of a checkout that holds no declaration"
+        }
+      ],
+      "reference": "the lane's own reader of the same file, read_json of crates/kestrike-tools/src/judge_quint/readers.rs, which takes a regular file alone and refuses an object that repeats a member; the expected lines are written out in the cases beside the tool's standard error, and the fixture is the pointer cases' checkout with the upload's list replaced in its workflow. The cases do not reach the reads that aggregate, credit and row make by the file's path, which keep the last value of a repeated member, nor a glob that the upload action would expand: the admission answers of the list's text alone"
+    },
+    {
       "id": "reclaim-slot-reuse-model",
       "property": "mc-cas-result-reclamation; ReadersPrecedeReuse; ReturnsOnce; ReusedAsNext",
       "transition": "the actions of the reclaim model for one slot on a live storage, two readers with one registration record each, at most two lease rights and one maintainer, each action one storage operation taken whole, in one total order: a reader's enter and exit, a lease taken and dropped, the object's retirement, a certification call funded for one record, a service call and the next object's publication into the returned slot, under the free scheduler and under four directed recipes",
