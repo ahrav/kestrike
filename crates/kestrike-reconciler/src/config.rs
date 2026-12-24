@@ -46,10 +46,12 @@ pub struct Service {
     pub(crate) status_key: StatusKey,
     /// The validated zone configuration; its `directory` is the fleet directory file's path.
     pub(crate) bounds: ZoneBounds,
-    /// `inputs` records each file's parent directory as a `(device, inode)` pair, starting with the configuration
-    /// file (`None`), then the files its fields `directory` and `status_key` name.
-    pub(crate) inputs: [(Option<&'static str>, (u64, u64)); 3],
+    /// `inputs` pairs each path with its configuration field and a function that maps `file::holder` failures to
+    /// `ConfigError`, starting with the configuration file (`None`).
+    pub(crate) inputs: [Input; 3],
 }
+
+type Input = (Option<&'static str>, PathBuf, fn(FileError) -> ConfigError);
 
 impl Service {
     /// The state directory, an absolute path.
@@ -64,10 +66,13 @@ impl Service {
 
     /// `outside` rejects an input file in the directory held by `state`.
     pub fn outside(&self, state: &LockedState) -> Result<(), ConfigError> {
-        match self.inputs.iter().find(|(_, held)| state.holds(*held)) {
-            Some((field, _)) => Err(ConfigError::InState(*field, self.state.clone())),
-            None => Ok(()),
+        for (field, path, unread) in &self.inputs {
+            let held = file::holder(path).map_err(unread)?;
+            if held.iter().any(|directory| state.holds(*directory)) {
+                return Err(ConfigError::InState(*field, self.state.clone()));
+            }
         }
+        Ok(())
     }
 
     pub fn times(&self) -> String {
@@ -416,16 +421,15 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     }
     let bounds = config.validate().map_err(ConfigError::Zone)?;
     let status_key = status_key(&parsed.status_key)?;
-    let directory_file = |error| ConfigError::Directory(DirectoryError::File(error));
-    let inputs = [
-        (None, file::holder(path).map_err(ConfigError::File)?),
-        (
-            Some("directory"),
-            file::holder(&parsed.directory).map_err(directory_file)?,
-        ),
+    let directory_file: fn(FileError) -> ConfigError =
+        |error| ConfigError::Directory(DirectoryError::File(error));
+    let inputs: [Input; 3] = [
+        (None, path.to_owned(), ConfigError::File),
+        (Some("directory"), parsed.directory.clone(), directory_file),
         (
             Some("status_key"),
-            file::holder(&parsed.status_key).map_err(ConfigError::StatusKey)?,
+            parsed.status_key.clone(),
+            ConfigError::StatusKey,
         ),
     ];
     let service = Service {

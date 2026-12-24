@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
@@ -32,21 +32,35 @@ fn a_directory_file_and_a_key_file_under_the_names_a_publish_replaces_are_refuse
         config["status_key"] = json!(state.join(SEALED));
     });
     let state = scratch.path().join("state");
-    fs::rename(scratch.path().join("directory.json"), state.join(JSON)).unwrap();
-    std::os::unix::fs::symlink(state.join(JSON), &link).unwrap();
+    let outside = scratch.path().join("directory.json");
+    symlink(&outside, &link).unwrap();
     fs::rename(scratch.path().join("status.key"), state.join(SEALED)).unwrap();
     let service = load(&path).expect("each input passes its own checks");
     let locked = LockedState::open(&state).unwrap();
     let refused = service.outside(&locked).unwrap_err();
-    assert_eq!(refused.to_string(), refusal("directory", &state));
-    drop(locked);
+    assert_eq!(refused.to_string(), refusal("status_key", &state));
 
+    fs::rename(&outside, state.join(JSON)).unwrap();
     fs::remove_file(&link).unwrap();
-    fs::rename(state.join(JSON), &link).unwrap();
-    let service = load(&path).unwrap();
+    symlink(state.join(JSON), &link).unwrap();
+    let refused = service.outside(&locked).unwrap_err();
+    assert_eq!(refused.to_string(), refusal("directory", &state));
+}
+
+#[test]
+fn a_link_in_the_state_directory_to_a_file_outside_it_is_refused_and_stands() {
+    let scratch = Scratch::new("aliased-link");
+    let path = configured(&scratch, |config, state| {
+        config["directory"] = json!(state.join(JSON));
+    });
+    let state = scratch.path().join("state");
+    let outside = scratch.path().join("directory.json");
+    symlink(&outside, state.join(JSON)).unwrap();
+    let service = load(&path).expect("the link resolves to a valid directory file");
     let locked = LockedState::open(&state).unwrap();
     let refused = service.outside(&locked).unwrap_err();
-    assert_eq!(refused.to_string(), refusal("status_key", &state));
+    assert_eq!(refused.to_string(), refusal("directory", &state));
+    assert_eq!(fs::read_link(state.join(JSON)).unwrap(), outside);
 }
 
 #[test]
