@@ -2496,7 +2496,10 @@ The cuts, each a JSON object:
   fenced block, a list marker alone, or an item that opens with `- ` and its text; a step that
   holds any other list marker ahead of a blank at that margin fails the cut. Two: no paragraph of
   the item stands open for the line to continue, as behind a nested fenced block that closed, a
-  nested heading, a nested thematic break or a nested marker alone. A line left of the item that
+  nested heading, a nested thematic break or a nested marker alone, each read behind the quote
+  marks of a nested quote as well, or behind a nested quote's line that holds its marks alone. A
+  heading there is one to six `#` ahead of a blank or the line's end; any other run of `#` opens
+  text. A line left of the item that
   follows text of the item, a nested item's or a nested quote's included, continues that
   paragraph and stays in the item. The cut reads each such lead where it holds, so a lead inside a
   literal of a `.rs` document changes nothing. The activation-record checker
