@@ -5755,7 +5755,7 @@ fn held_load_status_builds_only_the_held_load_s_final_status() {
 
 #[test]
 fn a_status_with_values_past_the_sealed_schema_seals_folded_beside_the_host_s_other_volumes() {
-    use crate::failover::report::{Exit, ExitOperation, ExitStatus, Retention, SCHEMA};
+    use crate::failover::report::{Exit, ExitOperation, ExitStatus, Restart, Retention, SCHEMA};
     assert_eq!(SCHEMA, 6);
     let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
     let exit = Exit {
@@ -5826,7 +5826,8 @@ fn a_status_with_values_past_the_sealed_schema_seals_folded_beside_the_host_s_ot
         let folded = report.entries[1];
         assert_eq!(folded.ended, sealed, "{name}");
         let status = folded.exit.map(|exit| exit.status);
-        assert_eq!(status, entry.exit.map(|_| ExitStatus::Exited), "{name}");
+        let refused = ExitStatus::Restarting(Restart::TransferRefused);
+        assert_eq!(status, entry.exit.map(|_| refused), "{name}");
         assert_eq!((folded.witness, folded.ended_exit), (None, None), "{name}");
         let account = entry.retention.map(|kept| Retention {
             expired: None,
@@ -5968,4 +5969,24 @@ fn a_status_whose_account_holds_an_unknown_count_is_left_out_of_a_schema_6_seal(
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, sealed, "{installed:?} {omitted:?}");
     }
+}
+
+pub(crate) fn sealed_of(
+    change: impl FnOnce(&mut VolumeEntry),
+    ended: Option<Ended>,
+) -> Option<VolumeEntry> {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let mut entry = reporting_status(2).entry.unwrap();
+    change(&mut entry);
+    let later = Status {
+        entry: Some(entry),
+        ended,
+        ..reporting_status(2)
+    };
+    let mut agent = synced(&records, &[reporting_status(1), later]);
+    let out = at(&mut agent, REPORT_US, &[]);
+    let report = Reader::default()
+        .accept(out.report.as_ref()?, reader_key)
+        .ok()?;
+    (report.entries.into_iter()).find(|entry| entry.shard.get() == 2)
 }

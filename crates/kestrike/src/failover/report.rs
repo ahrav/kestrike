@@ -1634,7 +1634,7 @@ impl VolumeEntry {
         }
         let exit = self.exit.map(|exit| match exit.status {
             ExitStatus::Overtaken => Exit {
-                status: ExitStatus::Exited,
+                status: ExitStatus::Restarting(Restart::TransferRefused),
                 ..exit
             },
             _ => exit,
@@ -1643,6 +1643,15 @@ impl VolumeEntry {
             Ended::RoleChanged | Ended::Takeover => Ended::Rerun,
             ended => ended,
         });
+        let lineage = self.recovery.kind == Some(RecoveryKind::Lineage)
+            && self.recovery.outcome == Some(RecoveryOutcome::Completed);
+        let recovery = match self.ended == Some(Ended::Takeover) && lineage {
+            true => Recovery {
+                attempts: self.recovery.attempts,
+                ..Recovery::UNAVAILABLE
+            },
+            false => self.recovery,
+        };
         let carried = |kept: Retention| Retention {
             expired: None,
             ..kept
@@ -1651,6 +1660,7 @@ impl VolumeEntry {
             exit,
             ended,
             retention: self.retention.map(carried),
+            recovery,
             ended_exit: None,
             witness: None,
             ..self
