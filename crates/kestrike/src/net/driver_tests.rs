@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::sim::round::{Act, Actor, afresh, round};
 use crate::storage::owner_fixture::{
-    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_for_puts,
+    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_retiring,
     sequence_storage_with_body, set_clock,
 };
 use crate::storage::seeded::SplitMix64;
@@ -41,6 +41,7 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+mod full_volume;
 mod invalidates;
 mod occupied;
 mod owners;
@@ -250,6 +251,10 @@ struct Sizes {
     limits: Limits,
     store_body: usize,
     owner: super::OwnerConfig,
+    /// A scene can override the default storage dimensions: 512 units and the greater of 8 and `puts as usize + 4` slots.
+    shape: Option<Shape>,
+    /// The retired allowance equals `retired.0` times the largest object's charge plus `retired.1` units.
+    retired: (u64, u64),
 }
 
 /// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`OWNER`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, and an owner under [`OWNER`], the fixtures' one PUT a peer.
@@ -262,6 +267,8 @@ const SIZES: Sizes = Sizes {
     limits: LIMITS,
     store_body: LIMITS.body_cap as usize,
     owner: OWNER,
+    shape: None,
+    retired: (2, 1),
 };
 
 /// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`OWNER`] each of those is the fixtures' own value.
@@ -298,14 +305,14 @@ fn scene_of(
     let _sessions = crate::storage::restart_sessions();
     let asked = sizes.owner;
     let puts = asked.put.puts;
-    let shape = Shape {
+    let shape = sizes.shape.unwrap_or(Shape {
         units: 512,
         slots: 8.max(puts as usize + 4),
-    };
+    });
     let build = || {
         let reads = 4.max(asked.request_slots - puts);
         let limits = (reads, puts, puts as usize);
-        let mut storage = sequence_storage_for_puts(sizes.store_body, shape, limits);
+        let mut storage = sequence_storage_retiring(sizes.store_body, shape, limits, sizes.retired);
         storage.install_hasher(crate::index::KeyHasher::with_key_pair(
             seed,
             seed.rotate_left(32),

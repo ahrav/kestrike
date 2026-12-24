@@ -151,10 +151,8 @@ impl Opened {
         bound: u64,
     ) -> io::Result<u64> {
         self.shared(wait, path)?;
-        let synced = step::call(Step::Sync, || self.file.sync_all());
-        let synced = synced.and_then(|()| super::host::sync_parent(path));
-        let measured = synced.and_then(|()| {
-            let length = step::call(Step::Stat, || self.file.metadata())?.len();
+        let measured = step::call(Step::Stat, || self.file.metadata()).and_then(|status| {
+            let length = status.len();
             let newline = super::host::last_newline(&self.file, length, bound)?;
             match newline {
                 Some(at) => Ok(at.saturating_add(1)),
@@ -165,8 +163,13 @@ impl Opened {
                 )),
             }
         });
+        let synced = measured.and_then(|end| {
+            step::call(Step::Sync, || self.file.sync_all())?;
+            super::host::sync_parent(path)?;
+            Ok(end)
+        });
         let released = self.file.unlock();
-        measured.and_then(|end| released.map(|()| end))
+        synced.and_then(|end| released.map(|()| end))
     }
 
     /// The file's permission bits now, read from its descriptor.
