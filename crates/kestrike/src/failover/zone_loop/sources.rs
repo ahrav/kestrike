@@ -40,6 +40,13 @@ pub trait InstanceSource {
     /// [`Unlisted`] when the source gave no complete listing: a page failed or was unreadable, or the source refused
     /// `zone` before any request.
     fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted>;
+
+    /// `late` returns true if the caller's loop paused before the last [`InstanceSource::instances`] call returned
+    /// and the pause exceeded the source's bound. A late listing starts every dwell anew (LISTING-FRESH in
+    /// `zone_loop::evidence`).
+    fn late(&mut self) -> bool {
+        false
+    }
 }
 
 /// One volume row of a zone listing: its state and status, the instance ID of every attachment record, in
@@ -95,6 +102,13 @@ pub trait VolumeSource {
     /// The call takes the sightings, so a second call returns none, and a source that keeps none returns none.
     fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
         Vec::new()
+    }
+
+    /// `late` returns true if the caller's loop paused before the last [`VolumeSource::volumes`] call returned and
+    /// the pause exceeded the source's bound. A late listing starts every error run anew (LISTING-FRESH in
+    /// `zone_loop::evidence`).
+    fn late(&mut self) -> bool {
+        false
     }
 }
 

@@ -380,6 +380,7 @@ fn a_reclaimed_entry_bound_to_an_instance_a_live_host_holds_through_the_director
     ];
     for (kind, shared) in cases {
         let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
         cell.run_until(40, |cell| cell.shard(1).standby.is_some());
         let record = cell.shard(1);
         let standby = record.standby.unwrap();
@@ -895,6 +896,7 @@ fn the_owner_and_the_named_standby_keep_their_attaches_and_a_deposed_owner_ranks
 #[test]
 fn a_designation_that_races_the_end_write_replans_and_enrolls_another_host() {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());
     let standby = cell.shard(1).standby.unwrap();
     let before = cell.snapshot();
@@ -2113,10 +2115,15 @@ fn a_stuck_entry_that_binds_no_instance_is_refused_its_end_under_a_row_the_listi
     let stuck_us = cell.bounds.config().attach_stuck_us;
     let own = contradict(&mut cell, candidate);
     let owner = cell.shard(1).owner;
-    let looked_up = [Peer {
-        host: candidate,
-        instance: own,
-    }];
+    let looked_up = |cell: &Cell| -> Vec<Peer> {
+        let holder = poll::Holder {
+            volume: volume(1),
+            host: owner,
+            instance: instance(owner.get()),
+        };
+        let lookup = |host: Host| (host == candidate).then_some(own);
+        crate::host::inputs::peers(&holder, &cell.volume(1), lookup).unwrap()
+    };
     let clean = (Some(Ok(())), poll::Verdict::Continue);
     cell.restart();
     let restarted = cell.now_us;
@@ -2134,10 +2141,29 @@ fn a_stuck_entry_that_binds_no_instance_is_refused_its_end_under_a_row_the_listi
         let refused = outcomes.iter().find(|outcome| outcome.step == end);
         let refused = refused.map(|outcome| (outcome.verdict, outcome.reclaim));
         assert_eq!(refused, REFUSED.filter(|_| due), "{at}");
-        assert_eq!(holder_poll(&cell, owner, &looked_up), clean, "{at}");
+        assert_eq!(holder_poll(&cell, owner, &looked_up(&cell)), clean, "{at}");
     }
     assert_eq!(cell.volume(1), before);
     assert_eq!(detaches(&cell), []);
+
+    let stray = cell.fixture.listing.as_ref().unwrap().hosts.iter();
+    let stray = stray
+        .clone()
+        .find(|row| row.host == candidate)
+        .unwrap()
+        .instance;
+    assert_ne!(stray, own);
+    plant_volume(&cell, 1, |held| {
+        let ended = held.events.iter_mut().find(|event| event.seq == entry.1);
+        let ended = ended.unwrap();
+        (ended.kind, ended.instance) = (EventKind::Ended, Some(stray));
+    });
+    assert!(cell.listed(1).contains(&own.as_str().to_owned()));
+    let (listing, verdict) = holder_poll(&cell, owner, &looked_up(&cell));
+    let foreign = crate::failover::attachments::Mismatch::Foreign(own.as_str().to_owned());
+    assert_eq!(listing, Some(Err(foreign)));
+    assert!(matches!(verdict, poll::Verdict::Retire(_)), "{verdict:?}");
+    plant_volume(&cell, 1, |held| *held = before.clone());
 
     name(&mut cell, candidate, own);
     cell.restart();
@@ -2203,6 +2229,7 @@ fn a_listed_stuck_slot_host_ends_beside_an_owner_whose_attachment_left_the_listi
         let scene = format!("bound {bound}, terminated {terminated}");
         let (mut cell, candidate, entry, sighted_us) =
             unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
+        cell.fixture.waiting = true;
         let stuck_us = cell.bounds.config().attach_stuck_us;
         let own = instance(candidate.get());
         cell.fixture.world.attach(volume(1), own);
@@ -2402,6 +2429,17 @@ fn reserve_beside(refused: Refused, writes: u32) {
     );
     let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
     assert_eq!(named(&seen, at, end), REFUSED, "{refused:?}");
+    let before = cell.volume(1);
+    for _ in 0..3 {
+        let (survey, outcomes) = cell.tick();
+        assert!(
+            parked(&survey, 1),
+            "{refused:?}: {:?}",
+            survey.plan().shards
+        );
+        assert_eq!(recorded(&outcomes, 1), [], "{refused:?}");
+    }
+    assert_eq!(cell.volume(1), before, "{refused:?}");
 }
 
 #[test]
@@ -2673,6 +2711,7 @@ fn two_wrong_facts_that_the_listing_cannot_contradict_detach_the_owner_and_the_s
  {
     for owner_bound in [false, true] {
         let mut cell = Cell::with(6, 1, true, config_of(8).validate().unwrap());
+        cell.fixture.waiting = true;
         let first = cell.shard(1).owner;
         let peer = (1..=6).rev().map(host).find(|host| *host != first).unwrap();
         let attached = instance(first.get());
@@ -2686,17 +2725,29 @@ fn two_wrong_facts_that_the_listing_cannot_contradict_detach_the_owner_and_the_s
         if owner_bound {
             rebind(&cell, first, Some(stray));
         }
+        cell.unenrolled.push(peer.get());
         assert_eq!(cell.listed(1), [attached.as_str().to_owned()]);
         let mut seen = Vec::new();
-        let mut protected = None;
+        let (mut protected, mut detached) = (None, None);
         for tick in 0..40 {
             let at = cell.now_us;
             let (survey, outcomes) = cell.tick();
             assert_eq!(survey.plan().refused, [], "{owner_bound} {at}");
+            let requested = |outcome: &Outcome| outcome.reclaim == Some(Reclaim::DetachRequested);
+            detached = detached.or(outcomes.iter().any(requested).then_some(tick));
             seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
             let state = survey.plan().shards[0].state;
             protected = protected.or((state == ShardState::Protected).then_some(tick));
+            let read = state == ShardState::Protected;
+            assert_eq!(read, protected.is_some(), "{owner_bound} {tick}: {state:?}");
+            assert_eq!(cell.volume(1).enrolled(peer), None, "{owner_bound} {tick}");
         }
+        assert!(
+            detached
+                .zip(protected)
+                .is_some_and(|(detached, read)| detached < read),
+            "{owner_bound} {detached:?} {protected:?}"
+        );
         let outcomes: Vec<Outcome> = seen.iter().map(|(_, outcome)| *outcome).collect();
         assert_eq!(recorded(&outcomes, 1), [Verdict::Advance], "{owner_bound}");
         assert_eq!(bound(&cell, 1, first), Some(stray), "{owner_bound}");
@@ -2731,6 +2782,7 @@ fn two_stuck_entries_that_bind_no_instance_both_end_whichever_of_them_the_listin
                     held.push(EventKind::Attach, third, ERA).unwrap();
                 });
             });
+        cell.fixture.waiting = true;
         let stuck_us = cell.bounds.config().attach_stuck_us;
         let listed = if slot_host_listed { candidate } else { third };
         let shown = instance(listed.get());
@@ -3169,6 +3221,8 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         exposure: &Exposure::default(),
         stuck: &stuck,
         overdue: &none,
+        silent: &BTreeSet::new(),
+        silenced: &BTreeSet::new(),
         units: &[],
         withheld: &withheld,
         unissued: &BTreeMap::new(),
@@ -3787,6 +3841,7 @@ fn released_behind(unread: impl FnOnce(&mut Cell)) -> (Cell, u64, u64) {
         .all(|queued| queued.is_empty());
     assert!(read, "the call reads every scripted answer");
     (world.faults.volumes, world.faults.sightings) = (false, Vec::new());
+    world.faults.late = (false, false);
     world.faults.unlisted.clear();
     world.faults.listings.clear();
     world.faults.surveys.clear();
@@ -3804,11 +3859,13 @@ fn released_behind(unread: impl FnOnce(&mut Cell)) -> (Cell, u64, u64) {
 fn an_unlisted_answer_between_the_two_clean_listings_restarts_the_release_pair() {
     let settle = config_of(6).detach_settle_us;
     let survey = |cell: &mut Cell| cell.fixture.world.faults.volumes = true;
+    let late = |cell: &mut Cell| cell.fixture.world.faults.late.1 = true;
     let own = |cell: &mut Cell| {
         cell.fixture.world.faults.unlisted.insert(volume(1));
     };
     let runs = [
         ("survey", released_behind(survey)),
+        ("late", released_behind(late)),
         ("own", released_behind(own)),
     ];
     for (name, (cell, answered, released)) in runs {
@@ -3938,6 +3995,7 @@ fn a_detach_goes_out_while_a_named_standbys_attach_retries_every_tick() {
     let mut config = config_of(8);
     config.attach_settle_us = config.tick_us;
     let mut cell = Cell::with(8, 2, true, config.validate().unwrap().with_calls(1));
+    cell.fixture.waiting = true;
     let mut placed = cell.fixture.listing.clone().unwrap();
     for entry in &mut placed.hosts {
         let owner = matches!(entry.host.get(), 2 | 3);
@@ -3996,6 +4054,7 @@ fn a_detach_goes_out_while_a_fresh_needs_attach_retries_every_tick() {
     let mut config = config_of(8);
     config.attach_settle_us = config.tick_us;
     let mut cell = Cell::with(9, 3, true, config.validate().unwrap().with_calls(1));
+    cell.fixture.waiting = true;
     cell.run_until(200, Cell::designated);
     let lost = cell.shard(1).standby.unwrap();
     cell.drops = false;
@@ -4315,6 +4374,7 @@ fn an_unrequested_slot_entry_under_the_operator_hold_keeps_its_slot_and_attaches
 fn a_fresh_listing_that_shows_an_ended_instance_restarts_its_release_pair() {
     for detach in [false, true] {
         let mut cell = Cell::new(8, 1);
+        cell.fixture.waiting = true;
         cell.run_until(40, |cell| cell.shard(1).standby.is_some());
         let first = cell.shard(1).standby.unwrap();
         cell.lose(first.get());
@@ -4969,6 +5029,7 @@ fn an_ended_entry_of_a_host_attached_to_another_volume_is_released_on_its_own_vo
     let mut config = config_of(8);
     config.attach_stuck_us = 120 * S;
     let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+    cell.fixture.waiting = true;
     cell.run_until(200, |cell| cell.designated());
     let settle = cell.bounds.config().detach_settle_us;
     while cell.now_us < super::observe::START + 2 * settle {

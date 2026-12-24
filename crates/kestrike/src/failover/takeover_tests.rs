@@ -4271,6 +4271,24 @@ fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap
     );
     assert_eq!(shard_now(&store), past, "the record is unchanged");
 
+    let elsewhere = ShardRecord {
+        owner: d_host(),
+        ..past
+    };
+    plant_chain(&store, &elsewhere);
+    let unwritten = restart_tests::writes(&store);
+    let refused = path
+        .run(&mut client(&store), &local, &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (Check::Stale, None),
+        "a chain past the last LSN under another owner refuses at the tenure check"
+    );
+    assert_eq!(reads.get(), 0);
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(restart_tests::writes(&store), unwritten);
+
     plant_chain(&store, &ending_at(shard_record(), LSN_LIMIT + 1));
     fence_owner(&store);
     let (local, reads) = counting(stored_c());

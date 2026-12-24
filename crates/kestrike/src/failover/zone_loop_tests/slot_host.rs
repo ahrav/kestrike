@@ -278,6 +278,7 @@ fn moved_inside_the_designation(cell: &mut Cell) -> (Host, Host) {
 fn a_slot_moved_to_a_live_host_inside_a_designation_designates_that_host_over_the_named_standby() {
     for slot_host_rule in [true, false] {
         let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
         cell.slot_host = slot_host_rule;
         let (first, next) = moved_inside_the_designation(&mut cell);
         let before = cell.shard(1);
@@ -479,6 +480,7 @@ fn reserved_by_a_blind_second(cell: &mut Cell, second: &mut Second) -> (Host, Ho
 fn a_second_loops_healed_loss_verdict_leaves_both_loops_converging_on_the_slots_host() {
     for slot_host_rule in [true, false] {
         let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
         cell.slot_host = slot_host_rule;
         let mut second = Second::open(&cell);
         second.slot_host = slot_host_rule;
@@ -565,6 +567,7 @@ fn a_second_loop_reading_the_named_standby_lost_for_good_converges_with_its_atta
 #[test]
 fn a_failed_slot_host_yields_its_slot_to_the_named_standby_only_on_its_loss() {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     let (first, next) = moved_inside_the_designation(&mut cell);
     let before = cell.shard(1);
     let writes = census_commits(&cell);
@@ -624,6 +627,7 @@ fn a_failed_slot_host_yields_its_slot_to_the_named_standby_only_on_its_loss() {
 fn an_owner_bump_inside_the_displacement_retargets_the_slots_host_and_converges() {
     for slot_host_rule in [true, false] {
         let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
         cell.slot_host = slot_host_rule;
         let (first, next) = moved_inside_the_designation(&mut cell);
         let mut client = owner(cell.store());
@@ -674,6 +678,7 @@ fn an_owner_bump_inside_the_displacement_retargets_the_slots_host_and_converges(
 fn a_takeover_by_the_displaced_standby_wins_or_loses_by_the_shards_exact_version_write() {
     for takeover_first in [true, false] {
         let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
         let (first, next) = moved_inside_the_designation(&mut cell);
         let designating =
             |step: &Step| matches!(*step, Step::Designate { host, .. } if host == next);
@@ -739,6 +744,7 @@ fn a_takeover_by_the_displaced_standby_wins_or_loses_by_the_shards_exact_version
 #[test]
 fn a_slot_host_whose_attach_never_enrolls_is_ended_and_yields_its_slot_to_the_named_standby() {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     let (first, next) = moved_inside_the_designation(&mut cell);
     cell.unenrolled.push(next.get());
     let before = cell.shard(1);
@@ -815,6 +821,7 @@ fn row(tick: &Tick) -> ((ShardState, Option<Blocker>), (Option<u64>, bool)) {
 #[test]
 fn a_displaced_shard_runs_no_exposure_clock_while_its_named_standby_is_live() {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     let (first, next) = moved_inside_the_designation(&mut cell);
     let target = cell.bounds.config().standby_target_us;
     let unconfirmed = (ShardState::NoCandidate, Some(Blocker::LossUnconfirmed));
@@ -862,6 +869,45 @@ fn a_displaced_shard_runs_no_exposure_clock_while_its_named_standby_is_live() {
     assert_eq!(row(&past), (unconfirmed, (Some(target + 1), true)));
     assert_eq!(past.part.standby, [0, 0, 0, 1, 0]);
     assert_eq!(past.part.standby[3], alarm.fault);
+    cell.clean();
+}
+
+#[test]
+fn a_displaced_shard_whose_named_standby_reads_silent_runs_its_exposure_clock_past_the_target() {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    let (first, next) = moved_inside_the_designation(&mut cell);
+    let target = cell.bounds.config().standby_target_us;
+    cell.fixture.stopped.insert((first.get(), 1));
+    cell.silent.push(next.get());
+    let silenced = (ShardState::StandbySilent, Some(Blocker::StandbySilent));
+    let mut opened_us = None;
+    for _ in 0..16 {
+        let tick = part_tick(&mut cell);
+        if row(&tick).0 == silenced {
+            assert_eq!(row(&tick).1, (Some(0), false));
+            opened_us = Some(cell.now_us);
+            break;
+        }
+        assert_eq!(row(&tick).1, (None, false), "{:?}", row(&tick).0);
+        assert_eq!(tick.part.standby[2..], [0, 0, 0], "named or enrolling");
+        cell.now_us += 10 * S;
+    }
+    let opened_us = opened_us.expect("the named standby reads silent behind the bound");
+    let mut tick = part_tick(&mut cell);
+    while cell.now_us < opened_us + target {
+        cell.now_us += 10 * S;
+        tick = part_tick(&mut cell);
+        let open = (Some(cell.now_us - opened_us), false);
+        assert_eq!(row(&tick), (silenced, open));
+    }
+    assert_eq!(tick.part.standby, [0, 0, 1, 0, 0], "within at the target");
+    cell.now_us += 1;
+    let past = part_tick(&mut cell);
+    assert_eq!(row(&past), (silenced, (Some(target + 1), true)));
+    assert_eq!(past.part.standby, [0, 0, 0, 1, 0]);
+    assert_eq!(cell.shard(1).standby, Some(first));
+    assert_eq!(slot_host(&cell), next);
     cell.clean();
 }
 
@@ -930,6 +976,7 @@ fn a_recorded_slot_host_entry_that_choose_refuses_is_ended_at_the_stuck_bound_an
  {
     for lasting in [true, false] {
         let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
         let (first, next) = recorded_unrequested(&mut cell);
         let stuck_us = cell.bounds.config().attach_stuck_us;
         let (before, writes) = (cell.shard(1), census_commits(&cell));
@@ -994,6 +1041,7 @@ fn a_recorded_slot_host_entry_that_choose_refuses_is_ended_at_the_stuck_bound_an
 fn a_recorded_slot_host_entry_under_the_operator_hold_is_ended_at_the_stuck_bound_while_its_shard_is_displaced()
  {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     let (first, next) = recorded_unrequested(&mut cell);
     let stuck_us = cell.bounds.config().attach_stuck_us;
     let writes = census_commits(&cell);
@@ -1051,6 +1099,7 @@ fn a_recorded_slot_host_entry_whose_shard_leaves_the_displaced_state_keeps_its_s
 fn a_restarted_loop_ends_a_refused_recorded_slot_host_entry_at_the_stuck_bound_from_its_first_survey()
  {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     let (first, next) = recorded_unrequested(&mut cell);
     let stuck_us = cell.bounds.config().attach_stuck_us;
     let writes = census_commits(&cell);
@@ -1084,6 +1133,7 @@ fn a_restarted_loop_ends_a_refused_recorded_slot_host_entry_at_the_stuck_bound_f
 #[test]
 fn a_survey_that_cannot_read_the_census_keeps_the_displaced_clock() {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     let (first, next) = recorded_unrequested(&mut cell);
     let stuck_us = cell.bounds.config().attach_stuck_us;
     let writes = census_commits(&cell);

@@ -575,6 +575,7 @@ fn a_restarted_loop_resumes_two_displaced_hosts_from_their_ended_entries() {
 #[test]
 fn only_a_takeover_refused_unfenced_ends_a_second_displaced_host() {
     use crate::failover::report::{RecordedRole, RecoveryKind, RecoveryOutcome, VolumeEntry};
+    use crate::failover::zone_loop::evidence::waits;
     let changes: [fn(&mut VolumeEntry); 4] = [
         |entry| entry.recovery.kind = Some(RecoveryKind::Restart),
         |entry| {
@@ -594,7 +595,13 @@ fn only_a_takeover_refused_unfenced_ends_a_second_displaced_host() {
             change(&mut entry);
             entry
         };
-        let outcomes = ticks_to(&mut cell, standby, entry, 40);
+        let silent = cell.bounds.standby_silent_us() / cell.bounds.config().tick_us;
+        let ticks = match waits(&entry(&cell)) {
+            true => 40,
+            false => usize::try_from(silent).unwrap(),
+        };
+        let outcomes = ticks_to(&mut cell, standby, entry, ticks);
+        assert_eq!(cell.shard(1).standby, Some(standby), "row {row}");
         for host in [owner, third] {
             assert!(
                 !outcomes.iter().any(owner_step(host)),

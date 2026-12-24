@@ -2778,8 +2778,8 @@ two recipe entries of `reuse` that name their recorded action with another
 slot or unit each fail at the driver's reading that refuses it (`release(1)`
 at entry 4 by the release's returned-slot check and `bind(1,1)` at entry 5 by
 the unit map's guard at `bind`), a recipe entry that names a slot or a unit
-outside the model's is refused as `recipe`, a trace of another model text is
-refused as
+outside the model's is refused as `recipe`, a trace whose recorded
+`model_sha256` differs from the SHA-256 of `capture.qnt` is refused as
 `fixture model digest`, and a trace whose recorded step count is not its
 recipe's length, or whose state count is not one more than that length, as
 `fixture steps`. Which of the two readings of `t0` the comparison takes
@@ -2877,7 +2877,9 @@ lineage registrant set, which C reads from tenure arithmetic:
   changes only the phase. A backend whose completion precedes durability
   needs a flush before any release and before a Publish is submitted, so the
   payloads and rows a Publish names are durable before the store can name
-  them.
+  them. The code's journal also holds INSERT blocks, which this model leaves
+  out; on such a backend each journal block needs a flush ahead of it as
+  well, so that no block names a payload the volume does not yet hold.
 - EXPIRY-CLOCK: an expiry excludes an entry at recovery only when the
   successor's clock bound at recovery reaches every deadline the predecessor
   recorded as expired. The model reads one `expired` set that every tenure
@@ -3764,7 +3766,12 @@ then fail the hit's identity check, a safe miss, and `RecoveredIntact` names
 that one exception. The model's `recover` installs its load whatever the
 damage, and the Rust `SuffixReport::installable` is false for a load with a
 damage hole, so `Retained` and the `RecoveredIntact` exception describe the
-entries a replay computes.
+entries a replay computes. The model's recovery replays every suffix of the
+chain from the cut. The Rust replay reads a suffix that a later session's
+recorded suffix follows below its certified end and no further, so the two
+apply the same records only where a tenure's blocks land in LSN order, no
+block lands behind a recovery, the load that raised the end installed over
+no damage, and no block that load took for a hole reads whole later.
 
 ## Saturation model
 
@@ -4662,8 +4669,9 @@ Together the traces reach every choice of `step`, every reply of a terminal
 (`RESULT`, `Contended`, `DeviceError` and none), `Contended` at a DATA,
 `ConflictingData` at a differing DATA, `Cancelled` at a cancel and the
 successor's `RESULT` and `DeviceError`; the test asserts that set. The
-replay refuses a trace in which an object names a member twice, a trace of
-another model text, one whose `states` or
+replay refuses a trace in which an object names a member twice, a trace
+whose recorded `model_sha256` differs from the SHA-256 of `put.qnt`, one
+whose `states` or
 `recipe` is no array, or one that holds no state or whose state count
 differs from its recorded steps plus one, before any state replays. It
 refuses there as well a number in a form the writer does not produce: an
@@ -5790,7 +5798,8 @@ references, which the device reference count shows as their sum, and its
 reach `init`, every choice of `step`, the refusal `Exhausted` of `acquire`
 and of `post`, and every outcome of `ret` and `view`; the test asserts that
 set. The replay refuses a trace in which an object names a member twice, a
-trace of another model text, one whose `states`
+trace whose recorded `model_sha256` differs from the SHA-256 of `pool.qnt`,
+one whose `states`
 is no array, or one that holds no state or whose state count differs from
 its recorded steps plus one, before any state replays. It refuses there as
 well a number in a form the writer does not produce: an object that holds
@@ -6444,8 +6453,9 @@ recorded as `NotHeld` goes to the allocator, and the replay compares the
 allocator's refusal with the recorded outcome. The model's `held` set and
 `misplaced` history stay inside the model. Together the traces reach
 `init` and every outcome of both actions; the test asserts that set. The
-replay refuses a trace in which an object names a member twice, a trace of
-another model text, one whose `states` or
+replay refuses a trace in which an object names a member twice, a trace
+whose recorded `model_sha256` differs from the SHA-256 of `extent.qnt`, one
+whose `states` or
 `recipe` is no array, or one that holds no state or whose state count
 differs from its recorded steps plus one, before any state replays. It
 refuses there as well
@@ -9957,8 +9967,9 @@ directed recipes and six traces of fourteen steps of the model's own `step`
 under pinned seeds. Each state after the first names the action taken and
 its arguments. They are committed under
 `crates/kestrike/src/storage/marklog_replay_fixtures`, each naming the
-model's sha256 and its number of steps; the replay refuses a trace of
-another model text, or one whose state count differs from its named steps
+model's sha256 and its number of steps; the replay refuses a trace whose
+named sha256 differs from the SHA-256 of `marklog.qnt`, or one whose state
+count differs from its named steps
 plus one, before any state replays. It fails a first state whose event is
 not `init`, an `init` at a later state, a state whose call names another
 action than its event's, a state after the first that holds no call, a
@@ -10597,7 +10608,8 @@ beside them: the cell takes the predecessor's accepted final status over the
 successor's untaken `Starting` status, and the agent, whose row holds the
 successor, drops a final status taken later. A trace with a changed
 compared field, a trace that lacks or mistypes a field the replay reads, a
-trace off its recipe and a trace of another model text fail at that place.
+trace off its recipe and a trace whose recorded `model_sha256` differs from
+the SHA-256 of `starting.qnt` fail at that place.
 The replay covers these traces with stand-in incarnations on one thread; it
 is evidence for them and for no other schedule, and it runs no process and
 no device.

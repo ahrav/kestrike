@@ -504,6 +504,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn restart_exit",
      "sha256": null
@@ -781,6 +786,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
+     "symbol": "pub fn gap_origin",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn assess",
      "sha256": null
@@ -843,7 +853,8 @@
    ],
    "alarms": [
     "enumeration-unlisted",
-    "status-absent"
+    "status-absent",
+    "status-late"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -1116,6 +1127,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike-reconciler/src/run.rs",
+     "symbol": "fn run",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/serve.rs",
      "symbol": "fn short_of_live",
      "sha256": null
@@ -1196,6 +1212,11 @@
     {
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
      "sha256": null
     },
     {
@@ -1408,6 +1429,11 @@
     {
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
      "sha256": null
     },
     {
@@ -2427,6 +2453,26 @@
      "path": "crates/kestrike/src/failover/standbys.rs",
      "symbol": "pub fn need",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/silent.rs",
+     "symbol": "pub(super) fn silent",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/config.rs",
+     "symbol": "pub fn standby_silent_us",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub(crate) fn standing",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "fn seal",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2434,7 +2480,8 @@
     "fresh-held-operator",
     "fresh-held-zone-host",
     "need-fresh",
-    "no-standby-past-target"
+    "no-standby-past-target",
+    "standby-silent"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -2691,6 +2738,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn restart_exit",
      "sha256": null
@@ -2903,6 +2955,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(super) fn restart_exit",
      "sha256": null
@@ -3112,6 +3169,11 @@
     {
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "fn parked",
      "sha256": null
     },
     {
@@ -3601,6 +3663,16 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/evidence.rs",
      "symbol": "pub fn volume_health",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/silent.rs",
+     "symbol": "pub(super) fn silent",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
      "sha256": null
     }
    ],

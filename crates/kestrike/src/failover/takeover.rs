@@ -385,11 +385,7 @@ impl<'a> Takeover<'a> {
         let taken = client
             .take_over(&shard, self.target, self.restart.holder.host)
             .map_err(|error| Refused {
-                recovery: matches!(
-                    error,
-                    StoreError::Unknown | StoreError::Log | StoreError::Regression(_)
-                )
-                .then_some(own_target),
+                recovery: error.may_commit().then_some(own_target),
                 check: Check::TakeOver(error),
             })?;
         let session = Session::activate(taken)

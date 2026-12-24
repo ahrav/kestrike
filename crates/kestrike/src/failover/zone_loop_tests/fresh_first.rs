@@ -59,6 +59,7 @@ fn designated_but_outside() -> Cell {
 
 fn designated_under(bounds: ZoneBounds) -> Cell {
     let mut cell = Cell::with(HOSTS, SHARDS, true, bounds);
+    cell.fixture.waiting = true;
     cell.run_until(240, |cell| {
         (1..OUTSIDE).all(|n| cell.shard(n).standby.is_some())
     });

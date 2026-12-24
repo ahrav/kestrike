@@ -28,6 +28,7 @@ fn enrolled(cell: &Cell) -> bool {
 
 pub(super) fn fenced_cell() -> (Cell, Host) {
     let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
     cell.run_until(80, enrolled);
     let owner = cell.shard(1).owner;
     (cell, owner)
@@ -69,6 +70,7 @@ fn nominating_at(
         volume,
         tenure: held_tenure(target),
         phase: Some(OwnerPhase::Standby),
+        named: Some(true),
         recovery: Recovery {
             kind: Some(RecoveryKind::Takeover),
             outcome: Some(RecoveryOutcome::Refused),
@@ -209,12 +211,12 @@ fn a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings
     cell.clean();
 }
 
-/// A whole survey listing that omits the volume's row or supplies another zone's rows counts as an unread answer
-/// for the volume: it drops the owner's kept listing, and the mark follows two new clean listings at least
-/// `detach_settle_us` apart.
+/// A whole survey listing that omits the volume's row, supplies another zone's rows or was read late counts as an
+/// unread answer for the volume: it drops the owner's kept listing, and the mark follows two new clean listings of
+/// later surveys at least `detach_settle_us` apart.
 #[test]
 fn a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts_the_mark_s_pair() {
-    for elsewhere in [false, true] {
+    for unread in ["omitted", "elsewhere", "late"] {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby;
         let config = cell.bounds.config();
@@ -229,22 +231,29 @@ fn a_whole_listing_that_omits_the_volume_between_the_two_clean_listings_restarts
         );
         let active = cell.shard(1).active;
         let world = &mut cell.fixture.world;
-        let rows = match elsewhere {
-            true => world.elsewhere(),
-            false => world.omitting(active),
-        };
-        world.faults.surveys.push_back(rows);
+        match unread {
+            "omitted" => {
+                let rows = world.omitting(active);
+                world.faults.surveys.push_back(rows);
+            }
+            "elsewhere" => {
+                let rows = world.elsewhere();
+                world.faults.surveys.push_back(rows);
+            }
+            _ => world.faults.late.1 = true,
+        }
         let answered = cell.now_us;
         run(&mut cell, standby, 1, |_| false);
-        assert!(!marked(&cell.volume(1), owner), "{elsewhere}");
+        cell.fixture.world.faults.late = (false, false);
+        assert!(!marked(&cell.volume(1), owner), "{unread}");
         let seen = run(&mut cell, standby, TICKS, |cell| {
             marked(&cell.volume(1), owner)
         });
-        assert!(marked(&cell.volume(1), owner), "{elsewhere}: no mark");
+        assert!(marked(&cell.volume(1), owner), "{unread}: no mark");
         let mark = seen.last().unwrap().0;
         assert!(
             mark >= answered + tick + settle,
-            "{elsewhere}: the mark at {mark}, the unread answer at {answered}"
+            "{unread}: the mark at {mark}, the unread answer at {answered}"
         );
         cell.clean();
     }
@@ -2854,6 +2863,35 @@ fn an_unrecorded_instance_listed_beside_the_owner_s_alarms_foreign_ahead_of_its_
     });
     assert_eq!(detach_calls(&cell, owner), 1);
     cell.clean();
+}
+
+#[test]
+fn a_marked_predecessor_that_lists_beside_a_wide_record_alarms_fence_and_takes_no_detach() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    cell.lose(owner.get());
+    run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    assert!(marked(&cell.volume(1), owner));
+    cell.drops = false;
+    take_over(&cell, 1);
+    assert_ne!(cell.shard(1).owner, owner);
+    super::wide_record::chain_ending_at(&cell, super::wide_record::NARROW_END + 1);
+    attachments(&mut cell).push(instance(owner.get()).as_str().to_owned());
+    let calls = detach_calls(&cell, owner);
+    let (survey, outcomes) = cell.tick();
+    let detach = Step::Detach {
+        shard: cell.shard(1).shard,
+        host: owner,
+    };
+    assert!(survey.plan().steps.is_empty(), "{:?}", survey.plan().steps);
+    assert_eq!(survey.plan().relisted, [detach]);
+    let sighted = |outcome: &Outcome| {
+        outcome.step == detach && outcome.verdict == Verdict::Alarm(Reason::Fence)
+    };
+    assert!(outcomes.iter().any(sighted), "{outcomes:?}");
+    assert_eq!(detach_calls(&cell, owner), calls);
 }
 
 #[test]

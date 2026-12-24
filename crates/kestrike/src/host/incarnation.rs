@@ -134,7 +134,7 @@ use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, fresh_rerun_status,
-    hand_over, held_status, recover, retried, stand_by, survey,
+    hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
 };
 use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Surveyed, Teardown, Unbrought, bring_up,
@@ -336,6 +336,7 @@ pub struct Unbegun<'a, D: Disk> {
     /// held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent, or the
     /// status of a fresh acquisition's refusal that reruns (`recover::fresh_rerun_status`).
     pub unpublished: Option<Box<Status>>,
+    pub unheld: Option<Status>,
 }
 
 /// Publishes the incarnation's `Starting` status, reads its role and runs the sequence of a restart, fresh or
@@ -456,6 +457,7 @@ where
                 parking: role.and_then(|role| Parking::behind(role, false)),
                 foreign: false,
                 unpublished: None,
+                unheld: None,
             }))
         };
     // The clock and the lookup of `instance` are the caller's: an unwind of the reading that dates the start, of a
@@ -526,6 +528,7 @@ where
                     parking: Parking::behind(role, false),
                     foreign: false,
                     unpublished: None,
+                    unheld: None,
                 }))
             }
         };
@@ -613,6 +616,7 @@ where
             // reaches the caller's stop behind no store request. A restart can meet another shard's name that
             // landed behind the role read, at one of its own reads of the volume's record; `foreign` is the role
             // read's alone, and the park behind this end judges one role read of its own for that name.
+            let unheld = unheld_status(key, &exit, recovery);
             Begun::Ended(Box::new(Unbegun {
                 cause: cause.unwrap_or_else(|| Cause::Exit(exit.clone())),
                 exit,
@@ -622,6 +626,7 @@ where
                 parking: Parking::behind(role, bumped),
                 foreign,
                 unpublished: last.and_then(|status| hand_over(cell, status, tries).err()),
+                unheld,
             }))
         }
         Recovery::Waits => Begun::Waits(role),
@@ -1677,6 +1682,7 @@ where
                     parking,
                     foreign,
                     unpublished,
+                    unheld,
                 } = *ended;
                 // An end `begin` reached with its vetting step uncalled: where the step's drop unwound, that
                 // unwind's exit replaces the end's, and the refused open keeps its cause.
@@ -1689,6 +1695,8 @@ where
                     Release::Unconnected => Err(transport),
                 };
                 let retiring = matches!(exit, Exit::Retire(_)) && role == Some(Role::Fresh);
+                let parks_named = (!retiring && unheld.is_none()).then_some(starting);
+                let parks_on = unheld.or((retiring || foreign).then_some(starting));
                 break 'ended Unstopped {
                     exit,
                     open: Opening::Refused(cause),
@@ -1696,8 +1704,8 @@ where
                     unpublished,
                     held,
                     store: Kept::Client(client),
-                    parks_on: (retiring || foreign).then_some(starting),
-                    parks_named: (!retiring).then_some(starting),
+                    parks_on,
+                    parks_named,
                     parking,
                 };
             }
@@ -2022,17 +2030,10 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     /// The custody for the caller's stop, or the transport where the phases took none.
     held: Result<Held<'s, 'a, 'm, P, D, T>, T>,
     store: Kept<'l, S, L, P>,
-    /// The status a park behind this end publishes as its parked status: the status of the turn that ended a
-    /// served tenure, or the `Starting` status for a request to retire of a fresh acquisition or of a bring-up
-    /// short of `Live`, for a retired role read behind another shard's name ([`Unbegun::foreign`]), and for a
-    /// served tenure whose duties hold no status link. A linked tenure that ended
-    /// ahead of its first recorded view has an ending status with no entry. `None` for every other end with no
-    /// served tenure, whose park publishes nothing as it begins.
     parks_on: Option<Status>,
     /// The status a park behind this end that began with none takes as its parked status at the one role read
     /// it judges, its first, where that read returns another shard's name on the
     /// volume this host still owns as active ([`parked`]).
-    /// `parks_named` holds `Some(starting)` in the [`Begun::Ended`] arm unless `retiring`, and `None` for every other end.
     /// When both `parks_on` and `parks_named` hold `Some(starting)`, the park began with `starting` for another shard's name.
     parks_named: Option<Status>,
     /// The role a park behind this end waits in. `None` for an end ahead of [`begin`] and for an end of [`begin`]
@@ -2148,6 +2149,10 @@ fn parked<S: Store, L: WatermarkLog>(
             && matches!(read, Ok((_, volume, record))
                 if volume_state(record, volume) != Err(VolumeMismatch::ForeignShard));
         if ends {
+            // `taken` means `cell` accepted this park's status, so any status still waiting belongs to the ending park.
+            if taken.get() {
+                let _ = cell.take();
+            }
             // Clearing `status` on this `RoleChanged` exit makes the park return `None` for its parked status.
             status.set(None);
         }

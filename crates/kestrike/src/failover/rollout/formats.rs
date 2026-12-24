@@ -36,7 +36,7 @@ pub enum Family {
     RecoveryBlock,
     /// A checkpoint unit of a slot on a cache volume.
     CheckpointUnit,
-    /// The store client's watermark log on the host.
+    /// The store client's watermark log on the host and the log's staged file beside it.
     Watermark,
     /// The signed attachment assignment.
     Assignment,
@@ -237,13 +237,14 @@ impl FormatSet {
     /// single-reach record, as the owner's bound bump does (`records::SHARD_SUCCESSOR_MAX`), so the range runs
     /// to format 4. [`compatible`] compares the builds' declared ranges, so it refuses a build that reads
     /// shard formats 2 and 3 only beside this one, in both directions, whatever the store holds.
+    /// This build declares shard formats 2 through 7 readable.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
             Family::ShardRecord => Versions {
                 reads: (
                     version(records::SHARD_VERSION),
-                    version(records::SINGLE_REACH_VERSION),
+                    version(records::WIDE_SINGLE_REACH_VERSION),
                 ),
                 writes: (
                     version(records::SHARD_VERSION),

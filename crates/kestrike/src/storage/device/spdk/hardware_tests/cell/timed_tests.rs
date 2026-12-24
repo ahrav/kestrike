@@ -67,7 +67,7 @@ impl Ops for Scripted {
             let outcome = match request.op {
                 Op::Get if self.filled.contains(&request.key) => Outcome::Hit,
                 Op::Get => Outcome::Miss,
-                Op::Fill => {
+                Op::Fill | Op::Replace => {
                     self.filled.push(request.key);
                     Outcome::Acked
                 }
@@ -465,7 +465,7 @@ impl<F: FnMut(u64, Request) -> Option<Outcome>> Ops for Replying<'_, F> {
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         ended.extend(self.pending.drain(..).map(|(id, op)| match op {
             Op::Get => (id, Outcome::Hit),
-            Op::Fill | Op::Invalidate => (id, Outcome::Acked),
+            Op::Fill | Op::Invalidate | Op::Replace => (id, Outcome::Acked),
         }));
     }
 }
@@ -563,7 +563,7 @@ fn a_cycle_whose_gets_miss_at_once_and_whose_fills_are_refused_at_once_is_cut() 
     for slots in [1, 2] {
         let (ended, samples) = replied(slots, 5_000_000, |_, request| match request.op {
             Op::Get => Some(Outcome::Miss),
-            Op::Fill | Op::Invalidate => Some(Outcome::Refused),
+            Op::Fill | Op::Invalidate | Op::Replace => Some(Outcome::Refused),
         });
         assert_eq!(ended, Err("starts-refused".to_owned()), "{slots} slots");
         let last = samples.last().unwrap();
@@ -574,7 +574,7 @@ fn a_cycle_whose_gets_miss_at_once_and_whose_fills_are_refused_at_once_is_cut() 
 
         let (ended, samples) = replied(slots, 5_000_000, |_, request| match request.op {
             Op::Get => Some(Outcome::Miss),
-            Op::Fill | Op::Invalidate => None,
+            Op::Fill | Op::Invalidate | Op::Replace => None,
         });
         assert!(ended.is_ok(), "{slots} slots: {ended:?}");
         let last = samples.last().unwrap();
@@ -1959,6 +1959,7 @@ fn an_idle_turn_takes_the_loop_s_two_readings_and_adds_no_busy_time() {
         busy: 0,
         idle: 50,
         hits: 1,
+        ..Turns::default()
     };
     assert_eq!(turns, idle);
     assert!(now.get() >= 1_000 + 50 * 100, "the idle polls took time");
@@ -1983,6 +1984,7 @@ fn a_busy_turn_reads_its_poll_its_settle_and_the_start_behind_it_to_the_microsec
         busy: 5,
         idle: 10,
         hits: 5,
+        ..Turns::default()
     };
     assert_eq!(turns, whole);
     assert_eq!(elapsed, turns.busy_us + start, "all but the first start");
@@ -2073,5 +2075,505 @@ fn a_planted_busy_share_matches_the_thread_s_schedstat_less_its_idle_turns() {
     assert!(
         (60..=90).contains(&share_pct),
         "a busy share of {share_pct}"
+    );
+}
+
+struct Tended<O, F> {
+    ops: O,
+    spend: F,
+}
+
+impl<O: Ops, F: FnMut()> Ops for Tended<O, F> {
+    const COMPOSED: bool = true;
+
+    fn prepare(&mut self, request: Request) {
+        self.ops.prepare(request);
+    }
+
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.ops.start(id, request)
+    }
+
+    fn poll(&mut self) {
+        self.ops.poll();
+    }
+
+    fn found(&self) -> bool {
+        self.ops.found()
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.ops.settle(ended);
+    }
+
+    fn maintain(&mut self) {
+        (self.spend)();
+    }
+}
+
+#[test]
+fn the_maintenance_call_stands_behind_the_reading_of_each_operation_that_ended_in_its_turn() {
+    let rows: Vec<Row> = (0..6).map(|key| row(None, Op::Fill, key)).collect();
+    let (read_us, cost_us) = (10, 700);
+    let run = |composed: bool| {
+        let mut inner = Scripted::new(3, &[]);
+        inner.now.set(1_000);
+        inner.step_us = 40;
+        let now = Rc::clone(&inner.now);
+        let (readings, calls) = (Cell::new(0u64), std::cell::RefCell::new(Vec::new()));
+        let mut clock = || {
+            readings.set(readings.get() + 1);
+            now.set(now.get() + read_us);
+            Some(now.get())
+        };
+        let mut samples = Vec::new();
+        let tape = (&rows[..], &CLASSES[..]);
+        let ended = match composed {
+            false => {
+                let take = &mut kept(&mut samples);
+                counted(&mut inner, &mut clock, tape, Mode::Closed, bounds(2), take)
+            }
+            true => {
+                let spend = || {
+                    calls.borrow_mut().push(now.get());
+                    now.set(now.get() + cost_us);
+                };
+                let (mut ops, take) = (Tended { ops: inner, spend }, &mut kept(&mut samples));
+                counted(&mut ops, &mut clock, tape, Mode::Closed, bounds(2), take)
+            }
+        };
+        let (_, turns) = ended.expect("the rows end");
+        (turns, samples, readings.get(), calls.into_inner())
+    };
+    let (plain, unmaintained, base, none) = run(false);
+    assert_eq!((plain.maintained, plain.maintain_us, none.len()), (0, 0, 0));
+    let (turns, samples, readings, calls) = run(true);
+    assert_eq!(calls.len() as u64, plain.idle + plain.busy);
+    assert_eq!(turns.maintained, calls.len() as u64);
+    assert_eq!(turns.maintain_us, turns.maintained * (cost_us + read_us));
+    assert_eq!(readings, base + 2 * turns.maintained);
+    let ended = |samples: &[Sample]| -> Vec<(Op, u64, Outcome)> {
+        let read = samples.iter();
+        read.map(|sample| (sample.op, sample.key, sample.outcome))
+            .collect()
+    };
+    assert_eq!(ended(&samples), ended(&unmaintained));
+    assert_eq!(samples.len(), 6);
+    for sample in &samples {
+        let behind = calls.iter().find(|&&start| start >= sample.end_us);
+        let start = *behind.expect("a call stands behind each end");
+        assert!(
+            sample.end_us < start,
+            "{sample:?} ends at the call's start reading {start}"
+        );
+        for &start in &calls {
+            let span = start..=start + cost_us + read_us;
+            let inside = [sample.intended_us, sample.start_us, sample.end_us];
+            assert!(
+                inside.iter().all(|at| !span.contains(at)),
+                "{sample:?} {start}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_busy_turn_s_time_leaves_the_maintenance_call_out() {
+    let (poll, settle, start, cost_us) = (7, 30, 5, 1_000);
+    let now = Cell::new(1_000);
+    let mut plain = Planted::new(|us| now.set(now.get() + us), 3, (poll, settle, start));
+    let (_, base) = turned(&mut plain, &mut || Some(now.get()), 1_200);
+    assert_eq!((base.busy, base.idle), (5, 10));
+    assert_eq!(base.busy_us, 4 * (poll + settle + start) + poll + settle);
+
+    let now = Cell::new(1_000);
+    let ops = Planted::new(|us| now.set(now.get() + us), 3, (poll, settle, start));
+    let spend = || now.set(now.get() + cost_us);
+    let mut ops = Tended { ops, spend };
+    let until_us = 1_200 + 14 * cost_us;
+    let (_, turns) = turned(&mut ops, &mut || Some(now.get()), until_us);
+    assert_eq!(
+        (turns.busy, turns.idle, turns.hits),
+        (base.busy, base.idle, base.hits)
+    );
+    assert_eq!(turns.maintained, 15);
+    assert_eq!(turns.maintain_us, turns.maintained * cost_us);
+    assert_eq!(turns.busy_us, base.busy_us);
+}
+
+struct Loading {
+    refused: Vec<(u64, bool)>,
+    flights: Vec<(u64, Request)>,
+    polls: u64,
+    started: Vec<(u64, u64)>,
+    ended_refused: Vec<(u64, u64)>,
+}
+
+impl Loading {
+    fn refuses(&mut self, key: u64, at_start: bool) -> bool {
+        let found = (self.refused.iter()).position(|&refused| refused == (key, at_start));
+        found.map(|at| self.refused.remove(at)).is_some()
+    }
+}
+
+impl Ops for Loading {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.started.push((request.key, self.polls));
+        if self.refuses(request.key, true) {
+            self.ended_refused.push((request.key, self.polls));
+            return Some(Outcome::Refused);
+        }
+        self.flights.push((id, request));
+        None
+    }
+
+    fn poll(&mut self) {
+        self.polls += 1;
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        for (id, request) in std::mem::take(&mut self.flights) {
+            let outcome = match self.refuses(request.key, false) {
+                true => {
+                    self.ended_refused.push((request.key, self.polls));
+                    Outcome::Refused
+                }
+                false => Outcome::Acked,
+            };
+            ended.push((id, outcome));
+        }
+    }
+}
+
+struct Loaded {
+    ended: Result<u64, String>,
+    samples: Vec<Sample>,
+    started: Vec<(u64, u64)>,
+    ended_refused: Vec<(u64, u64)>,
+    calls: Vec<u64>,
+}
+
+fn loaded(refused: &[(u64, bool)], composed: bool, cut_us: u64) -> Loaded {
+    let rows: Vec<Row> = (0..4).map(|key| row(None, Op::Fill, key)).collect();
+    let mut ops = Loading {
+        refused: refused.to_vec(),
+        flights: Vec::new(),
+        polls: 0,
+        started: Vec::new(),
+        ended_refused: Vec::new(),
+    };
+    let (now, calls) = (Cell::new(1_000u64), std::cell::RefCell::new(Vec::new()));
+    let mut clock = || {
+        now.set(now.get() + 10);
+        Some(now.get())
+    };
+    let filling = Bounds {
+        filling: true,
+        cut_us,
+        ..bounds(2)
+    };
+    let mut samples = Vec::new();
+    let tape = (&rows[..], &CLASSES[..]);
+    let (ended, ops) = match composed {
+        false => {
+            let take = &mut kept(&mut samples);
+            let ended = run(&mut ops, &mut clock, tape, Mode::Closed, filling, take);
+            (ended, ops)
+        }
+        true => {
+            let mut tended = Tended {
+                ops,
+                spend: || calls.borrow_mut().push(now.get()),
+            };
+            let take = &mut kept(&mut samples);
+            let ended = run(&mut tended, &mut clock, tape, Mode::Closed, filling, take);
+            (ended, tended.ops)
+        }
+    };
+    Loaded {
+        ended: ended.map_err(|cut| cut.what),
+        samples,
+        started: ops.started,
+        ended_refused: ops.ended_refused,
+        calls: calls.into_inner(),
+    }
+}
+
+#[test]
+fn a_composition_starts_a_refused_fill_of_load_again_behind_the_next_poll_and_its_maintenance_call()
+{
+    let once = [(1, true), (2, false)];
+    let Loaded {
+        ended,
+        samples,
+        started,
+        ended_refused,
+        calls,
+    } = loaded(&once, true, 1_000_000);
+    assert!(ended.is_ok(), "{ended:?}");
+    let of = |key: u64| -> Vec<Outcome> {
+        let rows = samples.iter().filter(|sample| sample.key == key);
+        rows.map(|sample| sample.outcome).collect()
+    };
+    assert_eq!(of(0), [Outcome::Acked]);
+    assert_eq!(of(1), [Outcome::Refused, Outcome::Acked]);
+    assert_eq!(of(2), [Outcome::Refused, Outcome::Acked]);
+    assert_eq!(of(3), [Outcome::Acked]);
+    for key in [1, 2] {
+        let tries: Vec<u64> = (started.iter().filter(|(started, _)| *started == key))
+            .map(|&(_, polls)| polls)
+            .collect();
+        assert_eq!(tries.len(), 2, "{key}: {started:?}");
+        let refusals: Vec<u64> = (ended_refused.iter().filter(|(ended, _)| *ended == key))
+            .map(|&(_, polls)| polls)
+            .collect();
+        assert_eq!(refusals.len(), 1, "{key}: {ended_refused:?}");
+        assert!(
+            tries[1] > refusals[0],
+            "{key}: a poll stands between the refusal and the second start: {started:?} {ended_refused:?}"
+        );
+        let rows: Vec<&Sample> = samples.iter().filter(|row| row.key == key).collect();
+        let between = |call: &u64| rows[0].end_us < *call && *call < rows[1].start_us;
+        assert!(calls.iter().any(between), "{key}: {calls:?}");
+    }
+    assert!(samples.iter().all(|row| row.intended_us == row.start_us));
+
+    let Loaded { ended, samples, .. } = loaded(&[(1, true)], false, 1_000_000);
+    assert_eq!(ended, Err("load: fill of key 1 refused".to_owned()));
+    assert_eq!(
+        samples.last().map(|row| (row.key, row.outcome)),
+        Some((1, Outcome::Refused))
+    );
+    let Loaded { ended, .. } = loaded(&[(2, false)], false, 1_000_000);
+    assert_eq!(ended, Err("load: fill of key 2 refused".to_owned()));
+
+    let ever: Vec<(u64, bool)> = vec![(3, true); 4096];
+    let Loaded {
+        ended,
+        samples,
+        started,
+        ..
+    } = loaded(&ever, true, 3_000);
+    assert_eq!(ended, Err("limit".to_owned()));
+    let tries = started.iter().filter(|(key, _)| *key == 3).count();
+    let refused = samples.iter().filter(|row| row.outcome == Outcome::Refused);
+    assert!(tries > 2 && refused.count() == tries, "{started:?}");
+}
+
+#[test]
+fn a_fill_of_load_that_ends_error_cuts_a_composition_as_it_cuts_a_run_with_none() {
+    struct Erring(Vec<(u64, Request)>);
+    impl Ops for Erring {
+        fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+            self.0.push((id, request));
+            None
+        }
+
+        fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+            let outcome = |key: u64| match key {
+                1 => Outcome::Error,
+                _ => Outcome::Acked,
+            };
+            ended.extend(
+                self.0
+                    .drain(..)
+                    .map(|(id, request)| (id, outcome(request.key))),
+            );
+        }
+    }
+    let rows: Vec<Row> = (0..4).map(|key| row(None, Op::Fill, key)).collect();
+    let filling = Bounds {
+        filling: true,
+        ..bounds(2)
+    };
+    for composed in [false, true] {
+        let mut now = 1_000;
+        let mut clock = || {
+            now += 10;
+            Some(now)
+        };
+        let (tape, mut samples) = ((&rows[..], &CLASSES[..]), Vec::new());
+        let take = &mut kept(&mut samples);
+        let ended = match composed {
+            false => run(
+                &mut Erring(Vec::new()),
+                &mut clock,
+                tape,
+                Mode::Closed,
+                filling,
+                take,
+            ),
+            true => {
+                let mut ops = Tended {
+                    ops: Erring(Vec::new()),
+                    spend: || {},
+                };
+                run(&mut ops, &mut clock, tape, Mode::Closed, filling, take)
+            }
+        };
+        let cut = ended.map_err(|cut| cut.what);
+        assert_eq!(
+            cut,
+            Err("load: fill of key 1 error".to_owned()),
+            "{composed}"
+        );
+    }
+}
+
+fn tended_loop(
+    rows: &[Row],
+    mode: Mode,
+    filling: bool,
+    refused: &[(u64, bool)],
+    call_us: u64,
+) -> (Result<(u64, Turns), String>, u64, Vec<u64>) {
+    let ops = Loading {
+        refused: refused.to_vec(),
+        flights: Vec::new(),
+        polls: 0,
+        started: Vec::new(),
+        ended_refused: Vec::new(),
+    };
+    let (now, calls) = (Cell::new(1_000u64), std::cell::RefCell::new(Vec::new()));
+    let mut clock = || {
+        now.set(now.get() + 10);
+        Some(now.get())
+    };
+    let mut tended = Tended {
+        ops,
+        spend: || {
+            calls.borrow_mut().push(now.get());
+            now.set(now.get() + call_us);
+        },
+    };
+    let bounds = Bounds {
+        filling,
+        ..bounds(1)
+    };
+    let mut samples = Vec::new();
+    let take = &mut kept(&mut samples);
+    let tape = (rows, &CLASSES[..]);
+    let ended = counted(&mut tended, &mut clock, tape, mode, bounds, take);
+    (ended.map_err(|cut| cut.what), now.get(), calls.into_inner())
+}
+
+#[test]
+fn a_composed_loop_closes_at_its_last_reading_behind_the_last_maintenance_call() {
+    let fill = [row(None, Op::Fill, 0)];
+    let (ended, last_reading, calls) = tended_loop(&fill, Mode::Closed, true, &[], 5_000);
+    let (end_us, turns) = ended.expect("the loop ends");
+    assert_eq!(calls.len(), 1, "one turn, one call");
+    assert_eq!(
+        turns.maintain_us, 5_010,
+        "the call and the reading behind it"
+    );
+    assert_eq!(end_us, last_reading, "the reading behind the last call");
+    assert_eq!(end_us, calls[0] + 5_010);
+    assert!(end_us - 1_010 >= turns.maintain_us);
+
+    let until_us = 3_000;
+    let cycle = Mode::Cycle { until_us };
+    let (ended, last_reading, calls) = tended_loop(&fill, cycle, false, &[], 5_000);
+    let (end_us, turns) = ended.expect("the cycle ends");
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0] < until_us && until_us < last_reading, "{calls:?}");
+    assert_eq!(end_us, last_reading, "the call that crossed the cutoff");
+    assert!(end_us - 1_010 >= turns.maintain_us);
+}
+
+#[test]
+fn a_composed_filling_loop_under_a_cutoff_cuts_at_a_refused_fill_and_starts_none_again() {
+    let closed: Vec<Row> = (0..4).map(|key| row(None, Op::Fill, key)).collect();
+    let open: Vec<Row> = (0..4)
+        .map(|key| row(Some(key * 5), Op::Fill, key))
+        .collect();
+    let cycle = Mode::Cycle { until_us: 900_000 };
+    let replay = Mode::Open {
+        begin_us: 1_000,
+        until_us: Some(900_000),
+    };
+    for (rows, mode) in [(&closed, cycle), (&open, replay)] {
+        for (key, at_start) in [(1, true), (2, false)] {
+            let (ended, _, _) = tended_loop(rows, mode, true, &[(key, at_start)], 0);
+            assert_eq!(
+                ended.map(|(end_us, _)| end_us),
+                Err(format!("load: fill of key {key} refused")),
+                "{mode:?} {key} {at_start}"
+            );
+        }
+    }
+    let (ended, _, _) = tended_loop(&closed, Mode::Closed, true, &[(1, true), (2, false)], 0);
+    assert!(ended.is_ok(), "a mode with no cutoff starts each again");
+}
+
+#[test]
+fn a_composed_cycle_at_its_barren_second_ahead_of_a_maintenance_call_cuts_and_makes_no_call() {
+    struct Refusing<'c>(&'c Cell<u64>);
+    impl Ops for Refusing<'_> {
+        fn start(&mut self, _id: u64, _request: Request) -> Option<Outcome> {
+            Some(Outcome::Refused)
+        }
+
+        fn settle(&mut self, _ended: &mut Vec<(u64, Outcome)>) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+    let rows = [row(None, Op::Fill, 0)];
+    let cycle = Mode::Cycle { until_us: u64::MAX };
+    let run = |moved: Option<(u64, u64)>| {
+        let (now, read, settles) = (Cell::new(1_000u64), Cell::new(0u64), Cell::new(0u64));
+        let calls = std::cell::RefCell::new(Vec::new());
+        let mut clock = || {
+            read.set(read.get() + 1);
+            let at = match moved {
+                Some((reading, at)) if reading == read.get() => at,
+                _ => now.get() + 10,
+            };
+            now.set(at);
+            Some(at)
+        };
+        let mut tended = Tended {
+            ops: Refusing(&settles),
+            spend: || calls.borrow_mut().push(read.get()),
+        };
+        let bounds = Bounds {
+            cut_us: u64::MAX,
+            ..bounds(1)
+        };
+        let mut samples = Vec::new();
+        let take = &mut kept(&mut samples);
+        let tape = (&rows[..], &CLASSES[..]);
+        let ended = counted(&mut tended, &mut clock, tape, cycle, bounds, take);
+        let ended = ended.map(drop).map_err(|cut| cut.what);
+        (ended, now.get(), calls.into_inner(), settles.get())
+    };
+    let cut = Err("starts-refused".to_owned());
+    let (ended, last_us, calls, _) = run(None);
+    assert_eq!(ended, cut);
+    assert!(calls.len() > 2, "{}", calls.len());
+    let barren_us = last_us - 1_000_000;
+    let ahead_of_the_second_call = calls[1];
+    let (ended, last_us, calls, settles) =
+        run(Some((ahead_of_the_second_call, barren_us + 1_000_000)));
+    assert_eq!(ended, cut);
+    assert_eq!(
+        last_us,
+        barren_us + 1_000_000,
+        "the loop ends at that reading"
+    );
+    assert_eq!(
+        (calls.len(), settles),
+        (1, 2),
+        "no call behind a reading at the barren second"
+    );
+    let behind_the_second_poll = ahead_of_the_second_call - 1;
+    let (ended, last_us, calls, settles) =
+        run(Some((behind_the_second_poll, barren_us + 1_000_000)));
+    assert_eq!(ended, cut);
+    assert_eq!(last_us, barren_us + 1_000_000);
+    assert_eq!(
+        (calls.len(), settles),
+        (1, 1),
+        "no settle and no call behind a poll's reading at the barren second"
     );
 }
