@@ -944,6 +944,20 @@ fn stop_runs_its_words_and_reads_the_end_record_they_left() {
         assert!(!said.contains("End {"), "{word} {counts:?} {held}: {said}");
         fs::remove_file(&end).unwrap();
     }
+    let sizes: String = (3..153).map(|size| format!("{size}kB:0,")).collect();
+    let many = [ten, six, ten].map(|count| format!("{sizes}{count}"));
+    let many = [many[0].as_str(), many[1].as_str(), many[2].as_str()];
+    end_record(&planted, ("serve", A), many, "PortStop", false);
+    let (status, said) = stop(&ended);
+    assert_eq!(status, Some(1), "a record of 152 page sizes");
+    let uncut = format!("{freed}the release held: END format=1 word=serve run={A} ");
+    let cut = said.strip_prefix("kestrike-client: ");
+    let cut = cut.and_then(|line| line.strip_suffix("...\n"));
+    assert!(
+        cut.is_some_and(|line| line.len() == 1024 && line.starts_with(&uncut)),
+        "{said}"
+    );
+    fs::remove_file(&end).unwrap();
     plant(A);
     let unready = fs::read_to_string(&planted)
         .unwrap()
@@ -1093,7 +1107,15 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
             "kestrike-client: the mappings: {record:?}: the file holds no line of the format this build reads and writes\n"
         );
         refused(step, &state, &record, &unversioned);
+        let unformed = format!(
+            "kestrike-client: the mappings: {record:?}: the file is no regular file, is longer than a mappings file may be, or holds bytes that are no UTF-8\n"
+        );
+        fs::write(&record, [b'f', 0xff, b'\n']).unwrap();
+        refused(step, &state, &record, &unformed);
         fs::remove_file(&record).unwrap();
+        fs::create_dir(&record).unwrap();
+        refused(step, &state, &record, &unformed);
+        fs::remove_dir(&record).unwrap();
         let stood = plant();
         let left = |what: &str| assert_eq!(files(&state), stood, "{step}: {what}");
         let absent = dir.join("absent/mappings");
