@@ -3,7 +3,7 @@
  "version": 1,
  "contracts": {
   "report": {"path": "failover/report/contract.json", "schema": 6, "sha256": "765835b23cf3d532a088a83ac4dded2f9a6feb8216394782e77d4d0b7ed5a5d4"},
-  "status": {"path": "failover/report/status_contract.json", "schema": 4, "sha256": "5dc840bac702f3bcd08503b3bfa40860d1d8d87048260b27d968b2b0d96a188f"}
+  "status": {"path": "failover/report/status_contract.json", "schema": 4, "sha256": "1cc36c3098313d9ec44026dd6c6c705b65ad0ae0a2411e66591616bca96f3601"}
  },
  "routes": ["ownership", "recovery", "standby-capacity", "store", "device", "control-plane", "network", "telemetry", "deploy"],
  "rows": [

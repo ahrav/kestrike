@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 56 |
+| Revision | 57 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -181,15 +181,18 @@
   shard whose record names the old host standby, its owner serves. The directory edit does not end that role: a
   host reads its role from the shard record (`host/recover.rs`), so while the old host's processes run it stays the
   named standby. Its takeover commits only behind the zone loop's fence mark of the owner: a detach event of the
-  owner's host with no instance, behind the owner's ended entry on the shard's active volume record. The loop starts
+  owner's host with no instance, behind the owner's ended entry on the shard's active volume record, and only while
+  every other host of that record but the standby reads gone or marked as well. The loop starts
   a fence, the end of the owner's live attach, only behind a nomination of a standby it reads live (`Zone::fences` in
   `failover/zone_loop/plan.rs`): before the edit, while the loop reads the old host live, a nomination can start a
   fence and the takeover can commit behind its mark, which makes the retired host an owner. Once the host reads
   `retired`, the loop reads it lost (`host_evidence` in `failover/zone_loop/evidence.rs`) and starts no new fence
   behind it. A fence whose end the loop already wrote still runs to its mark (`Zone::fences`, its `Ended` arm, reads
   no standby's verdict), the retirement removes no mark already written, and behind that mark the old host's takeover
-  commits. So the old host's takeover refuses `Unfenced` at step 1 with no write (`Check::Unfenced` of `Takeover::run`) only for a
-  shard whose owner's latest entry on the active volume record is a live attach, with no ended entry and no mark.
+  commits once no other host of the record holds a live attach or an unmarked ended entry. So the old host's takeover
+  is sure to refuse `Unfenced` at step 1 with no write (`Check::Unfenced` of `Takeover::run`) only for a
+  shard whose owner's latest entry on the active volume record is a live attach, with no ended entry and no mark:
+  another host's live or unmarked entry refuses it too, and the loop can end and mark that entry at any tick.
   The target proof and the read after the stop read the active volume record of each shard whose record names the
   old host standby for that entry. Where the owner's latest entry reads ended or marked, do not retire the host: keep
   its processes stopped until the loop has enrolled another standby for that shard or the takeover has settled, and
@@ -232,8 +235,8 @@
   host standby, their takeover on a nomination refuses `Unfenced` where the owner's latest entry on the active
   volume record is a live attach with no ended entry and no mark, since the loop reads a retired host lost and starts
   no fence behind it, and the shard keeps a standby that cannot act until the loop enrolls another. A fence whose end
-  the loop wrote before the retirement still runs to its mark, and behind that mark their takeover commits and makes
-  the retired host an owner, so this step retires no host whose volume reads show such an entry. Once the production gate
+  the loop wrote before the retirement still runs to its mark, and behind that mark and those of the record's other
+  displaced hosts their takeover commits and makes the retired host an owner, so this step retires no host whose volume reads show such an entry. Once the production gate
   opens, the loop ends the host's remaining live attaches outside the owner and standby roles
   (`TBD - BLOCKS EXECUTION` on this tree).
 - **Timeout:** the wait above, then one tick, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
