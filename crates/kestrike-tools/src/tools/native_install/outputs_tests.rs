@@ -442,3 +442,26 @@ fn named_output_prints_the_name_of_a_record_and_refuses_a_file_of_another_form()
     let reason = refusal(named_output(absent.as_os_str()));
     assert!(reason.starts_with(&head), "{reason}");
 }
+
+#[test]
+fn a_record_of_one_mebibyte_is_read_and_one_byte_more_is_refused_by_the_record_s_name() {
+    let tree = tree("outputs-bound");
+    let line = format!("Output: {UNNAMED}\n");
+    let filled = |size: usize| format!("{line}{}", "n".repeat(size - line.len()));
+    let record = tree.record("wide", &filled(1 << 20));
+    assert_eq!(named_output(record.as_os_str()), Ok(format!("{UNNAMED}\n")));
+    assert_eq!(tree.answer(), Ok(String::new()));
+    tree.record("wide", &filled((1 << 20) + 1));
+    let shown = record.display();
+    assert_eq!(
+        refusal(named_output(record.as_os_str())),
+        format!("reading {shown} failed: it holds more than 1048576 bytes")
+    );
+    assert_eq!(
+        refusal(tree.answer()),
+        format!(
+            "reading the install record {shown} failed, so every output stays: it holds more \
+             than 1048576 bytes"
+        )
+    );
+}

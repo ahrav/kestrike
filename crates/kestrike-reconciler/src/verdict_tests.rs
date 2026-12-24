@@ -637,7 +637,6 @@ fn the_binary_names_neither_the_state_directory_nor_the_table_in_or_ahead_of_its
         rest.split_once("\n}\n").expect(opening).0
     };
     let entry = body("\nfn main() -> ExitCode {\n");
-    let (ahead, _) = entry.split_once("match command {").expect("the dispatch");
     let command = body("\nfn verdict(service: &Service) -> u8 {\n");
     let init = body("\nfn init(service: &Service) -> u8 {\n");
     let run = body("\nfn run(service: &Service) -> u8 {\n");
@@ -649,10 +648,7 @@ fn the_binary_names_neither_the_state_directory_nor_the_table_in_or_ahead_of_its
     ];
     for (name, opener) in opened {
         assert!(opener.contains(name), "no opener names {name}");
-        assert!(
-            !ahead.contains(name),
-            "fn main ahead of its dispatch: {name}"
-        );
+        assert!(!entry.contains(name), "fn main: {name}");
         assert!(!command.contains(name), "fn verdict: {name}");
     }
 }
