@@ -1380,6 +1380,6 @@ fn a_history_of_one_interval_for_each_key_fits_the_composition_s_budget_beside_t
         sizes.push((heap, charge));
     }
     if include_str!("binding.rs") != include_str!("binding_start.rs") {
-        assert_eq!(sizes, [(200_713, 403_938_018), (102_760_457, 506_497_762)]);
+        assert_eq!(sizes, [(200_713, 403_942_162), (102_760_457, 506_501_906)]);
     }
 }

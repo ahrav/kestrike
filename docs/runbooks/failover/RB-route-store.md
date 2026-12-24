@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 10 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
 | Entry conditions | A store alarm fired. |
 | Global abort | A step would write a store record or reset a watermark. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. How a built decoder reaches a host with no such install: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -178,7 +178,12 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 ## A record that does not decode
 
 `store-unread` reads only the count of shards with the blocker `StoreUnavailable`; neither the row nor the sealed
-status names the record or tells a decode failure from a failed read. `status.json` does: each such shard row
+status names the record or tells a decode failure from a failed read. The row tickets on the sixth consecutive
+status that counts such a shard. Its firing ends at a status that counts none, and it fires again only once 30
+consecutive statuses have counted none (`again` of the row in `failover/report/alarms.json`): a count that
+returns sooner resumes the ended firing and raises no second ticket, and another shard that becomes unread inside
+those 30 statuses raises no ticket of its own, since the row reads the zone's count. `status.json` names the
+record: each such shard row
 reads `state` `Unobserved`, `source` `Store` and an `error` that names the store error, `Codec(...)` for bytes that
 do not decode, `Unavailable` for a read that failed and `Absent` for a census slot with no shard record or for a
 shard whose active, spare or later-generation replacement volume has no record.
