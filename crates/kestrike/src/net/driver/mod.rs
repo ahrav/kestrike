@@ -358,7 +358,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 opened |= router.signal(clients, at, Signal::Heard, now_us);
             }
             let state = clients[at].state();
-            // THE ROWS' WORD: a poll writes a member of its endpoint's row with a datagram it accepted, with a frame it left unsent because its session's send sequence was spent, which it counts among the dropped, or by leaving the session's state other than it found it, and by nothing else.
+            // THE ROWS' WORD: a poll writes a member of its endpoint's row with a datagram it accepted, with a datagram it dropped or a frame it left unsent because its session's send sequence was spent, each of which it counts among the dropped, or by leaving the session's state other than it found it, and by nothing else.
             let wrote = report.accepted > 0 || report.dropped > 0 || state != began;
             // A negative control's planted defect: the poll sets no word.
             #[cfg(test)]

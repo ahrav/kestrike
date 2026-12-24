@@ -48,7 +48,7 @@ pub(crate) struct PortRead {
 struct Turns {
     /// The engine's counters as the last finished turn left them, recorded ahead of that turn's terminals; absent until one has recorded them.
     engine: Option<driver::Counters>,
-    /// One row for each endpoint, in endpoint order, as the last finished turn left them, written with that turn's counters; no row until a turn has recorded them. NO ROW IS ALLOCATED BEHIND THE START: the capacity is the count of endpoints the shell was made for, and a report writes within it.
+    /// One row for each endpoint, in endpoint order, as the last finished turn left them: written with the counters of the last turn that could have changed one, and kept by every turn since; no row until a turn has recorded them. NO ROW IS ALLOCATED BEHIND THE START: the capacity is the count of endpoints the shell was made for, and a report writes within it.
     peers: Vec<PeerRow>,
     /// The client port's counts and their instant, as the last look that wrote them left them.
     port: PortRead,
@@ -92,9 +92,9 @@ impl Shell {
 
     /// Records a polling turn's report: the driver's counters as the turn left them, `rows`, the driver's row of each endpoint in endpoint order where the turn could have changed one and `None` where the driver's word said that none changed, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
     ///
-    /// Rows that are given replace the rows of the turn before whole, under the one take of the lock that writes the counters, and a report with none keeps the rows it holds, which the driver's word says are the turn's. So a read finds the rows and the counters of one turn. NO ROW IS ALLOCATED BEHIND THE START: the write stays within the storage the shell was made with, and a row past the count of endpoints the shell was made for is dropped. A driver gives one row for each of its endpoints, which are the configuration's clients, so no report of a runtime holds such a row.
+    /// Rows that are given replace the rows of the turn before whole, under the one take of the lock that writes the counters, and a report with none keeps the rows it holds, which the driver's word says are the turn's. So each read finds what one finished turn left. NO ROW IS ALLOCATED BEHIND THE START: the write stays within the storage the shell was made with, and a row past the count of endpoints the shell was made for is dropped. A driver gives one row for each of its endpoints, which are the configuration's clients, so no report of a runtime holds such a row.
     ///
-    /// THE REPORT STANDS INLINE IN THE TURN: the counters are some hundreds of bytes that the turn sums in registers. Inline, the turn stores them once, under the lock; out of line it stores them to its stack and this function copies them again, which an idle turn pays in every pass. The compiler keeps a function with a trait object's parameter out of line by itself, so the attribute forces it.
+    /// THE REPORT STANDS INLINE IN THE TURN: the counters are some hundreds of bytes that the turn sums in registers. Inline, the turn stores them once, under the lock; out of line it stores them to its stack and this function copies them again, which an idle turn pays in every pass. With the rows' trait object among its parameters the compiler left this function out of line at the turn's call, so the attribute forces it.
     #[inline(always)]
     pub(crate) fn report(
         &self,

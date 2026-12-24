@@ -616,7 +616,7 @@ fn the_rows_word_history() {
     });
 }
 
-/// THE ROWS' WORD reads false in each turn that could have changed no row. The case rejects a word that is set at every signal the session policy is shown, which reads true in every turn beside a dark endpoint, and one that a turn's receive or its passed time sets.
+/// THE ROWS' WORD reads false beside a dark endpoint in each turn that neither decides an action nor ends an opening, and in each idle turn behind the READYs. The case rejects a word that is set at every signal the session policy is shown, which reads true in every turn beside a dark endpoint, and one that a turn's receive or its passed time sets.
 #[test]
 fn the_rows_word_reads_false_beside_a_dark_endpoint_and_in_each_idle_turn() {
     the_rows_word_history();

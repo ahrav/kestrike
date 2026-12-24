@@ -4,7 +4,7 @@ Read this before you link the hosted client into a service, or change a file und
 
 ## What the hosted client is
 
-A service calls `start(Config)` once in its process, takes a `Handle` for each thread, submits gets, puts and invalidates, reads one `Completion` for each request, and ends with `Runtime::stop`. The calls and the types they return stand in `kestrike::native::hosted`, a completion's `Outcome` among them. The engine's and the bring-up's own types that `Config`, the counters and a start's report carry keep their own paths: `ClientConfig`, `FetchReport` and `AdmissionRefusals` under `kestrike::net`, `PoolSpec`, `HugepageSize` and `NodeMask` under `kestrike::storage`, and the bring-up's `Stage`, `Release` and `DmaPolicy` under `kestrike::native`. `Release` is the bring-up's alias with one parameter, the error type of its caller's own stage, and `StageRefusal::release` and `StopReport::release` hold it as `Release<Infallible>`: a hosted client's stage holds no device beside the port and refuses nothing. This guide writes the bring-up's stage as `bringup::Stage`, apart from the start's own `Stage`. No public type of the hosted client has a generic parameter or a lifetime.
+A service calls `start(Config)` once in its process, takes a `Handle` for each thread, submits gets, puts and invalidates, reads one `Completion` for each request, and ends with `Runtime::stop`. The calls and the types they return stand in `kestrike::native::hosted`, a completion's `Outcome` among them. The engine's and the bring-up's own types that `Config`, the counters and a start's report carry keep their own paths: `ClientConfig`, `FetchReport` and `AdmissionRefusals` under `kestrike::net`, the values of an endpoint's row, `SessionObserved`, `SessionState` and `ActiveSession`, under `kestrike::net` as well, with `Shard` and `Tenure` under `kestrike::net::ownership`, `PoolSpec`, `HugepageSize` and `NodeMask` under `kestrike::storage`, and the bring-up's `Stage`, `Release` and `DmaPolicy` under `kestrike::native`. `Release` is the bring-up's alias with one parameter, the error type of its caller's own stage, and `StageRefusal::release` and `StopReport::release` hold it as `Release<Infallible>`: a hosted client's stage holds no device beside the port and refuses nothing. This guide writes the bring-up's stage as `bringup::Stage`, apart from the start's own `Stage`. No public type of the hosted client has a generic parameter or a lifetime.
 
 Three parts do the work:
 
@@ -76,7 +76,7 @@ Dropping a `Runtime` stops it the same way and discards the report. A service th
 
 Nothing stops the runtime for a service. The stop runs only where ordinary code calls `stop` or drops the `Runtime`: a signal that ends the process, `std::process::exit`, a `Runtime` kept in a `static` and a panic in a build whose panics abort each end the process with no stop, so the release does not run and the port's stop is not proven. A service takes its manager's signal in a handler or a waiting thread of its own, leaves its loop, and calls `stop` from the frame that owns the `Runtime`; the runtime installs no signal handler. A process that is the first of its PID namespace takes no default action for `SIGTERM`, so there the manager's stop arrives only through such a handler.
 
-Behind a stop, completions, the clock and the counters stay readable through any handle. A `Lent` and a `Completion` held across the stop stay valid, and a `put` through that `Lent` is refused `Stopped`. Behind a proven stop every ticket answers, so a service finishes by taking or waiting on each ticket it holds and dropping each loan and completion it holds, and never by waiting for `entries_in_use` to read zero: an entry whose request the polling thread held at the stop stays occupied for the life of the handle ([Counters](#counters)).
+Behind a stop, completions, the clock, the counters and the endpoints' rows stay readable through any handle. A `Lent` and a `Completion` held across the stop stay valid, and a `put` through that `Lent` is refused `Stopped`. Behind a proven stop every ticket answers, so a service finishes by taking or waiting on each ticket it holds and dropping each loan and completion it holds, and never by waiting for `entries_in_use` to read zero: an entry whose request the polling thread held at the stop stays occupied for the life of the handle ([Counters](#counters)).
 
 ### `StartError`
 
@@ -311,6 +311,7 @@ impl Handle {                       // Send + Sync + Clone
     pub fn wait(&self, ticket: Ticket) -> Taken;
     pub fn cancel(&self, ticket: Ticket) -> bool;
     pub fn counters(&self) -> Counters;
+    pub fn peers(&self, rows: &mut [PeerRow]) -> usize;
 }
 impl Lent {
     pub fn write(&mut self, bytes: &[u8]) -> bool;
@@ -319,7 +320,7 @@ impl Lent {
 }
 ```
 
-A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded; `counters` also takes the lock of the engine's last report, for one copy. `wait` alone blocks, and no longer than its request's deadline. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
+A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded; `counters` also takes the lock of the polling thread's last report, for one copy, and `peers` takes that lock alone. `wait` alone blocks, and no longer than its request's deadline. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
 
 ### The clock and a deadline
 
@@ -713,7 +714,7 @@ An opening under way refuses no work of the session that is still active: a get,
 
 "A serving successor that lacks the old session, a loading owner, a held start and no owner all stay silent on it. A held start may have exited. Only a new READY shows the successor: another boot nonce at no lower tenure on restart. The client cannot distinguish the other three. Set your deadline. The runtime promises no time to service."
 
-The `Handle` reads no READY, boot nonce or tenure to a service, and its counters carry no session generation. "With the old session up locally, its route unchanged and no put ending `Unknown`, if cancel decides every get before its wait, even after its first frame was taken, the client need not reconnect."
+The `Handle` shows a service the READY's boot nonce, shard and tenure in the endpoint's row ([The peer rows](#the-peer-rows)), as the last finished turn left it, and its counters carry no session generation. "With the old session up locally, its route unchanged and no put ending `Unknown`, if cancel decides every get before its wait, even after its first frame was taken, the client need not reconnect."
 
 The session policy opens again with backoff after an opening ends failed, and on silence, on a lost session and on a route that stopped admitting the tenure. Its two values are fields of this `Config`, `backoff_ceiling_us` and `silence_floor_us`, and `start` refuses either outside the policy's own bound, ahead of any native step ([Fields](#fields)). Every opening the policy starts uses the base flow in both directions. Under its per-peer silence rule, a dead flow does not register as silence while another flow from that peer delivers datagrams. The policy's module states the rule, its limits and the conditions under which the client serves again.
 
@@ -783,7 +784,7 @@ Give every client of a service the same slot order, count, key function and decl
 
 ### The client port's counts
 
-The seven members behind `late_results` are the client port's: five allowance counts, the port's count of missed frames, and the instant of the read they are of. The contract's words on them stand here in quotation marks, and a sentence outside them is this guide's. On the native port `rx_missed` is always absent: the port makes no call of the device's basic statistics and reads no other count in that one's place. That is no sign of zero missed frames. The count is withheld because the safety of its read is not established.
+The seven members behind `strangers` are the client port's: five allowance counts, the port's count of missed frames, and the instant of the read they are of. The contract's words on them stand here in quotation marks, and a sentence outside them is this guide's. On the native port `rx_missed` is always absent: the port makes no call of the device's basic statistics and reads no other count in that one's place. That is no sign of zero missed frames. The count is withheld because the safety of its read is not established.
 
 **Each count by itself.** "An unsupported or failed count is `None`; it neither hides its neighbors nor keeps its older number. Only a measured zero is `Some(0)`. An allowance name not found on this port stays missing for the runtime's life." The port looks an allowance name up at a read until one lookup concludes, and reads by the ID it found from then on: "once" is one conclusive lookup in an initialization of the port's driver. A lookup concludes with the ID, or with the library's answer that the port lists no such name, and that name then stays missing. A lookup that fails for any other cause concludes nothing: the count reads missing at that read and the name is looked up again at the next. A re-initialization of the driver, which a recovery of the port runs, lets the IDs go; in the snapshot a recovery ends the port's counts all the same. `EnaPort::allowances`, the read of all five or none, fetches by ID only where all five IDs were found; a name whose lookup has not concluded is looked up again at that read, which is no fetch.
 
