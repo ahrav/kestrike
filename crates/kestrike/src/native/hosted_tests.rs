@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{self, Hooks, Plant, Process, Steps, hosted_guarded, hosted_started};
-use super::dataplane_tests::mappings;
+use super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::hosted::{
     ACCEPTS, Counts, Credential, Failure, Free, Given, Kind, Locked, PrincipalKey, START_WORDS,
     Slot, Start, StartError, Step, Stream, Streams, Unserved, check, credential as credential_of,
@@ -2577,13 +2577,18 @@ fn the_mappings_file_s_rule_judges_the_file_whose_bytes_a_start_decodes() {
 /// owner's inventory, a controller beside the interface, is refused by the
 /// controller's line, and a controller's alone by that line and the
 /// interface's. A file that records neither device is no mappings to the
-/// reader, whose own line refuses it ahead of the rule. Each refused start
+/// reader, whose own line refuses it ahead of the rule. So is a client's
+/// inventory that is whole but for one well-formed value the mappings read
+/// refuses, the ENI's address outside its subnet or a group MAC as the
+/// ENI's or as a next hop's: the reader's line names the field. Each
+/// refused start
 /// gives its locks back, so with a wait of no time the client's own
 /// inventory, written at the same entry, is admitted behind them in the
 /// same directories, and is the inventory the start is given.
 ///
 /// The case rejects a rule that stands in the linked start alone, one that
-/// reads the controller alone, and one that refuses every inventory.
+/// reads the controller alone, one that refuses every inventory, and a
+/// start whose read takes those three values by structure alone.
 #[test]
 fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_behind_it() {
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
@@ -2620,6 +2625,11 @@ fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_b
     std::fs::write(&entry, neither).unwrap();
     let read = "the mappings: Format(\"device\")".to_owned();
     assert_eq!(admit().map(drop), Err(read), "neither device");
+    for (from, to, field) in REFUSED_VALUES {
+        written_with(&entry, from, to);
+        let read = format!("the mappings: Format({field:?})");
+        assert_eq!(admit().map(drop), Err(read), "{field}");
+    }
     mappings(false).write(&entry).unwrap();
     let (_locks, given, _) = admit().expect("the client's inventory, behind the refused starts");
     assert_eq!(given, mappings(false), "the start is given its inventory");

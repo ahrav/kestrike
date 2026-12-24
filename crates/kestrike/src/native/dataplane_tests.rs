@@ -68,6 +68,32 @@ pub(super) fn mappings(volume: bool) -> Mappings {
     }
 }
 
+/// One text of the client's inventory that [`mappings`] makes, replaced so that the mappings read refuses the
+/// record for a well-formed value: (the text, its replacement, the field the read names). The rows are the
+/// ENI's address at `198.51.100.5`, outside the inventory's `10.0.1.0/24`, the ENI's MAC as the group MAC
+/// `01:00:5e:90:10:01`, and the next hop's MAC with its group bit set.
+pub(super) const REFUSED_VALUES: [(&str, &str, &str); 3] = [
+    ("eni.ipv4=10.0.1.5\n", "eni.ipv4=198.51.100.5\n", "eni.ipv4"),
+    (
+        "eni.mac=0a:11:22:33:44:55\n",
+        "eni.mac=01:00:5e:90:10:01\n",
+        "eni.mac",
+    ),
+    ("@0a:00:00:00:01:01", "@0b:00:00:00:01:01", "eni.next_hops"),
+];
+
+/// Writes the client's inventory at `entry` with its one `from` replaced by `to`.
+pub(super) fn written_with(entry: &std::path::Path, from: &str, to: &str) {
+    mappings(false).write(entry).unwrap();
+    let text = std::fs::read_to_string(entry).unwrap();
+    assert_eq!(
+        text.matches(from).count(),
+        1,
+        "premise: the inventory holds {from:?} once: {text}"
+    );
+    std::fs::write(entry, text.replace(from, to)).unwrap();
+}
+
 /// An owner's environment may attach its controller and its ENI, a client's its ENI alone.
 #[test]
 fn the_environment_allows_exactly_the_recorded_devices() {
