@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use super::*;
-use crate::chaos_harness::tests::{absent, wait_gone};
+use crate::chaos_harness::tests::{absent, childless, wait_gone};
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 
@@ -1017,6 +1017,7 @@ fn a_command_that_closes_its_streams_and_runs_on_is_killed_at_the_deadline() {
     let (code, out, err) = stand.probe_in(&["identity"], &[], Duration::from_secs(2));
     let cause = "reach: id ran past the probe's 2 s\n";
     assert_eq!((code, out.as_str(), err.as_str()), (2, "", cause));
+    assert!(childless(), "the probe left a command unreaped");
     assert!(
         absent(&stand.file("pid")),
         "the command was killed and reaped"

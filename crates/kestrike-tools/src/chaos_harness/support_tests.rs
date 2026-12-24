@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use crate::process::{Held, answered};
 use crate::restart::{rerun, started_again, watcher_answered};
 
 pub(crate) const STARTED: &str = "KESTRIKE_CHAOS_HARNESS_ALONE";
@@ -46,6 +47,11 @@ pub(crate) fn wait_gone(pid: &str) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     gone(pid)
+}
+
+pub(crate) fn childless() -> bool {
+    let any = answered(libc::P_ALL, 0, libc::WNOHANG | libc::__WNOTHREAD);
+    matches!(any, Ok(Held::Gone))
 }
 
 /// `alone` returns true in the process that runs the case `name` of `module` alone, and starts that
