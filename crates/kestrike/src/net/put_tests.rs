@@ -6129,7 +6129,8 @@ fn reused_while_draining(scene: &mut Scene<'_, '_>, held: &[CommandToken], label
 /// An upload whose first PUT ERROR a full reply ring dropped still holds its
 /// wire slot while its write drains; the answer its client's resent CANCEL
 /// draws frees the slot once sent: the replayed terminal while the retained
-/// row lasts, and `UnknownOutcome` after it expired. A GET of the same peer
+/// row lasts, under the serial that CANCEL carried, and `UnknownOutcome`
+/// after it expired. A GET of the same peer
 /// on that slot at the next generation is then admitted while the ended
 /// fill still holds its write.
 #[test]
