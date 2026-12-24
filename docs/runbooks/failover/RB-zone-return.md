@@ -417,8 +417,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   batch, of a host within a batch or of the hosts of a cycle, read `holds.operator` in the current document
   and record it as read. Require an admitted tick as in step 2; on directory refusal start nothing and take
   its repair route.
-  On an admitted sample that sends the run back to step 1, start nothing and follow that step. After either
-  interruption, repeat step 2 once a fresh admitted sample reads true without calling for another read under
+  On an admitted sample that sends the run back to step 1, start nothing and follow that step. Where a fresh
+  document cannot be read, start nothing and stay paused as step 1 states. After any of these three
+  interruptions, repeat step 2 once a fresh admitted sample reads true without calling for another read under
   the lock.
   Keep already started hosts running. If any of this batch started,
   verify those hosts by step 4 and repeat step 2 again right before the next start. Order the remaining starts
