@@ -1,8 +1,4 @@
 #[path = "../src/fixture.rs"]
-#[allow(
-    dead_code,
-    reason = "the cases write the fixture files and call no cleanup of their own"
-)]
 mod fixture;
 
 #[path = "../../kestrike/src/scratch.rs"]
@@ -44,25 +40,23 @@ fn refused(config: &Path, case: &str) -> String {
     line.to_owned()
 }
 
-/// `member` is a path of members from the configuration's root. A stated word matches a whole word of the
-/// requirement, so `1` and `1000` match distinct bounds.
-fn assert_states(scratch: &Scratch, member: &[&str], value: Value, name: &str, states: &[&str]) {
+/// `member` is a path of members from the configuration's root.
+fn assert_requirement(
+    scratch: &Scratch,
+    member: &[&str],
+    value: Value,
+    name: &str,
+    requirement: &str,
+) {
     let config = scratch.config(|config| {
         let (last, parents) = member.split_last().unwrap();
         let holder = parents.iter().fold(config, |at, parent| &mut at[*parent]);
         holder[*last] = value;
     });
-    let line = refused(&config, name);
-    let opening = format!("zone configuration refused: {name}: ");
-    let requirement = line
-        .strip_prefix(&opening)
-        .unwrap_or_else(|| panic!("{name}: the line states no requirement: {line}"));
-    for stated in states {
-        let found = requirement
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .any(|word| word == *stated);
-        assert!(found, "{name}: {requirement:?} does not state {stated}");
-    }
+    assert_eq!(
+        refused(&config, name),
+        format!("zone configuration refused: {name}: {requirement}")
+    );
 }
 
 fn camel_case(member: &str) -> String {
@@ -74,147 +68,158 @@ fn camel_case(member: &str) -> String {
 }
 
 #[test]
-fn a_refused_zone_value_states_the_members_and_bounds_of_its_requirement() {
+fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
     let hold = |numerator: u32| json!({ "numerator": numerator, "denominator": 4 });
     let above_a_third = || json!(u64::MAX / 3 + 1);
-    let rows: [(&[&str], Value, &str, &[&str]); 24] = [
-        (&["name"], json!("US-EAST-1A"), "Name", &["`name`", "63"]),
+    let rows: [(&[&str], Value, &str, &str); 24] = [
+        (
+            &["name"],
+            json!("US-EAST-1A"),
+            "Name",
+            "`name` must be 1 to 63 bytes of ASCII lowercase letters, digits and `-`",
+        ),
         (
             &["owner", "window"],
             json!(0),
             "Bounds(Zero(Window))",
-            &["`owner`"],
+            "`owner` refused: Zero(Window)",
         ),
         (
             &["owner", "registrant_max"],
             json!(2),
             "PairCap",
-            &["`owner.registrant_max`", "3"],
+            "`owner.registrant_max` must be 3 or more",
         ),
         (
             &["replacement", "slots"],
             json!(1),
             "Layout(TooFewSlots { slots: 1 })",
-            &["`replacement`"],
+            "`replacement` refused: TooFewSlots { slots: 1 }",
         ),
         (
             &["fresh_periods"],
             json!(1),
             "FreshPeriods",
-            &["`fresh_periods`", "2"],
+            "`fresh_periods` must be 2 or more",
         ),
         (
             &["silent_periods"],
             json!(3),
             "SilentPeriods",
-            &["`silent_periods`", "`fresh_periods`"],
+            "`silent_periods` must be above `fresh_periods`",
         ),
         (
             &["loss_ticks"],
             json!(1),
             "LossTicks",
-            &["`loss_ticks`", "2"],
+            "`loss_ticks` must be 2 or more",
         ),
-        (&["tick_us"], json!(10), "TickFloor", &["`tick_us`", "1000"]),
+        (
+            &["tick_us"],
+            json!(10),
+            "TickFloor",
+            "`tick_us` must be at least 1000",
+        ),
         (
             &["tick_us"],
             json!(10_000_001),
             "Tick",
-            &["`tick_us`", "`report_period_us`"],
+            "`tick_us` must be at most `report_period_us`",
         ),
         (
             &["stopped_dwell_us"],
             json!(600_000_000),
             "Dwell(StoppedDwellUs)",
-            &["`stopped_dwell_us`", "`standby_target_us`"],
+            "`stopped_dwell_us` must be below `standby_target_us`",
         ),
         (
             &["impaired_dwell_us"],
             json!(600_000_000),
             "Dwell(ImpairedDwellUs)",
-            &["`impaired_dwell_us`", "`standby_target_us`"],
+            "`impaired_dwell_us` must be below `standby_target_us`",
         ),
         (
             &["absent_ticks"],
             json!(61),
             "Dwell(AbsentTicks)",
-            &["`absent_ticks`", "`tick_us`", "`standby_target_us`"],
+            "`absent_ticks` less one, times `tick_us`, must be below `standby_target_us`",
         ),
         (
             &["loss_ticks"],
             json!(61),
             "Dwell(LossTicks)",
-            &["`loss_ticks`", "`tick_us`", "`standby_target_us`"],
+            "`loss_ticks` less one, times `tick_us`, must be below `standby_target_us`",
         ),
         (
             &["attach_stuck_us"],
             json!(30_000_000),
             "AttachStuck",
-            &["`attach_stuck_us`", "`attach_settle_us`"],
+            "`attach_stuck_us` must be above `attach_settle_us`",
         ),
         (
             &["detach_settle_us"],
             json!(120_000_000),
             "DetachSettle",
-            &["`detach_settle_us`", "120000000"],
+            "`detach_settle_us` must be above 120000000",
         ),
         (
             &["detach_settle_us"],
             above_a_third(),
             "FenceBound",
-            &["`detach_settle_us`", "3"],
+            "`detach_settle_us` times 3 must fit 64 bits",
         ),
         (
             &["debt_max_us"],
             json!(300_000_000),
             "DebtMax",
-            &["`debt_max_us`", "`detach_settle_us`"],
+            "`debt_max_us` must be above `detach_settle_us`",
         ),
         (
             &["create_backoff_max_us"],
             json!(59_999_999),
             "Backoff",
-            &["`create_backoff_max_us`", "`create_backoff_us`"],
+            "`create_backoff_max_us` must be at least `create_backoff_us`",
         ),
         (
             &["create_attempts_max"],
             json!(u32::MAX),
             "CreateAttempts",
-            &["`create_attempts_max`", "4294967295"],
+            "`create_attempts_max` must be below 4294967295",
         ),
-        (&["host_hold"], hold(4), "HostHold", &["`host_hold`", "1"]),
+        (
+            &["host_hold"],
+            hold(4),
+            "HostHold",
+            "`host_hold` must be below 1",
+        ),
         (
             &["population_cap"],
             json!(u64::MAX),
             "PopulationCap",
-            &["`population_cap`", "4096"],
+            "`population_cap` must be at most 4096",
         ),
         (
             &["calls_per_tick"],
             json!(4),
             "Calls",
-            &["`calls_per_tick`", "`enroll_inflight_max`"],
+            "`calls_per_tick` must be above `enroll_inflight_max`",
         ),
         (
             &["report_period_us"],
             above_a_third(),
             "Overflow",
-            &["`fresh_periods`", "`silent_periods`", "`report_period_us`"],
+            "`fresh_periods` and `silent_periods`, each times `report_period_us`, must fit 64 bits",
         ),
         (
             &["silent_periods"],
             json!(60),
             "Silence",
-            &[
-                "`silent_periods`",
-                "`report_period_us`",
-                "`standby_target_us`",
-            ],
+            "`silent_periods` times `report_period_us` must be below `standby_target_us`",
         ),
     ];
     let scratch = Scratch::new("refusal-words");
-    for (member, value, name, states) in rows {
-        assert_states(&scratch, member, value, name, states);
+    for (member, value, name, requirement) in rows {
+        assert_requirement(&scratch, member, value, name, requirement);
     }
 }
 
@@ -251,13 +256,15 @@ fn a_zero_value_states_the_member_the_file_gave_it_under() {
     ];
     let scratch = Scratch::new("refusal-zero");
     for member in members {
-        let zero = match member {
-            "host_hold" => json!({ "numerator": 0, "denominator": 4 }),
-            _ => json!(0),
-        };
         let name = format!("Zero({})", camel_case(member));
-        let stated = format!("`{member}`");
-        assert_states(&scratch, &[member], zero, &name, &[&stated, "0"]);
+        let (zero, requirement) = match member {
+            "host_hold" => (
+                json!({ "numerator": 0, "denominator": 4 }),
+                "both terms of `host_hold` must be above 0".to_owned(),
+            ),
+            _ => (json!(0), format!("`{member}` must be above 0")),
+        };
+        assert_requirement(&scratch, &[member], zero, &name, &requirement);
     }
 }
 

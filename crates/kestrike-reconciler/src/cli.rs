@@ -88,7 +88,9 @@ fn check(args: &[String]) -> Result<Command, String> {
 ///
 /// # Errors
 ///
-/// A message naming an unknown command, or stating the expected `--config <file>` for any other refused shape.
+/// `parse` names unknown commands and reports that `--help` and `-h` must appear alone. For empty input or
+/// malformed `init`, `run`, or `verdict` arguments, it reports the expected `--config <file>`. It forwards errors
+/// from `check`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let Some(command) = args.first() else {
         return Err("expected `--config <file>` after the command".to_owned());

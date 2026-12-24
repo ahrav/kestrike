@@ -128,3 +128,33 @@ fn a_key_file_under_the_staged_watermark_s_name_is_refused_ahead_of_the_sweep_an
     assert_eq!(refused.to_string(), refusal("status_key", &state));
     assert_eq!(fs::read(&key).unwrap(), before);
 }
+
+#[test]
+fn an_input_whose_walk_fails_behind_the_lock_is_refused_by_its_label_and_its_path() {
+    let scratch = Scratch::new("aliased-unread");
+    let path = configured(&scratch, |_, _| {});
+    let state = scratch.path().join("state");
+    let service = load(&path).expect("each input passes its own checks");
+    let locked = LockedState::open(&state).unwrap();
+    assert!(service.outside(&locked).is_ok());
+    let missing = "No such file or directory (os error 2)";
+    let inputs = [
+        ("status.key", "status key file"),
+        ("directory.json", "directory file"),
+    ];
+    for (name, label) in inputs {
+        let file = scratch.path().join(name);
+        fs::remove_file(&file).unwrap();
+        let refused = service.outside(&locked).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            format!("{label}: {}: {missing}", file.display())
+        );
+    }
+    fs::remove_file(&path).unwrap();
+    let refused = service.outside(&locked).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        format!("configuration file: {missing}")
+    );
+}
