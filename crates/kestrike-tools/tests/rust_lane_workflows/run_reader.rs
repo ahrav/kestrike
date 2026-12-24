@@ -1,4 +1,4 @@
-use super::workflow::{self, job_lane_commands, lane_commands};
+use super::workflow::{self, job_lane_commands, lane_commands, own_lane_commands};
 use super::{FIRST, FOLDED, OPEN, SECOND, fis};
 
 const SECOND_START: &str = "two run values start the lane fis";
@@ -964,6 +964,36 @@ fn a_run_value_that_names_the_lane_script_in_another_form_than_a_plain_call_is_r
             command(&two(sound)),
             Ok(Some("bash scripts/rust-lane.sh fis".to_owned())),
             "{sound:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lane_that_starts_in_another_job_than_its_own_is_refused() {
+    let job =
+        |name: &str, command: &str| format!("  {name}:\n    steps:\n      - run: {command}\n");
+    let fis = "bash scripts/rust-lane.sh fis";
+    let quint = "bash scripts/rust-lane.sh quint";
+    let own = format!("jobs:\n{}{}", job("fis", fis), job("quint-shard", quint));
+    let read = own_lane_commands(&[&own]).expect("each lane starts in its own job");
+    assert_eq!(
+        read.iter().collect::<Vec<_>>(),
+        [("fis", fis), ("quint", quint)]
+    );
+    for (moved, refusal) in [
+        (
+            format!("jobs:\n{}{}", job("hardware", fis), job("fis", "true")),
+            "the lane fis starts in the job hardware, where the job fis runs it",
+        ),
+        (
+            format!("jobs:\n{}", job("quint", quint)),
+            "the lane quint starts in the job quint, where the job quint-shard runs it",
+        ),
+    ] {
+        assert_eq!(
+            own_lane_commands(&[&moved]).err().as_deref(),
+            Some(refusal),
+            "{moved}"
         );
     }
 }

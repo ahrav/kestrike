@@ -851,23 +851,34 @@ fn unread_mention(text: &str) -> Option<&str> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    Any,
+    Job(&'a str),
+    Own,
+}
+
 pub fn lane_commands(text: &str) -> Result<Keyed, String> {
-    commands(&[text], None)
+    commands(&[text], Place::Any)
 }
 
 pub fn job_lane_commands(text: &str, job: &str) -> Result<Keyed, String> {
-    commands(&[text], Some(job))
+    commands(&[text], Place::Job(job))
+}
+
+pub fn own_lane_commands(texts: &[&str]) -> Result<Keyed, String> {
+    commands(texts, Place::Own)
 }
 
 #[track_caller]
 pub fn checkout_lane_commands() -> Keyed {
-    match commands(&[&read(WORKFLOW), &read(HARDWARE_WORKFLOW)], None) {
+    match own_lane_commands(&[&read(WORKFLOW), &read(HARDWARE_WORKFLOW)]) {
         Ok(commands) => commands,
         Err(refusal) => panic!("the workflows' lane steps: {refusal}"),
     }
 }
 
-fn commands(texts: &[&str], job: Option<&str>) -> Result<Keyed, String> {
+fn commands(texts: &[&str], place: Place<'_>) -> Result<Keyed, String> {
     let mut commands = Keyed::default();
     for value in texts.iter().flat_map(|text| run_values(text)) {
         if let Some(refusal) = value.refusal.filter(|refusal| UNPLACED.contains(refusal)) {
@@ -876,7 +887,7 @@ fn commands(texts: &[&str], job: Option<&str>) -> Result<Keyed, String> {
                 value.text
             ));
         }
-        if job.is_some_and(|job| job != value.job) {
+        if matches!(place, Place::Job(job) if job != value.job) {
             continue;
         }
         let mut calls = lane_calls(&value.text);
@@ -904,6 +915,13 @@ fn commands(texts: &[&str], job: Option<&str>) -> Result<Keyed, String> {
         let Some(lane) = lane else {
             continue;
         };
+        if matches!(place, Place::Own) && value.job != runner(lane) {
+            return Err(format!(
+                "the lane {lane} starts in the job {}, where the job {} runs it",
+                value.job,
+                runner(lane)
+            ));
+        }
         let command = value
             .command()
             .map_err(|refusal| format!("the step of the lane {lane}: {refusal}"))?;
