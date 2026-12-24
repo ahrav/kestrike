@@ -458,6 +458,12 @@ pub(crate) fn held_dir_with(
         Ok(_) => return Err(Cut::new("state-directory: the owner lock holds another")),
         Err(error) => return Err(Cut::new(format!("state-directory {:?}", error.kind()))),
     }
+    let named = super::owner::dir_identity(dir);
+    match named.and_then(|named| Ok(named == state_of(lock)?)) {
+        Ok(true) => {}
+        Ok(false) => return Err(Cut::new("state-directory: the owner lock holds another")),
+        Err(error) => return Err(Cut::new(format!("state-directory {:?}", error.kind()))),
+    }
     resolved();
     state_admitted(dir, held)?;
     Ok(held.to_owned())
@@ -619,15 +625,6 @@ pub(crate) fn finish_by(
 }
 
 pub(crate) type Teardown = (Environment, BufferArena<TestPlatform>);
-
-/// When `idle` is false, `released_when` keeps the environment and arena alive because a driver may still access the arena or a registration may have retained native state.
-pub(crate) fn released_when(idle: bool, pair: Teardown) -> Option<Teardown> {
-    if idle {
-        return Some(pair);
-    }
-    std::mem::forget(pair);
-    None
-}
 
 /// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
 /// `start_by` also sets `unstopped` where `register` fails with an error whose `retained` flag is set.

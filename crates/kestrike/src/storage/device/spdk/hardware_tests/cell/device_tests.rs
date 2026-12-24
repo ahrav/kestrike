@@ -2882,6 +2882,32 @@ fn the_admission_reads_the_owner_and_the_mode_of_the_directory_it_returns() {
     }
 }
 
+#[test]
+fn the_admission_refuses_another_directory_that_stands_at_the_locked_directory_s_name() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (state, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+    super::owner_tests::private(&state);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let named = std::fs::canonicalize(&state).unwrap();
+    let at_its_name = held_dir(&lock, &state);
+    std::fs::rename(&state, &aside).unwrap();
+    super::owner_tests::private(&state);
+    let replaced = held_dir(&lock, &state);
+    std::fs::remove_dir(&state).unwrap();
+    std::fs::rename(&aside, &state).unwrap();
+    let put_back = held_dir(&lock, &state);
+    let another = Cut::new("state-directory: the owner lock holds another");
+    assert_eq!(
+        [at_its_name, replaced, put_back],
+        [Ok(named.clone()), Err(another), Ok(named)],
+        "the locked directory at its name, another directory at that name, the locked directory put back"
+    );
+}
+
 fn identity_of(root: &Path) -> String {
     identity(&std::fs::File::open(root).unwrap()).unwrap().1
 }
@@ -6318,6 +6344,64 @@ fn the_owner_s_stop_with_and_without_the_latch() {
             false => assert_eq!(again, Ok(()), "the lock is free behind the idle rig's stop"),
         }
     }
+}
+
+#[test]
+fn finish_ends_the_environment_ahead_of_the_arena_s_release_and_names_each_end_that_fails() {
+    use super::device::finish_by;
+    use crate::storage::PoolKind;
+    let plan = plan();
+    let unfinished = || Err("the environment stayed unfinished".to_owned());
+    let held = || Err("the arena stayed held".to_owned());
+    let rows = [
+        ("both end", Ok(()), Ok(()), true),
+        (
+            "the environment's end fails",
+            unfinished(),
+            unfinished(),
+            false,
+        ),
+        ("a buffer stays held", Ok(()), held(), false),
+        ("the kernel refuses the unmap", Ok(()), held(), true),
+    ];
+    for (row, end, finished, unmaps) in rows {
+        let platform = TestPlatform::heap(4096);
+        let log = platform.log();
+        if row == "the kernel refuses the unmap" {
+            platform.fail_at(Fail {
+                op: Op::Unmap,
+                ordinal: 1,
+                code: crate::storage::os::OsCode(libc::EBUSY),
+                region: None,
+            });
+        }
+        let arena = plan.shape.arena(platform);
+        if row == "a buffer stays held" {
+            std::mem::forget(arena.acquire(PoolKind::ReceiveWrite).unwrap());
+        }
+        let mut ends = Vec::new();
+        let pair = (crate::native::Environment::detached(), arena);
+        let found = finish_by(pair, |env| {
+            ends.push(log.calls(Op::Unmap).len());
+            drop(env);
+            end
+        });
+        let unmapped = !log.calls(Op::Unmap).is_empty();
+        assert_eq!(
+            (found, ends, unmapped),
+            (finished, vec![0], unmaps),
+            "(the finish, the unmap calls at each end of the environment, an unmap call behind it), {row}"
+        );
+    }
+    let device = include_str!("device.rs");
+    let finish = &device[device.find("pub(crate) fn finish(").unwrap()..];
+    let finish = &finish[..finish.find("\n}\n").unwrap()];
+    let body = finish.split_once(" {\n").map(|(_, body)| body);
+    assert_eq!(
+        body,
+        Some("    finish_by((env, arena), unbound)"),
+        "{finish}"
+    );
 }
 
 /// Each source module of `mod.rs` is `pub(super)` and each test module private, and each item a sibling owner names

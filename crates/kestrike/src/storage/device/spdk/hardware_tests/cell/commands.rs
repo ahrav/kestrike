@@ -12,8 +12,8 @@ use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{
-    Spdk, Teardown, authorities, cell_arena, finish, held_dir, no_iommu_allowed, released_when,
-    reported, state_of, unbound,
+    Spdk, Teardown, authorities, cell_arena, finish, held_dir, no_iommu_allowed, reported,
+    state_of, unbound,
 };
 use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
@@ -1737,18 +1737,19 @@ fn tenure(
     parted && served
 }
 
-/// `tenure_stopped_by` calls `finish` exactly once with the environment and arena when `idle` is true; otherwise it returns `Stopped::Unproven`.
+/// When `idle` is false, `tenure_stopped_by` suppresses destruction of `pair` because the driver's stop is unproven.
 pub(crate) fn tenure_stopped_by(
     idle: bool,
     pair: Teardown,
     finish: impl FnOnce(Teardown) -> Result<(), String>,
 ) -> Stopped {
-    match released_when(idle, pair) {
-        None => Stopped::Unproven("a driver's stop is unproven".to_owned()),
-        Some(pair) => match finish(pair) {
-            Ok(()) => Stopped::Clean,
-            Err(unfinished) => Stopped::Unfinished(unfinished),
-        },
+    if !idle {
+        std::mem::forget(pair);
+        return Stopped::Unproven("a driver's stop is unproven".to_owned());
+    }
+    match finish(pair) {
+        Ok(()) => Stopped::Clean,
+        Err(unfinished) => Stopped::Unfinished(unfinished),
     }
 }
 

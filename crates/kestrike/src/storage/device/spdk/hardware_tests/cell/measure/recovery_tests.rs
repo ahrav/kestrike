@@ -92,10 +92,10 @@ fn driven_under(
         limit_us: u64::MAX,
         boot,
     };
-    let (mut io, mut custody) = (None, None);
-    let drive = || driven(&of, &mut io, (lock, env), &mut custody, |_| (), |_| None);
-    let ((lock, ended), _) = scripted(Vec::new(), observe, drive);
-    assert!(lock.is_some());
+    let mut io = None;
+    let mut lock = lock;
+    let drive = || driven(&of, &mut io, (&mut lock, env), |_| (), |_| None);
+    let (ended, _) = scripted(Vec::new(), observe, drive);
     ended
 }
 
