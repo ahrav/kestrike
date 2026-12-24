@@ -3481,7 +3481,7 @@ fn euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
+pub(super) fn private_base() -> std::path::PathBuf {
     let base = std::env::var_os("HOME")
         .map_or_else(
             || std::env::current_dir().unwrap(),
@@ -3489,7 +3489,11 @@ fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
         )
         .join(".tmp/kestrike-binder-tests");
     prepare_state_dir(&base, euid()).unwrap();
-    super::fixture::ReplayScratch::create(&fs::canonicalize(&base).unwrap(), name)
+    fs::canonicalize(&base).unwrap()
+}
+
+fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
+    super::fixture::ReplayScratch::create(&private_base(), name)
 }
 
 /// The controls' overflow user ID. `chown` treats `u32::MAX`, `(uid_t)-1`, as a request to keep a file's owner.

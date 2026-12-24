@@ -429,6 +429,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/bind/wc.rs",
+     "symbol": "pub fn check_wc_loaded",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/local_fs.rs",
+     "symbol": "pub(crate) fn local",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/bind/count.rs",
      "symbol": "pub(super) fn recount",
      "sha256": null
@@ -1829,6 +1839,8 @@
     }
    ],
    "alarms": [
+    "fence-foreign",
+    "fence-overdue",
     "retirement-parked-fresh",
     "retirement-requested"
    ],
@@ -1919,6 +1931,7 @@
    "alarms": [
     "instances-unread",
     "sources-unread",
+    "volumes-unread",
     "warm-up-unended"
    ],
    "status": "DRAFT",

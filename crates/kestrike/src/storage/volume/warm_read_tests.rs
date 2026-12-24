@@ -1545,7 +1545,20 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
                 reads[..3].iter().all(|(start, _)| *start >= region_start),
                 "the suffix blocks are read first: {reads:?}"
             );
-            assert_eq!(reads.len(), 3 + named.units as usize);
+            assert_eq!(
+                reads.len(),
+                5 + named.units as usize,
+                "three suffix blocks, each slot unit, and the tail's block and the block behind it once more: {reads:?}"
+            );
+            let issues = |lsn: u64| {
+                let at = region_start + lsn * IO_UNIT as u64;
+                reads.iter().filter(|read| read.0 == at).count()
+            };
+            assert_eq!(
+                [0, 1, 2].map(issues),
+                [1, 2, 2],
+                "block 1 holds the suffix's first hole: {reads:?}"
+            );
             assert_eq!(resident(storage), 2);
             assert_eq!(
                 units(storage).0,
@@ -1653,7 +1666,7 @@ fn aliased_open(
         )
     };
     relaunch_sourced(store, maintenance, source, |storage, volume, control| {
-        let (mut first, mut most) = (None, 0);
+        let (mut first, mut confirmed, mut most) = (None, false, 0);
         for at in 0..128u32 {
             if !volume.readiness().initializing() {
                 break;
@@ -1671,6 +1684,10 @@ fn aliased_open(
                 control.fault(token, Fault::CorruptSuccess);
                 first = Some((token, at + 4));
             }
+            if let (false, Some(&(token, _))) = (confirmed, reads.get(2)) {
+                control.fault(token, Fault::CorruptSuccess);
+                confirmed = true;
+            }
             let events = control.capture().events;
             let ended = |token| {
                 events.iter().any(|event| {
@@ -1680,7 +1697,10 @@ fn aliased_open(
             let held = reads.iter().filter(|&&(token, _)| !ended(token)).count();
             most = most.max(held);
         }
-        assert!(first.is_some(), "the open reads the shared range");
+        assert!(
+            first.is_some() && confirmed,
+            "the open reads the shared range for each suffix and the first hole once more"
+        );
         let report = volume.recovery_report().warm;
         let outcome = volume.metadata_outcome();
         let served = if outcome == MetadataOutcome::Open {
@@ -6700,8 +6720,11 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
             let starts = slot_starts(control);
             let read = |lsn: u64| starts.iter().filter(|&&start| start == at(lsn)).count();
             assert!(
-                (0..blocks).all(|lsn| read(lsn) == 1),
-                "case {case}: each block of the region is read once, alone: {starts:?}"
+                (0..blocks).all(|lsn| {
+                    let hole = lsn == 0 && faults.iter().all(|(start, _)| *start != at(0));
+                    read(lsn) == 1 + usize::from(hole)
+                }),
+                "case {case}: each block is read alone, the block of a first hole that its read returned twice: {starts:?}"
             );
             let refusal = LoadRefusal::Unreadable;
             assert_eq!(
