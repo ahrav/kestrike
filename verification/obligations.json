@@ -27299,6 +27299,7 @@
         "host::standby_tests::a_lost_enrollment_reply_is_settled_by_the_next_role_read",
         "failover::zone_loop::tests::replace::barrier::the_mark_binds_the_owner_s_looked_up_instance_and_the_retirement_ends_that_entry",
         "failover::zone_loop::tests::replace::barrier::a_relisting_under_an_operator_hold_writes_the_barrier_ahead_of_a_parked_flip",
+        "failover::zone_loop::tests::replace::barrier::a_second_relisting_under_an_operator_hold_writes_the_barrier_again_ahead_of_a_parked_flip",
         "failover::zone_loop::tests::replace::barrier::a_loop_waiting_ahead_of_the_fence_with_no_fence_writes_the_barrier_over_a_relisting_it_lists",
         "failover::zone_loop::tests::replace::barrier::version_moves_in_each_settle_period_raise_fence_at_the_bound_and_the_flip_follows_once_they_stop",
         "failover::zone_loop::tests::replace::barrier::a_version_moved_alone_in_each_settle_period_keeps_the_fence_s_start_and_raises_fence_at_its_first_bound",
