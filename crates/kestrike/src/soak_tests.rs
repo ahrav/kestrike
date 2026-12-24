@@ -426,7 +426,7 @@ fn leave_a_report_out<W: std::io::Write>(
     );
 }
 
-fn another_host_holds(registry: &crate::storage::gate_fixture::Control) {
+pub(crate) fn another_host_holds(registry: &crate::storage::gate_fixture::Control) {
     use crate::failover::evidence::Registrant;
     let mut registry = registry.borrow_mut();
     for entry in &mut registry.entries {
@@ -453,7 +453,7 @@ fn answer_from_the_quiesce(
     turns
 }
 
-fn another_holder() -> crate::failover::serving::Cause {
+pub(crate) fn another_holder() -> crate::failover::serving::Cause {
     use crate::failover::evidence::NotSole;
     use crate::failover::serving::{Cause, ReportTrigger};
     Cause::Report(ReportTrigger::new(NotSole::ForeignHolder).unwrap())
@@ -530,7 +530,7 @@ fn timed_out_beside(withdrawn: Option<crate::failover::serving::Cause>) -> Optio
     Some(SoakFailure::Receipt { error, withdrawn })
 }
 
-fn printed(failure: Option<SoakFailure>) -> String {
+pub(crate) fn printed(failure: Option<SoakFailure>) -> String {
     let reach = crate::failover::records::Reach::Shared;
     let failure = failure.map(|failure| (failure, reach));
     let (status, lines) =
@@ -572,7 +572,7 @@ fn a_receipt_line_that_fails_behind_a_withdrawal_in_its_wait_names_the_withdrawa
     assert_eq!(printed(soak.failure()), UNWRITTEN_BESIDE_ANOTHER_HOLDER);
 }
 
-struct Shut(std::rc::Rc<std::cell::Cell<bool>>);
+pub(crate) struct Shut(pub(crate) std::rc::Rc<std::cell::Cell<bool>>);
 
 impl std::io::Write for Shut {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {

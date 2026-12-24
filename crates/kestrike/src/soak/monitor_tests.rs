@@ -69,6 +69,7 @@ fn soak_of<'s, 'a>(
         }
         assert!(soak.published[n as usize].is_some());
     }
+    soak.witness_serving();
     soak.config.patience = B_READ;
     assert_eq!(soak.failure(), None);
     (soak, control)

@@ -763,10 +763,6 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.act()
         };
         self.poll_with(records.as_deref_mut());
-        if self.volume.window_basis() == Some(crate::storage::Basis::Record) {
-            self.witnesses.served |=
-                self.volume.authority_state() == crate::failover::serving::State::Serving;
-        }
         self.stepped += u32::from(!paused);
         if outcome.is_err() {
             self.refused += 1;
@@ -1286,6 +1282,15 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    /// Close polls preserve `witnesses.served`, so a run that first reaches `Serving` inside its close ends
+    /// `NeverServing`.
+    fn witness_serving(&mut self) {
+        if !self.closing {
+            self.witnesses.served |=
+                self.volume.authority_state() == crate::failover::serving::State::Serving;
+        }
+    }
+
     fn collect(&mut self, records: Option<&mut Renewal<'_>>, maintains: bool) {
         #[cfg(test)]
         if let Some(device) = &self.device {
@@ -1298,8 +1303,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let now = self.now();
         let mut events = std::mem::take(&mut self.events);
         self.volume.poll_storage(now, &mut events);
-        self.witnesses.served |=
-            self.volume.authority_state() == crate::failover::serving::State::Serving;
+        self.witness_serving();
         for event in events.drain(..) {
             match event {
                 ReadEvent::Chunk { op, chunk, .. } => {
@@ -1322,6 +1326,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.pause();
         }
         self.check_metadata(records);
+        // The replay inside `check_metadata` can take the authority to `Serving`.
+        self.witness_serving();
         self.live |= self.volume.readiness() == crate::storage::Readiness::Live;
         // Terminals retire obligations before the same boundary sweeps deadlines.
         self.overdue(now);

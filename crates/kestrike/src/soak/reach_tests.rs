@@ -5331,8 +5331,7 @@ fn a_report_basis_run_whose_last_reset_terminal_the_close_s_first_poll_collects_
 }
 
 #[test]
-fn on_the_report_basis_a_turn_that_reaches_serving_behind_its_poll_s_latch_leaves_the_mark_to_the_next_poll()
- {
+fn on_the_report_basis_a_turn_whose_replay_reaches_serving_sets_the_served_mark_itself() {
     let (storage, arena) = fixture();
     let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
     let volume = Volume::attach(
@@ -5363,12 +5362,161 @@ fn on_the_report_basis_a_turn_that_reaches_serving_behind_its_poll_s_latch_leave
         soak.volume.window_basis(),
         Some(crate::storage::Basis::Record)
     );
-    assert!(!soak.witnesses().served, "the turn latched no mark");
-    soak.poll();
-    assert!(serving(&soak), "premise: the authority still serves");
-    assert!(soak.witnesses().served, "the next poll latched the mark");
+    assert!(
+        soak.witnesses().served,
+        "the turn whose replay reached Serving set the mark"
+    );
     let ended = soak.close();
     assert_eq!(ended.failure, None);
+}
+
+type ReservingSoak<'s, 'a, W> = Soak<
+    's,
+    'a,
+    crate::storage::owner_fixture::TestPlatform,
+    crate::storage::gate_fixture::Reserving,
+    W,
+>;
+
+fn reserving<'s, 'a, W: std::io::Write>(
+    storage: &'s crate::storage::Storage<crate::storage::owner_fixture::TestPlatform>,
+    arena: &'a crate::storage::BufferArena<crate::storage::owner_fixture::TestPlatform>,
+    receipt: W,
+) -> (
+    ReservingSoak<'s, 'a, W>,
+    crate::storage::device::sim::SimControl,
+    crate::storage::gate_fixture::Control,
+    Rc<Cell<u64>>,
+) {
+    let (mut volume, control, registry) = crate::storage::gate_fixture::attach_reserving(
+        storage,
+        arena,
+        crate::storage::ServingAuthority::fixture(),
+    );
+    let now = Rc::new(Cell::new(0));
+    volume.set_serving_clock(Box::new(OwnerClock {
+        strategy: Strategy::Honest {
+            offset_us: 0,
+            error_us: 0,
+        },
+        now: Rc::clone(&now),
+    }));
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(storage, volume, reader, CONFIG, receipt);
+    soak.device = Some(control.clone());
+    (soak, control, registry, now)
+}
+
+const REPORT_PERIOD_US: u64 = 100;
+
+fn turns_to_serving<W: std::io::Write>(
+    soak: &mut ReservingSoak<'_, '_, W>,
+    clock: &Cell<u64>,
+    limit: usize,
+) -> usize {
+    let serving = crate::failover::serving::State::Serving;
+    let mut taken = 0;
+    while soak.volume.authority_state() != serving && taken < limit {
+        clock.set(clock.get() + REPORT_PERIOD_US);
+        let _ = soak.step();
+        taken += 1;
+    }
+    taken
+}
+
+#[test]
+fn on_the_report_basis_another_holder_s_report_at_the_first_poll_behind_serving_fails_the_run_withdrawn()
+ {
+    use crate::soak_tests::{Shut, another_holder, another_host_holds, printed};
+    let ended = |shut: bool| {
+        let storage = crate::storage::owner_fixture::heap_storage_on(512 << 10, 64 << 10);
+        let arena = crate::storage::gate_fixture::arena_with(16, 8);
+        let full = Rc::new(Cell::new(false));
+        let (mut soak, _control, registry, clock) =
+            reserving(&storage, &arena, Shut(Rc::clone(&full)));
+        let asked = registry.borrow().reports();
+        let taken = turns_to_serving(&mut soak, &clock, 400);
+        assert!(taken < 400, "premise: the run reaches Serving");
+        assert!(
+            registry.borrow().reports() > asked,
+            "premise: the turn that reached Serving left a Report at the driver"
+        );
+        another_host_holds(&registry);
+        soak.poll();
+        assert_eq!(
+            soak.volume.authority_withdrawal(),
+            Some(another_holder()),
+            "premise: the first poll behind Serving applied the other holder's Report"
+        );
+        if shut {
+            full.set(true);
+            soak.checkpoint();
+        }
+        let failure = soak.close().failure;
+        (failure, printed(failure))
+    };
+    let keep = "kestrike-soak: remedy: keep the receipt and the volume as they stand";
+    let (failure, lines) = ended(false);
+    assert_eq!(
+        failure,
+        Some(SoakFailure::Withdrawn {
+            cause: another_holder()
+        }),
+        "{lines}"
+    );
+    assert!(lines.contains(keep), "{lines}");
+    let (failure, lines) = ended(true);
+    let error = super::ReceiptError::of(&std::io::Error::from_raw_os_error(libc::ENOSPC));
+    assert_eq!(
+        failure,
+        Some(SoakFailure::Receipt {
+            error,
+            withdrawn: Some(another_holder())
+        }),
+        "{lines}"
+    );
+    assert!(lines.contains(keep), "{lines}");
+}
+
+#[test]
+fn a_report_basis_run_that_first_serves_inside_its_close_ends_never_serving_behind_the_close_s_second_poll()
+ {
+    use crate::storage::device::sim::QuiesceMode;
+    let storage = crate::storage::owner_fixture::heap_storage_on(512 << 10, 64 << 10);
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let turns = {
+        let (mut twin, _control, _registry, clock) = reserving(&storage, &arena, Vec::new());
+        turns_to_serving(&mut twin, &clock, 400)
+    };
+    assert!(
+        turns > 1 && turns < 400,
+        "premise: turn {turns} reaches Serving"
+    );
+    let storage = crate::storage::owner_fixture::heap_storage_on(512 << 10, 64 << 10);
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, control, registry, clock) = reserving(&storage, &arena, Vec::new());
+    let taken = turns_to_serving(&mut soak, &clock, turns - 1);
+    assert_eq!(taken, turns - 1);
+    assert!(
+        !soak.witnesses().served,
+        "premise: the last timed turn ends short of Serving"
+    );
+    clock.set(clock.get() + REPORT_PERIOD_US);
+    registry.borrow_mut().budget = Some(1);
+    control.set_quiesce(QuiesceMode::Reset);
+    let ended = soak.close();
+    let line = lifecycle(&ended.receipt);
+    assert_eq!(
+        registry.borrow().budget,
+        Some(0),
+        "premise: the close's first poll took the last answer, so its own Report stood at the device's stop: {line}"
+    );
+    assert!(
+        line.contains("\"reason_code\": \"opened fresh\""),
+        "premise: the close's first poll reached Live: {line}"
+    );
+    assert_eq!(ended.failure, Some(SoakFailure::NeverServing), "{line}");
+    assert!(line.contains("served: false"), "{line}");
 }
 
 fn remapped(setup: &crate::bind::authority_tests::Setup, serial: &str) {
