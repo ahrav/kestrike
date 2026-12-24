@@ -161,8 +161,10 @@ fn a_signal_recorded_as_the_wait_reads_the_leader_s_end_stops_the_group() {
 /// holds a running member. The first pause behind the TERM records a stop, as a signal that
 /// interrupts that pause does. Each later pause ahead of the KILL counts as a further pause of the
 /// grace, and a pass behind one answers that no member runs: a supervisor that waits the grace out
-/// behind the stop reaches its KILL and fails the count at once. The member writes to the null
-/// device, so one that a failed run leaves holds no stream of the test executable.
+/// behind the stop reaches its KILL and fails the count at once. The shell's job control is off,
+/// so that a shell which would give a background start a group of its own keeps the member in the
+/// leader's group. The member writes to the null device, so one that a failed run leaves holds no
+/// stream of the test executable.
 #[test]
 fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause() {
     let interrupt = Interrupt::new();
@@ -203,7 +205,7 @@ fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause(
     let command = words(&[
         "sh",
         "-c",
-        "trap '' TERM; sleep 600 > /dev/null 2>&1 & exit 6",
+        "set +m; trap '' TERM; sleep 600 > /dev/null 2>&1 & exit 6",
     ]);
     let request = Request {
         drain: true,

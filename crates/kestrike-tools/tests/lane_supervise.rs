@@ -737,7 +737,9 @@ fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped()
     let case = Case::new();
     let member = case.path("member.sh");
     crate::stand_in::executable_private(&member, MEMBER);
-    let leaving = "\"$SCRATCH/member.sh\" > /dev/null 2>&1 &\n\
+    // `set +m` keeps the member in the leader's group under a shell whose job control an exported
+    // `SHELLOPTS` turns on.
+    let leaving = "set +m\n\"$SCRATCH/member.sh\" > /dev/null 2>&1 &\n\
                    until [ -s \"$SCRATCH/member\" ]; do sleep 0.01; done\n\
                    echo $$ > \"$SCRATCH/leader\"\nexit 6\n";
     let mut command = case.tool(&["--drain", "600", "bash", "-c", leaving]);
