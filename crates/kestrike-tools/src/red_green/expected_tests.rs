@@ -85,7 +85,7 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         format!("test {TEST} ... \u{1b}[31mFAILED\u{1b}(B\u{1b}[m"),
         format!("test {TEST} ... \u{1b}[32mok\u{1b}(B\u{1b}[m\u{1b}[33m <0.001s>\u{1b}[m"),
         format!("test {TEST} ... bench:          10.00 ns/iter (+/- 1.00)"),
-        format!("test {TEST} ... bench:       1,234.50 ns/iter (+/- 12.25) = 512 MB/s <2.000s>"),
+        format!("test {TEST} ... bench:       1,234.50 ns/iter (+/- 12.25) = 512 MB/s"),
         format!("test {TEST} - should panic ... FAILED"),
         format!("test {TEST} ... failures:"),
         format!("test {TEST} ... test result: ok. 1 passed; 0 failed"),
@@ -524,8 +524,7 @@ fn an_outcome_reads_the_same_with_a_reset_that_ends_in_si() {
 #[test]
 fn a_colored_benchmark_record_is_an_outcome() {
     let xterm = "\u{1b}[36mbench\u{1b}(B\u{1b}[m:          10.00 ns/iter (+/- 1.00)";
-    let screen =
-        "\u{1b}[36mbench\u{1b}[m\u{f}:       1,234.50 ns/iter (+/- 12.25) = 512 MB/s <2.000s>";
+    let screen = "\u{1b}[36mbench\u{1b}[m\u{f}:       1,234.50 ns/iter (+/- 12.25) = 512 MB/s";
     let near = "\u{1b}[36mbench\u{1b}(B\u{1b}[m trace hash differs";
     let rows = [
         framed(&format!("test {TEST} ... {xterm}")),
@@ -1170,7 +1169,7 @@ fn the_reset_alone_stands_between_a_colored_bench_and_its_colon() {
     ] {
         rows.extend([
             framed(&format!("test {TEST} ... \u{1b}[36mbench{reset}{samples}")),
-            framed(&format!("test {TEST} ... bench{reset}{samples} <2.000s>")),
+            framed(&format!("test {TEST} ... bench{reset}{samples}")),
             (
                 format!("test {TEST} ... {EXPECT}\u{1b}[36mbench{reset}{samples}\n"),
                 format!("\0{EXPECT}\0\n"),
@@ -1530,4 +1529,29 @@ fn an_outcome_reads_the_same_under_a_padded_reset_and_under_the_8_bit_csi() {
         unframed(&selected, &test, STREAMS[0]),
         text(b"\0trace\x9b39m\0")
     );
+}
+
+#[test]
+fn a_time_behind_an_ignored_test_or_a_benchmark_record_is_the_test_s_text() {
+    let record = "bench:          10.00 ns/iter (+/- 1.00)";
+    let rows = [
+        framed(&format!("test {TEST} ... ok <0.001s>")),
+        framed(&format!("test {TEST} ... ignored, a reason <0.001s>")),
+        (
+            format!("test {TEST} ... ignored <0.250s>\n"),
+            "\0ignored <0.250s>\n".to_owned(),
+        ),
+        (
+            format!("test {TEST} ... {record} <2.000s>\n"),
+            format!("\0{record} <2.000s>\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}{record} <2.000s>\n"),
+            format!("\0{EXPECT}{record} <2.000s>\n"),
+        ),
+    ];
+    for (output, expected) in rows {
+        let found = unframed(output.as_bytes(), &Text::from(TEST), STREAMS[0]);
+        assert_eq!(found, Text::from(expected), "{output:?}");
+    }
 }

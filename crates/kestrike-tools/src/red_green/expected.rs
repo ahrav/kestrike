@@ -134,9 +134,13 @@ fn colored(word: &str) -> String {
 
 /// `ran` is the pattern of libtest's outcomes for executed tests and benchmarks. libtest colors the
 /// word `bench` alone, so [`RESET`] stands between that word and its colon.
+/// Under `--report-time`, libtest writes the elapsed time after `ok` and `FAILED`.
 fn ran() -> String {
-    let word = colored(&format!("ok|{FAILED}"));
-    format!("{word}|(?:({COLOR})?bench{RESET}|bench){}", sampled())
+    let word = reported(&colored(&format!("ok|{FAILED}")));
+    format!(
+        "{word}|(?:({COLOR})?bench{RESET}|bench){}({SEQUENCE})*",
+        sampled()
+    )
 }
 
 /// Under `--report-time`, libtest appends the elapsed time to `outcome`. [`SEQUENCE`]s can precede
@@ -208,16 +212,13 @@ static UNNAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&FRAMING));
 /// line's opening ends in a line break.
 static FAILING: LazyLock<Regex> = LazyLock::new(|| compiled(&[&reported(&colored(FAILED))]));
 
-/// `RECORDED` matches a complete libtest outcome, including any `--report-time` suffix.
-static RECORDED: LazyLock<Regex> = LazyLock::new(|| {
-    let outcome = format!("{}|{}", ran(), colored(IGNORED));
-    compiled(&[&reported(&outcome)])
-});
+/// `RECORDED` matches a complete libtest outcome: one of [`ran`], or an ignored test's.
+static RECORDED: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&[&format!("{}|{}({SEQUENCE})*", ran(), colored(IGNORED))]));
 
-/// `APPENDED` finds an outcome of [`ran`], including any `--report-time` suffix, at the end of a
-/// text.
+/// `APPENDED` finds an outcome of [`ran`] at the end of a text.
 static APPENDED: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled_bytes(&format!("(?s-u){}$", reported(&ran()))));
+    LazyLock::new(|| classes::compiled_bytes(&format!("(?s-u)(?:{})$", ran())));
 
 /// `body` returns `line` less one final CR.
 fn body(line: &Text) -> &[u8] {
