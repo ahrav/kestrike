@@ -1699,7 +1699,7 @@ What the read does not see:
     of this boot whose controller's `driver:` line holds `unread:` is what a detach of the volume inside the
     boot leaves, among other states: this step makes no release over it, and where a detach of
     [RB-retirement step 7](RB-retirement.md#step-7-detach-a-stray-attachment-that-no-entry-binds) stands behind
-    it, that step holds the release. Behind this
+    it, that step names the release and the escalation that rules on it. Behind this
     refusal the
     tool prints a `remedy:` line that names a release, `kestrike-bind --release` with this directory and with
     `--other-state-dir` for each other owner's state directory, for a record that names this bind's devices and no
@@ -2025,12 +2025,19 @@ What the read does not see:
   Where the recorded controller's PCI function has left `{bind_host}`, as behind a detach of the volume inside
   the boot, the same command returns no controller: it writes nothing at the recorded address, restores the
   record's ENI where it names one, removes the record, prints `released` and exits 0. It takes the function as
-  gone only where the kernel's listing of PCI functions, `/sys/bus/pci/devices` under a `/sys` that no mount
-  covers, read to its end, holds no entry of the recorded address (`Host::function_left` in
-  `bind/identity.rs`); a function that stands at the address, and a listing it could not read whole, keep the
-  refusal `NotRecorded(...)` and the record. This runbook runs no such release: the release behind a detach is
-  [RB-retirement step 7](RB-retirement.md#step-7-detach-a-stray-attachment-that-no-entry-binds)'s, under that
-  step's approvals and under the conditions this field sets ahead of every release.
+  gone only where the recorded address fails the release's device check, an identity row of the host admits
+  the recorded kind and PCI pair, and the kernel's listing of PCI functions holds no entry of the recorded
+  address, by its read to its end and by a lookup of the name: `/sys/bus/pci/devices` under a whole `/sys`,
+  with no mount over the listing, inside it or under `/sys/devices` (`Host::function_left` in
+  `bind/identity.rs`). Where the listing shows the function or was not certified so, the release refuses with
+  `NotRecorded(...)` and keeps the record, so that refusal does not show that a function stands at the
+  address. A controller of the recorded PCI pair that stands at the address on `nvme`, on `vfio-pci` or on no
+  driver passes the device check, whichever volume it serves: the release reads no serial, restores it as the
+  record's own and prints `released` as well. So `released` alone does not show that nothing was written at
+  the address. This runbook runs no such release:
+  [RB-retirement step 7](RB-retirement.md#step-7-detach-a-stray-attachment-that-no-entry-binds) names the
+  release behind a detach and the conditions its escalation rules on, beside the conditions this field sets
+  ahead of every release.
   Over a record of another boot of this instance, which the Deviation's item on `AlreadyBound` tells by the
   read's line `record: of another boot`, the same command restores no device: it clears the record, prints
   `cleared the record of the earlier boot <boot>` and exits 0, or refuses and keeps it, as that item states; where
