@@ -265,9 +265,14 @@ const OPEN_VALUE: &str = "a value that leaves a quote or a flow collection open 
 
 const NAMED: &str = "a step name of another form than a plain or a quoted value on one line";
 
+const SHELL: &str = "a step that names its shell";
+
+const DEFAULT_SHELL: &str =
+    "a defaults key that names the run shell or that the reader cannot read";
+
 /// [`lane_commands`] rejects the entire text for any `UNPLACED` reason, regardless of lane,
 /// because the set of `run` keys is uncertain.
-const UNPLACED: [&str; 8] = [
+const UNPLACED: [&str; 10] = [
     FLOW_STEP,
     OTHER_STEPS,
     STEPS_BELOW,
@@ -276,6 +281,8 @@ const UNPLACED: [&str; 8] = [
     BEHIND_COMMENT,
     OPEN_VALUE,
     NAMED,
+    SHELL,
+    DEFAULT_SHELL,
 ];
 
 const CONTINUED: &str = "the run value continues on a deeper line";
@@ -539,6 +546,25 @@ fn mapping_below<'a>(
     Ok(Some(found))
 }
 
+fn default_shell(lines: &[&str], keys: &[Entry<'_>]) -> Result<(), Unplaced> {
+    for defaults in keys.iter().filter(|entry| entry.name == "defaults") {
+        if !open(defaults.tail) {
+            return Err((defaults.tail.to_owned(), DEFAULT_SHELL));
+        }
+        let below = mapping_below(lines, defaults)?.unwrap_or_default();
+        for run in below.iter().filter(|entry| entry.name == "run") {
+            if !open(run.tail) {
+                return Err((run.tail.to_owned(), DEFAULT_SHELL));
+            }
+            let below = mapping_below(lines, run)?.unwrap_or_default();
+            if let Some(shell) = below.iter().find(|entry| entry.name == "shell") {
+                return Err((format!("shell: {}", shell.tail), DEFAULT_SHELL));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn workflow(lines: &[&str], walk: &mut Walk) -> Result<(), Unplaced> {
     let start = first(lines, 0, lines.len()).map_or(0, |(index, _)| {
         let marker = lines[index].strip_prefix("---").filter(|tail| {
@@ -548,6 +574,7 @@ fn workflow(lines: &[&str], walk: &mut Walk) -> Result<(), Unplaced> {
         index + usize::from(marker.is_some())
     });
     let (top, _) = entries(lines, start, 0, None)?;
+    default_shell(lines, &top)?;
     for jobs in top.iter().filter(|entry| entry.name == "jobs") {
         if !open(jobs.tail) {
             return Err((jobs.tail.to_owned(), OTHER_JOBS));
@@ -562,6 +589,7 @@ fn workflow(lines: &[&str], walk: &mut Walk) -> Result<(), Unplaced> {
             let Some(keys) = mapping_below(lines, job)? else {
                 continue;
             };
+            default_shell(lines, &keys)?;
             for steps in keys.iter().filter(|entry| entry.name == "steps") {
                 if !open(steps.tail) {
                     return Err((steps.tail.to_owned(), OTHER_STEPS));
@@ -622,6 +650,9 @@ fn step(
     let (keys, stop) = entries(lines, from, column, head)?;
     if stop < end {
         return Err((split(lines[stop]).1.to_owned(), UNKEYED));
+    }
+    if let Some(shell) = keys.iter().find(|entry| entry.name == "shell") {
+        return Err((format!("shell: {}", shell.tail), SHELL));
     }
     let name = match keys.iter().find(|entry| entry.name == "name") {
         None => String::new(),

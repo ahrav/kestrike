@@ -867,3 +867,44 @@ fn a_value_that_leaves_a_quote_or_a_flow_collection_open_is_refused() {
         assert_eq!(command(&step(planted)), fis, "{planted:?}");
     }
 }
+
+#[test]
+fn a_step_or_a_defaults_key_that_names_a_shell_is_refused() {
+    let steps = "    steps:\n      - run: bash scripts/rust-lane.sh fis\n";
+    let step = "a step the run reader cannot place, a step that names its shell";
+    let defaults = "a step the run reader cannot place, a defaults key that names the run shell \
+                    or that the reader cannot read";
+    for (text, refusal) in [
+        (
+            format!("jobs:\n  fis:\n{steps}        shell: python\n"),
+            format!("{step}: shell: python"),
+        ),
+        (
+            "jobs:\n  fis:\n    steps:\n      - shell: sh\n        run: bash scripts/rust-lane.sh fis\n".to_owned(),
+            format!("{step}: shell: sh"),
+        ),
+        (
+            format!("defaults:\n  run:\n    shell: sh\njobs:\n  fis:\n{steps}"),
+            format!("{defaults}: shell: sh"),
+        ),
+        (
+            format!("jobs:\n  fis:\n    defaults:\n      run:\n        shell: pwsh\n{steps}"),
+            format!("{defaults}: shell: pwsh"),
+        ),
+        (
+            format!("defaults: {{run: {{shell: sh}}}}\njobs:\n  fis:\n{steps}"),
+            format!("{defaults}: {{run: {{shell: sh}}}}"),
+        ),
+        (
+            format!("defaults:\n  run: {{shell: sh}}\njobs:\n  fis:\n{steps}"),
+            format!("{defaults}: {{shell: sh}}"),
+        ),
+    ] {
+        assert_eq!(command(&text), Err(refusal), "{text}");
+    }
+    let placed = format!("defaults:\n  run:\n    working-directory: x\njobs:\n  fis:\n{steps}");
+    assert_eq!(
+        command(&placed),
+        Ok(Some("bash scripts/rust-lane.sh fis".to_owned()))
+    );
+}
