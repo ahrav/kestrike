@@ -196,9 +196,10 @@ fn admitted_seam(used: &str, seam: &Object) {
 
 const FRAME_REASON: &str = "a path to no file reads stale with the reason it does not resolve";
 
-/// The one stated difference, of the row [`FRAME_REASON`]: the refusal the script recorded, which
-/// words the reason as the error's number, its message and the path it names, and the library's
-/// refusal, which gives the message alone.
+/// The one stated difference, of the row [`FRAME_REASON`]: the refusal the script recorded for the
+/// anchor `scripts/gone.py` `def check`, with that path and symbol respelled onto
+/// `crates/x/src/gone.rs` `pub fn text`, which words the reason as the error's number, its message
+/// and the path it names, and the library's refusal, which gives the message alone.
 const FRAME_DIFFERENCE: [&str; 2] = [
     "malformed runbook index: runbook demo is STALE: its action anchor crates/x/src/gone.rs \
      'pub fn text' does not resolve as production code: path crates/x/src/gone.rs does not \
