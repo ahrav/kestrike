@@ -79,6 +79,16 @@
 //!   and nothing acquired. The environment's probe maps, enables and
 //!   resets each device the inventory names, so the check stands ahead of
 //!   it; the port's attach checks again.
+//! - A client's start is held to a client's inventory. A caller's stage
+//!   that brings no device beside the port
+//!   ([`CallerStage::brings_device`]) is a client's, and behind the
+//!   inventory's check its start returns [`StartError::Role`], with
+//!   nothing reserved and nothing acquired, unless the inventory records a
+//!   network interface and no storage controller ([`client_inventory`]).
+//!   The environment's list is made of every device the inventory records,
+//!   with no role, so this check is what keeps an owner's controller off a
+//!   client's list and out of the probe. A stage that brings its device is
+//!   held to no such rule.
 //!
 //! [`Stages`] binds each acquisition and release. [`Native`] binds the
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
@@ -213,6 +223,11 @@ pub enum StartError<E> {
     /// host's identity is unreadable; no stage ran and this start reserved
     /// nothing.
     Inventory(DataplaneError),
+    /// The caller's stage brings no device beside the port, so the start is a client's, and the inventory is no
+    /// client's: it records a storage controller, as an owner's does, or no network interface. Holds the line
+    /// of each of the two the inventory met, the controller's first, joined by `; `; no stage ran, this start
+    /// reserved nothing and the environment was given no address.
+    Role(String),
     /// The caller's stage refused its claim of its device, as where the PCI pair at the recorded address is not
     /// the recorded one; no stage ran, this start reserved nothing and the environment was given no address.
     CallerClaim(E),
@@ -243,7 +258,8 @@ pub enum StartError<E> {
     ReceivePool(MempoolError),
     PortStart(DataplaneError),
     /// A peer has no recorded next hop. An inventory that records no ENI is
-    /// refused earlier, at the port's attach.
+    /// refused earlier: by the role for a stage that brings no device, else
+    /// at the port's attach.
     Stations(DataplaneError),
     /// The wire stage charges the peers' station table with the wire's own
     /// state, so [`WireError::Budget`] covers both.
@@ -252,14 +268,19 @@ pub enum StartError<E> {
 }
 
 impl<E> StartError<E> {
-    /// The stage the error belongs to: `None` for a stale inventory, a
+    /// The stage the error belongs to: `None` for a stale inventory, an
+    /// inventory the caller's role refuses, a
     /// refused claim of the caller's stage, a second start and an
     /// unreadable core, which belong to none. An
     /// invalid arena configuration belongs to the arena's stage, though it
     /// is refused ahead of that stage's call.
     pub fn stage(&self) -> Option<Stage> {
         Some(match self {
-            Self::Inventory(_) | Self::CallerClaim(_) | Self::Second | Self::Core => return None,
+            Self::Inventory(_)
+            | Self::Role(_)
+            | Self::CallerClaim(_)
+            | Self::Second
+            | Self::Core => return None,
             Self::Config(_) | Self::Arena(_) => Stage::Arena,
             Self::Environment(_) => Stage::Environment,
             Self::Registration(_) => Stage::Registration,
@@ -350,7 +371,8 @@ pub struct Held<E> {
 
 /// A release that ran to its end: its stages, in order, the arena's unmap
 /// last where an arena was mapped. Empty for a start that acquired nothing:
-/// a stale inventory, a refused claim of the caller's stage, a second
+/// a stale inventory, an inventory the caller's role refuses, a refused
+/// claim of the caller's stage, a second
 /// start, an unreadable core, an invalid
 /// configuration, and an arena stage that failed with its rollback complete.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -371,11 +393,20 @@ pub struct Ended<R, E> {
 }
 
 /// The caller's own device beside the port, on the one registration: none
-/// for a client, the volume's controller for an owner. A start runs its
-/// claim ahead of every acquisition and its four other places in order
-/// around the port's.
+/// for a client, the volume's controller for an owner. A start reads the
+/// stage's role first, then runs its claim, ahead of every acquisition, and
+/// its four other places in order around the port's.
 pub trait CallerStage<P: Platform> {
     type Error;
+
+    /// Whether the stage brings a device of its own beside the port, as an owner's stage brings its volume's
+    /// controller. The default says none, which is a client's stage: the start then holds its inventory to a
+    /// client's, a network interface and no storage controller, behind the inventory's check and ahead of the
+    /// claim and of every acquisition, and ends with [`StartError::Role`] over any other. A stage that answers
+    /// `true` is held to no such rule.
+    fn brings_device(&self) -> bool {
+        false
+    }
 
     /// Up, behind the inventory's check and ahead of every acquisition, the environment's stage among them:
     /// claims the stage's device. The environment's initialization is given the inventory's addresses, so an
@@ -462,6 +493,40 @@ impl<P: Platform> CallerStage<P> for () {
     fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Self::Error> {
         Ok(())
     }
+}
+
+/// Refuses `mappings` unless they are a client's inventory: its network
+/// interface and no storage controller. An inventory that records a
+/// controller is an owner's, whose environment may attach that controller,
+/// and one that records no interface gives a client no port. The bring-up
+/// holds a start whose stage brings no device to this rule, and each
+/// hosted start holds the mappings it decoded to it ahead of its own
+/// steps, so one function states the rule for every entry of the client's
+/// role.
+///
+/// # Errors
+///
+/// The line of each rule the inventory met, the controller's first, joined
+/// by `; `: a controller beside no interface reads both.
+pub(crate) fn client_inventory(mappings: &Mappings) -> Result<(), String> {
+    let rules = [
+        (
+            mappings.nvme.is_some(),
+            "the inventory records a storage controller, so it is an owner's: a client binds its network interface alone",
+        ),
+        (
+            mappings.eni.is_none(),
+            "the inventory records no network interface",
+        ),
+    ];
+    let met: Vec<&str> = rules
+        .into_iter()
+        .filter_map(|(met, line)| met.then_some(line))
+        .collect();
+    if met.is_empty() {
+        return Ok(());
+    }
+    Err(met.join("; "))
 }
 
 /// What a start lends its caller's body. The body builds its endpoint over
@@ -893,9 +958,12 @@ impl<P: Platform> Stages<P> for Native {
 /// refuses ends the start: the release runs for what was acquired, and the
 /// result holds that stage's [`StartError`] in the body's place. A start
 /// over an inventory that is not this host's, from this boot, returns
-/// [`StartError::Inventory`] before anything else; a caller's stage whose
+/// [`StartError::Inventory`] before anything else; a start whose `caller`
+/// brings no device beside the port, over an inventory that records a
+/// storage controller or no network interface, returns
+/// [`StartError::Role`] behind that check; a caller's stage whose
 /// claim of its device refuses returns [`StartError::CallerClaim`] behind
-/// that check and before any stage, so the environment is given no address;
+/// those checks and before any stage, so the environment is given no address;
 /// and a second start in
 /// the process, one that overlaps a start still under way included, returns
 /// [`StartError::Second`] before any stage.
@@ -960,8 +1028,8 @@ where
 /// where the caller took it ahead of this call, as a start does that
 /// answers a second start ahead of what it builds for itself; the
 /// bring-up then uses that reservation and takes none of its own. A
-/// reservation handed over is given back where a stale inventory ends the
-/// start ahead of it.
+/// reservation handed over is given back where the start ends ahead of its
+/// use: at a stale inventory, at the role's refusal or at a refused claim.
 #[expect(
     clippy::too_many_arguments,
     reason = "the arguments of `bring_up`, the binding of its stages and the caller's reservation"
@@ -989,6 +1057,12 @@ where
     };
     if let Err(error) = stages.current(mappings) {
         return unstarted(StartError::Inventory(error));
+    }
+    // The role stands ahead of the claim, the reservation, the arena and the environment. That stage's list holds every device the inventory records, and its initialization is given each address on the list, so a client's start over an owner's inventory would hand it the owner's controller.
+    if !caller.brings_device()
+        && let Err(lines) = client_inventory(mappings)
+    {
+        return unstarted(StartError::Role(lines));
     }
     // The caller's claim stands ahead of the reservation, the arena and the environment, whose initialization is
     // given the inventory's addresses. What that initialization does to an allowed NVMe function is the pinned

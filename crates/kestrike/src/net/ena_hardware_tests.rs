@@ -535,6 +535,11 @@ struct Edges<'c, C>(&'c mut C);
 impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     type Error = C::Error;
 
+    /// The role is the wrapped stage's: the page-edge check brings no device.
+    fn brings_device(&self) -> bool {
+        self.0.brings_device()
+    }
+
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), C::Error> {
         self.0.attach(registration)
     }

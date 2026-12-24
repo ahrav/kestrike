@@ -861,6 +861,11 @@ struct Caller {
 impl CallerStage<TestPlatform> for Caller {
     type Error = Refused;
 
+    /// The scripted stage leases a device of its own at its attach, as an owner's stage leases its controller.
+    fn brings_device(&self) -> bool {
+        true
+    }
+
     fn claim(&mut self) -> Result<(), Refused> {
         if let Some((host, nvme)) = &self.claiming {
             self.claimed = Some(DeviceClaim::acquire(host, nvme).map_err(|_| Refused)?);

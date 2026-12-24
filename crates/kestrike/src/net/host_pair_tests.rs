@@ -489,6 +489,11 @@ fn disable(disk: &mut SpdkDisk<'_, Spdk>) -> Result<(), String> {
 impl CallerStage<TestPlatform> for Controller<'_> {
     type Error = String;
 
+    /// The stage brings the volume's controller, so its start runs over an owner's inventory.
+    fn brings_device(&self) -> bool {
+        true
+    }
+
     /// A refused attach whose rollback ended its lease leaves the
     /// registration as it found it. One whose rollback detach the device
     /// refused leaves the controller's lease counted with no driver to stop
