@@ -243,7 +243,9 @@ Exit status, each with what stands behind it:
 A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status.
 
-The program writes each `kestrike-soak:` line to standard error within a
-bound of 30 seconds, and the line of the inputs in force within one second.
-A line that standard error refuses, or does not take within the bound,
-leaves the exit status as it stands.
+Outside the answer to --version or -V, the program writes each
+`kestrike-soak:` line to standard error within a bound of 30 seconds, and
+the line of the inputs in force within one second. A line that standard
+error refuses, or does not take within the bound, leaves the exit status as
+it stands. The answer's writes to standard output and standard error have
+no bound of their own.
