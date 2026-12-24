@@ -155,12 +155,15 @@ bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>
 ```
 
 Exit 0 means refused with the expected text, and only then does the fence stand.
-On any other exit, stop that step and ask the workstream's lead: exit 1 means the
+On any other exit, stop that step and every run, and ask the owner or the workstream's
+lead, as the fence check of "Run a scenario" states: exit 1 means the
 probe was not refused, exit 2 that the tool could not read the row or write the
 receipt, that a command did not start, ran past 120 seconds or was ended or stopped by
 a signal, or that the identity command failed, and exit 128 plus a signal's number that
 the tool itself took SIGINT, SIGTERM or SIGHUP and ended the command it had started,
-where one ran. Each writes one line of cause on standard error; the line of exit 1
+where one ran; a command that had stopped under the tool's trace is left as it is, at a
+signal as at 120 seconds. Each writes one line of cause on standard error; the line of
+exit 1
 holds what the probe printed, and the line of a failed identity what the identity
 printed. A signal that the tool takes while its line waits for a stream that takes
 nothing, such as a full pipe that nobody reads, drops the line and leaves the exit as it
@@ -192,8 +195,9 @@ run of the tool is at work in that checkout, note the removal in the stop's reco
 run the contract check again. Where it is not plain that the file is that failed
 write's, leave it and ask. Leave `<fence-id>.json` as it stands. The removal answers no
 stop and releases no probe.
-Exit 120 means the tool could not write its own line; where that is the line on
-standard output, a valid receipt stands behind it.
+Exit 120 means a write of the tool's own line failed; where that is the line on
+standard output, a valid receipt stands behind it, and where it is the line on standard
+error, the fence stands as the exit that the line was of leaves it.
 A receipt records
 no digest of the probe's sources: `scripts/tool.sh` builds the whole tools crate,
 `crates/kestrike-tools/`, with the workspace's `Cargo.toml`, `Cargo.lock` and `.cargo/`,
@@ -399,14 +403,14 @@ or the workstream's lead explains why it is gone: a session can end between the 
 exit and its note, so start no run, record no new probe of that fence, and ask the owner
 or the workstream's lead.
 
-A stop opened by exit 1, or by an exit 2 or an exit at a signal behind the tool's removal
-that leaves the fence with no receipt, outlasts its session. In every later session, on
-every worker, start no run and record no new probe of that fence until the owner or the
-workstream's lead answers for that fence by its id. The stop's record is a note under
-`chaos/loop/stops/` that names the fence, the exit and its time. Commit and push it
-before the session does anything else, since the tool's removal of the receipt stands in
-one working tree alone. The note records the stop and does not lift it, and neither does
-the tool's kept line. The note holds the tool's line where that line holds no account
+A stop opened by exit 1, or by an exit 2, an exit 120 or an exit at a signal behind the
+tool's removal that leaves the fence with no receipt, outlasts its session. In every later
+session, on every worker, start no run and record no new probe of that fence until the
+owner or the workstream's lead answers for that fence by its id. The stop's record is a
+note under `chaos/loop/stops/` that names the fence, the exit and its time. Commit and
+push it before the session does anything else, since the tool's removal of the receipt
+stands in one working tree alone. The note records the stop and does not lift it, and
+neither does the tool's kept line. The note holds the tool's line where that line holds no account
 number, host name, role name or credential; else the line stays in the session's own
 record and the note says only that it does. The note, its answer and each entry of
 `chaos/loop/log.md` that this check asks for hold none of the four. Read the open notes

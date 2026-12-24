@@ -72,8 +72,10 @@
 //! with 128 plus the signal's number, one line of cause and no receipt written: ahead of the
 //! removal the earlier receipt stands as it was, and behind it the fence has none. While a
 //! command runs, the tool first stops that command, and no process below it, and ends once the
-//! kernel has ended it. A signal that arrives behind the last of those reads ends nothing: the
-//! receipt is written and the tool exits 0.
+//! kernel has ended it; a command that had stopped under the tool's trace it leaves as it is,
+//! at a signal as at the deadline, since the capture skips its kill once it holds a status. A
+//! signal that arrives behind the last of those reads ends nothing: the receipt is written and
+//! the tool exits 0.
 //!
 //! The tool writes its one line in slices of at most 512 bytes, each behind a wait until the
 //! stream can take a write. A signal the tool has recorded ends that wait, so a stream that
