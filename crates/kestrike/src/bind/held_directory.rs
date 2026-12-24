@@ -12,6 +12,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
+use super::behind_open::Opened;
 use super::walk::{Directory, RECORDS};
 
 /// [`open`](Self::open) opens the directory with `O_PATH | O_DIRECTORY`, requiring only search permission on
@@ -266,7 +267,7 @@ impl HeldDirectory {
         let named = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         let pinned = opened_at(None, &named, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
-        reopened_regular(path.file_name().unwrap_or(path.as_os_str()), &pinned, write)
+        reopened_regular(path.as_os_str(), &pinned, write)
     }
 
     /// `mode` specifies the requested permissions when `flags` create an entry.
@@ -374,10 +375,11 @@ impl HeldDirectory {
     ///
     /// # Errors
     ///
-    /// `link_metadata` returns `NotFound` for an absent entry and preserves the kind of each metadata read error.
+    /// `link_metadata` propagates lookup errors from [`entry`](Self::entry), including `NotFound` for an absent
+    /// entry and `PermissionDenied` when the held directory denies search.
     pub(crate) fn link_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
-        self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?
-            .metadata()
+        let entry = self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
+        Opened::Named(name).read("fstat", || entry.metadata())
     }
 
     /// `target_metadata` follows a symbolic link at `name` and returns the target's metadata.
@@ -387,7 +389,8 @@ impl HeldDirectory {
     /// `target_metadata` propagates [`entry`](Self::entry)'s errors, including `NotFound` for an absent entry
     /// and for a dangling link.
     pub(crate) fn target_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
-        self.entry(name, libc::O_PATH, 0)?.metadata()
+        let entry = self.entry(name, libc::O_PATH, 0)?;
+        Opened::Named(name).read("fstat", || entry.metadata())
     }
 
     /// # Errors
@@ -523,7 +526,8 @@ impl HeldDirectory {
     ///
     /// `links` propagates the lookup error, including `NotFound` when `name` is absent.
     pub(crate) fn links(&self, name: &OsStr, file: &File) -> io::Result<bool> {
-        let (named, own) = (self.link_metadata(name)?, file.metadata()?);
+        let named = self.link_metadata(name)?;
+        let own = Opened::Descriptor(file).read("fstat", || file.metadata())?;
         Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
     }
 
@@ -581,16 +585,14 @@ pub(crate) fn past_pin(step: &'static str) -> impl Fn(io::Error) -> io::Error {
 ///
 /// # Errors
 ///
-/// `reopened_regular` maps `NotFound` from `pinned.metadata()` to `Other` through [`past_pin`] and propagates errors from [`reopened`].
+/// `reopened_regular` propagates errors from [`Opened::read`] for `pinned.metadata()` and from [`reopened`].
 pub(crate) fn reopened_regular(name: &OsStr, pinned: &File, write: bool) -> io::Result<File> {
     #[cfg(test)]
     let failed = UNEXAMINED.take().map(io::Error::from_raw_os_error);
     #[cfg(not(test))]
     let failed = None;
-    let meta = failed.map_or_else(|| pinned.metadata(), Err);
-    let kind = meta
-        .map_err(past_pin("metadata read of a pinned entry"))?
-        .file_type();
+    let examined = || failed.map_or_else(|| pinned.metadata(), Err);
+    let kind = Opened::Named(name).read("fstat", examined)?.file_type();
     if kind.is_symlink() {
         return Err(io::Error::from_raw_os_error(libc::ELOOP));
     }
@@ -600,7 +602,7 @@ pub(crate) fn reopened_regular(name: &OsStr, pinned: &File, write: bool) -> io::
     if !kind.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    reopened(name, pinned, write)
+    reopened(Path::new(name).file_name().unwrap_or(name), pinned, write)
 }
 
 /// `pinned` must be an `O_PATH` descriptor; its `/proc/thread-self/fd` path names the pinned file while `pinned`

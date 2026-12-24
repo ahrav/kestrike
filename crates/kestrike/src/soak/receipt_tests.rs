@@ -3777,46 +3777,55 @@ fn an_existing_regular_receipt_opens_write_only_and_keeps_its_bytes_until_the_fi
 #[test]
 fn a_receipt_at_an_unlinked_regular_file_opens_through_its_descriptor_path_and_is_emptied_by_its_first_write()
  {
-    let state = state("receipt-unlinked");
-    let named = state.join("sink");
-    fs::write(&named, b"").unwrap();
-    let held = fs::File::open(&named).unwrap();
-    fs::remove_file(&named).unwrap();
-    let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
-    let link = state.join("link");
-    std::os::unix::fs::symlink(&through, &link).unwrap();
-    let own = held.metadata().unwrap();
-    let unresolved = fs::canonicalize(&through).err().map(|error| error.kind());
-    let seen = [&through, &link].map(|receipt| {
-        fs::write(&through, b"the previous run's receipt lines").unwrap();
-        let opened = open(receipt, &state).map(|file| {
-            let opened = file.metadata().ok();
-            let opened = opened.map(|opened| (opened.dev(), opened.ino(), opened.len()));
-            let mut file = Receipt::over(file, None, String::new(), Duration::from_secs(20));
-            (opened, put(&mut file, b"a line\n").is_ok())
-        });
-        (opened, fs::read(&through).ok())
-    });
-    drop(held);
-    remove(&state);
-    assert_eq!(own.nlink(), 0, "premise: the file's link count is zero");
-    assert_eq!(
-        unresolved,
-        Some(std::io::ErrorKind::NotFound),
-        "premise: `canonicalize` fails at the descriptor path"
+    in_child(
+        "soak::receipt::tests::a_receipt_at_an_unlinked_regular_file_opens_through_its_descriptor_path_and_is_emptied_by_its_first_write",
+        || {
+            let state = state("receipt-unlinked");
+            let named = state.join("sink");
+            fs::write(&named, b"").unwrap();
+            let held = fs::File::open(&named).unwrap();
+            fs::remove_file(&named).unwrap();
+            let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+            let link = state.join("link");
+            std::os::unix::fs::symlink(&through, &link).unwrap();
+            let own = held.metadata().unwrap();
+            let unresolved = fs::canonicalize(&through).err().map(|error| error.kind());
+            let seen = [&through, &link].map(|receipt| {
+                fs::write(&through, b"the previous run's receipt lines").unwrap();
+                let opened = open(receipt, &state).map(|file| {
+                    let opened = file.metadata().ok();
+                    let opened = opened.map(|opened| (opened.dev(), opened.ino(), opened.len()));
+                    let mut file =
+                        Receipt::over(file, None, String::new(), Duration::from_secs(20));
+                    (opened, put(&mut file, b"a line\n").is_ok())
+                });
+                super::super::acceptance_tests::until("the output thread never ended", || {
+                    super::super::output::WRITERS.unfinished() == 0
+                });
+                (opened, fs::read(&through).ok())
+            });
+            drop(held);
+            remove(&state);
+            assert_eq!(own.nlink(), 0, "premise: the file's link count is zero");
+            assert_eq!(
+                unresolved,
+                Some(std::io::ErrorKind::NotFound),
+                "premise: `canonicalize` fails at the descriptor path"
+            );
+            for (opened, kept) in seen {
+                assert_eq!(
+                    opened,
+                    Ok((Some((own.dev(), own.ino(), 32)), true)),
+                    "the open returns the held file with its 32 bytes, and the line is written"
+                );
+                assert_eq!(
+                    kept,
+                    Some(b"a line\n".to_vec()),
+                    "the first write empties the file ahead of its line"
+                );
+            }
+        },
     );
-    for (opened, kept) in seen {
-        assert_eq!(
-            opened,
-            Ok((Some((own.dev(), own.ino(), 32)), true)),
-            "the open returns the held file with its 32 bytes, and the line is written"
-        );
-        assert_eq!(
-            kept,
-            Some(b"a line\n".to_vec()),
-            "the first write empties the file ahead of its line"
-        );
-    }
 }
 
 #[test]

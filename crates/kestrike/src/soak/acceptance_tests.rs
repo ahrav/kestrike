@@ -1293,6 +1293,10 @@ fn an_entry_outside_the_device_line_s_rule_or_of_another_instance_or_boot_ends_t
                     !opened,
                     "row {function}: the mode went on to the part that holds its native steps"
                 );
+                let line = match line {
+                    "mappings: Boot" => super::bound_tests::another_boot(&setup.state),
+                    line => line.to_owned(),
+                };
                 assert_eq!(
                     exit_status(outcome),
                     (2, Some(format!("kestrike-soak: {line}"))),
@@ -1721,7 +1725,7 @@ fn the_checked_read_refuses_a_record_of_another_instance_or_boot_and_returns_the
             );
             assert_eq!(
                 other(|mappings| mappings.boot.push('1')),
-                Err("mappings: Boot".to_owned())
+                Err(super::bound_tests::another_boot(&setup.state))
             );
             assert_eq!(other(|_| {}), Ok(()));
             std::fs::remove_file(&path).unwrap();
@@ -3487,8 +3491,8 @@ fn a_state_directory_whose_lookup_fails_is_refused_with_that_error_and_not_with_
                 })
                 .collect();
             std::fs::remove_dir_all(&base).unwrap();
-            let full = std::io::Error::from_raw_os_error(libc::EMFILE);
-            let named = format!("state directory: {}: {full}", state.display());
+            let full = std::io::Error::from_raw_os_error(libc::EMFILE).to_string();
+            let named = format!("state directory: {}: ", state.display());
             let refusals: Vec<_> = seen
                 .iter()
                 .filter_map(|locked| locked.as_ref().err())
@@ -3498,7 +3502,9 @@ fn a_state_directory_whose_lookup_fails_is_refused_with_that_error_and_not_with_
                 "{seen:#?}"
             );
             assert!(
-                refusals.contains(&&named),
+                refusals
+                    .iter()
+                    .any(|refused| refused.starts_with(&named) && refused.ends_with(&full)),
                 "a lookup of the rule's checks met the limit: {seen:#?}"
             );
             assert_eq!(seen.last(), Some(&Ok(())), "{seen:#?}");
@@ -4053,7 +4059,7 @@ fn a_capped_notice_child() {
 #[test]
 fn a_notice_past_the_file_size_limit_leaves_the_parked_process_alive_with_its_custody() {
     let dir = owner_lock_scratch("capped-notice");
-    let named = dir.to_str().expect("the scratch path is UTF-8");
+    let named = dir.as_os_str();
     let mut child =
         crate::exact_child::ExactChild::spawn(CAPPED_CHILD, &[(CAPPED_DIR, named)]).unwrap();
     let until = Instant::now() + SETTLED;
