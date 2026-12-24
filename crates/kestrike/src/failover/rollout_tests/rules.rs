@@ -3260,7 +3260,16 @@ fn a_rebuild_adds_no_handoff_receipt_past_the_bound() {
     assert_eq!(
         (added, gate.rebuilt(), gate.unreleased().count()),
         (Err(RebuildError::Length), false, 0),
-        "one below the bound, a log with two handoffs under ids the gate lacks is refused, and neither is kept"
+        "one below the bound, a log with two handoffs under ids the gate lacks is refused, and neither \
+         is left unreleased"
+    );
+    let copies = [MAX_HOSTS, MAX_HOSTS + 1].map(|n| receipt_command(&world, n));
+    let asked = tick(&mut gate, &mut world, copies.to_vec());
+    assert_eq!(
+        asked.decisions,
+        [Decision::Refused(Reason::Rebuilding); 2],
+        "a handoff command under each of the two ids: the gate holds a receipt of neither, so each is \
+         a new handoff, which the rebuild wait refuses"
     );
 }
 

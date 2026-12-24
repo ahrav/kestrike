@@ -2969,14 +2969,16 @@ fn a_handoff_that_a_rebuild_ended_and_that_completes_on_the_next_tick_settles_it
     assert_eq!(gate.rebuild([], [], [], None, world.now_us), Ok(()));
     world.later(20);
     world.complete(&moved[0]);
+    world.records.get_mut(&shard(1)).unwrap().standby = Some(host(1));
     let abandon = Command::Abandon { id: moved[0].id };
     tick(&mut standing, &mut world.clone(), vec![abandon]);
     tick(&mut gate, &mut world.clone(), Vec::new());
     assert_eq!(
         (kept_shards(&standing), kept_shards(&gate)),
         (vec![], vec![]),
-        "tick 4: the handoff completes, with its exit, its target's lineage recovery and the window passed, \
-         on the tick of the replaced gate's abandon and of the reopened gate's first tick behind its rebuild"
+        "tick 4: the handoff completes, with its exit, its target's lineage recovery, host 1 as the \
+         standby and the window passed, on the tick of the replaced gate's abandon and of the reopened \
+         gate's first tick behind its rebuild"
     );
     world.later(1);
     let on_replaced = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);

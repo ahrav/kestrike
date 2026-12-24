@@ -6864,7 +6864,7 @@
         "failover::rollout::tests::baseline::a_kept_baseline_s_shard_that_reads_another_owner_for_one_tick_under_a_halt_halts_behind_the_resume",
         "failover::rollout::tests::refused::a_refused_tick_under_another_halt_notes_a_takeover_that_a_restart_s_report_alone_shows",
         "failover::rollout::tests::reopen::a_sent_handoff_that_a_reopen_s_log_leaves_out_explains_no_ownership_of_its_target",
-        "failover::rollout::tests::reopen::a_refused_tick_behind_a_reopen_s_rebuild_keeps_what_it_reads_against_the_handoff_the_rebuild_ended",
+        "failover::rollout::tests::reopen::a_refused_tick_keeps_a_report_against_an_unreleased_handoff_and_none_against_one_a_rebuild_ended",
         "failover::rollout::tests::reopen::a_takeover_that_a_report_shows_of_a_handoff_the_rebuild_ended_halts_the_gate_of_a_reopen",
         "failover::rollout::tests::baseline::a_handoff_that_a_rebuild_ended_and_that_completes_on_the_next_tick_settles_its_kept_baseline",
         "failover::rollout::tests::reopen::a_report_against_a_handoff_behind_the_tick_that_read_its_target_as_owner_halts_behind_the_resume",

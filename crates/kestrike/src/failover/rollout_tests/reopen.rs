@@ -2449,11 +2449,17 @@ fn a_handoff_that_a_rebuild_ended_explains_no_owner_change_behind_its_first_fitt
 }
 
 #[test]
-fn a_refused_tick_behind_a_reopen_s_rebuild_keeps_what_it_reads_against_the_handoff_the_rebuild_ended()
+fn a_refused_tick_keeps_a_report_against_an_unreleased_handoff_and_none_against_one_a_rebuild_ended()
  {
     use super::complete::crowd;
     use crate::failover::report::Restart;
-    for refusal in [true, false] {
+    let refused = ExitStatus::Restarting(Restart::TransferRefused);
+    let rows = [
+        ("the transfer refused", Some(refused)),
+        ("a resume in place", Some(resumed())),
+        ("no report", None),
+    ];
+    for (name, left) in rows {
         let mut world = World::new();
         world.records.remove(&shard(5));
         let extra = crowd(&mut world);
@@ -2478,9 +2484,8 @@ fn a_refused_tick_behind_a_reopen_s_rebuild_keeps_what_it_reads_against_the_hand
         assert_eq!(gate.rebuild([other[0]], [], [], None, world.now_us), Ok(()));
         world.later(1);
         world.omitted.clone_from(&extra);
-        if refusal {
-            let refused = ExitStatus::Restarting(Restart::TransferRefused);
-            world.entry(1).exit = exit(moved[0].id, refused);
+        if let Some(status) = left {
+            world.entry(1).exit = exit(moved[0].id, status);
         }
         let over = tick(&mut gate, &mut world.clone(), vec![Command::Resume]);
         let beside = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
@@ -2488,8 +2493,8 @@ fn a_refused_tick_behind_a_reopen_s_rebuild_keeps_what_it_reads_against_the_hand
         assert_eq!(
             (over.decisions, beside.decisions),
             (refused.clone(), refused),
-            "tick 4, refusal {refusal}: the view omits one baseline more than the bound, and host 1 reports \
-             the transfer refused where refusal holds"
+            "tick 4, {name}: the view omits one baseline more than the bound, and host 1 reports the \
+             named exit of the first handoff"
         );
         world.omitted.clear();
         world.entry(1).exit = None;
@@ -2504,14 +2509,15 @@ fn a_refused_tick_behind_a_reopen_s_rebuild_keeps_what_it_reads_against_the_hand
         world.later(1);
         tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
         tick(&mut gate, &mut world, vec![Command::Resume]);
-        let expected = refusal.then_some(Reason::Takeover);
+        let expected = left.map(|_| Reason::Takeover);
         assert_eq!(
             (standing.halt(), gate.halt(), gate.unreleased().count()),
             (expected, Some(Reason::Takeover), 1),
-            "tick 6, refusal {refusal}: a resume behind the tick that names host 3 owner at the next attempt, \
-             with the report of the refusal gone and the second handoff still in flight. The replaced \
-             gate's handoff explains host 3 unless it read the refusal, and the handoff that the \
-             rebuild ended explains nothing on the gate of the reopen"
+            "tick 6, {name}: a resume behind the tick that names host 3 owner at the next attempt, with \
+             the report of tick 4 gone and the second handoff still in flight. The replaced gate held \
+             the first handoff unreleased on tick 4 and kept the report it read against it, so that \
+             handoff explains host 3 only where no report showed. The gate of the reopen read nothing \
+             of the handoff that its rebuild ended, which explains nothing"
         );
     }
 }
