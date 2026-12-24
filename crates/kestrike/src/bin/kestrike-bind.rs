@@ -1347,8 +1347,6 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
     )
 }
 
-/// `result` alone determines the exit status: 0 for `Ok`, 1 for `Err`.
-///
 /// After the bind or the release returns, `ended` ignores `SIGXFSZ`, so a write past the file size limit returns
 /// an error and the process keeps the operation's exit status. If setting the `SIGXFSZ` disposition fails, `ended`
 /// returns the operation's status before writing output.
