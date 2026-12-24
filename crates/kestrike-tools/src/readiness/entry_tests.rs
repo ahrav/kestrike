@@ -2533,6 +2533,19 @@ fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and
         ("Step 2: Restore\n---------------", 27, "'Step 2: Restore'"),
         ("S**te**p 2: Restore\n===", 27, "'S**te**p 2: Restore'"),
         ("S**te**p\n2: Restore\n---", 27, "'S**te**p'"),
+        ("Step 2: Restore\n2. # note\n---", 27, "'Step 2: Restore'"),
+        ("Step 2: Restore\n    # note\n---", 27, "'Step 2: Restore'"),
+        (
+            "> Step 2: Restore\n> 3. # note\n> ---",
+            27,
+            "'> Step 2: Restore'",
+        ),
+        ("Restore\n- Step 2: x\n  ---", 28, "'- Step 2: x'"),
+        (
+            "```\ncommand\n```\nStep 2: Restore\n---",
+            30,
+            "'Step 2: Restore'",
+        ),
         ("_Step_ 2: Restore\n---", 27, "'_Step_ 2: Restore'"),
         ("__Step 2__: Restore\n===", 27, "'__Step 2__: Restore'"),
         ("### _S**te**p 2_: Act", 27, "'### _S**te**p 2_: Act'"),
@@ -2556,6 +2569,17 @@ fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and
             "'- Step 2: Restore'",
         ),
         ("### Step-down of a host", 27, "'### Step-down of a host'"),
+        (
+            "The page says ## Step 2: Restore here.",
+            27,
+            "'The page says ## Step 2: Restore here.'",
+        ),
+        (
+            "The page says #-Step 2 here.",
+            27,
+            "'The page says #-Step 2 here.'",
+        ),
+        ("See ###step-2 here.", 27, "'See ###step-2 here.'"),
         ("<!--\n### Step 2: Act\n-->", 28, "'### Step 2: Act'"),
         ("```\n### Step 9: Example\n```", 28, "'### Step 9: Example'"),
     ];
@@ -2577,6 +2601,10 @@ fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and
         "Step 2 follows.\n\n---",
         "| Step 2 | Restore |\n| --- | --- |",
         "> Steps\n> ===",
+        "Step 2 follows.\n- # Note\n---",
+        "Step 2 follows.\n> # Note\n> ---",
+        "Safety\nStep 2 is optional\n===",
+        "> Safety\n> Step 2 is optional\n> ===",
     ] {
         assert_eq!(plain(&page(unstepped)), Ok(false), "{unstepped:?}");
     }
