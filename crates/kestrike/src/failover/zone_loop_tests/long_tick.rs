@@ -18,14 +18,12 @@ use crate::storage::store::sim::{AsReconciler, MemLog};
 use super::config::{bounds, config_of};
 use super::directory::{directory, instance};
 use super::loss::reads;
-use super::observe::{Fixture, error, id, in_use, volume};
+use super::observe::{Fixture, S, START, error, id, in_use, volume};
 use super::survey::state_of;
 use super::world::Recording;
 
-const S: u64 = 1_000_000;
 const MS: u64 = 1_000;
 const TICK: u64 = 10 * S;
-const START: u64 = 1_000 * S;
 
 fn erring() -> [(VolumeId, VolumeCondition); 1] {
     [(volume(1), error())]
@@ -77,6 +75,10 @@ fn a_tick_that_ran_over_keeps_its_listing_inside_the_gap_for_one_tick_period_beh
     let hour = START + 3_600 * S;
     assert_eq!(second(Some(hour), hour + TICK), CONTINUED, "an hour's tick");
     assert_eq!(second(Some(hour), hour + TICK + 1), RESTARTED);
+    for ended in [START + 15 * S, START + 2 * TICK] {
+        assert_eq!(second(Some(ended), ended + TICK), CONTINUED, "{ended}");
+        assert_eq!(second(Some(ended), ended + TICK + 1), RESTARTED, "{ended}");
+    }
 }
 
 #[test]
@@ -181,6 +183,10 @@ fn a_dwell_over_ticks_that_ran_over_grows_by_two_tick_periods_a_pair_of_listings
     now_us += TICK;
     memory.observe(&zone, Ok(&[stopped()]), 18, now_us).unwrap();
     assert_eq!(stopped_us(&memory, 18), 330 * S, "a tick inside its period");
+    now_us += 11 * S;
+    memory.ended(now_us);
+    memory.observe(&zone, Ok(&[stopped()]), 19, now_us).unwrap();
+    assert_eq!(stopped_us(&memory, 19), 341 * S, "an overrun below the cap");
 }
 
 type Row = (ShardState, Option<Blocker>);
@@ -294,18 +300,18 @@ fn two_shards_at_400_ms_a_read_read_their_error_volume_lost_on_the_second_listin
 }
 
 #[test]
-fn a_silent_host_reads_lost_behind_its_silent_window_under_ticks_that_ran_over() {
+fn under_ticks_that_ran_over_a_host_s_absence_count_grows_and_its_answered_window_restarts() {
     let mut service = Service::new(3, 2, S, 400 * MS);
     service.silent = Some(1);
     (service.fixture.world.instances).retain(|listed| listed.instance != instance(1));
-    for tick in 1..=23 {
+    for tick in 1..=30 {
         let (survey, _) = service.tick(0);
-        let expected = match tick {
-            23 => HostEvidence::Lost,
-            _ => HostEvidence::Unknown,
-        };
-        let message = "a silent window of 60 s ends 61.6 s on, at the start of tick 23";
-        assert_eq!(verdict(&survey, 1), expected, "tick {tick}: {message}");
+        let zone = &service.fixture.zone;
+        let absent = InstanceEvidence::Absent { ticks: tick };
+        assert_eq!(zone.instances.evidence(host(1), zone.ticks), absent);
+        let message = "each tick starts 2.8 s after the last, past two tick periods of 1 s";
+        let unknown = HostEvidence::Unknown;
+        assert_eq!(verdict(&survey, 1), unknown, "tick {tick}: {message}");
     }
 }
 

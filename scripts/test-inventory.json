@@ -1825,7 +1825,7 @@
             "failover::zone_loop::tests::long_tick::a_dwell_over_ticks_that_ran_over_grows_by_two_tick_periods_a_pair_of_listings",
             "failover::zone_loop::tests::long_tick::a_zone_of_1000_shards_at_7_ms_a_read_reads_its_error_volume_lost_on_the_second_listing",
             "failover::zone_loop::tests::long_tick::two_shards_at_400_ms_a_read_read_their_error_volume_lost_on_the_second_listing",
-            "failover::zone_loop::tests::long_tick::a_silent_host_reads_lost_behind_its_silent_window_under_ticks_that_ran_over",
+            "failover::zone_loop::tests::long_tick::under_ticks_that_ran_over_a_host_s_absence_count_grows_and_its_answered_window_restarts",
             "failover::zone_loop::tests::long_tick::a_loop_that_stood_still_past_the_bound_between_ticks_restarts_the_error_run",
             "failover::zone_loop::tests::long_tick::the_end_of_a_tick_whose_listing_failed_leaves_the_next_listing_the_first_of_its_run",
             "failover::zone_loop::tests::loss::a_call_without_lookups_earns_no_credit",
