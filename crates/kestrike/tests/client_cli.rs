@@ -1693,7 +1693,7 @@ mod words {
         format!("{number}.{generation}:Complete:{digits}")
     }
 
-    /// Record `b-program-words`, the checker over a scripted status: `check requests` asks the service for its status and prints one `RESULT` line, `ok` true where every fact is the one its own seed gives, with every other key null. A wrong digest, a missing put and a short thread count each print `ok` false with the code of their fact, and so does a state directory in which no service answers. The status is formed here, from the content generator and SHA-256, for seed 7, one put of cycle 2 and 100 gets from 4 threads.
+    /// Record `b-program-words`, the checker over a scripted status: `check requests` asks the service for its status and prints one `RESULT` line, `ok` true where every fact is the one its own seed gives, with every other key null. A wrong digest, a missing put and a short thread count each print `ok` false with the code of their fact, and so does a state directory in which no service answers. The status is formed here, from the content generator and SHA-256, for seed 7, one put of cycle 2 and 100 gets from 4 threads. Behind the `RESULT` line the error stream holds nothing for a status that holds and one line for one that fails: the reply of a service that sent no status, the word that makes a status unread, and for a fact what the status reads where it first parts from the fact the check's words give.
     #[test]
     fn check_requests_prints_ok_only_for_a_status_its_own_seed_gives() {
         let dir = scratch("checked");
@@ -1723,23 +1723,50 @@ mod words {
         let stray = good.replacen(" miss=", " stray miss=", 1);
         let keyless = good.replacen(" miss=", " =x miss=", 1);
         let twice = good.replacen(" miss=", " miss=255.7:Expired miss=", 1);
+        // Beside each status and its line stands the line the check writes on the error stream: none for a status that holds, the reply for one that is no status, and for a fact that fails what the status reads where it first parts from the fact the check's words give. Each is written here by hand.
+        let answered = format!("check:status: the service answered {tagged:?}");
         let cases = [
-            (status(&get, published, &concurrent), result(true, "null")),
-            (tagged, result(false, "\"check:status\"")),
-            (stray, result(false, "\"check:status\"")),
-            (keyless, result(false, "\"check:status\"")),
-            (twice, result(false, "\"check:status\"")),
+            (
+                status(&get, published, &concurrent),
+                result(true, "null"),
+                String::new(),
+            ),
+            (tagged, result(false, "\"check:status\""), answered),
+            (
+                stray,
+                result(false, "\"check:status\""),
+                "check:status: the status holds \"stray\", which is no pair".to_owned(),
+            ),
+            (
+                keyless,
+                result(false, "\"check:status\""),
+                "check:status: the status holds \"=x\", a pair with no key".to_owned(),
+            ),
+            (
+                twice,
+                result(false, "\"check:status\""),
+                "check:status: the status gives miss twice".to_owned(),
+            ),
             (
                 status(&wrong, published, &concurrent),
                 result(false, "\"check:get\""),
+                format!(
+                    "check:get: the status reads get={flipped} where the check's words give {}",
+                    fill[0]
+                ),
             ),
             (
                 status(&get, "", &concurrent),
                 result(false, "\"check:put\""),
+                "check:put: the status holds no put".to_owned(),
             ),
             (
                 status(&get, published, &short),
                 result(false, "\"check:concurrent\""),
+                format!(
+                    "check:concurrent: the status reads concurrent=3/100;{first}:25 where the check's words give 4/100;{first}:25",
+                    first = fill[0]
+                ),
             ),
         ];
         let words = [
@@ -1754,12 +1781,17 @@ mod words {
             "--gets",
             "100",
         ];
-        for (status, line) in &cases {
+        for (status, line, said) in &cases {
             let scripted = service(&dir, &[status.as_str()]);
             let output = word(&dir, &words);
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(output.status.code(), Some(0), "{stderr}");
             assert_eq!(String::from_utf8_lossy(&output.stdout), *line, "{status}");
+            let said = match said.as_str() {
+                "" => String::new(),
+                said => format!("kestrike-client: {said}\n"),
+            };
+            assert_eq!(stderr, said, "{status}");
             assert_eq!(scripted.join().unwrap(), ["status\n"]);
             fs::remove_file(dir.join("requests")).unwrap();
         }

@@ -416,7 +416,16 @@
 //! for a count that word refuses.
 //! `reason_code` names the first fact that was not read or does not hold:
 //! `check:status`, `check:fill`, `check:put`, `check:get`, `check:miss`,
-//! `check:concurrent`. It exits 0 once the line went out, as `check` does.
+//! `check:concurrent`. Where `ok` is false it then writes one line on the
+//! error stream: why no status was read, the reply of a service that sent
+//! no status, the word that makes a status unread, or what the status
+//! reads where that fact first parts from the fact the check's own words
+//! give, and what the words give there. The check judges the start by its
+//! own `--seed`, `--cycle`, `--threads` and `--gets`, so a slip in them
+//! fails a start whose every step passed, and that line shows which of
+//! the two a reader has: `the status reads fill=1.7:Published where the
+//! check's words give 1.8:Published` is a start of seed 7 under a check
+//! of seed 8. It exits 0 once the `RESULT` line went out, as `check` does.
 //!
 //! Every step exits 2 for words it refuses, with the usage line, before any
 //! effect. A start, a stop and a check exit 1 where the step could not run

@@ -5,7 +5,7 @@
 //! - ONE LINE EACH WAY: a connection to the state directory's socket carries one request frame and one reply frame, in the containment channel's framing and through that channel's one reader, [`read_frame`]. A request's line is the words of its step, as the command line gave them, and the service reads them with the program's own reader of words, so the channel has no grammar of its own. A reply's line is `ok` or `failed` and then `key=value` pairs, as a record's line; a failed reply's first pair is `code`, `check:` with the name of the fact that did not hold. A reply that would pass the frame is answered by a failed one whose code is `check:frame`, and a step whose asker closed its end ahead of it is not run. The frame bounds what a start keeps as well: once the puts it keeps stand at the frame's length, every status reads `check:frame`, and a `put` is then refused ahead of its submit with that code, so neither the kept fact nor the objects it published grow further. A frame has one bound for all its reads or writes: at the service a request's frame from its accept and a reply's line from its first write, and on the asking side one bound for the whole exchange, the connect, the request's line and the reply. A word connects only to an entry it read through the directory it holds, with no link followed, that is a socket of root's or of its own user's and that neither its group nor others can write; and it takes a reply as passed only where its first word is `ok`, whole.
 //! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit.
 //! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss.
-//! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself. The set of puts a start made is no word of the check: it takes that set from the status and holds each put to the generation its seed and cycle give.
+//! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself. The set of puts a start made is no word of the check: it takes that set from the status and holds each put to the generation its seed and cycle give. The check judges by its own words alone, so a slip in them fails a start whose every step passed: beside the code of a fact that fails it gives what the status reads where that fact first parts from the fact its words give, and its reader tells the one from the other.
 //! - A LOADED STOP REPLIES BEHIND THE END RECORD: the word `loaded-stop` publishes one object for its gets to read, then submits its load, one put and then its gets, keeps their tickets, waits for no terminal of the load, and hands the tickets to the start, which stops its runtime by the one stop. The reply goes out once the release ran and the start made its attempt at the end record, with each request's outcome, whether its admission was published, and the three counts the start took; where the engine had not counted each get's first send ahead of the stop, the reply fails with `check:sent`, and where that attempt published no record, or the record's verdict is not `ok`, it fails with `check:end`. Where the port's stop stays unproven the start's supervisor holds the polling thread, the stop does not return and no reply is sent: the asking word's bounded wait ends it nonzero.
 
 use std::collections::BTreeMap;
@@ -993,7 +993,20 @@ pub(crate) fn passed(reply: &str) -> Option<&str> {
     (pairs.is_empty() || pairs.starts_with(' ')).then_some(pairs)
 }
 
+/// Where `read`, a fact as a status holds it, parts from `given`, the fact the check's words give: the first entry, of those a comma ends, that the two do not share, as each holds it. A fact that ends ahead of the other holds `nothing` there.
+fn parted<'f>(read: &'f str, given: &'f str) -> (&'f str, &'f str) {
+    let (mut read, mut given) = (read.split(','), given.split(','));
+    loop {
+        match (read.next(), given.next()) {
+            (Some(read), Some(given)) if read == given => {}
+            (read, given) => return (read.unwrap_or("nothing"), given.unwrap_or("nothing")),
+        }
+    }
+}
+
 /// `check requests`: holds the facts of `status`, a served start's reply to `status`, to the facts this call derives from its own words, and returns the reason code of the first that was not read or does not hold, `check:` with the fact's name, or `None` where all hold. THE SEED GIVES EVERY BYTE: the bytes and the digests of the expected readings are formed here, from `seed` and `cycle` alone. Which puts the start made is the status's own word: the check takes the set of puts from the put fact, holds each to the generation this seed and cycle give, their sum, and asks a read of each.
+///
+/// Beside the code stands a sentence for the error stream: what the status reads where that fact first parts from the fact the words give, and what the words give there. A check judges a start by its own words, so a slip in them fails a start whose every step passed; the sentence shows the reader which of the two it has, as a status of generation 7 beside words that give generation 8.
 ///
 /// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key, not empty, given once; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these; `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest.
 pub(crate) fn check(
@@ -1001,18 +1014,25 @@ pub(crate) fn check(
     seed: u32,
     cycle: u32,
     (threads, gets): (u32, u32),
-) -> Option<&'static str> {
-    let Some(pairs) = status.and_then(passed) else {
-        return Some("check:status");
+) -> Option<(&'static str, String)> {
+    let unread = |why: String| Some(("check:status", why));
+    let Some(reply) = status else {
+        return unread("no status was read".to_owned());
+    };
+    let Some(pairs) = passed(reply) else {
+        return unread(format!("the service answered {reply:?}"));
     };
     let mut facts = BTreeMap::new();
     // The pairs stand behind `ok`, each behind one space. A word that is no pair, a pair with no key, and a key given twice, make the status one this check does not read.
     for pair in pairs.split(' ').skip(1) {
         let Some((key, value)) = pair.split_once('=') else {
-            return Some("check:status");
+            return unread(format!("the status holds {pair:?}, which is no pair"));
         };
-        if key.is_empty() || facts.insert(key, value).is_some() {
-            return Some("check:status");
+        if key.is_empty() {
+            return unread(format!("the status holds {pair:?}, a pair with no key"));
+        }
+        if facts.insert(key, value).is_some() {
+            return unread(format!("the status gives {key} twice"));
         }
     }
     let fill = Object::fill(seed);
@@ -1022,10 +1042,10 @@ pub(crate) fn check(
     };
     let filled: Vec<String> = fill.iter().map(complete).collect();
     let published = |object: &Object| format!("{}:Published", object.name());
+    let generation = seed.wrapping_add(cycle);
     let put = |put: &str| {
         let object = Object::named(put.strip_suffix(":Published")?)?;
-        let cycle_s = object.generation == seed.wrapping_add(cycle);
-        (object.number >= PUT_FIRST && cycle_s).then_some(object)
+        (object.number >= PUT_FIRST && object.generation == generation).then_some(object)
     };
     let puts: Option<Vec<Object>> =
         (facts.get("put")).and_then(|puts| puts.split(',').map(put).collect());
@@ -1044,26 +1064,38 @@ pub(crate) fn check(
     }
     let counted = |(fact, count): (&&str, &usize)| format!("{fact}:{count}");
     let concurrent = format!("{threads}/{gets};{}", joined(readings.iter().map(counted)));
-    let reads = |fact: &str, expected: Option<&str>| {
-        expected.is_some() && facts.get(fact).copied() == expected
+    let missing = format!("{}:Missing", Object::absent(seed).name());
+    // What a fact of the status reads where it first parts from the text the words give it; `None` for a fact that reads as given.
+    let parts = |fact: &str, given: &str| {
+        let Some(read) = facts.get(fact).copied() else {
+            return Some(format!("the status holds no {fact}"));
+        };
+        (read != given).then(|| {
+            let (read, given) = parted(read, given);
+            format!("the status reads {fact}={read} where the check's words give {given}")
+        })
     };
-    let holds = [
-        (
-            "check:fill",
-            reads("fill", Some(&joined(fill.iter().map(published)))),
-        ),
-        ("check:put", puts.is_some()),
-        ("check:get", reads("get", got.as_deref())),
-        (
-            "check:miss",
-            reads(
-                "miss",
-                Some(&format!("{}:Missing", Object::absent(seed).name())),
-            ),
-        ),
-        ("check:concurrent", reads("concurrent", Some(&concurrent))),
+    if let Some(parts) = parts("fill", &joined(fill.iter().map(published))) {
+        return Some(("check:fill", parts));
+    }
+    // The words give the put fact no text, since the status names the start's puts: the fact fails at its first entry that is no published put of the words' generation.
+    let Some(got) = got else {
+        let entries = facts.get("put").map(|puts| puts.split(','));
+        let refused = entries.and_then(|mut entries| entries.find(|entry| put(entry).is_none()));
+        let parts = refused.map_or("the status holds no put".to_owned(), |entry| {
+            format!(
+                "the status reads put={entry} where the check's words give a put of generation {generation}, Published"
+            )
+        });
+        return Some(("check:put", parts));
+    };
+    let given = [
+        ("check:get", "get", got),
+        ("check:miss", "miss", missing),
+        ("check:concurrent", "concurrent", concurrent),
     ];
-    (holds.into_iter().find(|(_, holds)| !holds)).map(|(code, _)| code)
+    (given.into_iter())
+        .find_map(|(code, fact, given)| parts(fact, &given).map(|parts| (code, parts)))
 }
 
 #[cfg(all(test, not(loom)))]

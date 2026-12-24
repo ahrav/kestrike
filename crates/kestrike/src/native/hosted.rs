@@ -2416,10 +2416,12 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             let status = admitted_state(&state)
                 .and_then(|trusted| words::asked(&state, trusted, "status", TOLD));
             let reason = words::check(status.as_deref().ok(), seed, cycle, (threads, gets));
-            // The verdict's line goes out first; why no status was read follows on the error stream.
-            let written = said(&result(reason));
-            if let Err(unread) = status {
-                complain(unread);
+            // The verdict's line goes out first. On the error stream follows why no status was read, or, for a status that was, what it reads where the fact that fails parts from the fact the check's own words give.
+            let written = said(&result(reason.as_ref().map(|(code, _)| *code)));
+            match (&status, &reason) {
+                (Err(unread), _) => complain(unread),
+                (Ok(_), Some((code, parts))) => complain(format_args!("{code}: {parts}")),
+                (Ok(_), None) => {}
             }
             match written {
                 Ok(()) => 0,

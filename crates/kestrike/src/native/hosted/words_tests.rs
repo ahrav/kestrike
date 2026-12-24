@@ -81,6 +81,11 @@ fn line(status: &BTreeMap<&'static str, String>) -> String {
     format!("ok{}", pairs.collect::<String>())
 }
 
+/// The reason code of [`check`]'s answer, without its sentence.
+fn code(status: Option<&str>, seed: u32, cycle: u32, shape: (u32, u32)) -> Option<&'static str> {
+    check(status, seed, cycle, shape).map(|(code, _)| code)
+}
+
 /// THE SEED GIVES EVERY BYTE: the fill set of a seed is four objects of the stated body lengths, numbered from 1 at the seed's generation, a put's object is numbered from 100 by its place at the seed plus its cycle, and the absent object is number 255; each key is the generator's first 32 bytes and each object the bytes behind them, 48 of metadata and the body. No two objects of a seed share a key, another seed gives other keys, and a fact's name gives its object back.
 #[cfg_attr(
     miri,
@@ -187,6 +192,8 @@ fn each_word_s_line_reads_as_its_request_and_a_line_outside_the_words_is_refused
 }
 
 /// `check requests` over a scripted status: a status in which every fact holds gives no code, and each planted fault gives the code of its fact, the first in the facts' order where two fail. The wrong digest, the missing put and the short thread count are the three the exercise names; a status of another seed fails at its first fact.
+///
+/// Beside its code the check gives a sentence for the error stream: what the status reads where the fact that fails first parts from the fact the check's words give, and what the words give there. Each expected sentence is written here by hand over the status this file forms from the content generator and SHA-256. They reject a check that gives the code alone, one that names another entry than the first that differs, one that reads a status of another seed as a status with no fact, and one that gives a cut reply's code and not the reply.
 #[cfg_attr(
     miri,
     ignore = "derives the fill set's megabytes byte by byte, which the interpreter runs for minutes"
@@ -195,7 +202,7 @@ fn each_word_s_line_reads_as_its_request_and_a_line_outside_the_words_is_refused
 fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     let whole = status(4, 100);
     let checked =
-        |status: &BTreeMap<&'static str, String>| check(Some(&line(status)), SEED, CYCLE, (4, 100));
+        |status: &BTreeMap<&'static str, String>| code(Some(&line(status)), SEED, CYCLE, (4, 100));
     assert_eq!(checked(&whole), None);
     let changed = |fact: &'static str, change: &dyn Fn(&str) -> String| {
         let mut status = whole.clone();
@@ -266,7 +273,7 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     // A reply that is no `ok` line, and none, is a status that was not read.
     let failed = "failed code=check:words";
     for unread in [Some(failed), Some(""), None] {
-        assert_eq!(check(unread, SEED, CYCLE, (4, 100)), Some("check:status"));
+        assert_eq!(code(unread, SEED, CYCLE, (4, 100)), Some("check:status"));
     }
     // So is a line whose first word only begins with `ok`, one that holds a word that is no pair, one that holds a pair with no key, and one that gives a key twice, a wrong value first and the right one last. Each is written here as a line, since a map holds a key once.
     let good = line(&whole);
@@ -276,28 +283,144 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     let twice = good.replacen(" miss=", " miss=255.7:Expired miss=", 1);
     for unread in [&tagged, &stray, &keyless, &twice] {
         assert_ne!(unread, &good);
-        let read = check(Some(unread), SEED, CYCLE, (4, 100));
+        let read = code(Some(unread), SEED, CYCLE, (4, 100));
         assert_eq!(read, Some("check:status"), "{unread}");
     }
     // A bare `ok` is a status that was read: it holds no fact, and the first fact fails.
-    assert_eq!(check(Some("ok"), SEED, CYCLE, (4, 100)), Some("check:fill"));
+    assert_eq!(code(Some("ok"), SEED, CYCLE, (4, 100)), Some("check:fill"));
     // The words of another seed, another cycle and another count each fail a whole status.
     let whole = line(&whole);
     assert_eq!(
-        check(Some(&whole), SEED + 1, CYCLE, (4, 100)),
+        code(Some(&whole), SEED + 1, CYCLE, (4, 100)),
         Some("check:fill")
     );
     assert_eq!(
-        check(Some(&whole), SEED, CYCLE + 1, (4, 100)),
+        code(Some(&whole), SEED, CYCLE + 1, (4, 100)),
         Some("check:put")
     );
     assert_eq!(
-        check(Some(&whole), SEED, CYCLE, (4, 99)),
+        code(Some(&whole), SEED, CYCLE, (4, 99)),
         Some("check:concurrent")
     );
     assert_eq!(
-        check(Some(&whole), SEED, CYCLE, (2, 100)),
+        code(Some(&whole), SEED, CYCLE, (2, 100)),
         Some("check:concurrent")
+    );
+    // The sentence beside each code, over the same status.
+    let whole = status(4, 100);
+    let filled = filled();
+    let good = line(&whole);
+    let said = |status: &str, seed: u32, cycle: u32, shape: (u32, u32)| {
+        let (code, parts) = check(Some(status), seed, cycle, shape).expect("a fact fails");
+        format!("{code}: {parts}")
+    };
+    // A slip in the check's own words, over a status whose every fact holds for seed 7 and cycle 3: the sentence names the generation the start ran and the one the words give.
+    assert_eq!(
+        said(&good, 8, CYCLE, (4, 100)),
+        "check:fill: the status reads fill=1.7:Published where the check's words give 1.8:Published"
+    );
+    assert_eq!(
+        said(&good, SEED, 4, (4, 100)),
+        "check:put: the status reads put=100.10:Published where the check's words give a put of generation 11, Published"
+    );
+    assert_eq!(
+        said(&good, SEED, CYCLE, (2, 100)),
+        format!(
+            "check:concurrent: the status reads concurrent=4/100;{first}:25 where the check's words give 2/100;{first}:25",
+            first = filled[0]
+        )
+    );
+    assert_eq!(
+        said(&good, SEED, CYCLE, (4, 10)),
+        format!(
+            "check:concurrent: the status reads concurrent=4/100;{first}:25 where the check's words give 4/10;{first}:3",
+            first = filled[0]
+        )
+    );
+    // A fact of the start that does not hold: the entry that differs, not the first of the fact.
+    let with = |fact: &'static str, text: String| {
+        let mut status = whole.clone();
+        status.insert(fact, text);
+        line(&status)
+    };
+    let missing = whole["get"].replacen(&filled[2], "3.7:Missing:-", 1);
+    assert_eq!(
+        said(&with("get", missing), SEED, CYCLE, (4, 100)),
+        format!(
+            "check:get: the status reads get=3.7:Missing:- where the check's words give {}",
+            filled[2]
+        )
+    );
+    // A get the step's limit cut holds fewer entries than the words give.
+    let cut = filled[..3].join(",");
+    assert_eq!(
+        said(&with("get", cut), SEED, CYCLE, (4, 100)),
+        format!(
+            "check:get: the status reads get=nothing where the check's words give {}",
+            filled[3]
+        )
+    );
+    let puts = "100.10:Published,101.11:Published".to_owned();
+    assert_eq!(
+        said(&with("put", puts), SEED, CYCLE, (4, 100)),
+        "check:put: the status reads put=101.11:Published where the check's words give a put of generation 10, Published"
+    );
+    assert_eq!(
+        said(
+            &with("miss", "255.8:Missing".to_owned()),
+            SEED,
+            CYCLE,
+            (4, 100)
+        ),
+        "check:miss: the status reads miss=255.8:Missing where the check's words give 255.7:Missing"
+    );
+    let mut lacking = whole.clone();
+    lacking.remove("miss");
+    assert_eq!(
+        said(&line(&lacking), SEED, CYCLE, (4, 100)),
+        "check:miss: the status holds no miss"
+    );
+    assert_eq!(
+        said("ok", SEED, CYCLE, (4, 100)),
+        "check:fill: the status holds no fill"
+    );
+    // A reply that is no status: the reply itself, as the service sent it, and the word that makes a status unread.
+    assert_eq!(
+        said("failed code=check:frame", SEED, CYCLE, (4, 100)),
+        "check:status: the service answered \"failed code=check:frame\""
+    );
+    assert_eq!(
+        said(
+            &good.replacen(" miss=", " stray miss=", 1),
+            SEED,
+            CYCLE,
+            (4, 100)
+        ),
+        "check:status: the status holds \"stray\", which is no pair"
+    );
+    assert_eq!(
+        said(
+            &good.replacen(" miss=", " =x miss=", 1),
+            SEED,
+            CYCLE,
+            (4, 100)
+        ),
+        "check:status: the status holds \"=x\", a pair with no key"
+    );
+    assert_eq!(
+        said(
+            &good.replacen(" miss=", " miss=255.7:Expired miss=", 1),
+            SEED,
+            CYCLE,
+            (4, 100)
+        ),
+        "check:status: the status gives miss twice"
+    );
+    // A status that holds, and one that was not read, give no sentence of a fact.
+    assert_eq!(check(Some(&good), SEED, CYCLE, (4, 100)), None);
+    assert_eq!(
+        check(None, SEED, CYCLE, (4, 100)),
+        Some(("check:status", "no status was read".to_owned()))
     );
 }
 
@@ -374,7 +497,7 @@ fn the_steps_pass_over_a_loopback_and_a_planted_wrong_read_fails_the_get_and_the
     }
     let told = step(&mut service, &handle, "status");
     assert_eq!(told, self::line(&expected));
-    assert_eq!(check(Some(&told), SEED, CYCLE, (4, 100)), None);
+    assert_eq!(code(Some(&told), SEED, CYCLE, (4, 100)), None);
 
     // The plant: the third object's bytes under the second object's key, at a later version.
     let (key, _) = derived(2, SEED, BODIES[1]);
@@ -391,7 +514,7 @@ fn the_steps_pass_over_a_loopback_and_a_planted_wrong_read_fails_the_get_and_the
     let reply = step(&mut service, &handle, "get --seed 7 --limit-ms 30000");
     assert!(reply.starts_with("failed code=check:get "), "{reply}");
     let told = step(&mut service, &handle, "status");
-    assert_eq!(check(Some(&told), SEED, CYCLE, (4, 100)), Some("check:get"));
+    assert_eq!(code(Some(&told), SEED, CYCLE, (4, 100)), Some("check:get"));
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
@@ -431,7 +554,7 @@ fn a_request_no_owner_answered_passes_as_no_miss_and_no_put() {
     assert!(began.elapsed() < PROMPT, "each step ends at its limit");
     let status = step(&mut service, &handle, "status");
     assert_eq!(
-        check(Some(&status), SEED, CYCLE, (4, 100)),
+        code(Some(&status), SEED, CYCLE, (4, 100)),
         Some("check:fill")
     );
     drop(runtime);
