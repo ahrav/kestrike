@@ -2922,6 +2922,65 @@ mod tests {
     }
 
     #[test]
+    fn the_stint_that_releases_a_refused_build_accepts_no_copy_of_a_changed_document() {
+        let dir = crate::file::scratch("release-changed");
+        let mut runner = runner(&dir);
+        crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
+        let serving = installed(&mut runner);
+        let first = document(vec!["a".into()]);
+        admit(&mut runner, &first, &serving);
+        runner.latest = Some((first, serving.clone()));
+        runner.compose().expect("the stint composes");
+        let (copy, digest) = (runner.assignment.clone(), runner.state.assignment.clone());
+        assert!(copy.is_some() && digest.is_some(), "a copy is in force");
+        let fetched = build_on_disk(&dir, "second");
+        runner.fetched = Some(fetched.clone());
+        let changed = document(vec!["b".into()]);
+        runner.probed.insert(
+            Pair::new(&fetched.build, &changed.profiles),
+            Verdict::Refused("refused".to_owned()),
+        );
+        admit(&mut runner, &changed, &serving);
+        let absent = Commit {
+            build: crate::file::sha256(b"absent"),
+            ..serving.clone()
+        };
+        runner.latest = Some((changed.clone(), absent));
+        runner.compose().expect("the stint composes");
+        let named = format!(
+            "the profile probe of builds/{} refused the copy: refused",
+            fetched.build
+        );
+        assert_eq!(
+            (runner.fetched.as_ref(), runner.copy_error.as_ref()),
+            (None, Some(&named)),
+            "the stint releases the refused build and names its refusal"
+        );
+        assert_eq!(
+            (&runner.assignment, &runner.state.assignment),
+            (&copy, &digest),
+            "the releasing stint keeps the copy in force with every field, under its recorded \
+             digest, though the changed document's pair with the build in force is admitted"
+        );
+        let stored = crate::state::stored(&dir).expect("state.json reads");
+        assert_eq!(
+            stored.map(|state| state.assignment),
+            Some(digest),
+            "state.json names the copy that was in force before the release"
+        );
+        runner.compose().expect("the stint composes");
+        assert_eq!(
+            (
+                runner.assignment.as_ref().map(|copy| &copy.document),
+                runner.copy_error.as_ref()
+            ),
+            (Some(&changed), None),
+            "the stint behind the release accepts the copy of the changed document"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
     fn a_refused_fetched_build_that_is_in_force_keeps_its_tree() {
         let dir = crate::file::scratch("refused-in-force");
         let mut runner = runner(&dir);
