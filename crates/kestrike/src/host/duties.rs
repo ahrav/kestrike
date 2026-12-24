@@ -1727,6 +1727,9 @@ mod margin_tests;
 #[path = "duties_observed_tests.rs"]
 mod observed_tests;
 #[cfg(test)]
+#[path = "duties_read_fault_tests.rs"]
+mod read_fault_tests;
+#[cfg(test)]
 #[path = "duties_reclaim_tests.rs"]
 mod reclaim_tests;
 #[path = "duties_roll.rs"]
@@ -1752,3 +1755,6 @@ pub(crate) mod transfer_tests;
 #[cfg(test)]
 #[path = "duties_view_tests.rs"]
 pub(super) mod view_tests;
+#[cfg(test)]
+#[path = "duties_write_fault_tests.rs"]
+mod write_fault_tests;

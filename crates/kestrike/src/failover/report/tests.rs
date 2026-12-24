@@ -3353,6 +3353,21 @@ fn the_side_list_flag_reads_bit_6_beside_an_abandoned_count_and_bit_7_refuses() 
     assert_eq!(VolumeEntry::decode(&bytes), Ok(marked));
     let report = Reader::default().accept(&sealed(1, &state, &[marked]), key_of);
     assert_eq!(report.map(|report| report.entries), Ok(vec![marked]));
+    let unserved = VolumeEntry {
+        captures: Captures {
+            refused: None,
+            abandoned: Some(1),
+            side_list: true,
+        },
+        ..bare("vol-0c", RecordedRole::Owner)
+    };
+    let bytes = unserved
+        .encode()
+        .expect("a side-list flag with no serving state encodes");
+    assert_eq!(bytes[37], 0x40);
+    assert_eq!(VolumeEntry::decode(&bytes), Ok(unserved));
+    let report = Reader::default().accept(&sealed(1, &state, &[unserved]), key_of);
+    assert_eq!(report.map(|report| report.entries), Ok(vec![unserved]));
     let at = HEADER_LEN + HOST_LEN + 37;
     for abandoned in [Some(0), None] {
         let counts = Captures {
@@ -5152,6 +5167,77 @@ fn a_held_refused_bump_entry_decodes_only_in_the_unsent_hold_s_shape() {
         Ok(untenured),
         "an entry with no tenure decodes"
     );
+}
+
+#[test]
+fn a_waiting_entry_carries_its_takeovers_target_as_its_tenure_and_decodes() {
+    use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
+    let record = shard_record();
+    let target = crate::failover::retire::Target::of(&record);
+    let part = Recovery {
+        kind: Some(RecoveryKind::Takeover),
+        outcome: Some(RecoveryOutcome::Refused),
+        attempts: Some(1),
+        age_us: Some(5),
+        ..Recovery::UNAVAILABLE
+    };
+    let run = crate::host::link::tests::run(7);
+    let status = crate::host::recover::standing(
+        (&holder_of(c_host()), record.shard, run),
+        (&with_c(), &record),
+        Some((part, target)),
+    );
+    let waiting = VolumeEntry {
+        phase: Some(status.phase),
+        ..status.entry.unwrap()
+    };
+    assert_eq!(waiting.phase, Some(Phase::Standby));
+    assert!(waiting.waiting_takeover(), "{waiting:?}");
+    assert_eq!(waiting.tenure, held_tenure(target));
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&waiting)), Ok(waiting));
+    let unactivated = (waiting.tenure.unwrap().0, ActivatedEpoch::new(0).unwrap());
+    let departures = [
+        (
+            "restart",
+            VolumeEntry {
+                recovery: Recovery {
+                    kind: Some(RecoveryKind::Restart),
+                    ..part
+                },
+                ..waiting
+            },
+        ),
+        (
+            "owner",
+            VolumeEntry {
+                role: Some(RecordedRole::Owner),
+                ..waiting
+            },
+        ),
+        (
+            "serving",
+            VolumeEntry {
+                serving: Some(serving::State::Withdrawn),
+                ..waiting
+            },
+        ),
+        (
+            "unactivated",
+            VolumeEntry {
+                tenure: Some(unactivated),
+                ..waiting
+            },
+        ),
+    ];
+    for (name, departed) in departures {
+        assert!(!departed.waiting_takeover(), "{name}");
+    }
+    let untenured = VolumeEntry {
+        tenure: None,
+        ..waiting
+    };
+    assert!(!untenured.waiting_takeover());
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&untenured)), Ok(untenured));
 }
 
 /// HELD-LOAD: the final entry of a bring-up held on a refused warm load is role owner at an activated tenure, phase

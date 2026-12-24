@@ -37,8 +37,7 @@
 //!   them or the replay took their blocks, and decodes each read as recovery-helper jobs. A unit that
 //!   fails its identity or crc check, or that the device could not read, loses only the entries with a row on it (`LossIsFaultLocal`): the load holds
 //!   the guard's verdict over the whole entries of the intact units and the suffix's replay over them, beside the
-//!   failed and unread units. Intact units
-//!   that contradict each other or unit 0's counts hold another encoding, and the slot loads cold. A caller installs
+//!   failed and unread units. A caller installs
 //!   a load only once no unit or suffix block is unread ([`SlotLoad::installable`]).
 //! - The suffix opening ([`open_suffix`]) certifies, reserves and opens only under a layout the storage's attached
 //!   volume admits and that passes its floor, over a checkpoint whose slot and unit count fit that layout, the rule
@@ -54,6 +53,7 @@
 //!   then runs [`suffix_step`], the step records the continuation from the cut while the cut lies below the log's
 //!   bound. Each [`open_suffix`] reservation starts at the log's placement and ends at or below
 //!   `min(floor, start) + J`, the capacity the log takes when it opens over that record's floor.
+//! - `RereadFirst`: [`SlotReader`] issues decode-requested rereads ([`Reread`]) before its next new read. A slot reread preserves the held-window count; a suffix reread holds one additional window until completion. A suffix reread that waits for a free window stays queued while the reader issues the slot rereads queued behind it.
 
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
@@ -67,12 +67,12 @@ use super::record::Crc32c;
 use super::recovery::CaptureEntry;
 use super::recovery::LoadLimits;
 pub use super::recovery::checkpoint::{
-    Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, SlotDecode, SlotLoad,
-    UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
+    Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, Reread, SlotDecode,
+    SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
 };
 use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
-use super::recovery::delta_replay::{bytes as replay_bytes, lsns};
+use super::recovery::delta_replay::{bytes as replay_bytes, lsns, region_end};
 pub use super::recovery::suffix::SuffixLimits;
 use super::recovery::suffix::widest_span;
 pub use super::recovery::{CaptureEpoch, CutIntact};
@@ -718,8 +718,10 @@ pub enum WriteRefused {
     /// The read record bases no suffix of the tenure: its checkpoint's slot or unit count does not fit the set's
     /// layout, so no warm load reads it, its last suffix is the tenure's own and longer than the layout's delta
     /// region, which a warm load refuses, or a log that never opened would open at an own suffix that starts below
-    /// the lowest LSN a replay of the record reads. A retry of the opening reads the same record, so its caller
-    /// stops in place of retrying.
+    /// the lowest LSN a replay of the record reads. The first two are refused before any store request. The third
+    /// is refused behind the certifications the opening committed, which keep the record's checkpoint, its cut and
+    /// each suffix's start and end. A retry of the opening therefore reads a record the same rule refuses, so its
+    /// caller stops in place of retrying.
     Manifest,
     /// [`open_suffix`] returns `Spent` when [`suffix_start`] equals `LSN_LIMIT + 1`, the tenure's session has an
     /// empty suffix and each certification write of the call committed. A certification write that failed returns
@@ -730,6 +732,7 @@ pub enum WriteRefused {
     /// rewrite or a retry that found its stage named, on a read below the version the set last settled at, cannot
     /// commit and entered no slot.
     Store(StoreError),
+    /// When `LossWord::is_lost` returns `true` on the lane thread, `Job::Publish` returns `Lost` with `possible` and `staged` unchanged. `Lost` describes only this attempt; an earlier attempt's uncertain outcome remains uncertain.
     Lost,
 }
 
@@ -843,6 +846,14 @@ pub fn suffix_start(record: &ShardRecord) -> u64 {
         .as_slice()
         .last()
         .map_or(record.cut, |last| last.end)
+}
+
+/// `suffix_spent` returns `true` when `record` leaves no LSN for a suffix of the tenure of `session`: its last suffix
+/// is absent or of another session, and its [`suffix_start`] exceeds `LSN_LIMIT`.
+pub fn suffix_spent(record: &ShardRecord, session: u64) -> bool {
+    let own = record.ancestry.as_slice().last();
+    let own = own.is_some_and(|last| last.session == session);
+    !own && suffix_start(record) > super::LSN_LIMIT
 }
 
 /// The delta blocks `record`'s replay still requires, from its floor to the end of its last suffix, and the `J`
@@ -1069,17 +1080,16 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     // A replay reads a suffix through the `J` blocks of the delta region from its start and counts a longer one
     // overlong, which a warm load refuses, so the tenure's recorded suffix is reused only where its reserved end
     // lies within those blocks.
-    let region = delta_blocks(possible.layout());
     let own_last = read.value().ancestry.as_slice().last();
     let own_last = own_last.filter(|last| last.session == session);
-    if own_last.is_some_and(|own| own.end > own.start.saturating_add(region)) {
+    if own_last.is_some_and(|own| own.end > region_end(own, possible.layout())) {
         return (Err(WriteRefused::Manifest), false);
     }
     // A new suffix starts at `suffix_start`, and the journal's LSNs end at `LSN_LIMIT`, so past it the open refuses
     // before placement and reservation. The decision reads the record ahead of the certification write. That write
     // raises certified ends alone and leaves every suffix's session and reserved end, so the decision stands behind
     // it, whatever the write returns.
-    let spent = own_last.is_none() && suffix_start(read.value()) > super::LSN_LIMIT;
+    let spent = suffix_spent(read.value(), session);
     #[cfg(test)]
     let spent = spent && !planted(Plant::Unspent);
     let opened = open_checked(
@@ -1534,6 +1544,7 @@ impl SlotReader {
     /// estimate until the load is installed or dropped and the threads that ran the reader's jobs ended; when a warm
     /// bootstrap stages the load, until the volume and its helper pool drop, since the warm state and its free jobs
     /// keep the load's chunks.
+    /// The caller must supply `ancestry` with disjoint suffix LSN ranges in ascending order.
     ///
     /// # Errors
     ///
@@ -1628,7 +1639,10 @@ impl SlotReader {
     /// held: the suffix blocks first, each read ending at the next window boundary, the region's wrap or its
     /// run's end, then the slot's bytes from the previous read's end to the next window boundary or the slot's
     /// end. A terminal names its read by its range, so a suffix read whose range a pending suffix read holds waits
-    /// for that read's terminal.
+    /// for that read's terminal. While the decode holds a queued reread ([`Reread`]), the method returns that reread
+    /// or `None` (`RereadFirst`): a slot reread when fewer than [`READ_DEPTH`] reads are outstanding, and a suffix
+    /// reread when fewer than [`WINDOWS`] windows are held as well.
+    /// A suffix reread whose range a pending suffix read holds stays queued until that read's terminal.
     #[must_use]
     pub fn next_read(&mut self) -> Option<DeviceRange> {
         let (issued, released) = (self.issued, self.decode.released());
@@ -1636,7 +1650,13 @@ impl SlotReader {
             .unwrap_or_else(|| panic!("{released} windows released of {issued} issued reads"));
         let full = self.flight.len() + self.blocks.len() >= READ_DEPTH || held >= WINDOWS;
         let exhausted = self.next >= self.end && self.runs.is_empty();
-        if full || exhausted || self.decode.done() {
+        if self.decode.done() {
+            return None;
+        }
+        if self.decode.pending_reread().is_some() {
+            return self.reread(held);
+        }
+        if full || exhausted {
             return None;
         }
         if let Some((lsn, end)) = self.runs.last_mut() {
@@ -1668,6 +1688,37 @@ impl SlotReader {
         let window_end = (at / self.read_len + 1) * self.read_len;
         let len = window_end.min(self.end) - at;
         DeviceRange::new(at, len as u32).expect("a slot read is in range")
+    }
+
+    fn reread(&mut self, held: usize) -> Option<DeviceRange> {
+        let unit = IO_UNIT as u64;
+        if self.flight.len() + self.blocks.len() >= READ_DEPTH {
+            return None;
+        }
+        let (first, region) = self.delta;
+        let range = |lsn: u64, count: u64| {
+            DeviceRange::new(first + lsn % region * unit, (count * unit) as u32)
+                .expect("a block read is in range")
+        };
+        let pending = &self.blocks;
+        let free = |lsn: u64, count: u64| {
+            held < WINDOWS && pending.iter().all(|(read, _)| *read != range(lsn, count))
+        };
+        match self.decode.take_reread(free)? {
+            Reread::Units { first, count } => {
+                let at = self.start + u64::from(first) * unit;
+                let range =
+                    DeviceRange::new(at, count * unit as u32).expect("a slot read is in range");
+                self.flight.push(range);
+                Some(range)
+            }
+            Reread::Blocks { lsn, count } => {
+                let range = range(lsn, count);
+                self.issued += 1;
+                self.blocks.push((range, lsn));
+                Some(range)
+            }
+        }
     }
 
     /// Takes the buffer `bytes` of a completed read of `range`, which [`next_read`](Self::next_read) issued: a suffix
