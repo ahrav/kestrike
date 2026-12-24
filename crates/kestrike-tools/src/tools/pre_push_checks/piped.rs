@@ -519,7 +519,10 @@ mod tests {
         drop(release);
         let (mut piped, pipe, count) = filled.expect("a pass returns while the write waits");
         assert_eq!(waited, 0, "the write waits for the case");
-        assert!(count > PASS, "the case fills the channel: {count}");
+        assert!(
+            count >= 18 * capacity.min(CHUNK),
+            "the case fills the channel: {count}"
+        );
         assert!(
             count <= PASS + 2 * CHUNK + capacity,
             "a pass reads no further than the channel, a chunk in hand and one in the write: {count}"
@@ -611,6 +614,11 @@ mod tests {
         assert!(matches!(piped.judged(Ok(true)), Ok(false)));
         let cancelled = piped.judged(Err(Unwaited::Cancelled(143)));
         assert!(matches!(cancelled, Err(Unwaited::Cancelled(143))));
+        let unstopped = Unwaited::Unstopped(143, io::Error::other("the stop's own failure"));
+        assert!(matches!(
+            piped.judged(Err(unstopped)),
+            Err(Unwaited::Unstopped(143, _))
+        ));
         piped.close(&mut Stepped(Duration::ZERO));
         assert_eq!(piped.failed(), format!("its output was not read: {error}"));
     }

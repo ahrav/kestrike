@@ -723,6 +723,7 @@ fn a_plain_cargo_row_s_output_to_a_standard_output_opened_for_reading_exits_120(
     assert_eq!(run.code, Some(120), "{}", run.stderr);
     assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
     assert_eq!(run.failures(), Vec::<&str>::new(), "{}", run.stderr);
+    assert_eq!(ended(&run.stderr, &tip), 0, "{}", run.stderr);
 }
 
 /// `root_reads` pushes `tip` over `base` and checks the exit status against `code`. It returns the
