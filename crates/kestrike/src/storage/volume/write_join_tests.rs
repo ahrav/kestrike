@@ -10,6 +10,7 @@ use super::super::device::{
     DeviceStatus, Disk, IO_UNIT, Operation, PoolKind, Refusal, RefusalReason, SubmitRefusal,
 };
 use super::super::owner::Storage;
+use super::super::readiness::State as Readiness;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::device_byte;
 use super::authority::ServingClock;
@@ -106,7 +107,7 @@ fn census<D: Disk>(volume: &Volume<'_, '_, TestPlatform, D>) -> u32 {
         .filter(|mapped| {
             matches!(
                 mapped.owner,
-                super::attach::Owner::Write(_) | super::attach::Owner::Run(_)
+                super::attach::Owner::Write { .. } | super::attach::Owner::Run(_)
             )
         })
         .count() as u32;
@@ -2153,6 +2154,34 @@ fn a_member_whose_token_is_refused_at_the_terminal_fails_its_own_set_alone() {
     assert_eq!((report.writes_done, report.writes_failed), (1, 1));
 }
 
+/// `stale_member` makes the mapped run's reference to `planted` stale and returns a live `WriteSet` for the same record.
+fn stale_member(volume: &mut TestVolume<'_, '_>, planted: WriteSet, plant: &str) -> WriteSet {
+    if plant == "generation" {
+        let record = (volume.writes)
+            .take(planted.slot, planted.generation)
+            .expect("live");
+        let Ok((slot, generation)) = volume.writes.insert(record) else {
+            panic!("the freed slot takes the record back")
+        };
+        assert_eq!(
+            slot, planted.slot,
+            "premise: the record returns to its slot"
+        );
+        assert_ne!(
+            generation, planted.generation,
+            "premise: under a new generation"
+        );
+        return WriteSet { slot, generation };
+    }
+    let member = (volume.runs.iter_mut())
+        .filter(|run| run.state == super::write::RunState::Mapped)
+        .flat_map(|run| run.members.iter_mut())
+        .find(|member| member.set == planted)
+        .expect("premise: the planted set is a member of the mapped run");
+    member.incarnation = member.incarnation.wrapping_add(1);
+    planted
+}
+
 /// On a generation mismatch, the volume increments `stale` once. The regenerated record retains its progress and slot reference. Only the matching member contributes to `write_ends`; the bystander retains its progress.
 #[test]
 fn a_member_whose_slot_was_regenerated_is_counted_stale_and_touches_no_other_set() {
@@ -2170,31 +2199,7 @@ fn a_member_whose_slot_was_regenerated_is_counted_stale_and_touches_no_other_set
             "premise: one joined command"
         );
         let planted = sets[0].1;
-        let regenerated = if plant == "generation" {
-            let record = (volume.writes)
-                .take(planted.slot, planted.generation)
-                .expect("live");
-            let Ok((slot, generation)) = volume.writes.insert(record) else {
-                panic!("the freed slot takes the record back")
-            };
-            assert_eq!(
-                slot, planted.slot,
-                "premise: the record returns to its slot"
-            );
-            assert_ne!(
-                generation, planted.generation,
-                "premise: under a new generation"
-            );
-            WriteSet { slot, generation }
-        } else {
-            let member = (volume.runs.iter_mut())
-                .filter(|run| run.state == super::write::RunState::Mapped)
-                .flat_map(|run| run.members.iter_mut())
-                .find(|member| member.set == planted)
-                .expect("premise: the planted set is a member of the mapped run");
-            member.incarnation = member.incarnation.wrapping_add(1);
-            planted
-        };
+        let regenerated = stale_member(&mut volume, planted, plant);
         let held = volume.write_progress(regenerated).expect("live");
         let untouched = volume.write_progress(bystander).expect("live");
         let (stale, ends) = (volume.report().stale, volume.write_ends());
@@ -2385,6 +2390,11 @@ fn a_loss_query_that_unwinds_behind_a_refused_submit_leaves_the_run_for_close_to
             1,
             "premise: the two members join, direct {direct}"
         );
+        assert_eq!(
+            volume.readiness(),
+            Readiness::Live,
+            "premise: the volume is ready ahead of the unwind, direct {direct}"
+        );
         control.clear_capture();
         let queries = control.loss_queries();
         control.refuse_next(super::volume_tests::queue_full());
@@ -2408,6 +2418,11 @@ fn a_loss_query_that_unwinds_behind_a_refused_submit_leaves_the_run_for_close_to
             ),
             (1, 1),
             "premise: the query that unwound is the one behind the refused submit, direct {direct}"
+        );
+        assert_eq!(
+            volume.readiness(),
+            Readiness::Withheld,
+            "the unwound query withdraws the readiness ahead of any later loss read, direct {direct}"
         );
         assert!(
             volume.armed.get() && volume.is_lost(),
@@ -2745,6 +2760,11 @@ fn a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volu
         } else {
             poll(&mut volume, &mut out);
         }
+        assert_eq!(
+            volume.is_lost(),
+            unwinds,
+            "unwinds {unwinds}, flush first {flush_first}: the volume stays lost behind the next call"
+        );
         if unwinds {
             let step = if flush_first {
                 "the flush first behind the unwound flush"
@@ -3720,3 +3740,6 @@ fn open_runs_take_every_idle_read_slot_but_one_and_a_read_takes_the_kept_slot_be
         "the idle volume lends again"
     );
 }
+
+#[path = "write_mark_tests.rs"]
+mod marks;

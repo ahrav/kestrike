@@ -234,10 +234,15 @@ fn a_turn_that_acknowledges_the_held_invalidate_and_names_an_exit_reads_as_ackno
         |mut fleet| {
             let serving = fleet.live[0].as_mut().expect("a live tenure");
             let world = &mut fleet.fleet.cells[0].world;
-            assert!(duties_opened(serving), "the duties' open");
+            assert!(
+                duties_opened(serving, &mut actors::duties),
+                "the duties' open"
+            );
             assert_eq!(hold(serving, 1), Ok(true), "the hold removed object 1");
             let before = world.events.len();
-            let acknowledged = duties_acknowledged(world, serving, 1, acknowledging_turn_ends);
+            let acknowledged = duties_acknowledged(world, serving, 1, &mut |_, serving| {
+                acknowledging_turn_ends(serving)
+            });
             assert_eq!(
                 serving.duty_exit,
                 Some(Exit::Stopped),
@@ -681,6 +686,7 @@ fn stale_view_of(isolated: &Report) -> Report {
             version: first.map(|first| stored[first]),
             closed: (next.g, next.a),
             roll_due: false,
+            fenced: false,
         };
         let exit = crate::host::Exit::Deposed;
         (report.duties.exits).push((of.shard, of.tenure, exit, records));
