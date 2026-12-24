@@ -4493,6 +4493,27 @@ fn a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_infli
     assert_eq!(state_of(&plan, 1), unconfirmed);
 }
 
+/// `exposure` carries the clocks of the loop's earlier surveys into this plan, and each census slot of the scene
+/// counts as a unit the last survey held.
+fn plan_exposed(scene: &Scene, bounds: &ZoneBounds, exposure: &Exposure) -> Plan {
+    let context = Context {
+        bounds,
+        now_us: START + 10 * S,
+        tick: 2,
+        warming: false,
+        starts: &BTreeMap::new(),
+        exposure,
+        stuck: &BTreeSet::new(),
+        overdue: &BTreeSet::new(),
+        units: &counted(&scene.observation()),
+        withheld: &BTreeSet::new(),
+        unissued: &BTreeMap::new(),
+        debts: &Debts::default(),
+        moving: &Moves::NONE,
+    };
+    plan(&scene.observation(), &context)
+}
+
 #[test]
 fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_opened_on_an_earlier_survey()
  {
@@ -4505,24 +4526,7 @@ fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_ope
     exposure.observe(shard(2), false, START);
     let unowned = exposure.clone();
     exposure.own(shard(1), Target::of(&scene.shards[0].record), START);
-    let planned = |scene: &Scene, exposure: &Exposure| {
-        let context = Context {
-            bounds: &bounds,
-            now_us: START + 10 * S,
-            tick: 2,
-            warming: false,
-            starts: &BTreeMap::new(),
-            exposure,
-            stuck: &BTreeSet::new(),
-            overdue: &BTreeSet::new(),
-            units: &counted(&scene.observation()),
-            withheld: &BTreeSet::new(),
-            unissued: &BTreeMap::new(),
-            debts: &Debts::default(),
-            moving: &Moves::NONE,
-        };
-        plan(&scene.observation(), &context)
-    };
+    let planned = |scene: &Scene, exposure: &Exposure| plan_exposed(scene, &bounds, exposure);
     let reserved = |plan: &Plan| -> Vec<u32> { reserves(plan).iter().map(|&(n, _)| n).collect() };
     scene.advanced.insert(12, Some(START));
     let opening = planned(&scene, &exposure);
@@ -4535,6 +4539,37 @@ fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_ope
     let older = planned(&scene, &exposure);
     assert_eq!(older.shards[0].unit, Unit::Absent);
     assert_eq!(reserved(&older), [2]);
+}
+
+#[test]
+fn a_census_slot_reads_its_host_s_report_against_a_clock_that_opened_behind_the_first_read_of_the_tenure()
+ {
+    let bounds = bounds_with(|config| config.enroll_inflight_max = 1);
+    let mut scene = Scene::standby_needs(2);
+    live_attach(&mut scene.shards[0].active, 12, true);
+    scene.census = census_of(&[(scene.shards[0].record, 12)]);
+    let (read, opened) = (START, START + 5 * S);
+    let mut exposure = Exposure::default();
+    exposure.own(shard(1), Target::of(&scene.shards[0].record), read);
+    exposure.observe(shard(1), false, opened);
+    exposure.observe(shard(2), false, opened);
+    let reserved = |plan: &Plan| -> Vec<u32> { reserves(plan).iter().map(|&(n, _)| n).collect() };
+    scene.advanced.insert(12, Some(opened));
+    let opening = plan_exposed(&scene, &bounds, &exposure);
+    assert_eq!(
+        opening.shards[0].unit,
+        Unit::Held,
+        "an advance stamped in the survey that opened the clock counts"
+    );
+    assert!(reserved(&opening).is_empty(), "{:?}", opening.steps);
+    scene.advanced.insert(12, Some(read + 2 * S));
+    let between = plan_exposed(&scene, &bounds, &exposure);
+    assert_eq!(
+        between.shards[0].unit,
+        Unit::Absent,
+        "an advance behind the tenure's first read and ahead of the clock's opening is older than the exposure"
+    );
+    assert_eq!(reserved(&between), [2]);
 }
 
 #[test]
@@ -4617,6 +4652,16 @@ fn a_census_slot_host_that_shows_a_standing_machine_takes_no_attach_record_and_n
             assert_eq!(plan.steps, [], "{arm}, {state:?}");
             let held = (enrolling, Some(Blocker::NoEligibleHost));
             assert_eq!(state_of(&plan, 1), held, "{arm}, {state:?}");
+            let listed = std::mem::take(&mut scene.volumes);
+            let unread = scene.plan();
+            assert_eq!(unread.steps, [], "{arm}, {state:?}");
+            let earlier = (enrolling, Some(Blocker::ControlPlaneUnavailable));
+            assert_eq!(
+                state_of(&unread, 1),
+                earlier,
+                "{arm}, {state:?}: the blocker of an unreadable volume listing stands ahead of the held-back host's"
+            );
+            scene.volumes = listed;
             scene.reports.get_mut(&12).unwrap().entries.pop();
         }
     }

@@ -2183,6 +2183,7 @@
             "failover::zone_loop::tests::survey::a_bare_slot_whose_host_cannot_take_a_new_attach_plans_no_attach_record",
             "failover::zone_loop::tests::survey::a_census_slot_host_that_shows_a_standing_machine_takes_no_attach_record_and_no_attach_request",
             "failover::zone_loop::tests::survey::a_census_slot_host_whose_entry_is_gone_plans_a_new_attach_entry",
+            "failover::zone_loop::tests::survey::a_census_slot_reads_its_host_s_report_against_a_clock_that_opened_behind_the_first_read_of_the_tenure",
             "failover::zone_loop::tests::survey::a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_opened_on_an_earlier_survey",
             "failover::zone_loop::tests::survey::a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_inflight_unit_to_another_start",
             "failover::zone_loop::tests::survey::a_census_slot_whose_host_shows_a_standing_machine_leaves_its_inflight_unit_to_another_start",

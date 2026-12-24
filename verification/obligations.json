@@ -26752,6 +26752,7 @@
         "failover::zone_loop::tests::deposed::a_former_owner_whose_report_source_failed_on_the_opening_survey_is_a_candidate_one_report_later",
         "failover::zone_loop::tests::deposed::a_former_owner_whose_held_report_the_opening_survey_reads_again_is_a_candidate_on_its_next_report",
         "failover::zone_loop::tests::survey::a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_opened_on_an_earlier_survey",
+        "failover::zone_loop::tests::survey::a_census_slot_reads_its_host_s_report_against_a_clock_that_opened_behind_the_first_read_of_the_tenure",
         "failover::zone_loop::tests::observe::an_advance_keeps_the_time_of_the_last_answered_read_ahead_of_it",
         "failover::zone_loop::tests::survey::a_census_slot_whose_host_s_report_is_older_than_the_exposure_leaves_its_inflight_unit_to_another_start",
         "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_census_entry_host_whose_report_shows_a_standing_machine",
