@@ -222,37 +222,37 @@ struct Gap {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Forged {
-    OneMoreEntry,
-    OneRowFewer,
-    OneEntryFewer,
-    OneRowMore,
+    EntryMore,
+    RowFewer,
+    EntryFewer,
+    RowMore,
 }
 
 const FORGERIES: [Forged; 4] = [
-    Forged::OneMoreEntry,
-    Forged::OneRowFewer,
-    Forged::OneEntryFewer,
-    Forged::OneRowMore,
+    Forged::EntryMore,
+    Forged::RowFewer,
+    Forged::EntryFewer,
+    Forged::RowMore,
 ];
 
 impl Forged {
     fn counts(self, (rows, entries): (usize, usize)) -> (usize, usize) {
         match self {
-            Self::OneMoreEntry => (rows, entries + 1),
-            Self::OneRowFewer => (rows - 1, entries),
-            Self::OneEntryFewer => (rows, entries - 1),
-            Self::OneRowMore => (rows + 1, entries),
+            Self::EntryMore => (rows, entries + 1),
+            Self::RowFewer => (rows - 1, entries),
+            Self::EntryFewer => (rows, entries - 1),
+            Self::RowMore => (rows + 1, entries),
         }
     }
 
     fn admitted(self) -> &'static str {
         match self {
-            Self::OneMoreEntry => "a lost entry of two or more rows has a row for one more entry",
-            Self::OneRowFewer => "a lost entry and a run of lost units can each give up a row",
-            Self::OneEntryFewer => {
+            Self::EntryMore => "a lost entry of two or more rows has a row for one more entry",
+            Self::RowFewer => "a lost entry and a run of lost units can each give up a row",
+            Self::EntryFewer => {
                 "the decoded units require fewer lost entries than the count states"
             }
-            Self::OneRowMore => "the lost units may hold one more row, and a lost entry may own it",
+            Self::RowMore => "the lost units may hold one more row, and a lost entry may own it",
         }
     }
 }
