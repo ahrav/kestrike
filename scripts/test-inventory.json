@@ -4053,6 +4053,7 @@
             "net::takeover_history_tests::fleet::host_tests::the_rerun_arm_queues_a_held_restart_s_next_incarnation_the_stated_rounds_behind_its_end",
             "net::takeover_history_tests::fleet::host_tests::the_resend_rule_names_a_waiting_standby_whose_last_witness_and_wait_are_older_than_the_window",
             "net::takeover_history_tests::fleet::host_tests::the_trio_layout_loses_its_largest_partition_of_three_with_every_shard_and_prober_kept_outside",
+            "net::takeover_history_tests::fleet::host_tests::under_the_rerun_arm_a_takeover_that_holds_reruns_with_no_script_event_and_serves_the_shard",
             "net::takeover_history_tests::fleet::host_tests::under_the_rerun_arm_each_held_process_reruns_with_no_script_event_and_the_activation_s_retry_serves_cold",
             "net::takeover_history_tests::fleet::host_tests::untouched_shard_controls_fail_by_one_extra_read_and_one_duty_write",
             "net::takeover_history_tests::fleet::oracles::tests::the_third_attach_stands_beside_the_live_attaches_of_the_owner_and_a_distinct_standby",

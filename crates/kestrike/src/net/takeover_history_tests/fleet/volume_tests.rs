@@ -2633,8 +2633,22 @@ fn attempts_consumed<G: PartialEq>(versions: &[(G, u32)]) -> Option<u32> {
     })
 }
 
+/// The attempts a shard record consumed from a stall on: [`attempts_consumed`] over `versions` from the one at
+/// the stall, where `from` is the count of versions the record held when the stall began, as the volume log
+/// keeps it (`VolumeLog::stall_versions`), so the version at the stall is the `from`-th, the last one committed
+/// ahead of the stall, and each rise behind it counts. A start count that passes the history's length names no
+/// version, and no figure is read.
+fn consumed_from<G: PartialEq>(versions: &[(G, u32)], from: usize) -> Option<u32> {
+    let at_stall = from.saturating_sub(1);
+    if at_stall >= versions.len() {
+        return None;
+    }
+    attempts_consumed(&versions[at_stall..])
+}
+
 /// The attempts a record consumed are the rises of its count along its versions, a new generation counting from
-/// zero ([`attempts_consumed`]). Each row is worked by hand from that rule: a list that gains inside one
+/// zero ([`attempts_consumed`]), and the sum from a stall on starts at the version that stood when the stall
+/// began ([`consumed_from`]). Each row is worked by hand from that rule: a list that gains inside one
 /// generation, changes generation and gains again, once with the new generation's count above the last one and
 /// once below it; a list whose count falls inside one generation, which reads `None`; a list whose rises sum
 /// past the count's range, which reads `None`; and the list of no version and of one version, which hold no
@@ -2642,7 +2656,9 @@ fn attempts_consumed<G: PartialEq>(versions: &[(G, u32)]) -> Option<u32> {
 /// underflows on the second and reads 1 where the count fell. A checked difference of the last count and the
 /// first, which reads no generation, reads `Some(4)`, `None` and `Some(1)` on those three rows, and `None` for
 /// the list of no version. An unchecked sum of the rises overflows on the row past the range, and reads
-/// `Some(0)` there where it wraps.
+/// `Some(0)` there where it wraps. The rows of the sum from a stall give the count of versions that stood when
+/// the stall began: a sum that started one version late would read 3 where two versions stood, and 5 where one
+/// did.
 #[test]
 fn the_attempts_a_record_consumed_sum_its_rises_and_count_a_new_generation_from_zero() {
     // Each version as its generation and its attempts, oldest first.
@@ -2677,6 +2693,51 @@ fn the_attempts_a_record_consumed_sum_its_rises_and_count_a_new_generation_from_
     );
     assert_eq!(consumed(&[]), Some(0), "no version");
     assert_eq!(consumed(&[(1, 7)]), Some(0), "one version");
+    // Two versions stood when the stall began, so the second is the version at the stall: 4 to 6 is two and 6 to
+    // 9 is three. With one version standing, the first is at the stall, and 3 to 4 is one more.
+    let stalled = [(1, 3), (1, 4), (1, 6), (1, 9)];
+    assert_eq!(
+        consumed_from(&stalled, 2),
+        Some(5),
+        "from the second version"
+    );
+    assert_eq!(
+        consumed_from(&stalled, 1),
+        Some(6),
+        "from the first version"
+    );
+}
+
+/// The outcome read with rules passed over ([`hosts::expected_past`]) names the first rule that fails and is not
+/// passed over, and with no rule named it is the outcome every credit reads ([`hosts::expected`]). The standing
+/// stall history's report passes. Two edits of a copy fail one rule each, as the standing cases of those rules
+/// edit a report: a stall window that closes outside the shard's history fails the stall rule
+/// ([`hosts::MOVED_TWICE`]), and one rerun counted with no free tenure slot fails the rule of the slots
+/// ([`hosts::UNSLOTTED`]), which the outcome judges behind the stall rule. With no rule passed over, and with
+/// the rule of the slots alone passed over, the outcome names the stall rule; with the stall rule passed over it
+/// names the rule of the slots; with both passed over it names neither. A reading that passed over no rule, or
+/// every rule behind the stall rule, fails the case.
+#[test]
+fn the_outcome_read_past_a_rule_names_the_first_failing_rule_that_is_not_passed_over() {
+    let standing = passing(&Config::stall(1));
+    assert_eq!(hosts::expected(&standing), Verdict::Pass);
+    let mut failing = standing.clone();
+    let stalled = failing.volumes.stall_versions[0].0;
+    let recorded = history(&failing, stalled).len();
+    failing.volumes.stall_versions[0].2 = Some(recorded + 1);
+    failing.hosts.unslotted = 1;
+    let outside = format!("shard {stalled} holds a stall window outside its history");
+    let moved = Verdict::Fail(hosts::MOVED_TWICE, outside);
+    let unslotted = Verdict::Fail(hosts::UNSLOTTED, "1 reruns".to_owned());
+    assert_eq!(hosts::expected(&failing), moved);
+    assert_eq!(hosts::expected_past(&failing, &[]), moved);
+    assert_eq!(hosts::expected_past(&failing, &[hosts::UNSLOTTED]), moved);
+    assert_eq!(
+        hosts::expected_past(&failing, &[hosts::MOVED_TWICE]),
+        unslotted
+    );
+    let behind = hosts::expected_past(&failing, &[hosts::MOVED_TWICE, hosts::UNSLOTTED]);
+    assert!(behind != moved && behind != unslotted, "{behind:?}");
 }
 
 /// The figure lines of a stall history, under the rerun arm or with it off, over `report`, for the shard of cell
@@ -2685,7 +2746,7 @@ fn the_attempts_a_record_consumed_sum_its_rises_and_count_a_new_generation_from_
 /// host log's count of reruns, the starts behind a `Held` end with those that stand more than the arm's rounds
 /// behind the start ahead of them, the verdict on the retained set with the shard's activations, the fired
 /// alarm rows, and the rules the scenario's outcome judges behind its stall rule. The attempts consumed are the
-/// rises of the count along the record's versions from the one at the stall ([`attempts_consumed`]), and read
+/// rises of the count along the record's versions from the one at the stall ([`consumed_from`]), and read
 /// `None` where no stall is logged for the shard, where the stall's start count passes the history's length, so
 /// that no version stands at the stall, where the count falls inside one generation, and where the sum passes
 /// the count's range.
@@ -2703,18 +2764,10 @@ fn rerun_figures(name: &str, report: &Report, at: usize) -> Vec<String> {
     let stalled = stalls
         .filter(|(of, ..)| *of == number)
         .map(|(_, from, _)| *from);
-    // The version at the stall is the one the rises count from: a start count that passes the history's length
-    // names none, and no figure is read.
-    let stalled = stalled
-        .min()
-        .filter(|from| from.saturating_sub(1) < versions.len());
-    let consumed = stalled.and_then(|from| {
-        let since = versions.get(from.saturating_sub(1)..)?;
-        let since: Vec<_> = (since.iter())
-            .map(|version| (version.generation, version.attempts))
-            .collect();
-        attempts_consumed(&since)
-    });
+    let counts: Vec<_> = (versions.iter())
+        .map(|version| (version.generation, version.attempts))
+        .collect();
+    let consumed = (stalled.min()).and_then(|from| consumed_from(&counts, from));
     let behind = super::host_tests::starts_behind_a_hold(shard);
     let due = super::host_tests::HELD_RERUN_ROUNDS;
     let late = behind.iter().filter(|(_, held, next)| *next > held + due);
