@@ -6902,6 +6902,144 @@ fn a_report_submit_refused_for_good_is_made_once_a_period_and_a_busy_one_on_each
 }
 
 #[test]
+fn a_bring_up_whose_report_submits_the_driver_refuses_for_good_ends_held_behind_its_retries() {
+    use super::super::device::RefusalReason;
+    use super::super::readiness::State as Readiness;
+    use super::gate_fixture::{
+        arena, attach_reserving, bounds_of, limits, medium, own, pending_for, ticks,
+    };
+    use crate::failover::evidence::Registrant;
+    const PERIODS: u64 = 40;
+    let bounds = bounds_of(limits());
+    let period = bounds.report_period();
+    assert_eq!(
+        bounds.retry_max(),
+        1,
+        "premise: the fixture's bounds give one retry"
+    );
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Refused {
+        ForGood(RefusalReason),
+        Busy,
+        Once(RefusalReason),
+    }
+    let arms = [
+        Refused::ForGood(RefusalReason::NotVerified),
+        Refused::ForGood(RefusalReason::InvalidRange),
+        Refused::ForGood(RefusalReason::Unsupported),
+        Refused::Busy,
+        Refused::Once(RefusalReason::NotVerified),
+    ];
+    for refused in arms {
+        let arm = format!("{refused:?}");
+        let arena = arena();
+        let storage = super::gate_fixture::storage();
+        let (mut volume, control, registry) =
+            attach_reserving(&storage, &arena, pending_for(own()));
+        {
+            let mut registry = registry.borrow_mut();
+            registry.rtype = 2;
+            registry.entries.push(Registrant {
+                cntlid: 10,
+                holder: true,
+                pair: own(),
+            });
+            registry.refuse = Some(match refused {
+                Refused::ForGood(reason) | Refused::Once(reason) => reason,
+                Refused::Busy => RefusalReason::QueueFull,
+            });
+        }
+        let time = Rc::new(Cell::new(0));
+        volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        let mut observed = Vec::new();
+        for turn in 0..PERIODS {
+            time.set(turn * period);
+            ticks(&mut volume, &control, 4);
+            observed.push((
+                registry.borrow().refusals,
+                volume.readiness(),
+                volume.metadata.running(),
+            ));
+            match refused {
+                Refused::Once(_) if turn == 0 => {
+                    registry.borrow_mut().refuse = Some(RefusalReason::QueueFull);
+                }
+                Refused::Once(_) if turn == 1 => break,
+                _ => {}
+            }
+        }
+        assert_eq!(
+            (registry.borrow().reports(), medium(&control)),
+            (0, 0),
+            "{arm}: premise: the driver took no Report, so no window opened and no medium command went out"
+        );
+        match refused {
+            Refused::ForGood(_) => {
+                let expected: Vec<_> = (1..=PERIODS as usize)
+                    .map(|made| match made {
+                        1 => (made, Readiness::Loading, true),
+                        _ => (made, Readiness::Withheld, false),
+                    })
+                    .collect();
+                assert_eq!(
+                    observed, expected,
+                    "{arm}: one refused submit each Report period, and the bring-up ends held at the \
+                     refusal that follows the one retry"
+                );
+                continue;
+            }
+            Refused::Busy => {
+                let made: Vec<_> = observed.iter().map(|(made, ..)| *made).collect();
+                let first = made[0];
+                let later: Vec<_> = made.windows(2).map(|pair| pair[1] - pair[0]).collect();
+                assert!(
+                    (1..=4).contains(&first)
+                        && later == [4; PERIODS as usize - 1]
+                        && (observed.iter())
+                            .all(|(_, readiness, running)| *readiness == Readiness::Loading
+                                && *running),
+                    "{arm}: a submit the queue refuses is made again on each of a period's four turns, and \
+                     the bring-up waits for it across {PERIODS} Report periods: {observed:?}"
+                );
+            }
+            Refused::Once(_) => {
+                let made: Vec<_> = observed.iter().map(|(made, ..)| *made).collect();
+                assert!(
+                    made == [1, 5]
+                        && (observed.iter())
+                            .all(|(_, readiness, running)| *readiness == Readiness::Loading
+                                && *running),
+                    "{arm}: one refusal for good, then the queue's on each of the next period's four turns, \
+                     leave the bring-up waiting: {observed:?}"
+                );
+            }
+        }
+        registry.borrow_mut().refuse = None;
+        time.set(PERIODS * period);
+        ticks(&mut volume, &control, 16);
+        assert!(
+            registry.borrow().reports() > 0
+                && medium(&control) > 0
+                && volume.readiness() != Readiness::Withheld,
+            "{arm}: the Report goes out once the driver takes it, its window opens and the bring-up goes \
+             on: {} Reports, {} medium commands, readiness {:?}",
+            registry.borrow().reports(),
+            medium(&control),
+            volume.readiness()
+        );
+        registry.borrow_mut().refuse = Some(RefusalReason::NotVerified);
+        time.set((PERIODS + 1) * period);
+        ticks(&mut volume, &control, 4);
+        registry.borrow_mut().refuse = None;
+        ticks(&mut volume, &control, 4);
+        assert!(
+            volume.readiness() != Readiness::Withheld,
+            "{arm}: one refusal for good behind an accepted Report is inside the retry bound"
+        );
+    }
+}
+
+#[test]
 fn a_report_is_due_and_submitted_only_where_its_period_and_deadline_fit_the_clock_s_range() {
     use super::super::device::RefusalReason;
     use super::gate_fixture::{arena, attach_reserving, bounds_of, limits, ticks};

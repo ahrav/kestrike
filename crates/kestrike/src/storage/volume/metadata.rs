@@ -644,7 +644,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     fn bootstrap_shut_out(&self) -> bool {
         let metadata = &self.metadata;
-        !self.authority.machine.can_renew(self.authority.now)
+        let a = &self.authority;
+        (!a.machine.can_renew(a.now) || a.refused > a.bounds.retry_max())
             && metadata.running()
             && metadata.fenced.is_some()
             && !(metadata.commands.iter().flatten()).any(Command::outstanding)

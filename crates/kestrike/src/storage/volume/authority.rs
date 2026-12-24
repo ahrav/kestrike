@@ -137,6 +137,8 @@ pub struct ServingAuthority {
     /// gate still awaited it at that deadline.
     pub(super) expired: Option<(ReportSubmission, bool)>,
     pub(super) next_report: u64,
+    /// `refused` counts the periodic Report refusals that `tick::for_good` selects since the last accepted periodic Report submit. The count saturates at `u32::MAX`.
+    pub(super) refused: u32,
     pub(super) ordinal: u64,
     pub(super) entries: Box<[Registrant]>,
     pub(super) refusal: Option<AuthorityRefusal>,
@@ -457,6 +459,7 @@ impl ServingAuthority {
             report: None,
             expired: None,
             next_report: 0,
+            refused: 0,
             ordinal: 0,
             entries: Box::new([]),
             refusal: None,
@@ -942,6 +945,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             return 0;
         }
         let submitted = self.submit_report();
+        if submitted.is_ok() {
+            self.authority.refused = 0;
+        }
         if let Err(Unsent::Refused(refusal)) = submitted
             && !super::tick::busy(refusal)
             && !lost(refusal)
@@ -950,6 +956,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             let attempted = a.reading().unwrap_or(a.now);
             a.next_report = attempted.saturating_add(a.bounds.report_period());
             a.refusal = Some(AuthorityRefusal::ReportMalformed);
+            if super::tick::for_good(refusal) {
+                a.refused = a.refused.saturating_add(1);
+            }
         }
         u32::from(self.sent(submitted).is_some())
     }
