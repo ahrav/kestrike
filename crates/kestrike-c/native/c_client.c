@@ -1018,6 +1018,19 @@ static int unserved(int state)
 	return free;
 }
 
+/*
+ * The start's own rule of its verdict, over the facts its `end` record holds:
+ * it reported ready, no reason of failure stands, the stop held no stage, and
+ * the second count is read and lower than the first and than the third, which
+ * is not above the first. `serve` writes the verdict by it, and `stop`
+ * computes it again from the record.
+ */
+static int met(int ready, int unfailed, int unheld, int64_t first, int64_t second, int64_t third)
+{
+	return ready && unfailed && unheld && second >= 0 && second < first && second < third &&
+	       third <= first;
+}
+
 /* `serve`, as the head of this file states it. */
 static int serve(struct start *start)
 {
@@ -1025,7 +1038,7 @@ static int serve(struct start *start)
 	struct sockaddr_un address = { AF_UNIX, { 0 } };
 	struct sigaction asked = { 0 };
 	char run[40] = "", counts[3][COUNT], held[12] = "none", pairs[RECORD];
-	const char *why = credential_read(start);
+	const char *why = credential_read(start), *reason;
 	kestrike_start_result result;
 	kestrike_handle_token handle;
 	kestrike_stop_report report;
@@ -1134,13 +1147,13 @@ static int serve(struct start *start)
 	third = counted(kilobytes, counts[2]);
 	if (report.held_present == KESTRIKE_PRESENT)
 		sprintf(held, "%" PRIu32, report.held);
-	/* The start's own rule of its verdict, as the head of this file states it. */
-	ok = pool && ready && served && report.held_present != KESTRIKE_PRESENT && second >= 0 &&
-	     second < first && second < third && third <= first;
+	reason = ready && !served ? "Service" : pool ? "none" : "Pool";
+	ok = met(ready, strcmp(reason, "none") == 0, report.held_present != KESTRIKE_PRESENT, first,
+		 second, third);
 	snprintf(pairs, sizeof pairs,
 		 "format=1 word=serve run=%s ready=%s failed=%s held=%s first=%s second=%s third=%s ok=%s",
-		 run, ready ? "true" : "false", ready && !served ? "Service" : pool ? "none" : "Pool",
-		 held, counts[0], counts[1], counts[2], ok ? "true" : "false");
+		 run, ready ? "true" : "false", reason, held, counts[0], counts[1], counts[2],
+		 ok ? "true" : "false");
 	ok = recorded(state, "end", pairs) && ok;
 	/*
 	 * A stage held with no outcome leaves memory the device may still reach:
@@ -1181,46 +1194,56 @@ static ssize_t record_read(int state, const char *name, char *text)
 	return strlen(text) == (size_t)length + 1 ? length : -1;
 }
 
-/* Whether `pair`, a key with its value, is a whole line of the record `text`. */
-static int paired(const char *text, const char *pair)
+/*
+ * The pages that `text`, a record's count, holds as `counted` spells one, with
+ * its page size in `kilobytes`; -1 for `unread` and for any other text.
+ */
+static int64_t count_of(const char *text, uint64_t *kilobytes)
 {
-	size_t length = strlen(pair);
-	const char *at = text;
+	char again[COUNT];
+	uint64_t pages = 0;
 
-	while ((at = strstr(at + 1, pair)) != NULL && (at[-1] != '\n' || at[length] != '\n'))
-		;
-	return at != NULL;
+	if (sscanf(text, "%" SCNu64 "kB:%" SCNu64, kilobytes, &pages) != 2 || pages > INT64_MAX)
+		return -1;
+	snprintf(again, sizeof again, "%" PRIu64 "kB:%" PRIu64, *kilobytes, pages);
+	return strcmp(again, text) == 0 ? (int64_t)pages : -1;
 }
 
 /*
  * `stop`, as the head of this file states it, for the state directory at
  * `path` and the service manager's stop `words`, by the hosted `stop`'s rule.
  * Ahead of the words it notes the run that a whole `ready` record names, a
- * `serve`'s, whose writer puts the start's time last, and whether an `end`
+ * `serve`'s with each pair once as its writer spells it, and whether an `end`
  * record stands; only a lookup that finds the entry absent counts as absent.
  * The words run whatever the state directory reads, and the step holds no
  * runtime, so its child is no copy of a process that holds one. A stop that
- * found no run has no start to bind the `end` record to.
+ * found no run has no start to bind the `end` record to. A whole `end` record
+ * is the writer's as well: each pair once, in its order and spelling, with the
+ * verdict that the start's own rule gives again over the record's facts.
  */
 static int stop(const char *path, char **words)
 {
-	char ready[RECORD + 3], end[RECORD + 3], run[RECORD] = "run=", count[COUNT];
-	uint64_t kilobytes = 0, pages = 0;
-	const char *why, *first, *last;
+	char ready[RECORD + 3], end[RECORD + 3], again[RECORD + 3], run[RECORD], theirs[RECORD];
+	char pair[7][COUNT], count[COUNT];
+	uint64_t kilobytes = 0, other = 0;
+	int64_t first = -1, second, third;
 	struct stat entry;
+	const char *why;
 	pid_t child;
 	int state = private_open(path, S_IFDIR, 022, &why);
 	ssize_t length = state < 0 ? -1 : record_read(state, "ready", ready);
 	int stood = state < 0 || fstatat(state, "end", &entry, AT_SYMLINK_NOFOLLOW) == 0 ? 1 :
 		    errno == ENOENT ? 0 : -1;
-	int ended = -1;
+	int ended = -1, ok = 0, whole;
 
-	for (last = ready + (length < 0 ? 0 : length); last > ready && last[-1] != '\n'; last--)
-		;
-	first = length < 0 ? NULL : strstr(ready, "\nrun=");
-	if (first != NULL && paired(ready, "format=1") && paired(ready, "word=serve") &&
-	    strncmp(last, "start_us=", 9) == 0)
-		sscanf(first, "\nrun=%[^\n]", run + 4);
+	whole = length > 0 &&
+		sscanf(ready, " format=1 word=serve run=%[^\n] first=%47[^\n] second=%47[^\n]"
+			      " start_us=%47[^\n]",
+		       run, pair[0], pair[1], pair[2]) == 4 &&
+		snprintf(again, sizeof again,
+			 "\nformat=1\nword=serve\nrun=%s\nfirst=%s\nsecond=%s\nstart_us=%s\n", run,
+			 pair[0], pair[1], pair[2]) > 0 &&
+		strcmp(again, ready) == 0;
 	if (posix_spawnp(&child, words[0], NULL, NULL, words, environ) != 0 ||
 	    waitpid(child, &ended, 0) != child || !WIFEXITED(ended) || WEXITSTATUS(ended) != 0)
 		return failed("the stop's words did not run to an exit at 0", "");
@@ -1230,25 +1253,35 @@ static int stop(const char *path, char **words)
 		return failed("an end record stood ahead of the stop's words: ", "no served start was up");
 	if (stood < 0)
 		return failed("the end record could not be looked up ahead of the stop's words", "");
-	if (run[4] == '\0')
+	if (!whole)
 		return failed("no whole ready record stood ahead of the stop's words: ",
 			      "the end record behind them is bound to no start");
 	/* A start holds this lock to its exit: in hand, the start has ended. */
 	if (!locked(state, LOCK_EX))
 		return failed("the state directory's lock was not taken", "");
-	length = record_read(state, "end", end);
-	if (length < 0)
+	whole = record_read(state, "end", end) > 0 &&
+		sscanf(end, " format=1 word=serve run=%[^\n] ready=%47[^\n] failed=%47[^\n]"
+			    " held=%47[^\n] first=%47[^\n] second=%47[^\n] third=%47[^\n] ok=%47[^\n]",
+		       theirs, pair[0], pair[1], pair[2], pair[3], pair[4], pair[5], pair[6]) == 8 &&
+		snprintf(again, sizeof again,
+			 "\nformat=1\nword=serve\nrun=%s\nready=%s\nfailed=%s\nheld=%s\nfirst=%s\n"
+			 "second=%s\nthird=%s\nok=%s\n",
+			 theirs, pair[0], pair[1], pair[2], pair[3], pair[4], pair[5], pair[6]) > 0 &&
+		strcmp(again, end) == 0;
+	if (whole) {
+		first = count_of(pair[3], &kilobytes);
+		second = count_of(pair[4], &other);
+		third = count_of(pair[5], &other);
+		ok = met(strcmp(pair[0], "true") == 0, strcmp(pair[1], "none") == 0,
+			 strcmp(pair[2], "none") == 0, first, second, third);
+	}
+	if (!whole || strcmp(pair[6], ok ? "true" : "false") != 0)
 		return failed("the state directory holds no whole end record", "");
-	if (!paired(end, run))
+	if (strcmp(theirs, run) != 0)
 		return failed("the end record is another start's than the one that was up", "");
-	/* The verdict is the record's last pair, so a record cut short has none. */
-	first = strstr(end, "\nfirst=");
-	if (!paired(end, "format=1") || !paired(end, "word=serve") || !paired(end, "held=none") ||
-	    length < 8 || strcmp(end + length - 8, "\nok=true\n") != 0 || first == NULL ||
-	    sscanf(first, "\nfirst=%" SCNu64 "kB:%" SCNu64, &kilobytes, &pages) != 2 ||
-	    pages > INT64_MAX)
+	if (!ok)
 		return failed("the end record reads no stop that freed", "");
-	if (counted(kilobytes, count) != (int64_t)pages)
+	if (counted(kilobytes, count) != first)
 		return failed("the host's free hugepages are not the count ahead of the start: ",
 			      count);
 	return 0;
