@@ -1997,8 +1997,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// read; it creates the census when the AZ has none, and writes the reservation by an
     /// exact-version write. A census that already lists the slot for this host takes no write, so a retry after an
     /// unknown outcome or a restart converges. The caller supplies a report it accepted and bounds its age, and
-    /// `bounds` carries the owner's `N_reg` for the attach rule [`Attach::of`] shares with
-    /// [`Reconciler::record_standby`]. [`Population::admit`] counts `host` as lost when `lost(host)` returns true or
+    /// `bounds` carries the owner's `N_reg` for the attach rule [`Attach::reserving`], which
+    /// [`Reconciler::record_standby`] asks too: it keeps the event row of the mark that the owner's fenced end waits
+    /// for, so no reservation takes a slot for an attach that row refuses. [`Population::admit`] counts `host` as lost when `lost(host)` returns true or
     /// when either [`standby_ended`] or `own_entry_closed` holds for `host`. `known` gives the generation and active
     /// volume of each other shard's record the caller read, and `None` for a shard whose record it did not read.
     /// HEADROOM (`Census::pending`) credits a census entry of another shard on the candidate's host only when
@@ -2056,7 +2057,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if !reservable(held_volume) || foreign(held_volume, shard) {
             return Err(ReconcileError::Conflict);
         }
-        let attach = Attach::of(held_volume, candidate.writer.host, bounds);
+        let owner = record.value().owner;
+        let attach = Attach::reserving(held_volume, owner, candidate.writer.host, bounds);
         let empty = Census::empty(zone);
         let census = held.as_ref().map_or(&empty, |r| r.value());
         let lost = |host| {
