@@ -368,6 +368,9 @@ pub(crate) fn counted<O: Ops>(
             return Err(Cut::new(format!("read-step {failure}")));
         }
         let polled_us = timely(now()?)?;
+        if O::COMPOSED {
+            unspent(polled_us, barren)?;
+        }
         ops.settle(&mut ended);
         let behind = bounds.ends == Ends::BehindSettle;
         let settled = match (behind || writes > 0) && !ended.is_empty() {

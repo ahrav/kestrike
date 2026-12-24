@@ -2587,11 +2587,7 @@ pub(crate) fn cell_checked(
 
 #[cfg(test)]
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
-    let checked = checked_over(var, Arena::Stand)?;
-    match checked.plan.shape.composition {
-        Some(_) => Err(STAND_COMPOSITION.to_owned()),
-        None => Ok(checked),
-    }
+    checked_over(var, Arena::Stand)
 }
 
 #[cfg(test)]
@@ -2634,6 +2630,10 @@ fn checked_over(
     }
     let mut plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
     plan.shape.cpus = Some(cpus);
+    #[cfg(test)]
+    if arena == Arena::Stand && plan.shape.composition.is_some() {
+        return Err(STAND_COMPOSITION.to_owned());
+    }
     if inputs.bytes != workload.volume_bytes() {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }

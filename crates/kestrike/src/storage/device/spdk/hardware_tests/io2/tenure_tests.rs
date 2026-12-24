@@ -13,7 +13,7 @@ use super::super::cell::commands::{own_euid, within};
 use super::super::cell::ops::{
     Class, Op, Ops, Outcome, Request, STAGED_LIMIT, TRIES, budget, key_bytes,
 };
-use super::super::cell::owner::{CellRig, Cut, Opened, Refused, Shape};
+use super::super::cell::owner::{CellRig, Cut, Opened, Refused};
 use super::super::cell::phases::Plan;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::super::cell::shape::Planner;
