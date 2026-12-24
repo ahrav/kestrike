@@ -3,6 +3,8 @@
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 //!
 //! Six further timers stand in for the production one where it cannot show a clause. Under the production clock over a wait that fails its case, a wait on a ticket that names no request and an idle whose time is not ahead of the clock return without a park. Under a clock the case moves by hand, whose wait returns at a signal alone, three waiters parked on one ticket are woken by the take, the turn, the publication and the stop that ends their request, so a wake that the production timer's own deadline would hide is seen; under it the lock's probe reads where a publication makes its wakes, one for each written entry with a parked caller and each behind the release of the guard its section took. Under the same wait over a clock that moves at each read, the waiters of several entries of one publication each read their own terminal, all with one `end_us`. Under a wait that returns at once, with neither a signal nor its deadline, a wait reads its request pending and waits again, to the same deadline. Under a wait that returns so once on each thread and at a signal alone from then on, the waiters are counted parked a second time and their request's publication wakes them there. Under a clock whose read asks for the table's lock from another thread, each call reads its time on its own side of the lock.
+//!
+//! The wait for the first of several tickets has its cases under three of these timers. Under the hand-moved clock one caller parked for several tickets is woken by the publication of one, at that ticket's place and behind the release of the section's guard, and by each other writer of a watched terminal: a take, a turn, a cancel and the stop; a publication for an entry it does not name makes no wake of its condition. Under the production timer, with the polling side stalled, it returns at the earliest deadline among its tickets. Under the wait that fails its case, no ticket and a ticket that names no request return without a park, and a call reads its tickets from the place it is given.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1498,4 +1500,185 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
     for prober in probers {
         prober.join().unwrap();
     }
+}
+
+/// What a wait for the first of several tickets answered its caller: the ticket's place, and what the caller read there, its request's outcome, or `None` for `Gone`.
+type Answer = (usize, Option<Outcome>);
+
+/// A caller parked in a wait for the first of several tickets, with the answer it sends once it returns.
+type First = (mpsc::Receiver<Answer>, JoinHandle<()>);
+
+/// Starts one caller of a wait for the first of `tickets`, read from place zero, under a timer whose waits `hand` counts, and returns once it is parked on the first-of-several condition: the hand counts a wait begun, and each ticket's entry counts a watcher, read under the table's lock.
+fn parked_first(lock: &Arc<Shared<Signalled>>, hand: &Hand, tickets: &[Ticket]) -> First {
+    let (read, reads) = mpsc::channel();
+    let began = hand.parked.load(Ordering::SeqCst);
+    let caller = {
+        let (lock, tickets) = (Arc::clone(lock), tickets.to_vec());
+        thread::spawn(move || {
+            let (at, taken) = (lock.wait_any(&tickets, 0)).expect("the caller names its tickets");
+            let outcome = match taken {
+                Taken::Done(done) => {
+                    let outcome = done.terminal().outcome;
+                    lock.release(done);
+                    Some(outcome)
+                }
+                Taken::Gone => None,
+                Taken::Pending { .. } => panic!("a wait never answers pending"),
+            };
+            read.send((at, outcome)).expect("the case reads its caller");
+        })
+    };
+    let clock = Instant::now();
+    while hand.parked.load(Ordering::SeqCst) == began
+        || (tickets.iter()).any(|ticket| lock.watchers(ticket.entry) == 0)
+    {
+        assert!(clock.elapsed() < PROMPT, "the caller reaches its wait");
+        thread::yield_now();
+    }
+    (reads, caller)
+}
+
+/// What the parked caller read, within the case's time bound, behind which no entry of `tickets` counts a watcher. A caller that no call woke fails the case here, with its thread left parked and not joined, so that a lost wake fails the case and does not hang it.
+fn first_woken(lock: &Shared<Signalled>, first: First, tickets: &[Ticket], woke: &str) -> Answer {
+    let (reads, caller) = first;
+    let read = reads.recv_timeout(PROMPT).expect(woke);
+    caller.join().unwrap();
+    for ticket in tickets {
+        assert_eq!(lock.watchers(ticket.entry), 0, "{woke}");
+    }
+    read
+}
+
+/// NO LOST WAKE for the first of several, at a publication: one caller is parked for three driven requests of four, with no deadline that comes by itself. The publication of the fourth's terminal, whose entry the caller does not name, makes no wake of the first-of-several condition: the probe reads the release of its guard alone. The publication of the third's terminal makes one, behind the release, and the caller is answered at the third ticket's place with that terminal while its two other requests stay pending. A wait parked on its first ticket's entry alone is not woken by the third's publication, and a publication that signalled inside its section is read as a wake ahead of the release.
+#[test]
+fn a_publication_wakes_the_caller_parked_for_the_first_of_several_tickets_at_the_written_one_s_place()
+ {
+    let hand = Arc::new(Hand::default());
+    let (lock, tickets) = queued_gets(4, Signalled(Arc::clone(&hand)), DUE_US);
+    let (named, unnamed) = (&tickets[..3], tickets[3]);
+    let first = parked_first(&lock, &hand, named);
+    let mut work = Vec::new();
+    let (now_us, _) = lock.drain(&mut work);
+    let mut ended = completions(work, now_us);
+    let mut published = |ticket: Ticket| {
+        let at = (ended.iter()).position(|(started, _)| started.entry == ticket.entry);
+        let (started, terminal) = ended.swap_remove(at.expect("the turn started each request"));
+        let mut reports = vec![
+            Report::Ended { started, terminal },
+            Report::Retired { started },
+        ];
+        probe::arm(reports.len());
+        assert_eq!(lock.publish(&mut reports), 0);
+        probe::noted()
+    };
+    assert_eq!(published(unnamed), [Noted::Released]);
+    assert_eq!(published(named[2]), [Noted::Released, Noted::WokeFirst]);
+    let read = first_woken(&lock, first, named, "the publication woke the caller");
+    assert_eq!(read, (2, Some(Outcome::Complete)));
+    for pending in &named[..2] {
+        assert!(matches!(lock.take(*pending), Taken::Pending { .. }));
+    }
+    lock.release(done(lock.take(unnamed)));
+}
+
+/// NO LOST WAKE for the first of several, at each other writer of a watched terminal. One caller is parked for three queued gets, of which the second is due first, with no deadline that comes by itself. A take at the second's deadline, which writes and removes its expiry; the turn that finds it at its deadline; its cancel; and the stop each wake the caller, which reads at the second's place `Gone`, the expiry and `Gone`, and behind the stop its first ticket stopped. A writer that signalled its entry's own condition alone leaves the caller parked.
+#[test]
+fn each_writer_of_a_watched_terminal_wakes_the_caller_parked_for_the_first_of_several_tickets() {
+    type Write = fn(&Shared<Signalled>, &Hand, Ticket);
+    let writers: [(&str, Write, Answer); 4] = [
+        (
+            "the take woke the caller",
+            |lock, hand, due| {
+                hand.now_us.store(DUE_US, Ordering::SeqCst);
+                lock.release(done(lock.take(due)));
+            },
+            (1, None),
+        ),
+        (
+            "the turn woke the caller",
+            |lock, hand, _| {
+                hand.now_us.store(DUE_US, Ordering::SeqCst);
+                lock.drain(&mut Vec::new());
+            },
+            (1, Some(Outcome::Expired)),
+        ),
+        (
+            "the cancel woke the caller",
+            |lock, _, due| assert!(lock.cancel(due)),
+            (1, None),
+        ),
+        (
+            "the stop woke the caller",
+            |lock, _, _| {
+                lock.close();
+                lock.stop();
+            },
+            (0, Some(Outcome::Stopped)),
+        ),
+    ];
+    for (woke, write, read) in writers {
+        let hand = Arc::new(Hand::default());
+        let table = Table::new(3, LIMITS);
+        let lock = Arc::new(Shared::new(table, Signalled(Arc::clone(&hand))));
+        let tickets: Vec<_> = [FAR_US, DUE_US, FAR_US]
+            .into_iter()
+            .map(|deadline_us| {
+                let queued = lock.submit(KEY, Request::Get, 0, deadline_us);
+                queued.expect("a free entry takes the get").ticket
+            })
+            .collect();
+        let first = parked_first(&lock, &hand, &tickets);
+        write(&lock, &hand, tickets[1]);
+        assert_eq!(first_woken(&lock, first, &tickets, woke), read, "{woke}");
+    }
+}
+
+/// THE DEADLINE IS THE CALLER'S, for the first of several: with the polling side stalled, a wait for two queued gets under the production timer returns at the earlier deadline, the second ticket's, with that request's expiry stamped at or after its deadline, and leaves the first pending. A wait that slept to its first ticket's deadline, or to no deadline, returns a minute late and fails the case's time bound.
+#[test]
+fn a_wait_for_the_first_of_several_tickets_returns_at_the_earliest_deadline_among_them() {
+    let lock = lock(2);
+    let far = get(&lock, 1, FAR_US).expect("a free entry takes the get");
+    let (near, deadline_us) = get_due(&lock, 2, 20_000);
+    let began = Instant::now();
+    let (at, taken) = (lock.wait_any(&[far, near], 0)).expect("two tickets");
+    assert!(
+        began.elapsed() < PROMPT,
+        "the wait ends at the near deadline"
+    );
+    let expired = done(taken);
+    let decided_us = expired.terminal().decided_us;
+    assert_eq!((at, expired.terminal().outcome), (1, Outcome::Expired));
+    assert!(deadline_us <= decided_us && decided_us < deadline_us + OVERDUE_US);
+    lock.release(expired);
+    assert!(matches!(lock.take(far), Taken::Pending { .. }));
+}
+
+/// A wait for the first of several tickets parks only while each of them is pending, and reads them from the place it is given. Over a timer whose wait fails the case: no ticket answers `None`; with three gets queued and the second cancelled, a read from place zero answers the second's place `Gone`; with the first and the third then published, a read from place two answers the third and a read from place three, the slice's length, the first, as place zero does.
+#[test]
+fn a_wait_for_the_first_of_several_tickets_reads_from_its_place_and_parks_for_no_answered_one() {
+    let timer = NoPark(Monotonic::start());
+    let (lock, tickets) = queued_gets(3, timer, u64::MAX);
+    assert!(lock.wait_any(&[], 0).is_none());
+    assert!(lock.cancel(tickets[1]));
+    let gone = lock.wait_any(&tickets, 0).expect("three tickets");
+    assert!(matches!(gone, (1, Taken::Gone)));
+    let mut work = Vec::new();
+    let (now_us, _) = lock.drain(&mut work);
+    let mut reports: Vec<_> = completions(work, now_us)
+        .into_iter()
+        .flat_map(|(started, terminal)| {
+            [
+                Report::Ended { started, terminal },
+                Report::Retired { started },
+            ]
+        })
+        .collect();
+    assert_eq!(lock.publish(&mut reports), 0);
+    let kept = [tickets[0], tickets[1], tickets[2]];
+    for (from, place) in [(2, 2), (3, 0)] {
+        let (at, taken) = lock.wait_any(&kept, from).expect("three tickets");
+        assert_eq!(at, place, "a read from place {from}");
+        lock.release(done(taken));
+    }
+    assert_eq!(lock.counters().entries_in_use, 0);
 }

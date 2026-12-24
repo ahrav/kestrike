@@ -1,11 +1,12 @@
-//! The lock of a hosted handle: one mutex over the completion table with its inbox, one condition for the polling thread and one for each entry, and one timer for the clock and every timed wait. Beside it stands the word a start's polling thread tells its starter, under a mutex and a condition of its own.
+//! The lock of a hosted handle: one mutex over the completion table with its inbox, one condition for the polling thread, one for each entry and one for the callers that wait for the first of several tickets, and one timer for the clock and every timed wait. Beside it stands the word a start's polling thread tells its starter, under a mutex and a condition of its own.
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE LOCK: every read and write of the table runs under the one mutex. A section is bounded by the table's entries, copies no object byte, since a buffer moves with its request, and makes no blocking call but a wait on a condition of this module, which releases the lock. No method takes a callback, so no driver turn and no stop runs under it.
-//! - NO LOST WAKE: a call that queues a request, hands a start back, cancels a request or closes admission signals the polling condition where the polling thread is parked, and a call that writes, takes or discards a request's terminal signals the waiters parked on its entry. Each waiter checks its condition under the lock ahead of each wait.
-//! - A SIGNAL GOES WHERE A THREAD IS PARKED: the lock counts its sleepers under the mutex: whether the polling thread is parked in its idle, and for each entry the callers parked in a wait. A sleeper marks itself with the table locked, ahead of its wait, which releases the lock, and unmarks itself with the table relocked behind it. A call that would signal a condition reads the mark inside the section that changed the table, and signals only where it read a sleeper, so a call that finds none makes no system call for a wake. NO LOST WAKE holds as before: a sleeper that marked itself ahead of a section is signalled behind it, and a thread that comes behind the section reads the changed table ahead of its wait and does not park. The marks are atomic words for the shared fields' sake alone: the mutex orders every read and write of them, and no read of one stands outside it.
-//! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
+//! - ONE LOCK: every read and write of the table runs under the one mutex. A section is bounded by the table's entries, or, in a wait for the first of several tickets, by the tickets its caller names; it copies no object byte, since a buffer moves with its request, and makes no blocking call but a wait on a condition of this module, which releases the lock. No method takes a callback, so no driver turn and no stop runs under it.
+//! - NO LOST WAKE: a call that queues a request, hands a start back, cancels a request or closes admission signals the polling condition where the polling thread is parked, and a call that writes, takes or discards a request's terminal signals the waiters parked on its entry, and the first-of-several condition where a caller parked on it watches that entry. Each waiter checks its condition under the lock ahead of each wait.
+//! - A SIGNAL GOES WHERE A THREAD IS PARKED: the lock counts its sleepers under the mutex: whether the polling thread is parked in its idle, for each entry the callers parked in a wait, and for each entry the callers parked in a wait for the first of several tickets that names it. A sleeper marks itself with the table locked, ahead of its wait, which releases the lock, and unmarks itself with the table relocked behind it. A call that would signal a condition reads the mark inside the section that changed the table, and signals only where it read a sleeper, so a call that finds none makes no system call for a wake. NO LOST WAKE holds as before: a sleeper that marked itself ahead of a section is signalled behind it, and a thread that comes behind the section reads the changed table ahead of its wait and does not park. The marks are atomic words for the shared fields' sake alone: the mutex orders every read and write of them, and no read of one stands outside it.
+//! - ONE CONDITION FOR THE FIRST OF SEVERAL: every caller parked in [`Shared::wait_any`] sleeps on the one first-of-several condition, whatever tickets it names, so a signal of that condition wakes each of them, and one whose tickets are all still pending parks again. A terminal of an entry that none of them watches signals it not at all.
+//! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands; [`Shared::wait_any`] returns so at the earliest deadline among its tickets.
 //! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it.
 //! - THE START'S WORD: [`Tell`] holds a started thread's one word and whether that thread's closure has ended, under a mutex that no section of the table's lock takes and that is held for those two writes, the starter's reads and its take of the word alone. NO LOST WAKE holds for it by the same rule: the thread writes its word, and the drop of the closure's [`Ending`] the end, under that mutex and signals behind the write, and the starter checks both under the mutex ahead of each wait. The closure owns its `Ending`, so the drop runs behind every frame of the closure's body, by a return or by an unwind, and with a closure that is dropped uncalled. So a starter returns where the thread told and where the closure ended with no word. The wait is a condition's: the standard library's on Linux parks on the condition's own word, asks the Rust runtime for no handle of the waiting thread and allocates nothing, so it keeps nothing for that thread behind its return.
 
@@ -208,11 +209,24 @@ pub(crate) struct Shared<T> {
     polling_parked: AtomicBool,
     /// For each entry, the callers parked on its condition in [`wait`](Self::wait). Written and read with the table locked.
     parked: Box<[AtomicU32]>,
+    /// The first-of-several condition, on which every caller parked in [`wait_any`](Self::wait_any) sleeps: signalled when the terminal of an entry that one of them watches is written, taken or discarded.
+    first: Condvar,
+    /// For each entry, the callers parked in [`wait_any`](Self::wait_any) whose tickets name it, a ticket named twice counted twice. Written and read with the table locked.
+    watched: Box<[AtomicU32]>,
     timer: T,
 }
 
-/// The bytes the allocator is asked for one entry's waiter: the condition its waits block on, at the size this build gives the condition type this module uses, and the count of the callers parked on it. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
-pub(crate) const WAITER_BYTES: usize = size_of::<Condvar>() + size_of::<AtomicU32>();
+/// The bytes the allocator is asked for one entry's waiter: the condition its waits block on, at the size this build gives the condition type this module uses, the count of the callers parked on it, and the count of the callers that watch the entry from a wait for the first of several tickets. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
+pub(crate) const WAITER_BYTES: usize = size_of::<Condvar>() + 2 * size_of::<AtomicU32>();
+
+/// The wakes a section owes for one entry whose terminal it wrote, took or discarded, read with the table locked and made behind the section: A SIGNAL GOES WHERE A THREAD IS PARKED.
+#[derive(Clone, Copy, Default)]
+struct Wakes {
+    /// A caller is parked on the entry's own condition.
+    entry: bool,
+    /// A caller parked on the first-of-several condition watches the entry.
+    first: bool,
+}
 
 impl<T: Timer> Shared<T> {
     pub(crate) fn new(table: Table, timer: T) -> Self {
@@ -220,6 +234,8 @@ impl<T: Timer> Shared<T> {
             waiters: (0..table.entries()).map(|_| Condvar::new()).collect(),
             polling_parked: AtomicBool::new(false),
             parked: (0..table.entries()).map(|_| AtomicU32::new(0)).collect(),
+            first: Condvar::new(),
+            watched: (0..table.entries()).map(|_| AtomicU32::new(0)).collect(),
             table: Mutex::new(table),
             polling: Condvar::new(),
             timer,
@@ -250,6 +266,29 @@ impl<T: Timer> Shared<T> {
         self.parked[entry as usize].load(Relaxed) > 0
     }
 
+    /// Whether a caller parked on the first-of-several condition watches entry `entry`, read with the table locked: `locked` is the proof.
+    fn entry_watched(&self, _locked: &MutexGuard<'_, Table>, entry: u32) -> bool {
+        self.watched[entry as usize].load(Relaxed) > 0
+    }
+
+    /// The wakes owed for entry `entry` by the section that holds `locked`, which wrote, took or discarded its terminal.
+    fn wakes(&self, locked: &MutexGuard<'_, Table>, entry: u32) -> Wakes {
+        Wakes {
+            entry: self.entry_parked(locked, entry),
+            first: self.entry_watched(locked, entry),
+        }
+    }
+
+    /// Makes the wakes `owed` for entry `entry`, behind the section that read them.
+    fn wake(&self, entry: u32, owed: Wakes) {
+        if owed.entry {
+            self.waiters[entry as usize].notify_all();
+        }
+        if owed.first {
+            self.first.notify_all();
+        }
+    }
+
     /// Parks the calling thread on entry `entry`'s condition until a signal or `until_us` on the timer's clock, counted as a sleeper of that entry from ahead of the wait, with the table locked, until behind it, with the table relocked.
     fn park<'a>(
         &'a self,
@@ -261,6 +300,23 @@ impl<T: Timer> Shared<T> {
         self.parked[at].fetch_add(1, Relaxed);
         let table = self.timer.wait(table, &self.waiters[at], until_us);
         self.parked[at].fetch_sub(1, Relaxed);
+        table
+    }
+
+    /// Parks the calling thread on the first-of-several condition until a signal or `until_us` on the timer's clock, counted as a watcher of each entry `tickets` name from ahead of the wait, with the table locked, until behind it, with the table relocked. Each ticket names an entry of the table: its caller read each one pending in the section that parks.
+    fn park_first<'a>(
+        &'a self,
+        table: MutexGuard<'a, Table>,
+        tickets: &[Ticket],
+        until_us: u64,
+    ) -> MutexGuard<'a, Table> {
+        for ticket in tickets {
+            self.watched[ticket.entry as usize].fetch_add(1, Relaxed);
+        }
+        let table = self.timer.wait(table, &self.first, until_us);
+        for ticket in tickets {
+            self.watched[ticket.entry as usize].fetch_sub(1, Relaxed);
+        }
         table
     }
 
@@ -364,9 +420,10 @@ impl<T: Timer> Shared<T> {
     pub(crate) fn take(&self, ticket: Ticket) -> Taken {
         let mut table = self.lock();
         let taken = table.take(ticket, self.timer.now_us());
-        let parked = matches!(taken, Taken::Done(_)) && self.entry_parked(&table, ticket.entry);
+        let owed = self.wakes_behind(&table, ticket, &taken);
         drop(table);
-        self.taken(ticket, taken, parked)
+        self.wake(ticket.entry, owed);
+        taken
     }
 
     /// Blocks until `ticket`'s request has a terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`.
@@ -378,21 +435,50 @@ impl<T: Timer> Shared<T> {
                     table = self.park(table, ticket.entry, deadline_us);
                 }
                 taken => {
-                    let done = matches!(taken, Taken::Done(_));
-                    let parked = done && self.entry_parked(&table, ticket.entry);
+                    let owed = self.wakes_behind(&table, ticket, &taken);
                     drop(table);
-                    return self.taken(ticket, taken, parked);
+                    self.wake(ticket.entry, owed);
+                    return taken;
                 }
             }
         }
     }
 
-    /// NO LOST WAKE for a removed terminal: every other waiter of the ticket wakes and reads `Gone`. `parked` is whether the section that removed it read a caller parked on the entry.
-    fn taken(&self, ticket: Ticket, taken: Taken, parked: bool) -> Taken {
-        if parked {
-            self.waiters[ticket.entry as usize].notify_all();
+    /// Blocks until one of `tickets` no longer reads `Pending`: its request has a terminal or reaches its deadline, or it names no request. Answers that ticket's place in `tickets` with what a [`take`](Self::take) of it reads; `None` for no ticket. Each section reads the tickets at one clock read, each at most once, in the slice's order from the place `from`, around its end to the place ahead of `from`, and answers the first such ticket it reads; a `from` at or past the slice's end reads as its remainder by the slice's length. The caller sleeps between two sections on the first-of-several condition, to the earliest deadline among its tickets: ONE CONDITION FOR THE FIRST OF SEVERAL.
+    pub(crate) fn wait_any(&self, tickets: &[Ticket], from: usize) -> Option<(usize, Taken)> {
+        let from = from.checked_rem(tickets.len())?;
+        let mut table = self.lock();
+        loop {
+            let now_us = self.timer.now_us();
+            let mut until_us = u64::MAX;
+            let mut read = None;
+            for at in (from..tickets.len()).chain(0..from) {
+                match table.take(tickets[at], now_us) {
+                    Taken::Pending { deadline_us } => until_us = until_us.min(deadline_us),
+                    taken => {
+                        read = Some((at, taken));
+                        break;
+                    }
+                }
+            }
+            let Some((at, taken)) = read else {
+                table = self.park_first(table, tickets, until_us);
+                continue;
+            };
+            let ticket = tickets[at];
+            let owed = self.wakes_behind(&table, ticket, &taken);
+            drop(table);
+            self.wake(ticket.entry, owed);
+            return Some((at, taken));
         }
-        taken
+    }
+
+    /// NO LOST WAKE for a removed terminal: every other waiter of the ticket wakes and reads `Gone`. The wakes are read in the section that made `taken` of `ticket`, and are owed where it removed a terminal.
+    fn wakes_behind(&self, locked: &MutexGuard<'_, Table>, ticket: Ticket, taken: &Taken) -> Wakes {
+        match taken {
+            Taken::Done(_) => self.wakes(locked, ticket.entry),
+            Taken::Pending { .. } | Taken::Gone => Wakes::default(),
+        }
     }
 
     /// Returns a taken terminal with its buffer.
@@ -404,12 +490,13 @@ impl<T: Timer> Shared<T> {
     pub(crate) fn cancel(&self, ticket: Ticket) -> bool {
         let mut table = self.lock();
         let cancelled = table.cancel(ticket);
-        let waiters = cancelled && self.entry_parked(&table, ticket.entry);
+        let owed = match cancelled {
+            true => self.wakes(&table, ticket.entry),
+            false => Wakes::default(),
+        };
         let polling = cancelled && self.polling_parked(&table);
         drop(table);
-        if waiters {
-            self.waiters[ticket.entry as usize].notify_all();
-        }
+        self.wake(ticket.entry, owed);
         if polling {
             self.polling.notify_one();
         }
@@ -429,29 +516,41 @@ impl<T: Timer> Shared<T> {
         (polling, self.parked[entry as usize].load(Relaxed))
     }
 
+    /// How many callers parked on the first-of-several condition are counted as watchers of `entry`, read with the table locked, for a case of the marks.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn watchers(&self, entry: u32) -> u32 {
+        let _table = self.lock();
+        self.watched[entry as usize].load(Relaxed)
+    }
+
     /// The start of a polling turn: moves each cancel and each queued request into `work`, wakes the waiters of a request that reached its deadline unstarted, and returns the turn's time, read inside this section, with whether admission is closed. Once admission is closed it moves cancels alone: a queued request starts no more and ends at its deadline or at the stop. A `work` with room for twice the table's entries takes a turn's work without allocating.
     pub(crate) fn drain(&self, work: &mut Vec<Work>) -> (u64, bool) {
         let mut table = self.lock();
         let now_us = self.timer.now_us();
+        let mut first = false;
         while let Some(next) = table.next(now_us) {
             match next {
                 Work::Expired { entry } => {
                     if self.entry_parked(&table, entry) {
                         self.waiters[entry as usize].notify_all();
                     }
+                    first |= self.entry_watched(&table, entry);
                 }
                 next => work.push(next),
             }
         }
+        if first {
+            self.first.notify_all();
+        }
         (now_us, table.closed())
     }
 
-    /// The end of a polling turn: one section that publishes every report of the turn, in order, with one clock read as the `end_us` of its terminals, and behind the section one wake for each entry that got its terminal while a caller was parked on it, so a call that waits for the lock behind a publish waits for the table's writes alone. Returns the count of the reports the table refused: a terminal or a retirement whose key names no request its entry holds, or an entry that owes none, and a terminal over another buffer than the one its request was started with. A REFUSED REPORT COMES BACK WHOLE: every report the table took is consumed, and each refused one is left in `reports`, in order, a terminal with the buffer it carries, so the polling side can report it again under its right key or stop, and no entry loses its one buffer in this call. A polling thread that reports each start once, under the start's key and over the start's buffer, reads zero here and finds `reports` empty. The call allocates nothing: a refused report, and the note of each wake the section owes, is written into a place of `reports` this call already emptied. The wakes are made where the section ends by its last report: a section that panics, as it does only on a broken invariant of the table, makes none of them, and a caller parked on an entry it wrote stays parked until its deadline or another signal.
+    /// The end of a polling turn: one section that publishes every report of the turn, in order, with one clock read as the `end_us` of its terminals, and behind the section one wake for each entry that got its terminal while a caller was parked on it, and one of the first-of-several condition where a caller parked on it watches such an entry, so a call that waits for the lock behind a publish waits for the table's writes alone. Returns the count of the reports the table refused: a terminal or a retirement whose key names no request its entry holds, or an entry that owes none, and a terminal over another buffer than the one its request was started with. A REFUSED REPORT COMES BACK WHOLE: every report the table took is consumed, and each refused one is left in `reports`, in order, a terminal with the buffer it carries, so the polling side can report it again under its right key or stop, and no entry loses its one buffer in this call. A polling thread that reports each start once, under the start's key and over the start's buffer, reads zero here and finds `reports` empty. The call allocates nothing: a refused report, and the note of each wake the section owes, is written into a place of `reports` this call already emptied. The wakes are made where the section ends by its last report: a section that panics, as it does only on a broken invariant of the table, makes none of them, and a caller parked on an entry it wrote, or on the first-of-several condition, stays parked until its deadline or another signal.
     pub(crate) fn publish(&self, reports: &mut Vec<Report>) -> usize {
         let mut table = self.lock();
         let end_us = self.timer.now_us();
-        // The refused reports stand first in `reports`, in order, and the notes behind them: a retirement that names each entry the section wrote a terminal to and read as parked. A report gives at most one of the two, so both stand in places the section already emptied.
-        let (mut refused, mut noted) = (0, 0);
+        // The refused reports stand first in `reports`, in order, and the notes behind them: a retirement that names each entry the section wrote a terminal to and read as parked. A report gives at most one of the two, so both stand in places the section already emptied. `first` is whether a caller parked on the first-of-several condition watches an entry the section wrote a terminal to.
+        let (mut refused, mut noted, mut first) = (0, 0, false);
         for at in 0..reports.len() {
             let started = reports[at].started();
             // The report leaves its place whole; the place holds a retirement of the same start until a refused report or a note is written there or the tail is cut.
@@ -470,6 +569,7 @@ impl<T: Timer> Shared<T> {
                                 reports[refused + noted] = Report::Retired { started };
                                 noted += 1;
                             }
+                            first |= wrote && self.entry_watched(&table, started.entry);
                             None
                         }
                         Err(terminal) => Some(Report::Ended { started, terminal }),
@@ -493,6 +593,11 @@ impl<T: Timer> Shared<T> {
             #[cfg(all(test, not(loom)))]
             probe::woke(entry);
             self.waiters[entry as usize].notify_all();
+        }
+        if first {
+            #[cfg(all(test, not(loom)))]
+            probe::woke_first();
+            self.first.notify_all();
         }
         reports.truncate(refused);
         refused
@@ -545,6 +650,9 @@ impl<T: Timer> Shared<T> {
             if parked.load(Relaxed) > 0 {
                 waiter.notify_all();
             }
+        }
+        if (self.watched.iter()).any(|watchers| watchers.load(Relaxed) > 0) {
+            self.first.notify_all();
         }
         let polling = self.polling_parked(&table);
         drop(table);

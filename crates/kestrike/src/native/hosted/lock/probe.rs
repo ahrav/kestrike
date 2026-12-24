@@ -13,6 +13,8 @@ pub(crate) enum Noted {
     Released,
     /// A wake of the waiters of this entry.
     Woke(u32),
+    /// A wake of the first-of-several condition.
+    WokeFirst,
 }
 
 thread_local! {
@@ -37,6 +39,11 @@ pub(crate) fn released() {
 /// Notes a wake of the waiters of `entry` that the calling thread is about to make.
 pub(crate) fn woke(entry: u32) {
     note(Noted::Woke(entry));
+}
+
+/// Notes a wake of the first-of-several condition that the calling thread is about to make.
+pub(crate) fn woke_first() {
+    note(Noted::WokeFirst);
 }
 
 /// Arms the calling thread with room for one release and `wakes` wakes, so that a call which notes no more allocates nothing for the probe.

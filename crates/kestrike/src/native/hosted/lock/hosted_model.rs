@@ -16,7 +16,7 @@
 //!
 //! Negative controls, each one faulty step written over the wrapper's fields, or the word's, in place of the production call and each ending in Loom's deadlock report: a publish that signals no waiter (callers), a stop that wakes the waiters of one entry (stop), a wait that gives its timer no deadline (callers with no polling actor), a wait that parks without counting itself a sleeper of its entry, which a publish then signals no more (callers), an idle that parks without marking the polling thread parked, which a submit and the close then signal no more (callers), and an ending that marks the closure's end and signals no one, which leaves a starter that parked ahead of the end parked (word, the closure that returns with no word).
 //!
-//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor and the stop kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend` and `cancel`, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make and for which the word kernel's thread stands in by a signal with nothing written, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait. What no schedule holds is a waiter parked while a polling turn or a stop runs at or after its deadline, so the wake such a turn or stop owes a parked waiter is left out. The word kernel runs one thread beside the starter and no spawn or join of the standard library: its unwind is raised and caught inside that thread, with no panic hook run, and the runtime's frame that closes admission is no part of it. That thread makes its ending inside its closure's body, so the closure's ownership of the ending, a closure that is dropped uncalled and the place of the ending's drop behind the body's frames are outside the model. The thread waits on no condition, and the closure whose end is never marked makes no ending in place of keeping one across a wait of its own: so a history that Loom ends in its deadlock report ends with the thread's closure gone, and the unwind of that report drops no ending.
+//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor and the stop kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend`, `cancel` and `wait_any` with its first-of-several condition, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make and for which the word kernel's thread stands in by a signal with nothing written, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait. What no schedule holds is a waiter parked while a polling turn or a stop runs at or after its deadline, so the wake such a turn or stop owes a parked waiter is left out. The word kernel runs one thread beside the starter and no spawn or join of the standard library: its unwind is raised and caught inside that thread, with no panic hook run, and the runtime's frame that closes admission is no part of it. That thread makes its ending inside its closure's body, so the closure's ownership of the ending, a closure that is dropped uncalled and the place of the ending's drop behind the body's frames are outside the model. The thread waits on no condition, and the closure whose end is never marked makes no ending in place of keeping one across a wait of its own: so a history that Loom ends in its deadlock report ends with the thread's closure gone, and the unwind of that report drops no ending.
 //!
 //! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release hosted_model`.
 
@@ -323,10 +323,10 @@ fn wait_without_deadline(shared: &Shared<Clock>, ticket: Ticket) -> Taken {
                 table = shared.park(table, ticket.entry, u64::MAX);
             }
             taken => {
-                let done = matches!(taken, Taken::Done(_));
-                let parked = done && shared.entry_parked(&table, ticket.entry);
+                let owed = shared.wakes_behind(&table, ticket, &taken);
                 drop(table);
-                return shared.taken(ticket, taken, parked);
+                shared.wake(ticket.entry, owed);
+                return taken;
             }
         }
     }
@@ -342,10 +342,10 @@ fn wait_uncounted(shared: &Shared<Clock>, ticket: Ticket) -> Taken {
                 table = shared.timer.wait(table, waiter, deadline_us);
             }
             taken => {
-                let done = matches!(taken, Taken::Done(_));
-                let parked = done && shared.entry_parked(&table, ticket.entry);
+                let owed = shared.wakes_behind(&table, ticket, &taken);
                 drop(table);
-                return shared.taken(ticket, taken, parked);
+                shared.wake(ticket.entry, owed);
+                return taken;
             }
         }
     }

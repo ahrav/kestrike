@@ -308,6 +308,7 @@ impl Handle {                       // Send + Sync + Clone
     pub fn lend(&self) -> Result<Lent, Refused>;
     pub fn take(&self, ticket: Ticket) -> Taken;
     pub fn wait(&self, ticket: Ticket) -> Taken;
+    pub fn wait_any(&self, tickets: &[Ticket], from: usize) -> Option<(usize, Taken)>;
     pub fn cancel(&self, ticket: Ticket) -> bool;
     pub fn counters(&self) -> Counters;
 }
@@ -318,7 +319,7 @@ impl Lent {
 }
 ```
 
-A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded; `counters` also takes the lock of the engine's last report, for one copy. `wait` alone blocks, and no longer than its request's deadline. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
+A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded; `counters` also takes the lock of the engine's last report, for one copy. `wait` and `wait_any` alone block: `wait` no longer than its request's deadline, and `wait_any` no longer than the earliest deadline among its tickets. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
 
 ### The clock and a deadline
 
@@ -367,9 +368,11 @@ Behind a stop the same rows hold, a pending request being ended first.
 
 `wait` does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep. Otherwise the caller's thread sleeps until the completion or the deadline and is woken there, so a completion it slept for costs one wake of the caller's thread. A wait can also be woken by a signal that an earlier request of its entry left behind, and by more than one; each time it reads its own request again, and it sleeps again only while that request is pending ahead of its deadline. A caller held to the product's latency polls `take`.
 
+`wait_any(tickets, from)` blocks until one of its tickets is no longer pending, and answers that ticket's place in the slice with what a `take` of it reads, by the rows above; it never answers `Pending`, and `None` for no ticket. One thread that holds several requests so reads each completion as it is published, whatever the order of its submits, and sleeps meanwhile; a `wait` on its oldest ticket reads a later ticket's completion only behind the oldest's. The call reads the slice from the place `from`, around the slice's end to the place ahead of `from`, and answers the first ticket it reads that is no longer pending, so a caller that passes the place behind its last answer reaches each ticket in turn; a `from` at or past the slice's end reads as its remainder by the slice's length. At or after the earliest deadline among its tickets the call writes that request's terminal and returns it, as a `wait` does. It does not spin ahead of its sleep, and a completion it slept for costs one wake of the caller's thread. Every thread asleep in the call shares one condition: a completion that one of them sleeps for wakes each of them, and a thread whose tickets are all pending sleeps again. While none of its tickets has an answer, a read of them holds the table's lock across the whole slice, and the polling thread waits for that lock meanwhile, so a service passes the tickets it has in flight and no more. The C interface has no call for it.
+
 Neither `Submitted` nor `admitted_us` orders effects across tickets. A service waits for a read's completion before it submits a purge that depends on that read, and for `Acknowledged` before it submits a read that depends on the removal.
 
-A ticket is kept until `take` or `wait` returns `Done` for it, or until `cancel` is called. A ticket let go does neither, so its entry stays occupied until the table is destroyed, and a service that loses every ticket reads `Busy` on an idle runtime.
+A ticket is kept until `take`, `wait` or `wait_any` returns `Done` for it, or until `cancel` is called. A ticket let go does neither, so its entry stays occupied until the table is destroyed, and a service that loses every ticket reads `Busy` on an idle runtime.
 
 An unread completion stays readable through any handle of the runtime, one obtained later too. The table is discarded once the `Runtime`, every handle, every `Lent` and every `Completion` are gone: each of them keeps the whole table, every entry's buffer with it, and not its own entry alone. The stop's release frees what the start acquired; the table is process heap and stays with its last holder. An entry is used again once its completion or its `Lent` was dropped, or its cancelled request ended, and the engine's request retired. Free entries are lent in the order they were freed; only the loan that a refused submit returns is lent first again. Each request an entry takes behind a ticketed one bears the next generation, so no ticket reads another request's completion. At its last generation an entry is retired and takes no further request.
 

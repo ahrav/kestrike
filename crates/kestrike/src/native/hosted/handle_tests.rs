@@ -1,6 +1,6 @@
 //! The public handle over a table with no engine: the cases turn the polling side by hand, so each answer is the case's own.
 //!
-//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan, and a write fills the loan's room and no more; a wait blocks to its request's deadline; a completion reads the driver's terminal as given, each value through its own accessor, absence never as zero; the counters join the table's with the engine's last report, which stays the last finished turn's; the table stands while a handle, a loan or a taken completion holds it; and a ticket is valid with the runtime that issued it alone.
+//! A loan and a completion return their entry once, in their drop; a put is held against the bytes written on its loan, and a write fills the loan's room and no more; a wait blocks to its request's deadline; a wait for the first of several tickets answers a ticket's place in its caller's slice with what a take of it reads; a completion reads the driver's terminal as given, each value through its own accessor, absence never as zero; the counters join the table's with the engine's last report, which stays the last finished turn's; the table stands while a handle, a loan or a taken completion holds it; and a ticket is valid with the runtime that issued it alone.
 
 use std::sync::Arc;
 
@@ -344,6 +344,28 @@ fn a_wait_on_a_request_with_no_terminal_blocks_to_its_deadline_and_reads_its_exp
         matches!(handle.wait(ticket), Taken::Gone),
         "it is read once"
     );
+}
+
+/// The handle's wait for the first of several tickets answers a ticket's place in the caller's slice, with what the handle's take of that ticket reads. Three gets are queued, the second is cancelled, and one turn answers the other two. Over the slice of the third, the second and the first ticket, a call from place zero answers place 0 with the third's completion; a call from place one answers place 1 `Gone`, for the cancelled one; a call from place two answers place 2 with the first's completion; and a call with no ticket answers `None`. A call that answered its ticket's entry, or that took a gone ticket for a pending one and slept, fails here.
+#[test]
+fn a_wait_for_the_first_of_several_tickets_answers_the_place_of_the_ticket_it_read() {
+    let shell = shell(3);
+    let handle = shell.handle();
+    let [first, second, third] = [get(&handle), get(&handle), get(&handle)];
+    assert!(handle.cancel(second));
+    assert_eq!(answer(&shell, Outcome::Complete).len(), 2);
+    let tickets = [third, second, first];
+    for (from, completes) in [(0, true), (1, false), (2, true)] {
+        let (at, taken) = handle.wait_any(&tickets, from).expect("three tickets");
+        assert_eq!(at, from, "the place of the ticket the call read first");
+        match taken {
+            Taken::Done(completion) => assert!(completes, "{completion:?}"),
+            Taken::Gone => assert!(!completes, "the ticket at place {at} has its completion"),
+            Taken::Pending => panic!("a wait never answers pending"),
+        }
+    }
+    assert!(handle.wait_any(&[], 0).is_none());
+    assert_eq!(handle.counters().entries_in_use, 0);
 }
 
 #[test]
