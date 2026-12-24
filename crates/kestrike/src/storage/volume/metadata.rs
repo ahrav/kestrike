@@ -425,6 +425,21 @@ impl<'a> Metadata<'a> {
         self.staged += 1;
     }
 
+    #[track_caller]
+    pub(super) fn check_staged(&self) {
+        let cells = || {
+            (self.commands.iter().flatten())
+                .filter(|command| command.buffer.is_some())
+                .count()
+        };
+        debug_assert!(
+            self.staged as usize == cells(),
+            "the staged count is {} and {} cells hold a buffer",
+            self.staged,
+            cells()
+        );
+    }
+
     pub(super) fn is_open(&self) -> bool {
         matches!(self.phase, Phase::Open)
     }
@@ -517,13 +532,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return true;
         }
         let metadata = &self.metadata;
-        debug_assert_eq!(
-            metadata.staged as usize,
-            (metadata.commands.iter().flatten())
-                .filter(|command| command.buffer.is_some())
-                .count(),
-            "the staged count follows the cells"
-        );
+        metadata.check_staged();
         metadata.staged > 0
             || match &metadata.phase {
                 Phase::Open => self.delta_wake(),
@@ -627,6 +636,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else if let Phase::Open = self.metadata.phase {
             self.stage_delta();
         }
+        self.metadata.check_staged();
         if self.metadata.staged == 0 {
             return 0;
         }
