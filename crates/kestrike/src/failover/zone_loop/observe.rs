@@ -799,6 +799,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.volumes.erring(record.active, tick)
                 || created_generation(record, records.receipt.as_ref())
         });
+        #[cfg(test)]
+        let needed =
+            needed || read().any(|records| super::plan::cures::unowned(records.record.shard));
         let (lookup, unnamed) = match needed {
             true => {
                 let listed: BTreeSet<Shard> = shards.iter().map(|shard| shard.shard).collect();
@@ -830,6 +833,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let run_length = loss_run(self.bounds.config().loss_ticks);
         for (records, judged) in read.iter_mut().zip(judged) {
             let record = &records.record;
+            #[cfg(test)]
+            let judged = match super::plan::cures::unowned(record.shard) {
+                true => VolumeJudgement {
+                    health: Some(Health::Lost),
+                    ..judged
+                },
+                false => judged,
+            };
             let complete = judged.complete && viewed && needed && !lookup.unknown(records);
             let lost = judged.health == Some(Health::Lost);
             let prior = (self.runs.get(&record.shard).copied())

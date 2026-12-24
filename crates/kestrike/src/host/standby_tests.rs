@@ -156,6 +156,7 @@ struct Standby<'t> {
     found: crate::failover::report::RecoveryStatus,
     /// The attach error the fencer's connect returns in place of the driver.
     refused: Option<crate::storage::SpdkAttachError>,
+    source: Option<restart::Local>,
 }
 
 /// What a fencer holds before the arm's first view period.
@@ -192,6 +193,7 @@ fn standby<'t>(
         behind: None,
         found: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
         refused: None,
+        source: None,
     }
 }
 
@@ -257,7 +259,10 @@ fn stood(
             (Some(peer) != run.unresolved).then(|| instance_of(peer))
         }),
         &mut traced,
-        &Stored(Ok(run.local.clone())),
+        &Stored(match run.source {
+            Some(refusal) => Err(refusal),
+            None => Ok(run.local.clone()),
+        }),
         |key| {
             persists.borrow_mut().push(issued());
             persist(key)
@@ -2779,4 +2784,196 @@ fn a_takeover_that_unwinds_leaves_its_attempt_running() {
     let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
     assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Unwound)));
     assert_eq!(stood.recovery, takeover_part(RecoveryOutcome::Running, 1));
+}
+
+struct Nominated {
+    stood: Stood,
+    delivered: usize,
+    published: u64,
+    reports: Vec<(u64, crate::failover::report::HostReport)>,
+    commands: Vec<&'static str>,
+    after: ShardRecord,
+}
+
+fn nominated_each_window(
+    source: Option<restart::Local>,
+    local: LocalRecord,
+    registry: Control,
+    windows: u32,
+) -> Nominated {
+    use super::agent::tests::{answer, reader_key, slices};
+    use crate::failover::detect::tests::{SILENT, clock};
+    let store = store(shard_record(), with_c());
+    let mut agent = c_agent(&store);
+    let link = super::Link::default();
+    let now = Cell::new(0);
+    let (mut delivered, mut reports) = (0, Vec::new());
+    let run = Standby {
+        link: Some(&link),
+        source,
+        ..standby(c_host(), local, &registry, &now)
+    };
+    let stood = stood(
+        &store,
+        &run,
+        &mut |period, stop| {
+            let t = u64::from(period) * 10;
+            now.set(t);
+            let statuses: Vec<_> = link.status.take().into_iter().collect();
+            for probing in [false, true] {
+                let requests: Vec<_> = agent.watch().probes().collect();
+                let votes: Vec<_> = (requests.into_iter())
+                    .filter(|_| probing)
+                    .flat_map(|r| [21, 22].map(|prober| answer(r, prober, c_host(), SILENT)))
+                    .collect();
+                let out = agent.turn(
+                    t,
+                    super::agent::Inputs {
+                        statuses: &statuses,
+                        probes: &slices(&votes),
+                        clock: clock(t),
+                        ..super::agent::Inputs::NONE
+                    },
+                );
+                for (_, message) in out.messages {
+                    delivered += usize::from(matches!(message, super::Inbound::Nominate(_)));
+                    assert!(link.inbox.deliver(message));
+                }
+                if let Some(sealed) = out.report {
+                    let mut reader = crate::failover::report::Reader::default();
+                    reports.push((t, reader.accept(&sealed, reader_key).unwrap()));
+                }
+            }
+            if period == windows {
+                stop.store(true, Ordering::Release);
+            }
+            link.inbox.nomination()
+        },
+        &no_persist,
+    );
+    Nominated {
+        stood,
+        delivered,
+        published: agent.watch().census().nominations,
+        reports,
+        commands: commands(&registry),
+        after: shard_now(&store),
+    }
+}
+
+#[test]
+fn a_named_standby_whose_takeover_refuses_its_local_record_reports_standby_and_takes_nothing_over()
+{
+    use crate::failover::record::RecordError;
+    use crate::failover::report::{
+        Health, Phase, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome,
+    };
+    use crate::failover::restart::Local;
+    const WINDOWS: u32 = 90;
+    let repaired = successor_record(c_host(), (4 << 32) | 10, 0x5c);
+    assert_ne!(repaired.pair(), c_pair());
+    let cases = [
+        ("absent", Some(Local::Absent), c_record()),
+        ("torn", Some(Local::Invalid(RecordError::Torn)), c_record()),
+        ("another pair", None, repaired),
+    ];
+    for (name, source, local) in cases {
+        let run = nominated_each_window(source, local, own_holds(), WINDOWS);
+        let part = run.stood.recovery;
+        let standing = |report: &crate::failover::report::HostReport| {
+            let entries = report.entries.iter();
+            let own = entries.filter(|entry| entry.shard == shard() && entry.volume == volume_id());
+            own.map(|entry| (entry.role, entry.named, entry.phase, entry.recovery))
+                .collect::<Vec<_>>()
+        };
+        let waiting = (
+            Some(RecordedRole::Standby),
+            Some(true),
+            Some(Phase::Standby),
+            Recovery::UNAVAILABLE,
+        );
+        let sealed: Vec<_> = run.reports.iter().filter(|(t, _)| *t >= 20).collect();
+        let stating = sealed
+            .iter()
+            .filter(|(_, report)| standing(report) == [waiting]);
+        let healthy = sealed
+            .iter()
+            .filter(|(_, report)| report.host.health == Some(Health::Healthy));
+        let counted = run
+            .reports
+            .last()
+            .map(|(_, report)| report.host.detector.nominations);
+        println!(
+            "== local record {name}: {} windows, {} nominations delivered, {} published, takeover attempts {:?}, \
+             last attempt {:?} {:?} {:?} next {:?}; store writes {}, device commands {}, device {}; reports {} \
+             ({} with the waiting entry, {} healthy), the last report's nomination count {counted:?}",
+            run.stood.periods,
+            run.delivered,
+            run.published,
+            part.attempts,
+            part.kind,
+            part.outcome,
+            part.check,
+            part.next,
+            writes(&run.stood.calls).len(),
+            run.commands.len(),
+            run.stood.device,
+            sealed.len(),
+            stating.clone().count(),
+            healthy.clone().count(),
+        );
+        assert_eq!(run.stood.exit, Some(Exit::Stopped), "{name}");
+        assert_eq!(run.stood.tenure, None, "{name}");
+        assert!(writes(&run.stood.calls).is_empty(), "{name}");
+        assert_eq!(
+            (run.commands.len(), run.stood.device),
+            (0, "unconnected"),
+            "{name}"
+        );
+        assert_eq!(run.after, shard_record(), "{name}");
+        assert_eq!(run.published, 1, "{name}");
+        assert!(
+            run.delivered >= WINDOWS as usize - 10,
+            "{name}: {}",
+            run.delivered
+        );
+        assert_eq!(part.attempts, Some(run.delivered as u32 - 1), "{name}");
+        assert_eq!(
+            (part.kind, part.outcome, part.check, part.next),
+            (
+                Some(RecoveryKind::Takeover),
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Local),
+                Some(RecoveryNext::Stop),
+            ),
+            "{name}"
+        );
+        assert!(sealed.len() >= 25, "{name}: {}", sealed.len());
+        assert_eq!(stating.count(), sealed.len(), "{name}");
+        assert_eq!(healthy.count(), sealed.len(), "{name}");
+    }
+    let twin = nominated_each_window(None, c_record(), own_holds(), WINDOWS);
+    println!(
+        "== twin, a sound local record: tenure in window {}, {} nominations delivered, device commands {:?}",
+        twin.stood.periods, twin.delivered, twin.commands
+    );
+    assert_eq!(twin.stood.exit, None);
+    assert_eq!(twin.stood.tenure.map(|tenure| tenure.owner), Some(c_host()));
+    assert_eq!(twin.after, taken(&shard_record(), c_host()));
+    assert_eq!(twin.delivered, 1);
+    assert_eq!(twin.commands, ["report", "lineage", "report"]);
+
+    let sole = shared_table(vec![registrant(own(), 1, true)]);
+    let unregistered = nominated_each_window(None, c_record(), sole, WINDOWS);
+    println!(
+        "== the owner's pair the one registrant: tenure in window {}, device commands {:?}",
+        unregistered.stood.periods, unregistered.commands
+    );
+    let owner = unregistered.stood.tenure.map(|tenure| tenure.owner);
+    assert_eq!((unregistered.stood.exit, owner), (None, Some(c_host())));
+    assert_eq!(unregistered.after, taken(&shard_record(), c_host()));
+    assert_eq!(
+        unregistered.commands,
+        ["report", "register", "lineage", "report"]
+    );
 }
