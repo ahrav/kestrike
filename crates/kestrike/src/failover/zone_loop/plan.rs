@@ -320,7 +320,7 @@ use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{
     self, ReconcileError, bind_listed, bindings_hold, bound, detach_ready, end_binds, end_ready,
-    end_refused, foreign, relist_ready, reservable,
+    end_refused, foreign, relist_ready, reservable, shed_of,
 };
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
@@ -1152,12 +1152,13 @@ impl<'a> Zone<'a> {
         let unbound = |(seq, _): (u32, Host)| {
             (volume.event(seq)).is_some_and(|event| event.instance.is_none())
         };
+        let full = |filled: &VolumeRecord| shed_of(volume, filled, host, Some(listing)).is_err();
         if !volume.live_attaches().any(unbound) && bindings_hold(volume) {
-            return bound(volume, row.instance);
+            return bound(volume, row.instance) || full(volume);
         }
         let rows = peers(self.view.directory.hosts().iter());
         match bind_listed(volume, &rows, Some(listing)) {
-            Ok(filled) => bound(&filled, row.instance),
+            Ok(filled) => bound(&filled, row.instance) || full(&filled),
             Err(ReconcileError::RowUnlisted) => true,
             Err(_) => {
                 let owner = records.record.owner;

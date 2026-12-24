@@ -2,6 +2,7 @@ use crate::failover::attachments::{InstanceId, Mismatch, Peer};
 use crate::failover::poll::{self, Holder, Reads, owner_listing};
 use crate::failover::records::{EventKind, Host, attachment_seq};
 use crate::failover::retire::Target;
+use crate::failover::sim::host;
 use crate::failover::standbys::Entry;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
@@ -332,6 +333,69 @@ fn a_lost_owner_s_first_record_waits_until_an_unbound_listed_instance_detaches()
     assert_eq!(bound(&cell, 1, first), Some(attached));
     assert!(cell.shard(1).standby.is_some_and(|fresh| fresh != first));
     cell.clean();
+}
+
+fn a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot(owner_bound: bool) {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    use crate::failover::report::alarm_tests::controls::slot as at;
+    use crate::failover::report::status::{STEP_ERRORS, StepError};
+    let mut cell = Cell::new(6, 1);
+    let owner = cell.shard(1).owner;
+    cell.run_until(40, |cell| slot(cell, 1).is_some());
+    let candidate = slot(&cell, 1).unwrap().host;
+    assert_eq!(cell.volume(1).live(candidate), None);
+    let kinds = [EventKind::Gone, EventKind::Ended];
+    let twice = (40..47).flat_map(|n| kinds.map(|kind| (n, kind)));
+    plant_volume(&cell, 1, |held| {
+        let seq = held.live(owner).unwrap();
+        let entry = held.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = owner_bound.then(|| instance(owner.get()));
+        for (n, kind) in twice.chain([(47, EventKind::Ended)]) {
+            let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
+            let event = held.events.iter_mut().find(|event| event.seq == seq);
+            let event = event.unwrap();
+            (event.kind, event.instance) = (kind, Some(instance(n)));
+        }
+    });
+    let before = cell.volume(1);
+    assert_eq!(before.events.len(), MAX_EVENTS);
+    for n in 40..=47 {
+        cell.fixture.world.attach(volume(1), instance(n));
+    }
+    let conflicts =
+        |cell: &Cell| cell.zone.telemetry.events.errors[at(STEP_ERRORS, StepError::Conflict)];
+    let counted = conflicts(&cell);
+    let survey = cell.survey();
+    assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    assert_eq!(records_of(&outcomes, 1), []);
+    assert_eq!(conflicts(&cell), counted);
+    assert_eq!(cell.volume(1).events, before.events);
+
+    cell.fixture.world.detach(volume(1), instance(40));
+    let seen = cell.run_until(40, |cell| cell.volume(1).live(candidate).is_some());
+    assert_eq!(records_of(&seen, 1), [Verdict::Advance]);
+    let recording = |outcome: &&Outcome| matches!(outcome.step, Step::RecordAttach { .. });
+    let recorded = seen.iter().find(recording).unwrap();
+    assert_eq!(recorded.reclaim, Some(Reclaim::Removed));
+    let held = cell.volume(1);
+    assert_eq!(held.events.len(), MAX_EVENTS);
+    let shed = |event: &crate::failover::records::AttachmentEvent| {
+        event.kind == EventKind::Gone && event.host == host(40)
+    };
+    assert!(!held.events.iter().any(shed), "{:?}", held.events);
+    assert_eq!(bound(&cell, 1, owner), Some(instance(owner.get())));
+}
+
+#[test]
+fn a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot_of_a_bound_owner() {
+    a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot(true);
+}
+
+#[test]
+fn a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot_of_an_unbound_owner() {
+    a_full_record_whose_gone_entries_the_listing_shows_parks_the_slot(false);
 }
 
 /// The record step meets BIND-LISTED over a volume record that moved behind its survey. With `writes_per_tick`

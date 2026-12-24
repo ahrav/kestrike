@@ -3583,34 +3583,40 @@ fn standby_successor(
         return Err(CONFLICT);
     }
     let filled = bind_listed(held, binding.unbound, binding.listing)?;
-    let successor = |mut next: VolumeRecord, shed: Option<usize>| {
-        if let Some(at) = shed {
-            next.events.remove(at);
-        }
-        let seq = next.push(EventKind::Attach, host, era)?;
-        next.events
-            .iter_mut()
-            .rfind(|event| event.seq == seq)?
-            .instance = Some(binding.instance);
-        Some(next)
-    };
-    if held.events.len() < MAX_EVENTS {
-        return successor(filled, None).ok_or(CONFLICT);
+    let shed = shed_of(held, &filled, host, binding.listing)?;
+    let mut next = filled;
+    if let Some(at) = shed {
+        next.events.remove(at);
     }
-    let listed = listed.ok_or(CONFLICT)?;
+    let seq = next.push(EventKind::Attach, host, era).ok_or(CONFLICT)?;
+    let pushed = next.events.iter_mut().rfind(|event| event.seq == seq);
+    pushed.ok_or(CONFLICT)?.instance = Some(binding.instance);
+    Ok(next)
+}
+
+pub(crate) fn shed_of(
+    held: &VolumeRecord,
+    filled: &VolumeRecord,
+    host: Host,
+    listing: Option<&[String]>,
+) -> Result<Option<usize>, ReconcileError> {
+    if held.events.len() < MAX_EVENTS {
+        return Ok(None);
+    }
+    let listing = listing.ok_or(CONFLICT)?;
     let live = |gone: InstanceId| {
         let binds = |(seq, _): (u32, Host)| {
             (filled.event(seq)).is_some_and(|event| event.instance == Some(gone))
         };
         filled.live_attaches().any(binds)
     };
-    let unlisted = (held.removable_gone(host)).filter(|&at| {
+    let candidates = (held.removable_gone(host)).filter(|&at| {
         held.events[at]
             .instance
-            .is_some_and(|gone| !listed.contains(&gone) || live(gone))
+            .is_some_and(|gone| listing.iter().all(|id| id != gone.as_str()) || live(gone))
     });
-    let shed = held.preferred_shed(Some(host), unlisted).ok_or(CONFLICT)?;
-    successor(filled, Some(shed)).ok_or(CONFLICT)
+    let shed = held.preferred_shed(Some(host), candidates);
+    shed.map(Some).ok_or(CONFLICT)
 }
 
 /// `bind_listed` returns a copy of `held` whose unbound live attaches each bind the instance [`row_of`] gives.
