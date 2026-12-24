@@ -4,12 +4,11 @@
  * configuration record they give, the credential the key file holds and the
  * decision the header's table asks behind a start.
  *
- * The words are those of `kestrike-client serve`, in one closed table. A
- * command line is held to the table by one check ahead of any reading of a
- * value: a word outside the table, a word with no value, a word given twice
- * and a word left out each refuse the whole line, and a pool alone is given
- * more than once. A program whose line is refused ends at status 2 with its
- * usage line, ahead of any effect.
+ * The words are those of `kestrike-client serve`, in one closed table. A word
+ * outside the table, with no value, given twice or left out refuses the whole
+ * line, ahead of any reading of a value; a pool alone is given more than once.
+ * A program whose line is refused ends at status 2 with its usage line, ahead
+ * of any effect.
  *
  * The record is the one the hosted client's program builds for the same
  * words: the members the words give and, for every other member, the value
@@ -473,9 +472,10 @@ static int start_holds(int32_t answer)
 }
 
 /*
- * Keeps the process alive behind an answer for which the header's table reads
- * "stays alive". It does not return: a signal whose handler returns ends one
- * pause, so the pause stands in a loop.
+ * Keeps the process alive, as the header's table asks behind an answer that
+ * reads "stays alive" and as each program's head states beyond the table. It
+ * does not return: a signal whose handler returns ends one pause, so the
+ * pause stands in a loop.
  */
 static void stay_alive(void)
 {

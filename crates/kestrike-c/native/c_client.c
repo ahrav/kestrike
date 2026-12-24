@@ -356,12 +356,12 @@ static int again(kestrike_handle_token handle, uint64_t deadline_us)
 
 /*
  * Submits one request of `object` through `handle` and reads how it ended into
- * `ended`: a put where `put` is set, a lend, its write and its put, else a
- * get; then a wait, the read of the completion and one release. THE WORDS HOLD
- * NO REQUEST LOGIC: the request driver behind the handle decides each outcome.
- * A request is submitted again only where it did not start, a call the table
- * refused for want of a free entry and a request that ended with nothing sent,
- * while that leaves time ahead of `deadline_us`.
+ * `ended`: a lend, its write and its put where `put` is set, else a get; then
+ * a wait, the read of the completion and one release. THE WORDS HOLD NO
+ * REQUEST LOGIC: the request driver behind the handle decides each outcome. A
+ * request that did not start, by a table with no free entry or an owner that
+ * is unavailable, is submitted again while that leaves time ahead of
+ * `deadline_us`.
  */
 static void settled(kestrike_handle_token handle, struct object object, int put,
 		    uint64_t deadline_us, struct ended *ended)
@@ -464,11 +464,10 @@ static const struct {
 /*
  * Reads `line`, a request's line, which it cuts in place: the step's place in
  * the table with its words' numbers in `value`, or -1 for a line the table
- * refuses, by one check of the names ahead of any value's reading: a step or
- * a word outside the table, a word of another step, a word given twice, left
- * out or with no value, and then a number outside its range. The threaded step
- * takes one thread or more and no fewer gets than threads, and a limit is
- * above zero.
+ * refuses: a step or a word outside the table, a word of another step, a word
+ * given twice, left out or with no value, or a number outside its range. The
+ * threaded step takes one thread or more and no fewer gets than threads, and
+ * a limit is above zero.
  */
 static int asked(char *line, uint64_t *value)
 {
@@ -561,13 +560,15 @@ static struct ended ran(kestrike_handle_token handle, struct object object, int 
 /*
  * Keeps a step's fact and forms its reply: `ok` and its pairs where the step
  * passed, else `failed`, the code `check:` with the fact's name, and the
- * pairs: the fact and the times. A start's puts stand in one fact, which
- * their step joins itself; every other fact is as its last run left it.
+ * pairs: the fact and the times. A start's puts join in one fact, a comma
+ * apart; every other fact is as its last run left it.
  */
 static void answered(struct line *reply, int passed, int fact, const struct line *text,
 		     const struct line *us)
 {
-	if (fact != PUTS)
+	if (fact == PUTS)
+		add(&facts[PUTS], "%s%s", facts[PUTS].length > 0 ? "," : "", text->text);
+	else
 		facts[fact] = *text;
 	kept |= 1u << fact;
 	if (passed)
@@ -711,16 +712,14 @@ static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint
  */
 static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 {
-	static struct line text, us;
+	struct line text = { 0 }, us = { 0 };
 	uint64_t value[ASKS] = { 0 }, deadline_us, now_us;
 	int step = asked(line, value), passed = 1;
 	uint32_t seed = (uint32_t)value[SEED];
 	struct object object = { ABSENT, seed, 0 };
 	unsigned at;
 
-	text.length = us.length = reply->length = 0;
-	text.over = us.over = reply->over = 0;
-	text.text[0] = us.text[0] = '\0';
+	memset(reply, 0, sizeof *reply);
 	deadline_us = step < 0 ? 0 : deadline(handle, value[LIMIT_MS]);
 	if (step < 0) {
 		add(reply, "failed code=check:words");
@@ -739,7 +738,6 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 			 KESTRIKE_OUTCOME_PUBLISHED;
 		if (passed)
 			published[publishes++] = object;
-		add(&facts[PUTS], "%s%s", facts[PUTS].length > 0 ? "," : "", text.text);
 		answered(reply, passed, PUTS, &text, &us);
 	} else if (step == GET_ALL) {
 		for (at = 0; at < 4 + publishes; at++) {
@@ -891,10 +889,10 @@ static int recorded(int state, const char *name, const char *pairs)
 /*
  * Tells the service manager that the unit is ready, where NOTIFY_SOCKET names
  * its socket: an absolute path, or `@` and a name of the abstract namespace.
- * The datagram waits at most TOLD_MS on a socket whose queue is full, and a
- * send a signal interrupted goes again, so a stop that lands inside it leaves
- * ready reported. Returns whether ready is reported, which it is where the
- * variable is unset.
+ * A send waits at most TOLD_MS on a socket whose queue is full, and one that a
+ * signal interrupted goes again with that wait anew, so a stop that lands
+ * inside it leaves ready reported. Returns whether ready is reported, which it
+ * is where the variable is unset.
  */
 static int notified(void)
 {
@@ -931,23 +929,21 @@ static int failed(const char *what, const char *reason)
 	return 1;
 }
 
-/* The entry of a state directory that a start locks to its exit. */
-#define LOCK "c_client.lock"
-
 /*
  * Takes the lock of the held state directory `state` as `how` asks, for the
- * process's life: a lock of its entry LOCK, a file closed to every other
- * user, which is made where none stands. A lock of the directory itself is
- * one that every user who can read the directory could hold against its
- * owner. Returns whether the lock is in hand.
+ * process's life: a lock of its entry `c_client.lock`, a file of this user's
+ * that is closed to every other, made where none stands, with its owner's two
+ * bits set anew, whatever mask made it. Only its owner and root can open it,
+ * so only they can hold its lock. Returns whether the lock is in hand.
  */
 static int locked(int state, int how)
 {
-	int lock = openat(state, LOCK, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+	int lock = openat(state, "c_client.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
 	struct stat entry;
 
 	return lock >= 0 && fstat(lock, &entry) == 0 && S_ISREG(entry.st_mode) &&
-	       (entry.st_mode & 077) == 0 && flock(lock, how) == 0;
+	       entry.st_uid == geteuid() && (entry.st_mode & 077) == 0 &&
+	       fchmod(lock, 0600) == 0 && flock(lock, how) == 0;
 }
 
 /* `serve`, as the head of this file states it. */
@@ -975,7 +971,7 @@ static int serve(struct start *start)
 	if (state < 0)
 		return failed("--state: ", why);
 	if (!locked(state, LOCK_EX | LOCK_NB))
-		return failed("the state directory's lock is another holder's, or no closed file", "");
+		return failed("the state directory's lock is held, or is no closed file", "");
 	/* The start's identity, which both its records hold. */
 	id = fopen("/proc/sys/kernel/random/uuid", "r");
 	if (id == NULL || fscanf(id, "%36s", run) != 1)

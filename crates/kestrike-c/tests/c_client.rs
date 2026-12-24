@@ -12,11 +12,12 @@
 //! as its own comment states. The service's loop, its steps and its threads
 //! run against a started runtime alone, on the lab's host pair.
 //!
-//! The cases need `cc`, `readelf`, `/bin/sh`, `flock` and the native
-//! install, and a target directory that no other user can write, with the
-//! directories above it, under a mask that makes a directory so: the
-//! programs hold a key file and a state directory to that rule. They have
-//! no skip. The start's answer also needs a CPU below the native
+//! The cases need `cc`, `readelf`, `/bin/sh` with `flock` and `sleep` on its
+//! default path, and the native install, and a target directory on a local
+//! file system that no other user can write, with the directories above
+//! it, under a mask that makes a directory so, and with no link in its
+//! path: the programs hold a key file and a state directory to that rule.
+//! They have no skip. The start's answer also needs a CPU below the native
 //! environment's limit on a core's number for the polling thread, as the
 //! `header` target's first program does, and the `stop` case a host whose
 //! free hugepages of its least pool by name stand still through the case.
@@ -89,15 +90,13 @@ fn entries(directory: &Path) -> Vec<String> {
     names.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
-/// A whole command line of `serve`, with the three paths a scene gives in
-/// the places of `STATE`, `MAPPINGS` and `KEY`: for each member a word
-/// gives, the value of the `header` target's first program.
+/// A whole command line of `serve`, with a scene's three paths for `STATE`,
+/// `MAPPINGS` and `KEY`: the `header` target's first program's values.
 const WORDS: &str = "serve --state STATE --mappings MAPPINGS --peer 10.0.2.7:9000 --shard 1 --principal 7 --endpoint 1 --key-file KEY --slots 64 --idle-sleep-us 0 --pool read-response:1x16384 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused";
 
 /// A directory of a case's own, which the case removes once its checks
-/// passed, with what a start's words name in it: a state directory, a key
-/// file of principal 7 that is closed to its group and to others, and a
-/// mappings file that does not stand.
+/// passed, with what a start's words name: a state directory, a key file of
+/// principal 7 closed to its group and to others, and no mappings file.
 struct Scene {
     own: PathBuf,
     state: PathBuf,
@@ -148,6 +147,8 @@ fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
 /// constant's declaration and, for a member of the record, its use.
 const STATED: &str = "\
 native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: #define WINDOW 4
+native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: client->window = WINDOW;
+native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: client->fetch_window = WINDOW;
 native/hosted.rs :: const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
 native/hosted.rs :: const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
 native/hosted.rs :: const BOOTSTRAP_RETRY_US: u64 = 5_000; :: c_words.h :: #define BOOTSTRAP_RETRY_US 5000
@@ -281,12 +282,9 @@ mod program {
             assert_eq!((status, out.as_str()), (Some(2), ""), "{name} {line:?}");
             assert_eq!(entries(&scene.state), ["end"], "{name} {line:?}");
         };
-        for line in &lines {
+        for line in lines.iter().chain(&stops) {
             refused(client(), "c_client", line);
             refused(reload(), "c_reload", line);
-        }
-        for line in &stops {
-            refused(client(), "c_client", line);
         }
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
@@ -298,9 +296,10 @@ mod program {
     /// and no record and no socket. The reload host reads the number
     /// through both its loads and asks no stop. The line with one word's
     /// value changed reads the header's number for that word's member, the
-    /// budget's being the last check a start makes of its record: each word
-    /// reaches its own member, and the whole line's record passes every
-    /// check. Under another holder's lock the service refuses.
+    /// budget's being the last check a start makes of its record: each of
+    /// the six reaches its own member, and the whole line's record passes
+    /// every check. Under another holder's lock, and with a lock's entry
+    /// that is open to others, the service refuses ahead of its removals.
     #[test]
     fn a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand() {
         let scene = Scene::made();
@@ -313,7 +312,9 @@ mod program {
         assert_eq!(ran(reload(), &words), reloaded);
         let members = [
             ("--recovery-ms", "0", 103),
+            ("--teardown-ms", "0", 104),
             ("--port", "65535", 105),
+            ("--reserve", "1024", 113),
             ("--engine-bytes", "0", 123),
             ("--shard", "0", 124),
         ];
@@ -323,8 +324,13 @@ mod program {
         }
         let lock = fs::File::open(scene.state.join("c_client.lock")).expect("the lock's entry");
         lock.lock().expect("the lock is taken");
-        let held = "c_client: the state directory's lock is another holder's, or no closed file\n";
+        fs::write(scene.state.join("end"), "").expect("a record stands");
+        let held = "c_client: the state directory's lock is held, or is no closed file\n";
         let held = (Some(1), String::new(), held.to_owned());
+        assert_eq!(ran(client(), &words), held);
+        assert_eq!(entries(&scene.state), ["c_client.lock", "end"]);
+        drop(lock);
+        keyed(&scene.state.join("c_client.lock"), "", 0o644);
         assert_eq!(ran(client(), &words), held);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
@@ -414,7 +420,8 @@ mod program {
     /// `ok=true`, and the host's free hugepages, which the case reads from
     /// the kernel's own file, are the record's first count. It reads the
     /// record behind the exit of the lock's holder: words that leave a
-    /// holder which writes the record a second later pass as well. Each
+    /// holder of the entry the first `stop` made, which writes the record a
+    /// second later, pass as well. Each
     /// other state ends at 1 with its reason: words that end at 3, a record
     /// that stood ahead of the words, a verdict of `false`, a record cut
     /// ahead of its last line feed, a first count of one page more than the
@@ -424,7 +431,7 @@ mod program {
         let scene = Scene::made();
         let (state, end) = (scene.state.to_str().expect("text"), scene.state.join("end"));
         let pools = Path::new("/sys/kernel/mm/hugepages");
-        let pool = entries(pools).swap_remove(0);
+        let pool = entries(pools).into_iter().next().expect("a hugepage pool");
         let size = pool.strip_prefix("hugepages-").expect("a pool's name");
         let free = fs::read_to_string(pools.join(&pool).join("free_hugepages"));
         let free: u64 = free.expect("its count").trim().parse().expect("a number");
