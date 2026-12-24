@@ -277,14 +277,36 @@ fn owner(endpoint: u32) -> OwnerConfig {
     }
 }
 
+/// The index's validated configuration over `storage`: [`SHARDS`] shards that admit `keys` visible entries
+/// each, with a fill record for each request slot.
+fn index(keys: usize, storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
+    let (limits, fills) = ([keys; SHARDS], [REQUESTS as usize; SHARDS]);
+    let index = IndexConfig {
+        shards: ShardLimits::Explicit(&limits),
+        load: Ratio {
+            numerator: 1,
+            denominator: 2,
+        },
+        overflow: Ratio {
+            numerator: 1,
+            denominator: 1,
+        },
+        depth: 1,
+        batch_max: 4,
+        fills: &fills,
+    };
+    (index.validate(storage)).map_err(|error| format!("index config: {error:?}"))
+}
+
 /// The values one start is built from (BUILT-BEFORE-ACCESS).
 #[derive(Debug, Clone)]
 pub struct Plan {
     layout: Layout,
     storage: ValidatedConfig,
-    /// The keys the index admits as visible entries, the configuration's key count, which the layout's entry cap
-    /// is laid out for. The storage holds one object slot more than the keys.
-    keys: usize,
+    /// The index's validated configuration: [`SHARDS`] shards of one visible entry a key, the configuration's
+    /// key count, which the layout's entry cap is laid out for, with a fill record for each request slot. The
+    /// storage holds one object slot more than the keys.
+    index: ValidatedIndex,
     pools: Vec<PoolSpec>,
     /// The owner's base port, which the wire's constructor judged with the clients' addresses.
     port: u16,
@@ -358,10 +380,16 @@ impl Plan {
         };
         let storage =
             (storage.validate()).map_err(|error| sizing(format!("storage config: {error:?}")))?;
+        let index = index(keys, &storage).map_err(&sizing)?;
+        let charges = StorageCharges::of(&storage, Some(&index));
+        let charges = charges.map_err(|error| sizing(format!("storage: {error:?}")))?;
+        let total = (charges.total()).ok_or_else(|| words("storage: the engine charge"))?;
+        let charged = storage.engine_budget().charge(total);
+        charged.map_err(|error| sizing(format!("storage: {error:?}")))?;
         let planned = Self {
             layout,
             storage,
-            keys,
+            index,
             pools: pools(config),
             port: config.port,
             peers: (config.clients.iter())
@@ -370,16 +398,6 @@ impl Plan {
             hugepages: config.hugepages.clone(),
             owner: owner(config.endpoint),
         };
-        planned
-            .indexed(|index| {
-                let charges = StorageCharges::of(&planned.storage, Some(&index))
-                    .map_err(|error| format!("storage: {error:?}"))?;
-                let total = charges.total().ok_or("storage: the engine charge")?;
-                let charged = planned.storage.engine_budget().charge(total);
-                charged.map_err(|error| format!("storage: {error:?}"))
-            })
-            .and_then(|charged| charged)
-            .map_err(&sizing)?;
         let reservations = refused(&RESERVATIONS);
         let arena = (planned
             .arena(node_zero().map_err(&reservations)?)
@@ -404,30 +422,6 @@ impl Plan {
         };
         let judged = shape.validate::<()>(arena);
         (judged.map(drop)).map_err(|error| format!("endpoint config: {error:?}"))
-    }
-
-    /// The index's validated configuration, which `with` takes by value: [`SHARDS`] shards of one visible entry
-    /// a key, with a fill record for each request slot.
-    fn indexed<R>(&self, with: impl FnOnce(ValidatedIndex) -> R) -> Result<R, String> {
-        let (limits, fills) = ([self.keys; SHARDS], [REQUESTS as usize; SHARDS]);
-        let index = IndexConfig {
-            shards: ShardLimits::Explicit(&limits),
-            load: Ratio {
-                numerator: 1,
-                denominator: 2,
-            },
-            overflow: Ratio {
-                numerator: 1,
-                denominator: 1,
-            },
-            depth: 1,
-            batch_max: 4,
-            fills: &fills,
-        };
-        let index = index.validate(&self.storage);
-        Ok(with(
-            index.map_err(|error| format!("index config: {error:?}"))?,
-        ))
     }
 
     fn arena(&self, nodes: NodeMask) -> BufferConfig<'_> {
@@ -472,18 +466,16 @@ impl Plan {
     /// The words of the initialization's failure, with the mappings a rollback retained.
     pub fn storage<P: Platform>(&self, platform: P) -> Result<Storage<P>, String> {
         let placement = PlacementConfig { control_home: 0 };
-        self.indexed(|index| {
-            let initialized =
-                Storage::initialize_indexed(&self.storage, index, &placement, platform);
-            initialized.map_err(|failure| match failure.cleanup {
-                Cleanup::Complete => format!("storage: {:?}", failure.error),
-                Cleanup::Incomplete(retained) => format!(
-                    "storage: {:?}; the rollback retained {:?}",
-                    failure.error,
-                    retained.iter().collect::<Vec<_>>()
-                ),
-            })
-        })?
+        let index = self.index.clone();
+        let initialized = Storage::initialize_indexed(&self.storage, index, &placement, platform);
+        initialized.map_err(|failure| match failure.cleanup {
+            Cleanup::Complete => format!("storage: {:?}", failure.error),
+            Cleanup::Incomplete(retained) => format!(
+                "storage: {:?}; the rollback retained {:?}",
+                failure.error,
+                retained.iter().collect::<Vec<_>>()
+            ),
+        })
     }
 
     /// The dataplane's configuration: the plan's pools on 2 MiB pages of node 0, the port and the clients'
