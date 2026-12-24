@@ -1565,3 +1565,32 @@ fn each_call_reads_its_clock_on_its_own_side_of_the_table_s_lock() {
         prober.join().unwrap();
     }
 }
+
+/// AN EMPTY TURN TAKES NO LOCK, by the turn's time: a turn that answers open read its time ahead of every section whose write of the word it did not read. While the one clock read of a turn of a table with no work stands, the probe's thread closes admission, and the close returns there, since that read holds no lock. The turn then reads the word again, finds the close's write and takes its section, which answers closed. One read of the word ahead of the clock's read answers open here, with a time read behind the close's return: the polling side would hand that time to its driver, which ends a request whose deadline came behind the close, where a turn that read its time inside its section ahead of the close ends none.
+#[test]
+fn a_turn_that_read_its_time_behind_a_close_answers_closed() {
+    let probe = Arc::new(Probe::default());
+    let clock = Probing(Monotonic::start(), Arc::clone(&probe));
+    let lock = Arc::new(Shared::new(Table::new(1, LIMITS), clock));
+    assert!(probe.lock.set(Arc::downgrade(&lock)).is_ok());
+    *probe.beside.lock().unwrap() = Some(Box::new(|lock: &Shared<Probing>| lock.close()));
+    let bound_us = u64::try_from(PROMPT.as_micros()).expect("a bound of microseconds");
+    probe.armed_us.store(bound_us, Ordering::SeqCst);
+    let mut none = Vec::new();
+    let (_, closed) = lock.drain(&mut none);
+    let returned = probe.free.lock().unwrap().pop();
+    assert_eq!(
+        returned,
+        Some(true),
+        "the close returned while the turn's first clock read stood"
+    );
+    assert!(
+        closed,
+        "a turn that read its time behind the close answers closed"
+    );
+    assert!(none.is_empty(), "a closed table hands out no work");
+    let probers: Vec<_> = probe.probers.lock().unwrap().drain(..).collect();
+    for prober in probers {
+        prober.join().unwrap();
+    }
+}
