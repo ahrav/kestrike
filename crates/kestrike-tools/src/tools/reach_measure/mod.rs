@@ -14,9 +14,9 @@ mod command;
 mod hold;
 
 pub use batches::batches;
-pub use command::{HELD, USAGE, answer, campaign_executable, run};
+pub use command::{USAGE, answer, campaign_executable, run};
 #[cfg(target_os = "linux")]
-pub use hold::hold;
+use hold::hold;
 
 #[cfg(test)]
 mod tests;

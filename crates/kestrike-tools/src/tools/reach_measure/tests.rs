@@ -127,23 +127,27 @@ fn a_hold_over_descriptors_that_are_no_pipe_ends_of_their_side_ends_with_2() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_hold_through_the_tool_s_entry_leaves_the_caller_s_descriptors_open() {
+fn a_hold_off_its_process_s_command_line_leaves_the_caller_s_descriptors_open() {
     use std::io::Read;
     use std::os::fd::AsRawFd;
     let (stop, stop_write) = std::io::pipe().expect("premise: a pipe");
     drop(stop_write);
     let (mut status_read, status) = std::io::pipe().expect("premise: a second pipe");
     let words = [
-        "hold".to_owned(),
         stop.as_raw_fd().to_string(),
         status.as_raw_fd().to_string(),
         "true".to_owned(),
     ];
     let args: Vec<OsString> = words.iter().map(OsString::from).collect();
-    let refused = answer(&args, Path::new("."), || -> Vec<Result<String, Stop>> {
-        panic!("no word reads standard input")
-    });
-    assert_eq!(refused, Err(Stop::exit(2, super::HELD)), "{words:?}");
+    let said = std::cell::RefCell::new(Vec::new());
+    let checked = super::hold::checked(&args, &|line| said.borrow_mut().push(line.to_owned()));
+    assert_eq!(checked.err(), Some(2), "{words:?}");
+    let refusal = format!(
+        "reach-measure: hold takes descriptors {} and {} once, from the command line of its own \
+         process",
+        words[0], words[1]
+    );
+    assert_eq!(said.take(), [refusal], "{words:?}");
     // SAFETY: `F_GETFD` takes the descriptor number by value and reads its flags.
     let open =
         unsafe { libc::fcntl(status.as_raw_fd(), libc::F_GETFD, libc::c_long::from(0_u8)) } != -1;
@@ -170,7 +174,7 @@ fn the_cases_of_reach_measure_leave_the_standard_error_of_their_process_empty() 
         ),
         case_id(
             module_path!(),
-            "a_hold_through_the_tool_s_entry_leaves_the_caller_s_descriptors_open",
+            "a_hold_off_its_process_s_command_line_leaves_the_caller_s_descriptors_open",
         ),
     ];
     let cases: Vec<&str> = refusals.iter().map(String::as_str).collect();

@@ -28,13 +28,6 @@ fn main() -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    #[cfg(target_os = "linux")]
-    if tool == tools::reach_measure::NAME
-        && let Some((word, words)) = rest.split_first()
-        && word == "hold"
-    {
-        return ExitCode::from(unsafe { tools::reach_measure::hold(words) });
-    }
     let Some(entry) = tool.to_str().and_then(tools::entry) else {
         let _ = writeln!(
             io::stderr(),

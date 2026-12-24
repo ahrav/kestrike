@@ -15,9 +15,6 @@ usage: reach-measure campaign-executable
        reach-measure batches SCRATCH PROFILES RECOVERY RESTARTS LONG COMMIT FLAGS LAST WIDTH BUILD
        reach-measure hold [--group] STOP STATUS COMMAND [ARGUMENT ...]";
 
-pub const HELD: &str =
-    "reach-measure: hold starts from the main function of the tool's own process alone";
-
 /// The one executable that the messages of `lines`, each line one JSON message, name for the
 /// target `campaign`, on a line. A message counts where its reason is `compiler-artifact`, its
 /// target's name is `campaign` and it names an executable. Each message is read and judged
@@ -91,7 +88,6 @@ pub fn answer<Lines: IntoIterator<Item = Result<String, Stop>>>(
             Ok(operands) => batches(top, operands),
             Err(_) => Err(Stop::exit(2, USAGE)),
         },
-        (Some("hold"), _) => Err(Stop::exit(2, HELD)),
         _ => Err(Stop::exit(2, USAGE)),
     }
 }
@@ -99,10 +95,17 @@ pub fn answer<Lines: IntoIterator<Item = Result<String, Stop>>>(
 /// `run` ends as [`finish`] ends [`answer`] on `args`, the working directory and this process's
 /// standard input.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
-    #[cfg(not(target_os = "linux"))]
-    if args.first().is_some_and(|word| word == "hold") {
-        let _ = io::Write::write_all(&mut io::stderr(), b"reach-measure: hold needs Linux\n");
-        return 125;
+    if let Some((word, rest)) = args.split_first()
+        && word == "hold"
+    {
+        #[cfg(target_os = "linux")]
+        return super::hold(rest);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = rest;
+            let _ = io::Write::write_all(&mut io::stderr(), b"reach-measure: hold needs Linux\n");
+            return 125;
+        }
     }
     finish(NAME, || answer(args, Path::new("."), input))
 }

@@ -44,7 +44,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::USAGE;
+use super::{NAME, USAGE};
 use crate::process::{self, Environment, Held, INTERRUPT};
 use crate::tools::lane_supervise::{
     READS, UNREAD, by_signal, code, live, pinned, read as state, reporting, said,
@@ -79,20 +79,18 @@ const WAKE: Duration = Duration::from_secs(1);
 
 const ZERO: libc::c_long = 0;
 
+/// `ADOPTED` limits descriptor adoption to one attempt per process.
+static ADOPTED: AtomicBool = AtomicBool::new(false);
+
 /// The caller passes the arguments after `hold` and uses the return value as the exit code.
-///
-/// # Safety
-///
-/// When `args` identify `STOP` as an open read end of a pipe and `STATUS` as an open write end
-/// of another pipe, the caller transfers sole ownership and exclusive use of both descriptors
-/// to `hold`. `hold` closes `STATUS`.
-pub unsafe fn hold(args: &[OsString]) -> u8 {
+pub fn hold(args: &[OsString]) -> u8 {
     let (group, [stop, status], program, arguments) = match checked(args, &say) {
         Ok(words) => words,
         Err(code) => return code,
     };
-    // SAFETY: `end` verified that `status` is open, and the caller transferred its sole
-    // ownership to `hold`.
+    // SAFETY: The launcher must pass sole ownership of `status` to the tool. `checked` checks
+    // the invocation through `commanded`, `ADOPTED` limits adoption to one attempt per process,
+    // and `end` verified that `status` is open. The returned value takes that ownership.
     let status = Arc::new(File::from(unsafe { OwnedFd::from_raw_fd(status) }));
     let signal = chosen();
     let code = match &signal {
@@ -135,6 +133,12 @@ pub(super) fn checked<'a>(args: &'a [OsString], say: &dyn Fn(&str)) -> Result<Wo
         say(&format!("reach-measure: {reason}"));
         return Err(2);
     }
+    if !commanded(args) || ADOPTED.swap(true, Ordering::SeqCst) {
+        say(&format!(
+            "reach-measure: hold takes descriptors {stop} and {status} once, from the command line of its own process"
+        ));
+        return Err(2);
+    }
     if let Err(reason) = closing(stop).and_then(|()| closing(status)) {
         say(&format!("reach-measure: {reason}"));
         return Err(2);
@@ -149,6 +153,14 @@ fn number(text: &OsString) -> Option<RawFd> {
     let digits = !text.starts_with('0') && text.bytes().all(|byte| byte.is_ascii_digit());
     let number = text.parse::<RawFd>().ok().filter(|_| digits)?;
     (number >= 3).then_some(number)
+}
+
+/// `commanded` checks whether `args` match the arguments after `TOP reach-measure hold` on this
+/// process's command line.
+fn commanded(args: &[OsString]) -> bool {
+    let line: Vec<OsString> = std::env::args_os().collect();
+    matches!(line.get(2..4), Some([tool, word]) if tool == NAME && word == "hold")
+        && line.get(4..) == Some(args)
 }
 
 /// `end` checks that `number` is a pipe end opened for `access` and returns the pipe's device and
