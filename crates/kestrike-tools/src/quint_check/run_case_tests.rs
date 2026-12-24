@@ -696,8 +696,11 @@ fn typecheck(name: &str, deadline: Option<Integer>) -> Case {
     Case::try_from(fields).unwrap()
 }
 
+/// The stand-in sleeps an hour, so that a deadline alone ends it. The runner counts its seconds
+/// from the return of the stand-in's start, which beside other cases can stand minutes behind the
+/// stand-in's own first line; a stand-in that sleeps a minute can have ended by itself by then.
 const SLEEPER: &str =
-    "#!/bin/sh\necho \"$*\" > args\necho $$ > pids\nsleep 60 &\necho $! >> pids\nwait\n";
+    "#!/bin/sh\necho \"$*\" > args\necho $$ > pids\nsleep 3600 &\necho $! >> pids\nwait\n";
 
 fn pids(directory: &Path) -> Vec<u32> {
     let read = fs::read_to_string(directory.join("pids")).unwrap();
@@ -723,10 +726,9 @@ fn a_declared_deadline_stands_in_the_place_of_the_runner_s_seconds() {
     // deadline alone ends the run: the declared second returns it inside those seconds, and the
     // runner's own would return it no sooner than they pass.
     const RUNNER: u64 = 600;
-    let outlasting = "#!/bin/sh\necho $$ > pids\nsleep 3600 &\necho $! >> pids\nwait\n";
     let case = typecheck("declared", Some(Integer::from(1u64)));
     let at = std::time::Instant::now();
-    let ran = own(&case, outlasting, RUNNER, &Interrupt::new());
+    let ran = own(&case, SLEEPER, RUNNER, &Interrupt::new());
     assert_eq!(
         ran.end,
         End::Incomplete("declared: incomplete command exit 124".into())
