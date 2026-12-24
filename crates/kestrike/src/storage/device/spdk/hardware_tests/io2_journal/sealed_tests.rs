@@ -36,8 +36,9 @@ fn each_input_the_io2_workload_s_seal_pins_holds_its_pinned_digest() {
         assert!(whole, "{path}: {read:?}");
         bytes
     };
-    let seal: Seal =
-        serde_json::from_slice(&bounded(SEAL)).expect("a seal of a kind and its inputs");
+    let sealed = bounded(SEAL);
+    let sealed = std::str::from_utf8(&sealed).expect("a seal of UTF-8 text");
+    let seal: Seal = serde_json::from_str(sealed).expect("a seal of a kind and its inputs");
     assert_eq!(seal.kind, "io2");
     assert!(!seal.inputs.is_empty(), "premise: the seal pins an input");
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
