@@ -433,7 +433,7 @@ impl ScopeViews {
     /// them, and a function's body that opens with an inner attribute. `Err` as well for a
     /// header of the name that [`ScopeViews::unread`] finds. No other declaration
     /// of the name answers in its place.
-    fn declared(&self, kind: Kind, name: &str) -> Result<Vec<(&str, bool)>, Unowned> {
+    fn declared(&self, kind: Kind, name: &str) -> Result<Vec<(&str, bool, bool)>, Unowned> {
         let mut unread = self.unread().iter();
         if let Some((_, _, form)) = unread.find(|(held, listed, _)| *held == kind && listed == name)
         {
@@ -450,14 +450,15 @@ impl ScopeViews {
                 continue;
             }
             let lines = item.attributes();
-            if attributed(&masked[..lines.start]) {
+            let unbuilt = item.unbuilt();
+            if !unbuilt && attributed(&masked[..lines.start]) {
                 return Err(Unowned::Run);
             }
-            if kind == Kind::Fn && body_opens_inner(masked, item.name().end) {
+            if !unbuilt && kind == Kind::Fn && body_opens_inner(masked, item.name().end) {
                 return Err(Unowned::Body);
             }
             let test = marked(&masked[lines.clone()]);
-            found.push((&self.code[lines], test));
+            found.push((&self.code[lines], test, unbuilt));
         }
         Ok(found)
     }
@@ -795,8 +796,8 @@ impl<'a> LaneRoot<'a> {
                 ));
             }
             let mut any = false;
-            for (attributes, test) in declared {
-                let held = attributes_hold(attributes, arch)?;
+            for (attributes, test, unbuilt) in declared {
+                let held = !unbuilt && attributes_hold(attributes, arch)?;
                 any = held && (kind == Kind::Mod || test) || any;
             }
             if !any {

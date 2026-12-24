@@ -1249,6 +1249,18 @@ mod leaves {
     #[test]
     fn kept() {}
 }
+mod twice {
+    #[cfg(feature = \"wide\")]
+    #[cfg(any())]
+    #[test]
+    fn t() {}
+    struct Held; #[allow(dead_code)]
+    #[cfg(false)]
+    #[test]
+    fn t() {}
+    #[test]
+    fn t() {}
+}
 ";
 
 #[test]
@@ -1276,8 +1288,10 @@ fn a_run_is_weighed_up_to_its_first_cfg_that_fails() {
     });
     let left_out = asked.map(|(test, _)| (test, Ok(false), Ok(false)));
     assert_eq!(answers, left_out);
-    let kept = both(|arch| root.lane_compiles("leaves::kept", arch, false));
-    assert_eq!(kept, (true, true));
+    for kept in ["leaves::kept", "twice::t"] {
+        let compiled = both(|arch| root.lane_compiles(kept, arch, false));
+        assert_eq!(compiled, (true, true), "{kept}");
+    }
     for module in ["inline", "noted", "outer", "never"] {
         assert_eq!(both(|arch| root.lane_witness(module, arch)), (None, None));
     }
