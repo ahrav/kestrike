@@ -420,3 +420,33 @@ fn an_end_reported_behind_a_survey_made_early_reaches_its_listing() {
     assert_eq!(health(&second, 1), Some(Health::Lost));
     assert_eq!(state_of(second.plan(), 1), REPLACING);
 }
+
+#[test]
+fn a_second_listing_of_one_numbered_tick_takes_an_end_of_its_own() {
+    let (first_end, second_us, second_end) = (START + 5 * S, START + 6 * S, START + 40 * S);
+    let third = |ends: &[u64], third_us: u64| {
+        let mut volumes = VolumeMemory::new(&bounds());
+        let mut instances = InstanceMemory::new(&bounds());
+        let zone = directory(1, 1);
+        volumes.observe(Ok(&erring()), 1, START).unwrap();
+        instances.observe(&zone, Ok(&[]), 1, START).unwrap();
+        volumes.ended(1, first_end);
+        instances.ended(1, first_end);
+        volumes.observe(Ok(&erring()), 1, second_us).unwrap();
+        instances.observe(&zone, Ok(&[]), 1, second_us).unwrap();
+        for &ended_us in ends {
+            volumes.ended(1, ended_us);
+            instances.ended(1, ended_us);
+        }
+        volumes.observe(Ok(&erring()), 2, third_us).unwrap();
+        instances.observe(&zone, Ok(&[]), 2, third_us).unwrap();
+        (volumes.health(volume(1), 2), instances.evidence(host(1), 2))
+    };
+    let hour = START + 3_600 * S;
+    assert_eq!(third(&[second_end], second_end + TICK), CONTINUED);
+    assert_eq!(third(&[second_end], second_end + TICK + 1), RESTARTED);
+    assert_eq!(third(&[second_end, hour], second_end + TICK), CONTINUED);
+    assert_eq!(third(&[second_end, hour], hour), RESTARTED, "its first end");
+    assert_eq!(third(&[], second_us + 2 * TICK), CONTINUED);
+    assert_eq!(third(&[], second_us + 2 * TICK + 1), RESTARTED);
+}

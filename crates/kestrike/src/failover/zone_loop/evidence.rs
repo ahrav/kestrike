@@ -707,7 +707,8 @@ impl InstanceMemory {
     }
 
     /// Keeps the first `ended_us` reported for the tick of the last complete listing. [`gap_origin`] then returns
-    /// the start of the next read's freshness window.
+    /// the start of the next read's freshness window. Each complete listing starts with no end, so a second
+    /// complete listing of one numbered tick takes the first end reported after it.
     pub fn ended(&mut self, tick: u64, ended_us: u64) {
         if let Some(last) = &mut self.last
             && last.tick == tick
@@ -933,7 +934,8 @@ impl VolumeMemory {
     }
 
     /// Keeps the first `ended_us` reported for the tick of the last complete listing. [`gap_origin`] then returns
-    /// the start of the next read's freshness window.
+    /// the start of the next read's freshness window. Each complete listing starts with no end, so a second
+    /// complete listing of one numbered tick takes the first end reported after it.
     pub fn ended(&mut self, tick: u64, ended_us: u64) {
         if let Some(last) = &mut self.last
             && last.tick == tick
