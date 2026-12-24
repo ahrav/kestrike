@@ -637,8 +637,8 @@ pub(crate) fn a_launch_whose_result_line_passes_its_file_size_limit_ends_by_the_
     assert_eq!(stored.record().class.as_str(), "counts");
 }
 
-/// A summary claiming credit with no decision exits 4 although the
-/// worker exits 0.
+/// A launch with a stored `counts` record exits 0 even when standard
+/// output rejects the result line.
 pub(crate) fn a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written() {
     let case = Case::new("counting-unwritten");
     let (archive, _) = archive();
@@ -668,6 +668,9 @@ pub(crate) fn a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_wri
     assert_eq!(stored.record().class.as_str(), "counts");
     assert_eq!(ended.status.code(), Some(0));
 }
+
+/// A summary claiming credit with no decision exits 4 although the
+/// worker exits 0.
 pub(crate) fn counts_with_no_decision_is_incomplete() {
     let one = Case::new("one-decision");
     let printed = summary(&[("decisions: 61", "decisions: 1")]);
