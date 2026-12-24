@@ -48,3 +48,7 @@ pub fn table(service: &Service) -> Result<Table<Https, SystemClock>, String> {
     Table::open(client(&service.dynamodb), &service.table)
         .map_err(|error| format!("store table {:?}: {error}", service.table))
 }
+
+#[cfg(test)]
+#[path = "aws_tests.rs"]
+mod tests;
