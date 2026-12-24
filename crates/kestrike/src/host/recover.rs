@@ -67,7 +67,9 @@ use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
+use crate::failover::reconcile::{
+    StandbyGate, StandbyRefusal, enroll_standby, records_admit_standby,
+};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
@@ -1033,9 +1035,10 @@ where
         cell: status,
         last: Cell::new(None),
     };
+    let unsettled = Cell::new(false);
     let unenrolled = |volume: &VolumeRecord, shard: &ShardRecord| {
         volume.live(holder.host).is_some()
-            && volume.enrolled(holder.host).is_none()
+            && (volume.enrolled(holder.host).is_none() || unsettled.get())
             && records_admit_standby(shard, volume, holder.host)
     };
     // A witness that arrives within a view period ends the period, so the role read and the takeover follow while
@@ -1065,19 +1068,15 @@ where
             let standing = standing((&holder, inputs.shard(), run), (volume, shard), attempt);
             publisher.publish(standing, read_us);
         }
-        match read {
-            Err(_) => {
-                publisher.again(now());
-                None
-            }
-            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),
-            Ok((Role::Retired, ..)) => None,
-            Ok((Role::Unnamed | Role::Standby { .. }, volume, shard))
+        let read = match read {
+            Ok((role @ (Role::Unnamed | Role::Standby { .. }), volume, shard))
                 if unenrolled(&volume, &shard) =>
             {
                 // A refusal keeps the wait. The call may have committed its enrollment or withdrawn the client, so
-                // the next view period's role read decides whether the arm calls again, waits or ends.
-                let _ = enroll_standby(
+                // the next view period's role read determines whether `stand_by` retries `enroll_standby`, keeps
+                // waiting, or exits. While `unsettled` is true, `stand_by` can retry `enroll_standby` even if
+                // `volume` already lists `holder.host` as enrolled.
+                let enrolled = enroll_standby(
                     standby,
                     inputs.shard(),
                     &holder,
@@ -1085,8 +1084,31 @@ where
                     client,
                     &mut persist,
                 );
+                let settled = match enrolled {
+                    Ok(_) => {
+                        unsettled.set(false);
+                        true
+                    }
+                    Err(StandbyRefusal::Write(_)) => {
+                        unsettled.set(true);
+                        false
+                    }
+                    Err(_) => false,
+                };
+                if settled || volume.enrolled(holder.host).is_none() {
+                    return None;
+                }
+                Ok((role, volume, shard))
+            }
+            read => read,
+        };
+        match read {
+            Err(_) => {
+                publisher.again(now());
                 None
             }
+            Ok((Role::Restart | Role::Fresh, ..)) => Some(Err(Exit::Rerun(Rerun::RoleChanged))),
+            Ok((Role::Retired, ..)) => None,
             Ok((Role::Unnamed, ..)) => None,
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
             Ok((Role::Standby { .. }, volume, shard)) => {
