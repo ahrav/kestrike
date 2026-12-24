@@ -1032,6 +1032,13 @@ neither file. On a mount and disk that meet both premises, a host crash, a
 power loss or a
 `SIGKILL` leaves a `watermark` that the next start loads with every mark a
 returned raise wrote, so there a crash alone calls for no restored copy.
+That holds where no sync of the run reported a failed writeback. A raise
+whose write or sync fails withdraws the store client under `Log`, and the
+run exits 3. The failure is held by that process alone, so a later start's
+successful reload is no proof of the file: keep the unit stopped and
+follow step 3 of
+[RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service),
+which takes that exit.
 That outcome rests on a replay of the service's system calls into the trees
 a cut can leave and on kills of the process, with no power cut, and it
 assumes that the file size limit of the running process is not lowered
@@ -1044,8 +1051,11 @@ condition `does not decode as a watermark`, and changes no byte of the file,
 and step 3 of `docs/runbooks/failover/RB-control-plane.md` routes that exit.
 A synced write or a rename that the disk lost whole leaves earlier bytes
 that decode: the next start runs on that lower floor with no exit and no
-line. Where such a loss is suspected, keep the service stopped and take
-step W1 of `docs/runbooks/failover/RB-store-degraded.md`, which holds a
+line. Where such a loss is suspected, and behind a host crash or a power
+loss on a disk whose premise is unverified, keep the service stopped
+across a boot, by the disable and the stop of
+[step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore),
+and take step W1 of that runbook, which holds a
 restored copy to its proof and to two persons.
 A run that ends inside a publish can leave `.status.json.staged` and
 `.status.sealed.staged` in the directory, and a run that ends inside a whole
@@ -1722,24 +1732,29 @@ another file at that path, an upgrade or a rollback of the executable among
 them.
 
 On a host that takes a zone over from another host, two acts come ahead of
-the install. First stop and disable the unit on that host
-(`systemctl disable --now kestrike-reconciler` there), or show that host
+the install. First stop and disable the unit on that host, or show that host
 gone: the state directory's lock holds one process to one directory, and it
-keeps no second host's loop off the zone. The unit is one way a loop runs
-on that host. A `run` that a person or another unit started there over a
-configuration of the zone surveys the zone as well, and the stop of the
-unit ends the unit's process alone. Behind the stop, list that host's
-processes with their command lines (`ps -ww -eo pid,user,lstart,args`),
-end each `kestrike-reconciler run` of the zone by its PID and take
-nothing over while one remains. A disabled unit also starts where a
-person starts it or where another unit that starts names it in `Wants=`
-or `Requires=`: `disable` removes the links that the unit's `[Install]`
-section made and holds off no other start.
-`systemctl list-dependencies --reverse kestrike-reconciler` on that host
-lists the units that pull the unit in. Where step R1 of
-`docs/runbooks/failover/RB-store-degraded.md` holds the unit of that host,
-take no zone over until the hold has ended, since the step's rollback
-enables and starts that unit. Then bring that host's `watermark`, as its
+keeps no second host's loop off the zone. Make the disable and the stop as
+[step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
+makes them, under that unit's lock, with the sync of the removal, the
+read-backs and the reads of the unit's other start paths,
+and take nothing over where those reads list a unit that can
+start it or were not made. Take nothing over either while a hold of that
+step stands for the unit, since the step's rollback enables and starts it:
+the hold has ended where its record carries the rollback's result for the
+unit, and until then the takeover waits. The stop of the unit ends the
+unit's process alone, and a `run` that a person or another unit started
+there over a configuration of the zone surveys the zone as well. Behind
+the stop, list that host's processes with their start times and command
+lines (`ps -ww -eo pid,user,lstart,args`). A listed
+`kestrike-reconciler run` is the zone's where the file its `--config`
+argument names states the zone's number in `zone`. Immediately ahead of the
+signal read that row again (`ps -ww -o pid,user,lstart,args -p <pid>`),
+and only where its start time and its arguments equal the listed ones send
+it `SIGTERM` (`kill -TERM <pid>`), which `run` takes as a stop behind its
+tick in progress. Then list the processes again: take nothing over while
+such a process remains or while the listing cannot be read. Then bring
+that host's `watermark`, as its
 last run left it, into the new host's state directory, owned by the
 service's user with mode 0600 in a directory of mode 0700, and run no
 `init`: `init` records an empty watermark, and a run over an empty watermark
@@ -1778,16 +1793,20 @@ systemctl enable --now kestrike-reconciler
 
 `enable` links the unit under `multi-user.target`, as the `[Install]`
 section of the unit file states, so the service starts at each boot, and
-`--now` starts it at once. A boot starts an enabled unit also where a
-runbook step stopped it: a stop holds a unit until the next boot of its
-host alone, and a step that must hold a unit across a boot disables it, as
-step R1 of `docs/runbooks/failover/RB-store-degraded.md` does. A unit that
-is started and not enabled runs
-until the next boot, and the service manager keeps less of it: behind a
-stop it reads `inactive (dead)` with no exit status, no start time and an
-empty `InvocationID`, where an enabled unit, and a unit that ended
-`failed`, keep all three of their last run. The runbooks read those
-values of a stopped unit, so enable the unit on each host that runs it.
+`--now` starts it at once. Run neither command on a host whose unit a hold
+of
+[step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
+holds: read the unit's holds first, as that step states. A boot starts an
+enabled unit also where a runbook step stopped it, so that step disables
+the unit it holds. What the service manager keeps of a stopped unit's last
+run is stated under [Exit codes](#exit-codes): enablement at a later read
+shows nothing of it, since a unit that was enabled behind its stop reads
+`enabled` with no exit status, no start time and an empty `InvocationID`,
+and a `disable` behind a stop drops all three. The read that shows it is
+`systemctl show -p ExecMainStatus -p ExecMainStartTimestamp -p InvocationID kestrike-reconciler`,
+whose empty `InvocationID` says that nothing was kept. The runbooks read
+those values of a stopped unit, so enable the unit on each host that runs
+it and that no such hold holds.
 
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for
