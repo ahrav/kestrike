@@ -915,11 +915,11 @@ fn a_held_start_reads_started_to_a_second_and_dropped_leaves_a_later_start_free(
     assert_eq!(release.stages, RELEASE);
 }
 
-/// The blocks a start reserves on its calling thread ahead of its polling thread, counted by hand. Ten grow with the entries: four of the polling side, its driven records, its list of the driven entries, a turn's work and a turn's reports; and six of the request driver's table, the operation records, the free IDs, the occupied words, the waiting queue, and the heads and the links of the index of sent pending invalidates. Five grow with the client's request slots: the release board's counts and the words of its marks, and the engine's request table's records, its free IDs and its one peer's counts.
+/// The blocks a start reserves on its calling thread ahead of its polling thread, counted by hand. Ten grow with the entries: four of the polling side, its driven records, its list of the driven entries, a turn's work and a turn's reports; and six of the request driver's table, the operation records, the free IDs, the occupied words, the waiting queue, and the heads and the links of the index of sent pending invalidates. Twenty-one grow with the client's request slots: the release board's counts and the words of its marks; the engine's request table's records, its free IDs and its one peer's counts; the client's wire slots' routes and the words of their busy bits; the fetch core's marks' words, its timers' four blocks and its list of the slots a poll selected; and the upload core's live list, its timers' four blocks, the words of its two marks and its runnable list.
 #[cfg(debug_assertions)]
-const RESERVATIONS: usize = 15;
+const RESERVATIONS: usize = 31;
 
-/// The refusal of a start where the allocator refuses its reservation `passed`, in the order the first half makes them: `EntryStorage` for the ten that grow with the entries, and `SlotStorage` for the five behind them, which grow with the client's request slots.
+/// The refusal of a start where the allocator refuses its reservation `passed`, in the order the first half makes them: `EntryStorage` for the ten that grow with the entries, and `SlotStorage` for the twenty-one behind them, which grow with the client's request slots.
 #[cfg(debug_assertions)]
 fn unreserved(passed: usize) -> StartError {
     StartError::Config(if passed < 10 {
@@ -929,7 +929,7 @@ fn unreserved(passed: usize) -> StartError {
     })
 }
 
-/// A start whose storage the allocator refuses is refused as its configuration's, naming the count the refused block grows with, ahead of its polling thread and of every stage, and leaves the process's start unspent. Each of the start's fifteen reservations is refused in turn by the allocator's scripted refusal, armed where the start's first half takes its reservation of the process's one environment, so the calls it lets through are the storage's own: the first half returns the refusal, which fired once, and keeps nothing, by the calling thread's live bytes. With fifteen calls let through, the first half holds its start and no refusal fired, so the fifteen are every allocation the first half makes behind its reservation. A refused start then goes through both halves over a rig that counts its builds, and no polling thread built one. Behind all of them a start of the same process comes up, and its stop releases every stage. The scripted refusal stands in a test build with debug assertions alone.
+/// A start whose storage the allocator refuses is refused as its configuration's, naming the count the refused block grows with, ahead of its polling thread and of every stage, and leaves the process's start unspent. Each of the start's thirty-one reservations is refused in turn by the allocator's scripted refusal, armed where the start's first half takes its reservation of the process's one environment, so the calls it lets through are the storage's own: the first half returns the refusal, which fired once, and keeps nothing, by the calling thread's live bytes. With thirty-one calls let through, the first half holds its start and no refusal fired, so the thirty-one are every allocation the first half makes behind its reservation. A refused start then goes through both halves over a rig that counts its builds, and no polling thread built one. Behind all of them a start of the same process comes up, and its stop releases every stage. The scripted refusal stands in a test build with debug assertions alone.
 ///
 /// The case rejects a block left to an allocation that aborts where the allocator refuses, which ends the process inside the case; a block reserved behind the thread's spawn, whose refusal no first half returns; a refusal that keeps the process's reservation, behind which the next first half reads `Started`; and a refusal of another kind or field.
 #[cfg(debug_assertions)]
@@ -971,7 +971,7 @@ fn a_start_whose_storage_the_allocator_refuses_is_refused_unspent_ahead_of_its_t
     let fired = crate::instrument::refusals();
     let held = reserved(config(), reserve(RESERVATIONS));
     let fired = crate::instrument::refusals() - fired;
-    assert_eq!(fired, 0, "the first half makes fifteen reservations");
+    assert_eq!(fired, 0, "the first half makes thirty-one reservations");
     assert!(
         held.is_ok(),
         "with every reservation granted the start is held"
@@ -1083,9 +1083,31 @@ fn behind_its_last_stage_the_polling_thread_asks_the_allocator_for_no_more_as_th
     assert_eq!(sourced(8), few, "8 source buffers beside 5");
 }
 
-/// A start whose polling thread cannot reserve the room it takes behind its rig is refused as its configuration's, ahead of every stage, and leaves the process's start unspent. The allocator's scripted refusal is armed in the last statement of the rig's build, on the polling thread, so it meets the first reservation that thread makes behind its rig: the room of the source slots, whose refusal names `dataplane.pools`. The scripted stages recorded no step, the thread is joined, and a start of the same process then comes up and its stop releases every stage. The scripted refusal stands in a test build with debug assertions alone.
+/// Behind the bring-up's last stage a start's polling thread asks the allocator for no more as its client's request slots grow, or as the client's fetch window grows: from that stage's completion to the thread's first hook between two turns, the thread of a start of 4 request slots asks for the bytes the thread of a start of 2 asks for, and so does the thread of a start whose fetch window is 4 beside one whose window is 1, every other value of each pair being equal. Two starts of one configuration read alike. The room of every block that grows with either count is reserved ahead of every stage.
 ///
-/// The case rejects a polling thread that goes on to its claim and its stages with no room reserved: its next allocation, which aborts where the allocator refuses, ends the process inside the case. It rejects a refusal that keeps the process's reservation, behind which the later start reads `Started`, and a refusal that names another field.
+/// The case rejects a block of the engine's client left behind the port's start, its wire slots, its fetch core's holders, marks, timers or list, or a block of its upload core; a release board or a request table built anew behind the stages; and an initialization that drops the room it is handed and allocates its own: each has the polling thread ask, behind its last stage, for more at the larger count.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn behind_its_last_stage_the_polling_thread_asks_the_allocator_for_no_more_as_the_request_slots_or_the_fetch_window_grow()
+ {
+    let sized = |slots: u32, window: u32| {
+        let mut sized = config();
+        sized.clients[0].caps.slots = slots;
+        sized.clients[0].fetch.window = window;
+        polling_thread_bytes(sized)[1]
+    };
+    let few = sized(2, 1);
+    assert_eq!(sized(2, 1), few, "two starts of one configuration");
+    assert_eq!(sized(4, 1), few, "4 request slots beside 2");
+    assert_eq!(sized(2, 4), few, "a fetch window of 4 beside 1");
+}
+
+/// A start whose polling thread cannot reserve the room it takes behind its rig is refused as its configuration's, ahead of every stage, and leaves the process's start unspent. The allocator's scripted refusal is armed in the last statement of the rig's build, on the polling thread, so it meets a reservation that thread makes behind its rig: first the room of the source slots, whose refusal names `dataplane.pools`, and then, with that one let through, the room of the fetch core's fragment holders, whose refusal names `clients.caps`. Each time the scripted stages recorded no step and the thread is joined, and a start of the same process then comes up and its stop releases every stage. The scripted refusal stands in a test build with debug assertions alone.
+///
+/// The case rejects a polling thread that goes on to its claim and its stages with one of the two rooms not reserved: its next allocation, which aborts where the allocator refuses, ends the process inside the case. It rejects a refusal that keeps the process's reservation, behind which the later start reads `Started`, and a refusal that names another field.
 #[cfg(debug_assertions)]
 #[cfg_attr(
     miri,
@@ -1094,23 +1116,27 @@ fn behind_its_last_stage_the_polling_thread_asks_the_allocator_for_no_more_as_th
 #[test]
 fn a_start_whose_polling_thread_cannot_reserve_its_room_is_refused_unspent_ahead_of_every_stage() {
     let scene = Scripted::new();
-    let recorded = Arc::new(Mutex::new(None));
-    let kept = Arc::clone(&recorded);
-    let prepare = move |script: &bringup_tests::Script| -> Box<dyn FnMut(u64)> {
-        *kept.lock().unwrap() = Some(Arc::clone(&script.counted));
-        Box::new(|_| {})
-    };
-    let armed = || -> Box<dyn Observer> {
-        crate::instrument::refuse_after(0);
-        Box::new(())
-    };
-    let refused = hosted_start_observed(config(), scene.latch, prepare, armed).err();
-    let unsourced = StartError::Config(ConfigError::SourceStorage);
     assert_eq!(ConfigError::SourceStorage.field(), "dataplane.pools");
-    assert_eq!(refused, Some(unsourced));
-    let steps = recorded.lock().unwrap().take();
-    let steps = steps.expect("the polling thread built its rig");
-    assert_eq!(steps.read(), (0, 0), "no stage was called or released");
+    assert_eq!(ConfigError::SlotStorage.field(), "clients.caps");
+    let unreserved = [ConfigError::SourceStorage, ConfigError::SlotStorage];
+    for (passed, kind) in unreserved.into_iter().enumerate() {
+        let recorded = Arc::new(Mutex::new(None));
+        let kept = Arc::clone(&recorded);
+        let prepare = move |script: &bringup_tests::Script| -> Box<dyn FnMut(u64)> {
+            *kept.lock().unwrap() = Some(Arc::clone(&script.counted));
+            Box::new(|_| {})
+        };
+        let armed = move || -> Box<dyn Observer> {
+            crate::instrument::refuse_after(passed);
+            Box::new(())
+        };
+        let refused = hosted_start_observed(config(), scene.latch, prepare, armed).err();
+        let unroomed = StartError::Config(kind);
+        assert_eq!(refused, Some(unroomed), "reservation {passed}");
+        let steps = recorded.lock().unwrap().take();
+        let steps = steps.expect("the polling thread built its rig");
+        assert_eq!(steps.read(), (0, 0), "reservation {passed}: no stage");
+    }
     let runtime = dark_start(&scene, None);
     let release = runtime.stop().release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
