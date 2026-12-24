@@ -64,7 +64,7 @@ use crate::failover::zone_loop::actuate::{
 };
 use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{hold_due, marked, nominated, pending};
+use crate::failover::zone_loop::plan::{hold_due, marked, nominated, peers, pending};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
@@ -382,6 +382,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Ok(Some(row.instance))
     }
 
+    /// When `Self::binding` returns `Ok(Some(_))` and the volume listing is missing, `end` returns `Wait(Unlisted)`.
+    /// For `Ok(Some(_))` with a volume listing, `end` passes `Reconciler::end_attach_bound` the survey data that
+    /// `Zone::end_unlisted` passes to `end_refused`.
+    /// `end` returns `Alarm(Binding)` where `Reconciler::end_attach_bound` returns `RowUnlisted`.
     pub(super) fn end(
         &mut self,
         gate: &StandbyGate,
@@ -438,7 +442,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(lookup) => lookup,
             Err(verdict) => return (verdict, None),
         };
-        let ended = (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, lookup);
+        let (rows, listed) = match lookup {
+            None => (Vec::new(), &[][..]),
+            Some(_) => {
+                let Some(listed) = listing(tick.view, volume) else {
+                    self.unread(volume);
+                    return (Verdict::Wait(Reason::Unlisted), None);
+                };
+                (peers(tick.view.directory.hosts().iter()), listed)
+            }
+        };
+        let ended =
+            (self.reconciler).end_attach_bound(gate, shard, volume, host, seq, &rows, listed);
         if ended.is_ok() {
             self.confirmed.insert((volume, seq), shard);
         }
@@ -465,6 +480,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     None
                 };
                 (Verdict::Wait(Reason::Moved), refusal)
+            }
+            Err(ReconcileError::RowUnlisted) => {
+                self.telemetry.events.failed(ReconcileError::RowUnlisted);
+                (Verdict::Alarm(Reason::Binding), None)
             }
             Err(error) => (self.failed(error), None),
         }
