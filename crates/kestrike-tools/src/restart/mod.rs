@@ -567,27 +567,100 @@ pub(crate) fn quiet(filter: &str, own: &str, cases: &[&str]) {
     let output = bounded(child, RERUN);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let report = reported(own, &stdout, &stderr);
-    assert!(output.status.success(), "the child's cases pass:\n{report}");
-    let summaries: Vec<&str> = stdout
-        .lines()
-        .filter(|line| line.starts_with("test result: "))
-        .collect();
-    assert!(
-        matches!(summaries.as_slice(), [summary] if summary.starts_with("test result: ok. ")),
-        "the child printed one summary, of a passed run:\n{report}"
-    );
+    if let Err(broken) = quietly(output.status.success(), &stdout, &stderr, cases) {
+        panic!("{broken}:\n{}", reported(own, &stdout, &stderr));
+    }
+}
+
+/// `quietly` returns `Err` with the first rule of [`quiet`] the child breaks. A line in stdout
+/// that starts with `test ` and ends with ` ... FAILED` violates [`quiet`] even when the summary
+/// reports success.
+#[cfg(target_os = "linux")]
+fn quietly(success: bool, stdout: &str, stderr: &str, cases: &[&str]) -> Result<(), String> {
+    if !success {
+        return Err("the child's cases pass".to_owned());
+    }
+    let passed = Text::from("test result: ok. ");
+    let summaries = crate::test_run::summaries(&Text::from(stdout));
+    if !matches!(summaries.as_slice(), [summary] if summary.starts_with(&passed)) {
+        return Err("the child printed one summary, of a passed run".to_owned());
+    }
+    let mut results = stdout.lines().filter(|line| line.starts_with("test "));
+    if let Some(failed) = results.find(|line| line.ends_with(" ... FAILED")) {
+        return Err(format!("the child reported no failed case: {failed}"));
+    }
     for case in cases {
         let passed = format!("test {case} ... ok");
-        assert!(
-            stdout.lines().any(|line| line == passed),
-            "the child passed {case}:\n{report}"
-        );
+        if !stdout.lines().any(|line| line == passed) {
+            return Err(format!("the child passed {case}"));
+        }
     }
-    assert_eq!(
-        stderr, "",
-        "the child's cases wrote to its standard error:\n{report}"
+    if !stderr.is_empty() {
+        return Err("the child's cases wrote to its standard error".to_owned());
+    }
+    Ok(())
+}
+
+/// The first run is libtest's output for two passed cases, and `quietly` takes it. Each row
+/// changes one thing in that run and names the rule it breaks. The forged row is the output of
+/// a child in which one case failed and a later case wrote a summary line of a passed run and
+/// exited with status 0.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_is_quiet_only_where_it_passes_with_one_summary_and_no_failed_result_line() {
+    const SUMMARY: &str = "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.01s\n";
+    let results = "\nrunning 2 tests\ntest restart::first ... ok\ntest restart::second ... ok\n\n";
+    let passed = format!("{results}{SUMMARY}\n");
+    let cases = ["restart::first", "restart::second"];
+    assert_eq!(quietly(true, &passed, "", &cases), Ok(()));
+    let forged = passed.replace(
+        "test restart::second",
+        "test restart::other ... FAILED\ntest restart::second",
     );
+    let failed = forged.replace("ok. 2 passed; 0 failed", "FAILED. 2 passed; 1 failed");
+    let rows = [
+        (false, &passed, "", "the child's cases pass"),
+        (
+            true,
+            &forged,
+            "",
+            "the child reported no failed case: test restart::other ... FAILED",
+        ),
+        (
+            true,
+            &failed,
+            "",
+            "the child printed one summary, of a passed run",
+        ),
+        (
+            true,
+            &format!("{passed}{SUMMARY}"),
+            "",
+            "the child printed one summary, of a passed run",
+        ),
+        (
+            true,
+            &results.to_owned(),
+            "",
+            "the child printed one summary, of a passed run",
+        ),
+        (
+            true,
+            &passed.replace("restart::second", "restart::third"),
+            "",
+            "the child passed restart::second",
+        ),
+        (
+            true,
+            &passed,
+            "a refusal\n",
+            "the child's cases wrote to its standard error",
+        ),
+    ];
+    for (success, stdout, stderr, broken) in rows {
+        let judged = quietly(success, stdout, stderr, &cases);
+        assert_eq!(judged, Err(broken.to_owned()), "{stdout}{stderr}");
+    }
 }
 
 #[cfg(target_os = "linux")]
