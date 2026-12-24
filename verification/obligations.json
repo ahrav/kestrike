@@ -15406,6 +15406,25 @@
       "reference": "the owner report read before and after each injected frame, whose failing check the test chose, with one entry moved twice as the accounting's self-test; at each stopped boundary and a mixed run's end, the leases the owner's links handed back toward it, compared with its received count under the rule text 'a datagram a link delivered to an owner has no single account'"
     },
     {
+      "id": "owner-holds-a-local-fill-back-for-a-put-s-command-wait-alone",
+      "property": "payload-write-joins",
+      "transition": "Owner::receive_fill offered the rest of a local fill's body between owner turns under a budget of four write commands, the fill holding a full segment that it staged under a budget of no write command, on the simulated disk with write room for the segment: beside a primed upload of a peer below its share whose fragments arrive while the case, the upload and the fill hold all four receive-write buffers, with the offer made behind the turn in which the upload's receive took part of a fragment and stopped for a buffer and behind the next turn, in which its receive was refused PoolExhausted, at write_join 0, at a write_join of two units, where the staged segment is longer than the join, and at a write_join of four units, where it joins a run; and, at a write_join of two units under one write command a turn, beside an upload whose segment the device queue refuses in two turns, in the receive that fills the segment and at the retry of the staged segment, with the offer made behind each of those turns and behind the third turn, in which the upload's segment is at the device",
+      "invariant": "at a nonzero write_join Owner::receive_fill refuses a local receive TableFull, before it takes input, behind a turn in which a PUT of a peer below its share recorded a wait for a write command or for room in the turn, which PutCore::waits_for_command reports from the wait's recording until the next turn begins: a visit that found no command it may take, a submit refused in a receive that returned Ok, and a receive refused TableFull, which also names a busy pool gate under which an extent's locator is read, or, by the same arm of PutCore::receive_wait, Budget; behind a turn in which such PUTs recorded waits for a receive-write buffer alone, by a receive refused PoolExhausted or by one that took part of its bytes and submitted no command, the owner passes the local receive to WritableFill::receive, whose own refusals stand; in the cases' scene a local fill that holds the last buffers has its staged segment taken at its first offer behind that turn, whatever the call returns for the input behind that segment, the segment's write command is at the device at the offer where the segment is longer than the join or write_join is 0 and within one poll of the offer where it joins a run, and the upload takes the buffer that command's terminal returns and publishes within six polls of the offer with no error; behind the turn in which the upload's refused segment is at the device and the upload waits for a buffer, the owner takes the fill's offer",
+      "job": "workspace",
+      "tests": [
+        "net::put_buffer_wait_tests::a_fill_that_holds_the_last_buffers_submits_its_segment_beside_an_upload_short_of_a_buffer",
+        "net::put_buffer_wait_tests::an_upload_whose_segment_the_device_queue_refuses_holds_a_local_fill_back",
+        "net::put_tests::a_remote_put_takes_its_command_within_two_turns_beside_a_local_fill_that_stages_a_run_every_poll"
+      ],
+      "controls": [
+        {
+          "test": "net::put_buffer_wait_tests::negative_control_an_upload_s_wait_for_a_command_fails_the_check_of_a_buffer_wait",
+          "violation": "a full device queue: the owner takes the local fill's staged segment at this offer: Err(TableFull)"
+        }
+      ],
+      "reference": "the contracts of Owner::receive_fill in crates/kestrike/src/net/owner.rs and of PutCore::wait_for and PutCore::receive_wait in crates/kestrike/src/net/put.rs, the receive-write pool's count of held buffers, the local fill's write progress, the volume's counts of submitted and refused writes, the PUT report's counts of write commands and refused receives, and the upload's replies"
+    },
+    {
       "id": "owner-hot-gets-and-cold-reclaim-both-progress",
       "property": "u10-owner-hot-reads-and-cold-reclaim-both-progress",
       "transition": "owner polls with a send batch of two serving a hot GET stream of peer_requests live GETs, each reissued on completion, beside 4 or 16 cold objects invalidated through the owner, with one maintenance call per poll at the maintenance minimum, a zero allowance, or a planted stage cursor that returns to Expiry in front of Reclaim",
