@@ -259,15 +259,35 @@ fn proven(release: &Release<Infallible>) -> bool {
     }
 }
 
-/// Whether a start that ended with the bring-up's error `refused` is known to have ended ahead of its environment's native initialization, whose probe turns the network function's bus mastering on and programs the environment's own queues into it: a refusal that belongs to no stage or to the arena's, which stand ahead of the environment's stage, and a refusal of the environment's stage that came ahead of that call, by [`EnvError::probed`](super::super::env::EnvError::probed). Every other end of a start counts as probed, an initialization that does not say whether its probe ran among them.
-fn unprobed(refused: &bringup::StartError<Infallible>) -> bool {
+/// Whether a start that ended with the bring-up's error `refused` may have entered its environment's native initialization, whose probe turns the network function's bus mastering on and programs the environment's own queues into it. Every error of the bring-up is named, with no arm for the rest, so a new end of a start does not compile until it is classed here. A refusal that belongs to no stage or to the arena's stands ahead of the environment's stage. A refusal of the environment's stage came ahead of that call or not, by [`EnvError::probed`](super::super::env::EnvError::probed), which counts an initialization that does not say whether its probe ran. Each later stage stands behind an initialization that returned.
+fn probed(refused: &bringup::StartError<Infallible>) -> bool {
+    use bringup::StartError as Refused;
     match refused {
-        bringup::StartError::Environment(refused) => !refused.probed(),
-        refused => matches!(refused.stage(), None | Some(bringup::Stage::Arena)),
+        Refused::Inventory(_)
+        | Refused::CallerClaim(_)
+        | Refused::Second
+        | Refused::Core
+        | Refused::Config(_)
+        | Refused::Arena(_) => false,
+        Refused::Environment(refused) => refused.probed(),
+        Refused::Registration(_)
+        | Refused::CallerAttach(_)
+        | Refused::PortAttach(_)
+        | Refused::Map(_)
+        | Refused::Verify(_)
+        | Refused::CallerCheck(_)
+        | Refused::View(_)
+        | Refused::HeaderPool(_)
+        | Refused::PayloadPool(_)
+        | Refused::ReceivePool(_)
+        | Refused::PortStart(_)
+        | Refused::Stations(_)
+        | Refused::Wire(_)
+        | Refused::Burst(_) => true,
     }
 }
 
-/// Whether a start that ended leaves its network function in reach of memory the process hands back at its exit. `probed` is false only for a start known to have ended ahead of its environment's native initialization, by [`unprobed`]. `release` is the bring-up's release as the start ended with it: a proven stop of the port, by [`proven`], cleared the function's bus mastering and read the clear back. `stop` shows the function's bus mastering off where neither holds it stopped, by the stages' own [`stop_function`](Stages::stop_function): a clear with its read-back where the start is shown to control the function, and one read of the command register, with no write, where it is not. It runs at most once, and not at all for a start that probed nothing or proved its port's stop. The answer is `true` only where the function was probed, no stop of a port is proven and `stop` failed: a clear that is not shown, by a refused write or read, an all-zero read or a read-back that differs, and a function no port of the start holds whose register reads bus mastering on or does not read.
+/// Whether a start that ended leaves its network function in reach of memory the process hands back at its exit. `probed` is false only for a start known to have ended ahead of its environment's native initialization, by [`probed`]. `release` is the bring-up's release as the start ended with it: a proven stop of the port, by [`proven`], cleared the function's bus mastering and read the clear back. `stop` shows the function's bus mastering off where neither holds it stopped, by the stages' own [`stop_function`](Stages::stop_function): a clear with its read-back where the start is shown to control the function, and one read of the command register, with no write, where it is not. It runs at most once, and not at all for a start that probed nothing or proved its port's stop. The answer is `true` only where the function was probed, no stop of a port is proven and `stop` failed: a clear that is not shown, by a refused write or read, an all-zero read or a read-back that differs, and a function no port of the start holds whose register reads bus mastering on or does not read.
 ///
 /// THE FUNCTION IS STOPPED WHERE A START ENDS: the polling thread asks this once, where the bring-up's call returns, for a refused start and for a stop alike, so the reading has one copy.
 fn in_reach(
@@ -697,7 +717,7 @@ where
         },
     );
     // THE FUNCTION IS STOPPED WHERE A START ENDS: the one place where a start ends, refused or stopped, with the release run or held, ahead of what the thread tells and of the lock's return.
-    let probed = !body.as_ref().is_err_and(unprobed);
+    let probed = body.as_ref().err().is_none_or(probed);
     let in_reach = in_reach(probed, &release, || {
         Stages::<P>::stop_function(&mut rig.stages)
     });
