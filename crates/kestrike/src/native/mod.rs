@@ -126,7 +126,9 @@
 //!   its environment shows it to control the function, and it reads the
 //!   function's command register, writing nothing, where none does. Where
 //!   that does not show bus mastering off, the start does not return
-//!   ([`hosted`]). A caller of [`bring_up`] gets no such clear.
+//!   ([`hosted`]). A caller of [`bring_up`] gets no such clear from the
+//!   bring-up and owes the function's stop itself, by the rule that
+//!   function states for its direct caller.
 
 #[cfg(test)]
 mod arena_pool_charge_tests;
@@ -217,6 +219,8 @@ pub use env::{Contained, EnvConfig, EnvError, Environment, PciAddress, Unfinishe
 pub(crate) use env_latch_tests::refused_pre_init;
 pub use handoff::{Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
+#[cfg(test)]
+pub(crate) use hosted::runtime::{in_reach, probed};
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};

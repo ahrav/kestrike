@@ -42,11 +42,24 @@
 //! environment's start, with no function probed. Each test process must
 //! then exit with status 0. The recovery test resets the device and runs
 //! only with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
+//!
+//! Every other case on a device starts through the shared runner, which
+//! calls the bring-up itself under a configuration that admits a host with
+//! no IOMMU. The runner keeps the direct caller's rule of the bring-up by
+//! the function's stop: it claims the recorded function ahead of its
+//! start, and where the start ends at or behind its environment's native
+//! initialization with no stop of the port proven, by a refused stage, a
+//! held release or an unwind, it has the function's bus mastering shown
+//! off before the case fails, as a hosted start does. Where that is not
+//! shown, the case's thread parks for good in place of failing, behind its
+//! attempt at one line on standard error, and the process keeps its memory
+//! and its lock until the host is contained from outside.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::net::Ipv4Addr;
 use std::os::unix::fs::MetadataExt;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -78,9 +91,10 @@ use crate::native::{
     ArenaRegistration, BUS_MASTER, Burst, CAUSE_TURNS, CallerStage, Dataplane, DataplaneConfig,
     DataplaneError, DeviceStopped, DmaPolicy, EnaPort, Ended, Link, Native, OpsReport, Port,
     PortError, RecoveryStage, RecoveryWatch, ReleaseStage, Returned, Role, Stages, StartError,
-    StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up, run,
-    watched,
+    StartupReport, Station, StopFailure, Supervisor, Unregistered, Watchdog, Wire, bring_up,
+    in_reach, probed, run, watched,
 };
+use crate::storage::device::connect::hold;
 use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
 };
@@ -597,7 +611,10 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
 /// When a stage refuses the start or the release holds, with the start's
 /// error and the release's outcome. A check that fails inside the start,
 /// the body's assertions among them, unwinds out of the bring-up, which
-/// then runs no release stage.
+/// then runs no release stage. Where the start entered its environment's
+/// native initialization, each of these leaves the call only behind the
+/// function's bus mastering shown off, by [`stopped_or_held`]: where it is
+/// not shown, the call neither returns nor unwinds.
 pub(super) fn served<C>(
     mappings: &Mappings,
     lock: &OwnerLock,
@@ -667,14 +684,40 @@ pub(super) fn served_under<C>(
     );
 }
 
+/// The notice of a case's thread that parks because its start ended with
+/// its network function in reach: the one line it attempts ahead of
+/// parking. The line is the same where no clear was made, because no port
+/// showed the start to control the function, and where a clear was made
+/// and did not read back.
+const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and its bus mastering is not shown off";
+
 /// The shared runner's one start over `stages`, with `caller` as the
 /// role's stage, for `body`: it returns the body's value behind a release
 /// that ran to its end.
 ///
+/// THE DIRECT CALLER'S RULE: the runner calls the bring-up itself, and its
+/// roles' configuration admits a host with no IOMMU, so it keeps the rule
+/// by the function's stop. It claims the recorded function ahead of the
+/// bring-up, by the stages' own claim. Where the bring-up's call ends, it
+/// asks whether the function is in reach, by the reading a hosted start
+/// makes ([`in_reach`]): nothing is asked for a start that ended ahead of
+/// its environment's native initialization or whose release shows the
+/// port's stop proven, and every other end gets the stages' checked stop,
+/// once. An unwind out of the bring-up returns no release to read and
+/// tells nothing of where it began, so it is read as one behind the probe
+/// with no stop proven. Where the stop is not shown, the calling thread
+/// parks for good with [`HELD_IN_REACH`] as its notice, and so keeps the
+/// process and what it holds: the device may still write memory that an
+/// exit would hand back. Where it is shown, the start ends as its own
+/// outcome says.
+///
 /// # Panics
 ///
-/// Where a stage refused the start, with the start's error and the
-/// release's outcome, and where the release held, with the held release.
+/// Where the claim refuses, ahead of every stage, with the claim's refusal.
+/// Behind the reading above: where a stage refused the start, with the
+/// start's error and the release's outcome; where the release held, with
+/// the held release; and where the bring-up unwound, with that unwind's
+/// own payload.
 pub(crate) fn stopped_or_held<P, S, C, R>(
     stages: &mut S,
     config: &DataplaneConfig<'_>,
@@ -690,18 +733,34 @@ where
     C: CallerStage<P>,
     C::Error: std::fmt::Debug,
 {
+    if let Err(refused) = Stages::<P>::claim(stages, mappings) {
+        panic!("the claim of the network function refused: {refused:?}");
+    }
     let mut budget = EngineBudget::unlimited();
-    let Ended { body, release } = run(
-        stages,
-        config,
-        mappings,
-        None,
-        supervisor,
-        platform,
-        &mut budget,
-        caller,
-        body,
-    );
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        run(
+            &mut *stages,
+            config,
+            mappings,
+            None,
+            supervisor,
+            platform,
+            &mut budget,
+            caller,
+            body,
+        )
+    }));
+    let unstopped = match &ended {
+        Ok(Ended { body, release }) => {
+            let probed = body.as_ref().err().is_none_or(probed);
+            in_reach(probed, release, || Stages::<P>::stop_function(stages))
+        }
+        Err(_) => Stages::<P>::stop_function(stages).is_err(),
+    };
+    if unstopped {
+        hold(HELD_IN_REACH);
+    }
+    let Ended { body, release } = ended.unwrap_or_else(|panic| resume_unwind(panic));
     let value = body.unwrap_or_else(|error| panic!("the start failed at {error:?}: {release:?}"));
     if let Err(held) = release {
         panic!("the release held: {held:?}");
@@ -813,7 +872,9 @@ const FAILED_BEHIND_ATTACH: [ReleaseStage; 7] = [
 ];
 
 /// A client's start of `config` over `mappings` whose body hands the
-/// transport back, under a supervisor that panics on containment.
+/// transport back, under a supervisor that panics on containment. Nothing
+/// here shows the function's bus mastering off where the start ends, so a
+/// case starts through this only behind [`under_an_iommu`].
 fn started<C: CallerStage<TestPlatform>>(
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,

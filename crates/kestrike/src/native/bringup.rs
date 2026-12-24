@@ -228,8 +228,8 @@ pub enum StartError<E> {
     /// EAL leaves the EAL started: the arena's release is safe, since
     /// nothing registered it, and a later start needs a fresh process.
     /// Where the network function may have been probed, a direct caller
-    /// does not let the process exit until the function's writes are
-    /// proved stopped or the device is contained from outside. The release
+    /// ends its process only as THE DIRECT CALLER'S RULE of [`bring_up`]
+    /// lets it. The release
     /// report then covers the arena alone, and the pages the EAL holds
     /// become free at the process's exit, not at the arena's release. Such
     /// a failure can stand behind the EAL's probe of the network function,
@@ -968,6 +968,20 @@ impl<P: Platform> Stages<P> for Native {
 /// it ran, and no later stage runs. A caller that outlives an unwind keeps
 /// the lock, which it owns outside the frames the unwind drops, for the
 /// life of the process, as behind a held release.
+///
+/// THE DIRECT CALLER'S RULE: a caller of this function lets its process
+/// end only with the network function's bus mastering cleared and read
+/// back, or on a host whose IOMMU contains the function. The rule binds a
+/// start that entered its environment's native initialization: the probe
+/// there turns the function's bus mastering on, and the release clears it
+/// through an attached port's stop alone. So a start that ends at or
+/// behind that initialization with no stop of a port proven, a release
+/// that holds ahead of that proof, and an unwind out of this call can each
+/// leave the function's bus mastering on, and neither the call's return
+/// nor the process's exit shows the device's writes stopped. The caller
+/// then shows the function's bus mastering off itself, as a hosted start
+/// does ([`hosted`](super::hosted)), and where it cannot, it keeps its
+/// process until the device is contained from outside.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one of the caller's own resources, which the stages borrow for the call"

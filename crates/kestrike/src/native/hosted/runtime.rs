@@ -251,7 +251,7 @@ impl Drop for Runtime {
 }
 
 /// Whether `release` shows the port's stop proven: the port existed, its stop cleared the function's bus mastering and read the clear back, and the registration accepted that stop's proof. A release that ran to its end through the port's stop shows that. A held release shows it where its stages hold the port's stop and, behind it, the registration's undo, which refuses while a leased device has not proved its stop. The port's stop stage alone shows a proof given, which a pool or the registration may still refuse, and the undo alone shows nothing of a port: the release of a start whose port never attached runs the undo with no port to stop. The stop's report and the reading of a start's network function, [`in_reach`], both ask this, so the reading has one copy.
-fn proven(release: &Release<Infallible>) -> bool {
+fn proven<E>(release: &Release<E>) -> bool {
     let stopped = |stages: &[ReleaseStage]| stages.contains(&ReleaseStage::PortStop);
     match release {
         Ok(report) => stopped(&report.stages),
@@ -260,7 +260,7 @@ fn proven(release: &Release<Infallible>) -> bool {
 }
 
 /// Whether a start that ended with the bring-up's error `refused` may have entered its environment's native initialization, whose probe turns the network function's bus mastering on and programs the environment's own queues into it. Every error of the bring-up is named, with no arm for the rest, so a new end of a start does not compile until it is classed here. A refusal that belongs to no stage or to the arena's stands ahead of the environment's stage. A refusal of the environment's stage came ahead of that call or not, by [`EnvError::probed`](super::super::env::EnvError::probed), which counts an initialization that does not say whether its probe ran. Each later stage stands behind an initialization that returned.
-fn probed(refused: &bringup::StartError<Infallible>) -> bool {
+pub(crate) fn probed<E>(refused: &bringup::StartError<E>) -> bool {
     use bringup::StartError as Refused;
     match refused {
         Refused::Inventory(_)
@@ -290,9 +290,9 @@ fn probed(refused: &bringup::StartError<Infallible>) -> bool {
 /// Whether a start that ended leaves its network function in reach of memory the process hands back at its exit. `probed` is false only for a start known to have ended ahead of its environment's native initialization, by [`probed`]. `release` is the bring-up's release as the start ended with it: a proven stop of the port, by [`proven`], cleared the function's bus mastering and read the clear back. `stop` shows the function's bus mastering off where neither holds it stopped, by the stages' own [`stop_function`](Stages::stop_function): a clear with its read-back where the start is shown to control the function, and one read of the command register, with no write, where it is not. It runs at most once, and not at all for a start that probed nothing or proved its port's stop. The answer is `true` only where the function was probed, no stop of a port is proven and `stop` failed: a clear that is not shown, by a refused write or read, an all-zero read or a read-back that differs, and a function no port of the start holds whose register reads bus mastering on or does not read.
 ///
 /// THE FUNCTION IS STOPPED WHERE A START ENDS: the polling thread asks this once, where the bring-up's call returns, for a refused start and for a stop alike, so the reading has one copy.
-fn in_reach(
+pub(crate) fn in_reach<E>(
     probed: bool,
-    release: &Release<Infallible>,
+    release: &Release<E>,
     stop: impl FnOnce() -> std::io::Result<()>,
 ) -> bool {
     probed && !proven(release) && stop().is_err()
