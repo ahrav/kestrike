@@ -4212,6 +4212,21 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
     assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
     assert_eq!(shard_now(&store), past, "no bump");
     assert!(parks(&refused, Role::Restart));
+    let elsewhere = ShardRecord {
+        owner: crate::failover::sim::host(99),
+        ..past
+    };
+    plant_chain(&store, &elsewhere);
+    let unwritten = restart_fixture::writes(&store);
+    let mut script = restart_script();
+    let refused = restarted(&store, &mut script).map(drop).unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Deposed,
+        "restart, a chain past the last LSN under another owner refuses at the ownership check"
+    );
+    assert!(script.calls().is_empty(), "no device call");
+    assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
     let at = ending_at(restart, LSN_LIMIT + 1);
     plant_chain(&store, &at);
     let mut script = Script {
@@ -4249,6 +4264,21 @@ fn a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_an
     assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
     assert_eq!(shard_now(&store), past, "no bump");
     assert!(parks(&refused, Role::Fresh));
+    let elsewhere = ShardRecord {
+        owner: crate::failover::sim::host(99),
+        ..past
+    };
+    plant_chain(&store, &elsewhere);
+    let unwritten = restart_fixture::writes(&store);
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Deposed,
+        "fresh, a cut past the last LSN under another owner refuses at the ownership check"
+    );
+    assert!(script.calls().is_empty(), "no device call");
+    assert_eq!(local.persists, 0, "no host-local record");
+    assert_eq!(restart_fixture::writes(&store), unwritten, "no write");
     plant_chain(&store, &ending_at(fresh, LSN_LIMIT + 1));
     let refused = fresh_refuses(&store, &mut local, &mut script);
     assert_eq!(

@@ -3404,6 +3404,23 @@ fn a_restart_over_a_chain_past_the_last_lsn_refuses_before_its_bump_and_any_devi
     );
     assert_eq!(shard_now(&store), past, "the record is unchanged");
 
+    let elsewhere = ShardRecord {
+        owner: crate::failover::sim::host(99),
+        ..past
+    };
+    plant_chain(&store, &elsewhere);
+    let unwritten = writes(&store);
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::Deposed, None, None),
+        "a chain past the last LSN under another owner refuses at the ownership check"
+    );
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(writes(&store), unwritten);
+
     let at_the_bound = ending_at(shard_record(2), LSN_LIMIT + 1);
     plant_chain(&store, &at_the_bound);
     let restarted = reach_fb(&store, &mut card, &sample());
