@@ -2749,25 +2749,27 @@ impl SlotDecode {
                     self.spares.push(std::mem::take(&mut out.bytes));
                 }
                 let failed = out.damage.iter().any(|held| held.1.is_some());
-                let deferred = self.confirming.contains_key(&out.first);
-                match (out.confirms, deferred) {
-                    (false, false) if failed && !self.landed.contains_key(&out.first) => {
-                        let (first, count) = (out.first, out.count);
-                        let failed = |&(unit, failed): &(u32, Option<Failed>)| match failed {
-                            Some((damage, sum)) => (unit, (Some(damage), sum)),
-                            None => (unit, (Some(UnitDamage::Unread { unit }), 0)),
-                        };
-                        let opened = out.opened.iter().map(|&(unit, sum)| (unit, (None, sum)));
-                        let seen = out.damage.iter().map(failed).chain(opened);
-                        self.confirming.insert(first, seen.collect());
-                        self.rereads.push_back(Reread::Units { first, count });
-                    }
-                    (false, true) => {}
-                    _ => {
-                        self.confirming.remove(&out.first);
-                        self.disputed += out.disputed;
-                        self.landed.entry(out.first).or_insert(out);
-                    }
+                let waits_for_second_read = self.confirming.contains_key(&out.first);
+                let first_read = !out.confirms;
+                let defers = first_read
+                    && !waits_for_second_read
+                    && failed
+                    && !self.landed.contains_key(&out.first);
+                let repeats_deferred_first_read = first_read && waits_for_second_read;
+                if defers {
+                    let (first, count) = (out.first, out.count);
+                    let failed = |&(unit, failed): &(u32, Option<Failed>)| match failed {
+                        Some((damage, sum)) => (unit, (Some(damage), sum)),
+                        None => (unit, (Some(UnitDamage::Unread { unit }), 0)),
+                    };
+                    let opened = out.opened.iter().map(|&(unit, sum)| (unit, (None, sum)));
+                    let seen = out.damage.iter().map(failed).chain(opened);
+                    self.confirming.insert(first, seen.collect());
+                    self.rereads.push_back(Reread::Units { first, count });
+                } else if !repeats_deferred_first_read {
+                    self.confirming.remove(&out.first);
+                    self.disputed += out.disputed;
+                    self.landed.entry(out.first).or_insert(out);
                 }
             }
             Done::Dest(mut job) if ours(&job.context) => {
