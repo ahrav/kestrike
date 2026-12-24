@@ -884,6 +884,9 @@ impl From<StoreError> for ReconcileError {
 }
 
 impl From<Unsettled> for ReconcileError {
+    /// The conversion keeps the error of the write that ended the call and drops [`Unsettled::retires`]. A caller
+    /// that needs to know whether the retired-state write can still commit reads [`Unsettled::retires`] before the
+    /// conversion.
     fn from(unsettled: Unsettled) -> Self {
         unsettled.error
     }
@@ -893,10 +896,7 @@ impl ReconcileError {
     /// Whether the store's answer leaves a write's commit open: the write may have committed, or can still commit
     /// after the call returns.
     pub(crate) fn may_commit(&self) -> bool {
-        matches!(
-            self,
-            Self::Store(StoreError::Unknown | StoreError::Log | StoreError::Regression(_))
-        )
+        matches!(self, Self::Store(error) if error.may_commit())
     }
 }
 

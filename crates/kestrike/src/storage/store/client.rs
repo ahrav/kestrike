@@ -100,6 +100,25 @@ pub enum StoreError {
     Log,
 }
 
+impl StoreError {
+    /// A `true` result means the write may already have committed or may still commit after the call returns.
+    pub(crate) fn may_commit(&self) -> bool {
+        match self {
+            Self::Unknown | Self::Log | Self::Regression(_) => true,
+            Self::Unavailable
+            | Self::Refused(_)
+            | Self::Absent
+            | Self::Codec(_)
+            | Self::Successor(_)
+            | Self::Flip(_)
+            | Self::Stale(_)
+            | Self::AttemptsExhausted
+            | Self::Withdrawn
+            | Self::Namespace => false,
+        }
+    }
+}
+
 impl From<TenureRefusal> for StoreError {
     /// A tenure writer's refusal as the error its store call returns before any request.
     fn from(refusal: TenureRefusal) -> Self {
