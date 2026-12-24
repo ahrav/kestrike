@@ -1,8 +1,8 @@
 //! The cases run the tool `probe-fence` of the `kestrike-tools` binary Cargo built for this test
 //! executable over a scratch tree whose ledger holds one fence, or two, with stand-in commands,
 //! and read the contract's validator for its findings on that fence. A stand-in ends at once,
-//! but for the one that sleeps until the tool stops it and the one that stops under the tool's
-//! trace.
+//! but for those that wait on a gate of their case, which the tool stops or the case ends, and
+//! among them the one that stops under the tool's trace first.
 
 #![cfg(target_os = "linux")]
 
@@ -17,7 +17,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use crate::chaos_receipt_replay::{
-    ANSWER, Gate, Judge, WAIT, adopting, defaulted, finished, started, waited,
+    ANSWER, Gate, Judge, adopting, defaulted, finished, started, waited,
 };
 use crate::host_stop_controller::listing_top;
 use crate::paths::tests::Scratch;
@@ -693,25 +693,27 @@ fn a_command_that_stops_under_the_tool_s_trace_ends_the_tool_with_no_receipt() {
     assert!(sleeper.kill(), "the case ends the child");
 }
 
-/// A SIGTERM, SIGINT or SIGHUP that reaches the tool while its probe sleeps ends the tool with
+/// A SIGTERM, SIGINT or SIGHUP that reaches the tool while its probe waits ends the tool with
 /// status 128 plus the signal's number and one line of cause, inside the bound of the run, with
 /// no entry in the fences' receipt directory, where a receipt of an earlier attempt stood ahead
 /// of the run. The command the tool started no longer runs. The stand-in probe writes its own
-/// `/proc` record to a marker and replaces itself with a sleeper of 600 seconds. The case opens a
-/// process descriptor on the id of that record while the sleeper runs, and holds the descriptor
+/// `/proc` record to a marker and waits for a line of the case's gate, which the case never
+/// writes; a case that fails ahead of the stand-in's guard drops the gate, which ends the
+/// stand-in's read, so no stand-in outlasts its case. The case opens a
+/// process descriptor on the id of that record while the stand-in waits, and holds the descriptor
 /// to a process that carries the case's marker in its environment and whose record names the
 /// tool as its parent. A process descriptor names one process for good, so the answer the case
-/// reads through it behind the tool's end, that the process is reaped, is that sleeper's, and no
+/// reads through it behind the tool's end, that the process is reaped, is that stand-in's, and no
 /// process that takes its id later can give or withhold it. A tool with no handler ends by the
-/// signal with no status and leaves the sleeper running.
+/// signal with no status and leaves the stand-in waiting.
 #[test]
 fn a_signal_to_the_tool_ends_the_command_it_started_and_leaves_no_receipt() {
     adopting();
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-        let tree = tree(IDENTITY, "/bin/sh  sleeping.sh", EXPECT);
-        stand_in(&tree.0, "sleeping.sh", WAIT);
+        let tree = tree(IDENTITY, "/bin/sh  gated.sh", EXPECT);
+        stand_in(&tree.0, "gated.sh", ANSWER);
         earlier(&tree.0);
-        let mark = tree.0.join("sleeping.record");
+        let mark = tree.0.join("gated.record");
         let mut command = Command::new(BINARY);
         command
             .arg(&tree.0)
@@ -723,13 +725,15 @@ fn a_signal_to_the_tool_ends_the_command_it_started_and_leaves_no_receipt() {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         defaulted(&mut command, &[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
-        // The sleeper's guard is declared ahead of the tool's, so a failing arm drops the tool
-        // first and the sleeper behind it.
-        let sleeper;
+        // The gate and the stand-in's guard are declared ahead of the tool's, so a failing arm
+        // drops the tool first, the stand-in behind it, and the gate last, whose drop ends the
+        // read of a stand-in that no guard holds yet.
+        let _gate = Gate::at(&tree.0.join("gated.record.gate"));
+        let waiting;
         let tool = started(&mut command);
-        sleeper = Judge::published(&mark);
+        waiting = Judge::published(&mark);
         assert!(
-            sleeper.child_of(tool.id()),
+            waiting.child_of(tool.id()),
             "signal {signal}: the record at the marker is that of a child of the tool"
         );
         send(tool.id(), signal);
@@ -742,7 +746,7 @@ fn a_signal_to_the_tool_ends_the_command_it_started_and_leaves_no_receipt() {
         );
         assert!(one_line(cause), "signal {signal}: {cause}");
         assert_eq!(receipts(&tree.0), NONE, "signal {signal}");
-        assert!(sleeper.reaped(), "signal {signal}: the sleeper is reaped");
+        assert!(waiting.reaped(), "signal {signal}: the stand-in is reaped");
     }
 }
 
