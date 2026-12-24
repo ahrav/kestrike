@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -259,7 +259,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   custody, so no timeout fences a park. A next run's pass behind a stop is shown on the simulated device alone.
   An abrupt end takes step 3's rule for a killed owner: no release, no new bind, and an escalation to
   `{escalation_owner}`.
-- The verdict's reach: the device acceptance mode judges S1 and S2 and reads S3's `reservations=` and S4. Its
+- The verdict's reach: the device acceptance mode judges S1 and S2, and neither S3, whose line prints
+  `reservations=`, nor S4, which holds no reading at attach. Its
   own attach has checked bit 0 of CTRATT, and the reservation share for two registrants. An inspection passes
   where its last line, the `device` line, reads `verdict=accepted` and the process exits 0. On `ebs`, that
   verdict can stand beside `reservations=false` or an atomic unit below 4,096 bytes (`unit=` counts logical
@@ -737,7 +738,8 @@ statements, and what does not:
   `{escalation_owner}` orders on a host that serves no binding, and no act of step 3 on the host that refused:
   on an Amazon Linux 2023 host with `amazon-ec2-net-utils` and `systemd-networkd`, from the three classes
   removed on that host alone and read whole and empty, a bind, a release, a DHCP lease renewal and
-  `networkctl reconfigure`, with `ip route show table all` and `ip rule show` of both families read behind each.
+  `networkctl reconfigure`, with `ip route show table all` and `ip rule show` of both families, `ip addr show`
+  and the interface's link line with its altnames read behind each.
   How the classes are kept away at the start, and what shows the network service's work finished behind each
   act, are not chosen: no run starts before `{escalation_owner}` names both. While the interface is on
   `vfio-pci` it has no network device, and a listing that fails there shows nothing. A pass, in which the bind
@@ -1318,7 +1320,8 @@ What the read does not see:
     file system type outside the Entry conditions' list, as an NFS mount is. The tool read no line of the
     manifest, wrote no driver attribute and no mappings record, and the controller is still on `nvme`. Place
     the approved manifest on a file system of that list, as a regular file that root owns and root alone can
-    write, and run step 2 and this step again with that path as `{wc_manifest}`. The same line with
+    write, and run step 1's second block, step 2 and this step again with that path as `{wc_manifest}`. The
+    same line with
     `Manifest("file")`: the path names a symbolic link, a FIFO, a directory or a device, or the tool's open,
     its read of the file system type, its `fstat` or its read of the file failed; the tool wrote nothing
     there either. Give the path of the regular file itself, and where the path names one, escalate to

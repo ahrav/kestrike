@@ -510,11 +510,8 @@ impl Listings {
                     && (route.device.is_some() || !route.hops.is_empty());
                 continue;
             }
-            if let Some(at) = (listed.windows(2))
-                .position(|pair| pair == ["dev", netdev])
-                .filter(|_| copy)
-            {
-                listed.drain(at..at + 2);
+            if copy {
+                listed.drain(route.dev_word_at..route.dev_word_at + 2);
             }
             let derived = |listed: &[&str]| match assigned {
                 Some(assigned) => RouteWords::read(listed, true)

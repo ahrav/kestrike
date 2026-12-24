@@ -904,7 +904,10 @@ bits are 0600:
 - `assignment`: the host's assignment of 658 bytes, which names the
   instance, the volume and the attachment the host serves.
 - `authority`: the local record of 512 bytes, which binds that
-  instance, volume and attachment to the host's ID and key.
+  instance, volume and attachment to the host's ID and key. An attach
+  needs it in place where the volume's shard record counts an attempt of
+  this attachment, as at a restart; where the record counts none, the
+  owner's fresh path writes it.
 
 No default build of a shipped program writes `host.key` or `assignment`,
 so both reach the directory from the deployment; a lab build of

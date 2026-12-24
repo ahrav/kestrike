@@ -1065,3 +1065,32 @@ fn a_link_read_twice_gives_the_rules_class_no_name() {
     assert_eq!(state, Err(EniError::Unverifiable("ip")));
     assert_eq!(classes.rules, short(&[]), "{classes:?}");
 }
+
+#[test]
+fn a_capture_that_kept_one_of_its_two_listings_hands_out_no_class_behind_a_moved_counter() {
+    let default6 = "default via fe80::1 proto ra metric 1024 pref medium";
+    for failed in [ROUTES, LINK6] {
+        for moved in [false, true] {
+            let (fixture, kernel) = with_ipv6();
+            set(&kernel, ROUTES6, Some(format!("{DERIVED6}{default6}\n")));
+            set(&kernel, RULES, Some(format!("{HOST_RULES}{POLICY_RULE}")));
+            set(&kernel, failed, None);
+            if moved {
+                let counter = fixture.host.sys.join("kernel/uevent_seqnum");
+                let act = Box::new(move || std::fs::write(&counter, "7066\n").unwrap());
+                kernel.during_run.replace(Some((failed.into(), act)));
+            }
+            let (state, classes) = read(&fixture, &kernel);
+            assert_eq!(
+                state,
+                Err(EniError::Unverifiable("ip")),
+                "{failed}, moved {moved}"
+            );
+            assert_eq!(
+                classes == EniClasses::default(),
+                moved,
+                "{failed}, moved {moved}: {classes:?}"
+            );
+        }
+    }
+}
