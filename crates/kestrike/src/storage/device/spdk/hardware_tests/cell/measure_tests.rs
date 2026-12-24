@@ -2738,7 +2738,7 @@ fn the_record_line_stays_within_4096_bytes_where_every_note_is_escaped() {
             assert_eq!(text, one.repeat(256 / width), "{key} {one:?}");
         }
         let failing = |_: &[u8]| (None, Err(std::io::Error::other("the directory's sync")));
-        let amended = sealed_by(end, None, failing, |_| {}, || {});
+        let amended = sealed_by(end, None, failing, |_| false, |_| {});
         assert!(amended.record["unsynced"].is_string());
         let line = format!("RECORD {}", amended.record);
         assert!(line.len() <= 4096, "{one:?} {}", line.len());
@@ -4062,7 +4062,7 @@ fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_stat
     assert_eq!(held, (5, 3), "{members:?}");
     assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
     let failing = |_: &[u8]| (None, Err(std::io::Error::other("the directory's sync")));
-    let amended = sealed_by(end, None, failing, |_| {}, || {});
+    let amended = sealed_by(end, None, failing, |_| false, |_| {});
     assert!(amended.record["unsynced"].is_string());
     let line = format!("RECORD {}", amended.record);
     assert!(line.len() <= 4096, "{}", line.len());

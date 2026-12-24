@@ -650,36 +650,41 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     assert_eq!(written.len(), 2);
     assert_eq!(written[1], format!("{}\n", amended.record).into_bytes());
 
-    // Behind two failed publications the seal retires the newest file whose identity it holds and no other:
-    // the file that the amended publication handed back, otherwise the file that the first publication handed
-    // back, otherwise the file that stood at the record's name, and nothing where it holds none.
+    // Behind two failed publications the seal hands its retirement every file whose identity it holds, the
+    // newest first: the file that the amended publication handed back, then the file that the first publication
+    // handed back, then the file that stood at the record's name, and none where it holds none.
     let files = Scratch::new();
     let held = |name: &str| {
         std::fs::write(files.path().join(name), name).unwrap();
         File::open(files.path().join(name)).unwrap()
     };
     let identity = |name: &str| held_identity(&held(name));
-    for (row, stands, hands, expected) in [
-        ("the seal holds no file", false, [false, false], None),
-        (
-            "a file stood at the name",
-            true,
-            [false, false],
-            Some("stood"),
-        ),
+    let handed =
+        |names: &[&str]| -> Vec<(u64, u64)> { names.iter().map(|name| identity(name)).collect() };
+    type Row = (&'static str, bool, [bool; 2], &'static [&'static str]);
+    let rows: [Row; 5] = [
+        ("the seal holds no file", false, [false, false], &[]),
+        ("a file stood at the name", true, [false, false], &["stood"]),
         (
             "the first publication handed its file back",
             true,
             [true, false],
-            Some("first"),
+            &["first", "stood"],
         ),
         (
-            "the amended publication handed its file back",
+            "the amended publication alone handed its file back",
+            true,
+            [false, true],
+            &["second", "stood"],
+        ),
+        (
+            "both publications handed their files back",
             true,
             [true, true],
-            Some("second"),
+            &["second", "first", "stood"],
         ),
-    ] {
+    ];
+    for (row, stands, hands, expected) in rows {
         let mut publications = 0;
         let failing = |_: &[u8]| {
             let wrote = ["first", "second"][publications];
@@ -687,46 +692,101 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
             publications += 1;
             (handed, Err(io::Error::other("the directory's sync")))
         };
-        let retired = Cell::new(None);
-        let retire = |file: &File| retired.set(Some(held_identity(file)));
+        let retired = std::cell::RefCell::new(None);
+        let retire = |files: &[File]| {
+            let files = files.iter().map(held_identity).collect::<Vec<_>>();
+            assert!(
+                retired.replace(Some(files)).is_none(),
+                "{row}: one retirement"
+            );
+            false
+        };
         let stands = stands.then(|| held("stood"));
         let unsynced = sealed_by(end.clone(), stands, failing, retire, unsettled);
         assert_eq!(
-            (retired.get(), unsynced.exit),
-            (expected.map(identity), 1),
+            (retired.into_inner(), unsynced.exit),
+            (Some(handed(expected)), 1),
             "{row}"
         );
     }
     let kept = sealed_by(end.clone(), None, |_| (None, Ok(())), unretired, unsettled);
     assert_eq!(kept, end);
 
-    // Behind a publication that reports another writer's entry at the record's name, the first or the amended
-    // one, the seal syncs once and retires nothing, also where it holds a file.
+    // Behind a retirement that was handed a file and removed nothing, the seal syncs the state directory once;
+    // behind one that removed an entry, or failed at a removal, it syncs nothing more.
+    for unremoved in [false, true] {
+        let said = std::cell::RefCell::new(Vec::new());
+        let settle = |behind: &str| said.borrow_mut().push(behind.to_owned());
+        let failing = |_: &[u8]| {
+            let unsynced = io::Error::other("the directory's sync");
+            (Some(held("wrote")), Err(unsynced))
+        };
+        let retire = |_: &[File]| unremoved;
+        let refused = sealed_by(end.clone(), None, failing, retire, settle);
+        let expected: &[&str] = match unremoved {
+            true => &["a retirement that removed nothing"],
+            false => &[],
+        };
+        assert_eq!(
+            (said.into_inner(), refused.exit),
+            (expected.iter().map(ToString::to_string).collect(), 1),
+            "unremoved: {unremoved}"
+        );
+    }
+
+    // Behind a publication that reports another writer's entry at the record's name, the seal syncs once and
+    // hands its retirement no file of another writer. Behind a replaced first publication it retires nothing,
+    // also where it holds a file. Behind a replaced amended publication it hands the first publication's file
+    // and no other, neither the amended publication's file nor the file that stood at the name, and it syncs
+    // no second time where that retirement removed nothing.
     for amended in [false, true] {
-        let (calls, settled) = (Cell::new(0), Cell::new(0));
+        let (calls, said) = (Cell::new(0), std::cell::RefCell::new(Vec::new()));
         let replaced = |_: &[u8]| {
             calls.set(calls.get() + 1);
             let error = match amended && calls.get() == 1 {
                 true => io::Error::other("the directory's sync"),
                 false => state::another(files.path(), "record"),
             };
-            (Some(held("wrote")), Err(error))
+            let wrote = ["first", "second"][calls.get() - 1];
+            (Some(held(wrote)), Err(error))
         };
-        let settle = || settled.set(settled.get() + 1);
-        let refused = sealed_by(
-            end.clone(),
-            Some(held("stood")),
-            replaced,
-            unretired,
-            settle,
-        );
+        let settle = |behind: &str| said.borrow_mut().push(behind.to_owned());
+        let retired = std::cell::RefCell::new(None);
+        let retire = |files: &[File]| {
+            let files = files.iter().map(held_identity).collect::<Vec<_>>();
+            assert!(retired.replace(Some(files)).is_none(), "one retirement");
+            true
+        };
+        let refused = sealed_by(end.clone(), Some(held("stood")), replaced, retire, settle);
         let publications = 1 + usize::from(amended);
         assert_eq!(
-            (calls.get(), settled.get(), refused.exit),
-            (publications, 1, 1),
+            (calls.get(), said.into_inner(), refused.exit),
+            (publications, vec!["a replaced publication".to_owned()], 1),
             "amended: {amended}"
         );
+        let first = amended.then(|| handed(&["first"]));
+        assert_eq!(retired.into_inner(), first, "amended: {amended}");
     }
+    // A replaced amended publication behind a first publication that handed no file back retires nothing.
+    let calls = Cell::new(0);
+    let unheld = |_: &[u8]| {
+        calls.set(calls.get() + 1);
+        let error = match calls.get() {
+            1 => io::Error::other("the write"),
+            _ => state::another(files.path(), "record"),
+        };
+        (None, Err(error))
+    };
+    let settled = Cell::new(0);
+    let settle = |_: &str| settled.set(settled.get() + 1);
+    let unheld = sealed_by(
+        end.clone(),
+        Some(held("stood")),
+        unheld,
+        unretired_at_all,
+        settle,
+    );
+    assert_eq!((calls.get(), settled.get(), unheld.exit), (2, 1, 1));
 
     let foreign = Scratch::new();
     std::fs::create_dir(foreign.path().join("record.tmp")).unwrap();
@@ -842,14 +902,21 @@ fn held_identity(file: &File) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
-/// The retirement of a seal that must retire nothing.
-fn unretired(_: &File) {
-    panic!("the seal retired a file")
+/// The retirement of a seal that holds no file: it is handed none.
+fn unretired(held: &[File]) -> bool {
+    assert!(held.is_empty(), "the seal handed its retirement a file");
+    false
 }
 
-/// The sync of a seal whose publications report no replacement.
-fn unsettled() {
-    panic!("the seal synced the state directory behind a publication")
+/// The retirement of a seal that must call none.
+fn unretired_at_all(_: &[File]) -> bool {
+    panic!("the seal called its retirement")
+}
+
+/// The sync of a seal whose publications report no replacement and whose retirement removed an entry or was
+/// handed no file.
+fn unsettled(behind: &str) {
+    panic!("the seal synced the state directory behind {behind}")
 }
 
 /// `sealed_under` seals `end` in the state directory `dir` through `sealed`, as under the owner lock, with the
@@ -1127,10 +1194,59 @@ super::binding::head_form! {
         );
     }
 
-    /// Behind a failed amended publication the seal removes the newest file whose identity it holds. Where
-    /// both publications fail at their directory syncs, behind their renames, that file is the amended record:
-    /// the seal unlinks it and syncs the state directory once more, so no record of the seal stays unsynced
-    /// at the record's name over a first record that can read exit 0. The start commit's writer hands its
+    /// An error that follows the first publication's rename can read as a staging conflict: the publication's
+    /// reader takes every error of kind `AlreadyExists` for one. Behind such an error the seal publishes no
+    /// second time and removes the record that its publication installed, which reads exit 0, by the file
+    /// that the publication handed back. The start commit's writer hands its file back on success alone, so
+    /// the start form holds no identity of that record and leaves it, and this case is the head form's.
+    #[test]
+    fn a_seal_removes_its_first_record_behind_an_error_past_the_rename_that_reads_as_a_staging_conflict()
+     {
+        use super::binding::{RecordStep, Scripted};
+        let end = passing_end(&Scratch::new());
+        let held = Scratch::new();
+        let dir = held.path();
+        let installed = std::rc::Rc::new(Cell::new(false));
+        let (seen, named) = (std::rc::Rc::clone(&installed), dir.join(RECORD));
+        let observe = Box::new(move |step| {
+            if step == RecordStep::DirectorySync && !seen.get() {
+                seen.set(named.is_file());
+            }
+        });
+        let exists = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EEXIST))];
+        let (refused, reached) = sealed_under(dir, end, exists, observe);
+        assert_eq!(
+            (publications(&reached), refused.exit),
+            (1, 1),
+            "one publication, and the end reads exit 1"
+        );
+        assert_failure_record(&refused);
+        assert_eq!(refused.record["unsynced"], "AlreadyExists");
+        assert!(
+            installed.get(),
+            "premise: the publication installed its record ahead of the failed sync"
+        );
+        assert_eq!(
+            behind_sync(&reached, 1),
+            [
+                RecordStep::Unlink,
+                RecordStep::DirectoryOpen,
+                RecordStep::DirectorySync
+            ],
+            "behind the publication the seal unlinks once and syncs the state directory: {reached:?}"
+        );
+        assert_eq!(
+            names_in(dir),
+            [""; 0],
+            "the seal's first record is gone, and nothing is staged"
+        );
+    }
+
+    /// Behind a failed amended publication the seal hands its retirement every file whose identity it holds,
+    /// the newest first. Where both publications fail at their directory syncs, behind their renames, the
+    /// record's name holds the amended record: the seal unlinks it and syncs the state directory once more,
+    /// and the first publication's file, which the name no longer holds, removes nothing, so no record of the
+    /// seal stays unsynced at the record's name over a first record that can read exit 0. The start commit's writer hands its
     /// file back on success alone, so the start form holds no identity of a record that a failed publication
     /// installed and leaves the amended record, and this case is the head form's.
     #[test]
@@ -1163,6 +1279,349 @@ super::binding::head_form! {
             names_in(dir),
             [""; 0],
             "no record stays at the record's name, and nothing is staged"
+        );
+    }
+
+    /// Behind a failed amended publication the seal hands its retirement every file it holds, the newest
+    /// first, and each removal takes its file only while the record's name holds it. Both publications fail at
+    /// their directory syncs, behind their renames, and at the amended publication's sync another writer
+    /// renames an entry onto the record's name, over the amended record. Where that entry is a link that the
+    /// other writer kept of the seal's first record, which reads exit 0, the seal removes it: the name holds
+    /// the first publication's file and not the amended publication's. Where the entry is a file of the other
+    /// writer, it stays with its inode and its bytes, and the seal, which removed nothing, syncs the state
+    /// directory once. The start commit's writer hands its file back on success alone, so the start form
+    /// holds neither publication's file, and this case is the head form's.
+    #[test]
+    fn a_seal_whose_first_record_returned_to_the_name_over_its_amended_record_leaves_no_record_of_exit_0()
+     {
+        use super::binding::RecordStep;
+        for restored in [true, false] {
+            let end = passing_end(&Scratch::new());
+            let held = Scratch::new();
+            let dir = held.path();
+            let (named, kept) = (dir.join(RECORD), dir.join("kept"));
+            let other = b"another writer's record\n";
+            // At the first publication's sync the other writer keeps a link of the first record. At the
+            // amended publication's sync, with the amended record at the name, it renames an entry over it.
+            let seen = std::rc::Rc::new(Cell::new([None; 3]));
+            let (saw, renamed, link, mut syncs) =
+                (std::rc::Rc::clone(&seen), named.clone(), kept.clone(), 0);
+            let observe = Box::new(move |step| {
+                if step != RecordStep::DirectorySync {
+                    return;
+                }
+                syncs += 1;
+                let [first, ..] = saw.get();
+                if syncs == 1 {
+                    std::fs::hard_link(&renamed, &link).unwrap();
+                    saw.set([Some(identity_of(&renamed)), None, None]);
+                } else if syncs == 2 {
+                    let amended = Some(identity_of(&renamed));
+                    let planted = match restored {
+                        true => std::fs::rename(&link, &renamed).map(|()| identity_of(&renamed)),
+                        false => Ok(renamed_onto(&renamed, other)),
+                    };
+                    saw.set([first, amended, Some(planted.unwrap())]);
+                }
+            });
+            let unsynced = (RecordStep::DirectorySync, super::binding::eio_on(dir));
+            let (refused, reached) = sealed_under(dir, end, vec![unsynced, unsynced], observe);
+            assert_eq!(
+                (publications(&reached), refused.exit),
+                (2, 1),
+                "two publications, and the end reads exit 1"
+            );
+            assert_failure_record(&refused);
+            let [first, amended, planted] = seen.get().map(|seen| seen.expect("both syncs"));
+            assert_ne!(
+                first, amended,
+                "premise: the amended record stood at the name at its sync"
+            );
+            if restored {
+                assert_eq!(planted, first, "premise: the first record returned");
+                assert_eq!(
+                    behind_sync(&reached, 2),
+                    [
+                        RecordStep::Unlink,
+                        RecordStep::DirectoryOpen,
+                        RecordStep::DirectorySync
+                    ],
+                    "the seal unlinks the first record and syncs the state directory: {reached:?}"
+                );
+                assert_eq!(names_in(dir), [""; 0], "no record of exit 0 stays");
+            } else {
+                assert_eq!(
+                    behind_sync(&reached, 2),
+                    [RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+                    "the seal removes nothing and syncs the state directory once: {reached:?}"
+                );
+                assert_eq!(
+                    (identity_of(&named), std::fs::read(&named).unwrap()),
+                    (planted, other.to_vec()),
+                    "the other writer's entry stands at the record's name with its inode and its bytes"
+                );
+                assert_eq!(names_in(dir), ["cell-record", "kept"]);
+            }
+        }
+    }
+
+    /// Behind a replaced amended publication the seal hands its retirement the first publication's file and
+    /// no other. The first publication fails at its directory sync, behind its rename. At the amended
+    /// publication's rename, behind that writer's check of its staging name, a hard link of the first record
+    /// takes the staging name: the rename of a link onto the file it links changes nothing, the writer's look
+    /// reads another file than the one it wrote, and the record's name keeps the first record, which reads
+    /// exit 0. The seal syncs the state directory behind the replaced publication and then removes the first
+    /// record by its identity. The start commit's writer hands its file back on success alone, so the start
+    /// form holds no identity of the first record, and this case is the head form's.
+    #[test]
+    fn a_seal_whose_amended_rename_installed_a_link_of_its_first_record_leaves_no_record_of_exit_0()
+     {
+        use super::binding::RecordStep;
+        let end = passing_end(&Scratch::new());
+        let held = Scratch::new();
+        let dir = held.path();
+        let (named, staging) = (dir.join(RECORD), dir.join("cell-record.tmp"));
+        let first = Planted::default();
+        let (seen, record, staged, mut renames) =
+            (std::rc::Rc::clone(&first), named.clone(), staging.clone(), 0);
+        let observe = Box::new(move |step| {
+            if step == RecordStep::Rename {
+                renames += 1;
+                if renames == 2 {
+                    seen.set(Some(identity_of(&record)));
+                    std::fs::remove_file(&staged).unwrap();
+                    std::fs::hard_link(&record, &staged).unwrap();
+                }
+            }
+        });
+        let unsynced = vec![(RecordStep::DirectorySync, super::binding::eio_on(dir))];
+        let (refused, reached) = sealed_under(dir, end, unsynced, observe);
+        assert_eq!(
+            (publications(&reached), refused.exit),
+            (2, 1),
+            "two publications, and the end reads exit 1"
+        );
+        assert_failure_record(&refused);
+        let first = first
+            .get()
+            .expect("premise: the first record stood at the name at the amended rename");
+        assert_eq!(
+            identity_of(&staging),
+            first,
+            "premise: the amended rename changed nothing, and the link of the first record stays staged"
+        );
+        assert_eq!(
+            behind_sync(&reached, 2),
+            [
+                RecordStep::DirectoryOpen,
+                RecordStep::DirectorySync,
+                RecordStep::Unlink,
+                RecordStep::DirectoryOpen,
+                RecordStep::DirectorySync
+            ],
+            "behind the replaced publication the seal syncs once and then unlinks its first record: \
+             {reached:?}"
+        );
+        assert_eq!(
+            names_in(dir),
+            ["cell-record.tmp"],
+            "no record of exit 0 stays at the record's name"
+        );
+    }
+
+    /// The seal whose retirement removes nothing: the first publication fails at its directory sync, behind
+    /// its rename, and the amended publication fails ahead of its rename, so the seal holds the first
+    /// publication's file alone. At the first publication's sync another writer puts its file at the record's
+    /// name, with `planted`, or removes the name. `outcomes` follow the script of the two publications.
+    /// Returns the state directory, the steps reached behind the amended publication's failed step, and the
+    /// other writer's entry.
+    fn sealed_behind_a_changed_name(
+        planted: bool,
+        other: &'static [u8],
+        outcomes: Vec<(super::binding::RecordStep, super::binding::Scripted)>,
+    ) -> (Scratch, Vec<super::binding::RecordStep>, Option<(u64, u64)>) {
+        use super::binding::{RecordStep, Scripted};
+        let end = passing_end(&Scratch::new());
+        let held = Scratch::new();
+        let dir = held.path();
+        let took = Planted::default();
+        let (seen, renamed, mut pending) = (std::rc::Rc::clone(&took), dir.join(RECORD), true);
+        let observe = Box::new(move |step| {
+            if step == RecordStep::DirectorySync && std::mem::take(&mut pending) {
+                match planted {
+                    true => seen.set(Some(renamed_onto(&renamed, other))),
+                    false => std::fs::remove_file(&renamed).unwrap(),
+                }
+            }
+        });
+        let mut script = vec![
+            (RecordStep::DirectorySync, super::binding::eio_on(dir)),
+            (RecordStep::FileSync, Scripted::Pass),
+            (RecordStep::FileSync, Scripted::Errno(libc::EIO)),
+        ];
+        script.extend(outcomes);
+        let (refused, reached) = sealed_under(dir, end, script, observe);
+        assert_eq!(
+            (publications(&reached), refused.exit),
+            (2, 1),
+            "two publications, and the end reads exit 1"
+        );
+        assert_failure_record(&refused);
+        let renames = reached.iter().filter(|step| **step == RecordStep::Rename);
+        assert_eq!(
+            renames.count(),
+            1,
+            "premise: the first rename ran, and the amended publication failed ahead of its own: \
+             {reached:?}"
+        );
+        let failed = reached.iter().rposition(|step| *step == RecordStep::FileSync);
+        let behind = reached[failed.expect("the amended publication's file sync") + 1..].to_vec();
+        (held, behind, took.get())
+    }
+
+    /// A retirement that removes nothing leaves the seal's own renames to no removal's sync: where the
+    /// record's name holds another writer's file, or no entry, when the seal retires the file it holds, the
+    /// seal unlinks nothing and syncs the state directory once. The other writer's file keeps its inode and
+    /// its bytes. The case rests on the file that the first publication hands back behind its failed sync,
+    /// which the start commit's writer does not hand back, and is the head form's.
+    #[test]
+    fn a_seal_whose_retirement_removes_nothing_syncs_the_state_directory_once() {
+        use super::binding::RecordStep;
+        let other = b"another writer's record\n";
+        for planted in [true, false] {
+            let (held, behind, took) = sealed_behind_a_changed_name(planted, other, vec![]);
+            assert_eq!(
+                behind,
+                [RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+                "planted: {planted}: no unlink, and one sync of the state directory"
+            );
+            let named = held.path().join(RECORD);
+            match took {
+                Some(took) => assert_eq!(
+                    (identity_of(&named), std::fs::read(&named).unwrap()),
+                    (took, other.to_vec()),
+                    "the other writer's entry stands at the record's name with its inode and its bytes"
+                ),
+                None => assert_eq!(names_in(held.path()), [""; 0], "the name stays absent"),
+            }
+        }
+    }
+
+    /// Behind a failed publication of the samples, `published` hands every file it holds to its removal, the
+    /// file that the publication wrote first and then the file of its look, and syncs the state directory
+    /// once where it removed nothing. Earlier samples stand at the name, and the publication fails at its
+    /// directory sync, behind its rename. At that sync another writer renames an entry over the written
+    /// samples: a link it kept of the earlier samples, which `published` then removes by the identity of its
+    /// look, or a file of its own, which stays with its inode and its bytes behind one sync and no unlink.
+    /// The case rests on the file that the publication hands back behind its failed sync, which the start
+    /// commit's writer does not hand back, and is the head form's.
+    #[test]
+    fn a_failed_publication_of_the_samples_removes_each_file_it_holds_and_syncs_where_it_removes_nothing()
+     {
+        use super::binding::RecordStep;
+        for restored in [true, false] {
+            let _quiet = super::binding::spawn_quiet();
+            let scratch = Scratch::new();
+            let dir = scratch.path();
+            let lock = OwnerLock::acquire(dir).expect("the owner lock of a fresh directory");
+            let (named, kept) = (dir.join("cell-samples"), dir.join("kept"));
+            std::fs::write(&named, b"an earlier run's samples\n").unwrap();
+            std::fs::hard_link(&named, &kept).unwrap();
+            let earlier = identity_of(&named);
+            let other = b"another writer's samples\n";
+            let planted = Planted::default();
+            let (seen, renamed, link, mut pending) =
+                (std::rc::Rc::clone(&planted), named.clone(), kept.clone(), true);
+            let observe = Box::new(move |step| {
+                if step == RecordStep::DirectorySync && std::mem::take(&mut pending) {
+                    assert_ne!(
+                        identity_of(&renamed),
+                        earlier,
+                        "premise: the written samples stand at the name at the publication's sync"
+                    );
+                    let took = match restored {
+                        true => std::fs::rename(&link, &renamed).map(|()| identity_of(&renamed)),
+                        false => Ok(renamed_onto(&renamed, other)),
+                    };
+                    seen.set(Some(took.unwrap()));
+                }
+            });
+            let unsynced = vec![(RecordStep::DirectorySync, super::binding::eio_on(dir))];
+            let publish = || published(&lock, SAMPLES);
+            let (digest, reached) = super::owner_tests::scripted(unsynced, observe, publish);
+            assert!(digest.is_none(), "the publication failed");
+            let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+            let planted = planted.get().expect("the other writer's entry took the name");
+            if restored {
+                assert_eq!(planted, earlier, "premise: the earlier samples returned");
+                assert_eq!(
+                    behind_sync(&reached, 1),
+                    [
+                        RecordStep::Unlink,
+                        RecordStep::DirectoryOpen,
+                        RecordStep::DirectorySync
+                    ],
+                    "the removal of the look's file, behind the written file's: {reached:?}"
+                );
+                assert!(
+                    named.symlink_metadata().is_err(),
+                    "no samples stay at the samples' name"
+                );
+            } else {
+                assert_eq!(
+                    behind_sync(&reached, 1),
+                    [RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+                    "no unlink, and one sync of the state directory: {reached:?}"
+                );
+                assert_eq!(
+                    (identity_of(&named), std::fs::read(&named).unwrap()),
+                    (planted, other.to_vec()),
+                    "the other writer's entry stands at the samples' name with its inode and its bytes"
+                );
+            }
+            assert!(!dir.join("cell-samples.tmp").exists());
+        }
+    }
+
+    const UNSYNCED_RETIREMENT: &str = "KESTRIKE_CELL_CASE_UNSYNCED_RETIREMENT";
+
+    /// Where the seal's sync behind a retirement that removed nothing fails, the seal says so on the error
+    /// stream, in a line of its own, and answers the failure with no write and no removal: the other writer's
+    /// entry keeps its inode and its bytes. The seal runs in a child of this case, as in the case of the sync
+    /// behind a replaced publication, and the case is the head form's for the reason of the case above.
+    #[test]
+    fn a_seal_whose_sync_behind_a_retirement_that_removed_nothing_fails_says_so_and_leaves_the_entry()
+     {
+        use super::binding::{RecordStep, Scripted};
+        let other = b"another writer's record\n";
+        if started_as_the_child_of(UNSYNCED_RETIREMENT) {
+            // The fixture's script fails the first publication's directory sync. The next directory sync is
+            // the seal's own, behind its retirement, and fails as well.
+            let unsettled = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+            let (held, behind, took) = sealed_behind_a_changed_name(true, other, unsettled);
+            assert_eq!(
+                behind,
+                [RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+                "no unlink, and one sync of the state directory"
+            );
+            let named = held.path().join(RECORD);
+            assert_eq!(
+                (identity_of(&named), std::fs::read(&named).unwrap()),
+                (took.expect("the other writer's file took the name"), other.to_vec()),
+                "the other writer's entry stands at the record's name with its inode and its bytes"
+            );
+            return;
+        }
+        let case = concat!(
+            "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
+            "a_seal_whose_sync_behind_a_retirement_that_removed_nothing_fails_says_so_and_leaves_the_entry",
+        );
+        let said = said_by_the_child_of(case, UNSYNCED_RETIREMENT);
+        let kind = io::Error::from_raw_os_error(libc::EIO).kind();
+        assert_eq!(
+            seal_s_sync_lines(&said),
+            [format!("a retirement that removed nothing: {kind:?}")],
+            "one line of the failed sync, with the sync's error: {said}"
         );
     }
 }
@@ -1210,6 +1669,45 @@ fn a_seal_whose_publication_was_replaced_leaves_the_entry_at_the_record_s_name_w
 
 const UNSYNCED_SEAL: &str = "KESTRIKE_CELL_CASE_UNSYNCED_SEAL";
 
+/// Whether this process is the child that the case of `variable` started: the variable holds the number of this
+/// process's parent. Under any other value of the variable the case runs as the parent.
+fn started_as_the_child_of(variable: &str) -> bool {
+    let parent = std::os::unix::process::parent_id().to_string();
+    std::env::var(variable).is_ok_and(|by| by == parent)
+}
+
+/// Runs `case` alone in a child of the test executable, with this process's number under `variable`, and
+/// returns the child's error stream. The parent restores the default disposition of `SIGCHLD` ahead of the
+/// spawn and starts the child through the cell's launcher, under the launcher's limit.
+///
+/// # Panics
+///
+/// Panics where the child is unfinished at the limit or does not pass its one case.
+fn said_by_the_child_of(case: &str, variable: &str) -> String {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let said = scratch.path().join("stderr");
+    let mut child = super::tools_tests::launcher(case, &said);
+    child.env(variable, std::process::id().to_string());
+    let ran = super::commands_tests::ran_as_a_child(case, child, true, super::measure::clock_us);
+    let said = super::tools_tests::error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    assert!(
+        status.success() && printed.contains("test result: ok. 1 passed;"),
+        "the child's seal: {status:?}\n{printed}{said}"
+    );
+    said
+}
+
+/// The lines of `said` in which the record's seal says a failed sync of the state directory, each from the
+/// act that the sync follows.
+fn seal_s_sync_lines(said: &str) -> Vec<&str> {
+    let opening = "measure: cell-record: the state directory's sync behind ";
+    (said.lines())
+        .filter_map(|line| line.strip_prefix(opening))
+        .collect()
+}
+
 /// Where the seal's sync of the state directory behind a replaced publication fails, the seal says so on the
 /// error stream and answers the failure with no write and no removal: the other writer's entry keeps its
 /// inode and its bytes. The seal runs in a child of this case, whose error stream the case reads. The child is
@@ -1219,9 +1717,7 @@ const UNSYNCED_SEAL: &str = "KESTRIKE_CELL_CASE_UNSYNCED_SEAL";
 fn a_seal_whose_sync_behind_a_replaced_publication_fails_says_so_and_leaves_the_entry() {
     use super::binding::{RecordStep, Scripted};
     let other = b"another writer's record\n";
-    let started_by = std::env::var(UNSYNCED_SEAL).ok();
-    let parent = std::os::unix::process::parent_id().to_string();
-    if started_by.as_deref() == Some(parent.as_str()) {
+    if started_as_the_child_of(UNSYNCED_SEAL) {
         let held = Scratch::new();
         let dir = held.path();
         let named = dir.join(RECORD);
@@ -1251,32 +1747,21 @@ fn a_seal_whose_sync_behind_a_replaced_publication_fails_says_so_and_leaves_the_
         "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
         "a_seal_whose_sync_behind_a_replaced_publication_fails_says_so_and_leaves_the_entry",
     );
-    assert_eq!(super::tools::children_awaited(), Ok(()));
-    let scratch = Scratch::new();
-    let said = scratch.path().join("stderr");
-    let mut child = super::tools_tests::launcher(case, &said);
-    child.env(UNSYNCED_SEAL, std::process::id().to_string());
-    let ran = super::commands_tests::ran_as_a_child(case, child, true, super::measure::clock_us);
-    let said = super::tools_tests::error_stream(&said);
-    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
-    assert!(
-        status.success() && printed.contains("test result: ok. 1 passed;"),
-        "the child's seal: {status:?}\n{printed}{said}"
-    );
-    let line = "measure: cell-record: the state directory's sync behind a replaced publication: ";
+    let said = said_by_the_child_of(case, UNSYNCED_SEAL);
     let kind = io::Error::from_raw_os_error(libc::EIO).kind();
-    let lines: Vec<&str> = said.lines().filter(|said| said.starts_with(line)).collect();
     assert_eq!(
-        lines,
-        [format!("{line}{kind:?}")],
+        seal_s_sync_lines(&said),
+        [format!("a replaced publication: {kind:?}")],
         "one line of the failed sync, with the sync's error: {said}"
     );
 }
 
 /// Behind a first publication that failed at the directory's sync, an amended publication that another
-/// writer's entry replaced at the record's name is followed by no retirement: the entry keeps its inode and
-/// its bytes. The seal syncs the state directory once behind the amended publication's return, and the end
-/// reads exit 1 with `unsynced`.
+/// writer's entry replaced at the record's name is followed by no write and by no removal of that entry: the
+/// entry keeps its inode and its bytes. The seal syncs the state directory once behind the amended
+/// publication's return and, where the first publication handed its file back, hands that file alone to its
+/// retirement: the name does not hold it, so nothing is unlinked and no second sync follows. The end reads
+/// exit 1 with `unsynced`.
 #[test]
 fn a_seal_whose_amended_publication_was_replaced_leaves_the_entry_at_the_record_s_name_with_its_inode_and_bytes()
  {

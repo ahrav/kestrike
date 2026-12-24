@@ -2162,13 +2162,17 @@ pub(crate) fn release(
     .map_err(ReleaseReadError::reason)
 }
 
-/// `sealed_by` publishes the run's record through `publish` and returns the end that the run reports. `publish` returns, beside its result, the file it wrote where the writer handed that file back, beside success and beside an error that follows the writer's rename, and `stood` is the file that stood at the record's name ahead of the first publication. Where the publication fails, that end reads exit 1 with no measure, a null verdict and the error's kind under `unsynced`, and `sealed_by` publishes the amended record in the first one's place. Behind a first publication that a staging conflict refused ([`state::foreign_staging`]) it publishes no second time and hands `stood` to `retire`. Where the amended publication fails with an error that [`state::replaced`] reads false for, it hands `retire` the newest file it holds: the file that the amended publication returned, otherwise the file that the first publication returned, otherwise `stood`. `retire` removes only the file it is handed, while the record's name still holds that file, so the retirement removes only a file whose identity the seal holds: where `sealed_by` holds none it calls no `retire`, and where it holds none or the removal fails, the entry stays at the record's name beside an end that reads exit 1, with no line said. Where the error of the first or of the amended publication reads [`state::replaced`], an entry that this publication did not write stands at the record's name: one that another writer renamed onto that name behind the seal's rename, or one that took the staging name behind the publication's check of it and that the seal's own rename installed, which can hold bytes its writer had not finished or synced, or be a hard link of this seal's first record, so that the name keeps a record that can read exit 0 while the returned end reads exit 1. The seal cannot tell these apart: `sealed_by` writes nothing over that entry and calls no `retire`, so the entry keeps its inode and its bytes, and it calls `settle` once, the sync of the state directory behind that publication's return. Where that sync fails, the durable entry at the record's name is unknown and can be the seal's first record, which can read exit 0. The rule reaches a replacement that the publication reports and no other. A publication reports one where the writer's look at the record's name behind its rename, ahead of its directory sync, reads another file, whether or not that sync fails as well, and where the publication's own look behind the writer's return reads another file. A publication whose writer's look read the written file and whose directory sync fails returns that sync's error, also where another writer's entry took the record's name behind that look, and behind that error the amended publication replaces the entry at the name; where the amended publication fails ahead of its rename, `retire` is handed the first publication's file, which the name no longer holds, and the other writer's entry stays.
+/// `sealed_by` publishes the run's record through `publish` and returns the end that the run reports. `publish` returns, beside its result, the file it wrote where the writer handed that file back, beside success and beside an error that follows the writer's rename, and `stood` is the file that stood at the record's name ahead of the first publication. Where the publication fails, that end reads exit 1 with no measure, a null verdict and the error's kind under `unsynced`, and `sealed_by` publishes the amended record in the first one's place.
+///
+/// `sealed_by` calls `retire` at most once and hands it the files it holds, the newest first; `retire` removes a file it is handed only while the record's name holds that file, so a record of this seal that stands at the name, or has returned to it, is removed whichever of the seal's files it is, and an entry that is none of them stays. Behind a first publication whose error [`state::foreign_staging`] reads true for, it publishes no second time and hands `retire` the file that this publication returned and then `stood`: a staging conflict refuses the publication ahead of its rename and returns no file, and an error of kind `AlreadyExists` that follows the rename reads as a staging conflict as well and returns the file that the rename installed. Where the amended publication fails with an error that [`state::replaced`] reads false for, it hands `retire` the file that the amended publication returned, then the file that the first publication returned, then `stood`. On both roads it calls `retire` also where it holds no file, with none. `retire` returns whether it was handed a file and no removal of it removed an entry or failed: every one found the record's name absent or holding another file. Behind such a retirement no removal has synced the state directory for the seal's own renames, and `sealed_by` calls `settle` once, with [`UNREMOVED`].
+///
+/// Where the error of the first or of the amended publication reads [`state::replaced`], an entry that this publication did not write stands at the record's name: one that another writer renamed onto that name behind the seal's rename, or one that took the staging name behind the publication's check of it and that the seal's own rename installed, which can hold bytes its writer had not finished or synced, or be a hard link of this seal's first record. `sealed_by` writes nothing over that entry and removes no entry that is not a file of this seal, and it calls `settle` once, with [`REPLACED`], the sync of the state directory behind that publication's return. Behind a replaced first publication it calls no `retire`: no earlier publication of this seal installed a file, and `stood` is no file of this seal. Behind a replaced amended publication it hands `retire` the file that the first publication returned and no other, and calls no `retire` where that publication returned none: where a hard link of the first record stood at the staging name for the amended rename, that rename changed nothing and the name keeps the first record, which can read exit 0, and the retirement removes it, while an entry of another inode keeps its inode and its bytes. It calls no second `settle` behind that retirement. Where the sync fails, the durable entry at the record's name is unknown and can be the seal's first record, which can read exit 0. The rule reaches a replacement that the publication reports and no other. A publication reports one where the writer's look at the record's name behind its rename, ahead of its directory sync, reads another file, whether or not that sync fails as well, and where the publication's own look behind the writer's return reads another file. A publication whose writer's look read the written file and whose directory sync fails returns that sync's error, also where another writer's entry took the record's name behind that look, and behind that error the amended publication replaces the entry at the name; where the amended publication fails ahead of its rename, `retire` is handed the first publication's file, which the name no longer holds, and the other writer's entry stays.
 pub(crate) fn sealed_by(
     mut ended: Ended,
     stood: Option<File>,
     mut publish: impl FnMut(&[u8]) -> (Option<File>, io::Result<()>),
-    retire: impl FnOnce(&File),
-    settle: impl FnOnce(),
+    retire: impl FnOnce(&[File]) -> bool,
+    settle: impl Fn(&str),
 ) -> Ended {
     let line = format!("{}\n", ended.record);
     let (first, published) = publish(line.as_bytes());
@@ -2182,31 +2186,66 @@ pub(crate) fn sealed_by(
     ended.record["verdict"] = serde_json::Value::Null;
     ended.record["unsynced"] = format!("{:?}", error.kind()).into();
     if state::replaced(&error) {
-        settle();
+        settle(REPLACED);
         return ended;
     }
-    let held = match state::foreign_staging(&error) {
-        true => stood,
+    let (held, settled) = match state::foreign_staging(&error) {
+        true => ([None, first, stood], false),
         false => {
             let amended = format!("{}\n", ended.record);
             let (second, published) = publish(amended.as_bytes());
             match published {
-                Ok(()) => None,
+                Ok(()) => return ended,
                 Err(again) if state::replaced(&again) => {
-                    settle();
-                    None
+                    settle(REPLACED);
+                    if first.is_none() {
+                        return ended;
+                    }
+                    ([None, first, None], true)
                 }
-                Err(_) => second.or(first).or(stood),
+                Err(_) => ([second, first, stood], false),
             }
         }
     };
-    if let Some(held) = held {
-        retire(&held);
+    let held: Vec<File> = held.into_iter().flatten().collect();
+    if retire(&held) && !settled {
+        settle(UNREMOVED);
     }
     ended
 }
 
-/// `sealed` requires the caller to hold the state directory's owner lock for publication. When `locked` is false, the record reads exit 1 with `unsynced`. Under the lock it looks at the record's name ahead of the first publication and holds the entry that stands there, a link itself included and a directory excepted. Its retirement removes the file it is handed through [`state::unlinked`] and drops the result of that removal. Its sync behind a replaced publication is [`state::sync_directory`], whose failure it says on the error stream.
+/// The act that the seal's sync of the state directory follows, as its line on the error stream names it: a
+/// publication that reports another entry at the record's name.
+pub(crate) const REPLACED: &str = "a replaced publication";
+
+/// The act that a sync of the state directory follows where every removal of a retirement found the name absent
+/// or holding another file.
+pub(crate) const UNREMOVED: &str = "a retirement that removed nothing";
+
+/// `unlinked_in_turn` hands each file of `held` to [`state::unlinked`] at `dir/name`, in the order of `held`, and
+/// drops each result. It returns whether it was handed a file and no call removed an entry or failed at its
+/// removal: each returned `Ok(false)`, for an absent name, or an error that [`state::replaced`] reads true for,
+/// for another file at the name.
+fn unlinked_in_turn(dir: &Path, name: &str, held: &[File]) -> bool {
+    let nothing = |file: &&File| match state::unlinked(dir, name, file) {
+        Ok(removed) => !removed,
+        Err(error) => state::replaced(&error),
+    };
+    !held.is_empty() && held.iter().filter(nothing).count() == held.len()
+}
+
+/// `synced_behind` syncs the state directory `dir` through [`state::sync_directory`] and says a failure of that
+/// sync on the error stream, with `name` and with `behind`, the act that the sync follows.
+fn synced_behind(dir: &Path, name: &str, behind: &str) {
+    if let Err(error) = state::sync_directory(dir) {
+        let kind = error.kind();
+        super::said::said(format_args!(
+            "measure: {name}: the state directory's sync behind {behind}: {kind:?}"
+        ));
+    }
+}
+
+/// `sealed` requires the caller to hold the state directory's owner lock for publication. When `locked` is false, the record reads exit 1 with `unsynced`, and the seal reads and writes nothing in the state directory. Under the lock it looks at the record's name ahead of the first publication and holds the entry that stands there, a link itself included and a directory excepted. Its retirement hands each file to [`state::unlinked`] in turn and drops the result of each removal. Its sync, behind a replaced publication and behind a retirement that removed nothing, is [`state::sync_directory`], whose failure it says on the error stream.
 pub(crate) fn sealed(inputs: &Inputs, ended: Ended, locked: bool) -> Ended {
     let (dir, name) = (&inputs.state, super::record::RECORD);
     let stood = locked.then(|| state::named(dir, name)).flatten();
@@ -2217,17 +2256,8 @@ pub(crate) fn sealed(inputs: &Inputs, ended: Ended, locked: bool) -> Ended {
             (None, Err(unlocked))
         }
     };
-    let retire = |held: &File| {
-        let _ = state::unlinked(dir, name, held);
-    };
-    let settle = || {
-        if let Err(error) = state::sync_directory(dir) {
-            let kind = error.kind();
-            super::said::said(format_args!(
-                "measure: {name}: the state directory's sync behind a replaced publication: {kind:?}"
-            ));
-        }
-    };
+    let retire = |held: &[File]| unlinked_in_turn(dir, name, held);
+    let settle = |behind: &str| synced_behind(dir, name, behind);
     sealed_by(ended, stood, publish, retire, settle)
 }
 
@@ -2272,19 +2302,23 @@ pub(crate) fn finished_held(
 
 /// `published` publishes the samples under the owner lock and returns their digest where the publication
 /// succeeds. It looks at the samples' name ahead of the publication and holds the entry that stands there, a
-/// link itself included and a directory excepted. Behind a failed publication that [`state::replaced`] reads false for, it removes through
-/// [`state::unlinked`] the file that the publication wrote, where the publication handed one back, and otherwise
-/// the entry of its look, and it drops the result of that removal; where it holds neither it unlinks nothing.
-/// Behind a replaced publication it removes nothing.
+/// link itself included and a directory excepted. Behind a failed publication that [`state::replaced`] reads false for, it hands to
+/// [`state::unlinked`], in turn, the file that the publication wrote, where the publication handed one back, and
+/// then the entry of its look, and it drops the result of each removal; where it holds neither it unlinks
+/// nothing and syncs nothing. Where it held a file and every removal found the samples' name absent or holding
+/// another file, it syncs the state directory once and says a failure of that sync on the error stream, as the
+/// record's seal does. Behind a replaced publication it removes nothing.
 pub(crate) fn published(lock: &OwnerLock, text: &str) -> Option<String> {
     let (held, name) = (binding::held_state(lock), super::record::SAMPLES);
     let stood = state::named(&held, name);
     let (wrote, written) = state::published(&held, name, text.as_bytes());
     if let Err(error) = &written
         && !state::replaced(error)
-        && let Some(file) = wrote.or(stood)
     {
-        let _ = state::unlinked(&held, name, &file);
+        let files: Vec<File> = [wrote, stood].into_iter().flatten().collect();
+        if unlinked_in_turn(&held, name, &files) {
+            synced_behind(&held, name, UNREMOVED);
+        }
     }
     written.is_ok().then(|| sha256_of(text.as_bytes()))
 }
