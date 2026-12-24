@@ -20,7 +20,11 @@ fuzz target under libFuzzer from a corpus that stays on disk.
   `admit`, `dispatch`, `triage` and `calibrate` fail on older kernels.
   Each child started through the supervisor's spawn forms requests
   SIGKILL at its spawner's death (`PR_SET_PDEATHSIG`) and then checks
-  that its parent is still the spawner. A start outside those forms makes
+  that its parent is still the spawner. The custody gate starts its
+  launcher in place: it goes on only where its own parent-death signal
+  reads SIGKILL, requests the signal again ahead of its `exec`, and then
+  checks that its parent is the process it read before the request. A
+  start outside those forms makes
   no request, as the archive loader's listing outside a launch context,
   and a hardware gate clears its request before it starts the controller's
   program. On a kernel without upstream commit `634cdfd6b394` ("prevent

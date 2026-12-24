@@ -92,8 +92,7 @@ impl std::fmt::Display for Unsuccessful {
 /// the wall time until the child and both streams end; a child that
 /// outlives it is killed with every process in its group. The kernel
 /// kills the child, and no other process of its group, when the calling
-/// thread exits. The call returns once the child has ended, so that kill
-/// reaches a child only when the process dies during the call.
+/// thread exits.
 /// The child starts in `directory` where one is given.
 ///
 /// # Errors

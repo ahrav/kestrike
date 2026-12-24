@@ -2100,9 +2100,6 @@ impl Passed {
     }
 }
 
-/// The settings of the command. Each returns the `Passed`, so a chain of
-/// them ends in a spawn form or in [`Passed::spawn`], which keep the
-/// carried files.
 impl Passed {
     pub(crate) fn arg(&mut self, arg: impl AsRef<std::ffi::OsStr>) -> &mut Self {
         self.command.arg(arg);
@@ -4140,6 +4137,18 @@ pub(crate) mod tests {
         kept.iter().map(Child::id).collect()
     }
 
+    fn handed_back(refused: &super::Unstarted) -> &Child {
+        let child = refused.unreaped.as_ref();
+        let child = child.expect("a child that may have run is handed back");
+        let unreaped = super::exited(child.id());
+        assert!(
+            unreaped.is_ok(),
+            "the handed-back child {} is reaped: {unreaped:?}",
+            child.id()
+        );
+        child
+    }
+
     fn counting_forks() -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let forks = std::sync::Arc::new(AtomicUsize::new(0));
@@ -4151,8 +4160,13 @@ pub(crate) mod tests {
         forks
     }
 
+    /// The caller keeps `note` open through the spawn.
     pub(crate) fn forks_a_group_member(command: &mut Command, note: libc::c_int) {
         use std::os::unix::process::CommandExt;
+        // SAFETY: the hook runs in the forked child, which holds one
+        // thread. The hook requires an empty fork-handler list when it
+        // calls `fork`. The caller keeps `note` open through the spawn,
+        // so `note` names that pipe in the child.
         unsafe {
             command.pre_exec(move || match libc::fork() {
                 -1 => Err(io::Error::last_os_error()),
@@ -4435,7 +4449,7 @@ pub(crate) mod tests {
             sleeper.arg("600");
             let began = Instant::now();
             let refused = super::spawn_leader(hooked(sleeper), None).unwrap_err();
-            assert!(refused.unreaped.is_some(), "{count}: {refused:?}");
+            handed_back(&refused);
             let refused = refused.retained();
             assert_eq!(refused.raw_os_error(), code, "{count}: {refused}");
             if code.is_none() {
@@ -4635,6 +4649,7 @@ pub(crate) mod tests {
         if !enters(ID) {
             return;
         }
+        super::child_exits().unwrap();
         super::child_subreaper().unwrap();
         let case = crate::store::fixture::Case::new();
         let noted = case.root.join("pids");
@@ -4655,9 +4670,8 @@ pub(crate) mod tests {
         ));
         let refused = super::spawn_leader(hooked(leader), None).unwrap_err();
         assert_eq!(refused.error.raw_os_error(), Some(libc::EIO), "{refused:?}");
-        let mut leader = refused
-            .unreaped
-            .expect("a child that may have run is handed back");
+        handed_back(&refused);
+        let mut leader = refused.unreaped.expect("the child is handed back");
         let pids = std::fs::read_to_string(&noted).expect("premise: the leader notes its helper");
         let mut pids = pids.split_whitespace().map(|pid| pid.parse().unwrap());
         let (group, helper): (u32, u32) = (pids.next().unwrap(), pids.next().unwrap());
@@ -4666,6 +4680,9 @@ pub(crate) mod tests {
         // The helper's parent is gone, so this process, a subreaper,
         // adopts the helper, allowing `any_child(0)` to reap it and report
         // its termination signal.
+        // SAFETY: `kill` takes its arguments by value.
+        let ended = unsafe { libc::kill(helper.cast_signed(), libc::SIGTERM) };
+        assert_eq!(ended, 0, "premise: the unreaped helper holds its ID");
         let mut adopted = Vec::new();
         while let Ok(ended) = any_child(0) {
             adopted.push(ended);
@@ -4710,8 +4727,7 @@ pub(crate) mod tests {
         sleeper.arg("600");
         let refused = super::spawn_leader(hooked(sleeper), None).unwrap_err();
         assert_eq!(refused.error.raw_os_error(), Some(libc::EIO), "{refused:?}");
-        let child = refused.unreaped.as_ref().map(Child::id);
-        let child = child.expect("the child whose kill was refused is handed back");
+        let child = handed_back(&refused).id();
         let began = Instant::now();
         let error = refused.retained();
         let waited = began.elapsed();
@@ -4837,7 +4853,7 @@ pub(crate) mod tests {
             .stderr(Stdio::null());
         let refused = super::spawn_leader(hooked(reader), None).unwrap_err();
         assert_eq!(refused.error.raw_os_error(), Some(libc::EIO), "{refused:?}");
-        let handed = refused.unreaped.as_ref().expect("the child is handed back");
+        let handed = handed_back(&refused);
         assert!(handed.stdin.is_none(), "the handed-back child's input");
         let began = Instant::now();
         let error = refused.retained();
@@ -4868,7 +4884,7 @@ pub(crate) mod tests {
         });
         let refused = super::spawn_leader(hooked(writer()), None).unwrap_err();
         assert_eq!(refused.error.raw_os_error(), Some(libc::EIO), "{refused:?}");
-        let handed = refused.unreaped.as_ref().expect("the child is handed back");
+        let handed = handed_back(&refused);
         assert!(
             handed.stdout.is_some(),
             "premise: the child's output is piped"
@@ -4959,6 +4975,7 @@ pub(crate) mod tests {
             command
         };
         let (root, relative) = (Path::new("/"), Path::new("sys"));
+        let forks = counting_forks();
         let refused = [
             super::spawn_contained(
                 preset("/nonexistent/directory"),
@@ -4976,11 +4993,11 @@ pub(crate) mod tests {
             (refused.error.kind(), refused.unreaped.is_none())
         });
         assert_eq!(refused, [(io::ErrorKind::InvalidInput, true); 5]);
-        assert_eq!(
-            any_child(libc::WNOHANG),
-            Err(Some(libc::ECHILD)),
-            "the refusals fork no child"
-        );
+        let forked = forks.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(forked, 0, "the refusals fork no child");
+        assert_eq!(code(super::spawn_leader(exits_7(), None)), Some(7));
+        let forked = forks.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(forked > 0, "premise: a spawn's fork is counted");
     }
 
     #[test]
@@ -5109,22 +5126,26 @@ pub(crate) mod tests {
 
     #[test]
     fn an_interrupted_change_of_directory_runs_again_in_the_gate_s_hook() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicUsize, Ordering};
         const ID: &str =
             "sys::tests::an_interrupted_change_of_directory_runs_again_in_the_gate_s_hook";
-        static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
         let _processes = processes();
         if !enters(ID) {
             return;
         }
         answered(libc::SYS_chdir, |_| {
-            (!INTERRUPTED.swap(true, Ordering::SeqCst)).then_some(-i64::from(libc::EINTR))
+            (CALLS.fetch_add(1, Ordering::SeqCst) == 0).then_some(-i64::from(libc::EINTR))
         });
-        let gated = super::spawn_gate(exits_7(), Path::new("/"), 1 << 20, 5);
-        assert_eq!(code(gated), Some(7));
-        assert!(
-            INTERRUPTED.load(Ordering::SeqCst),
-            "premise: one call met EINTR"
+        let mut printing = quiet("/bin/pwd");
+        printing.stdout(Stdio::piped());
+        let gated = super::spawn_gate(hooked(printing), Path::new("/proc"), 1 << 20, 5);
+        let printed = ended(gated.expect("the hook returns no error to its parent"));
+        assert_eq!(printed.stdout, b"/proc\n", "the gate's directory");
+        assert_eq!(
+            CALLS.load(Ordering::SeqCst),
+            2,
+            "premise: one call met EINTR, and the hook called again"
         );
     }
 
@@ -5229,11 +5250,27 @@ pub(crate) mod tests {
                 true
             }
         }
+        trait Undereferenced {
+            fn lends_a_command(&self) -> bool {
+                false
+            }
+        }
+        impl<T> Undereferenced for Converts<T> {}
+        impl<T: std::ops::Deref<Target = Command>> Converts<T> {
+            #[expect(dead_code, reason = "resolved only for a type that dereferences")]
+            fn lends_a_command(&self) -> bool {
+                true
+            }
+        }
         let _processes = processes();
         let passed = Converts::<super::Passed>(std::marker::PhantomData);
         assert!(
             !passed.takes_a_command(),
             "a `Command`, which can hold a hook, converts to a `Passed`"
+        );
+        assert!(
+            !passed.lends_a_command(),
+            "a `Passed` dereferences to its `Command`, whose `spawn` drops the carried files"
         );
         type Started = Result<Child, super::Unstarted>;
         let _: fn(super::Passed, &Path, super::Reported) -> Started = super::spawn_contained;
