@@ -79,3 +79,16 @@ fn a_lease_request_repeats_past_eagain_and_ends_at_einval_another_error_or_its_b
         "a failed read of the file system's type is the request's error"
     );
 }
+
+#[test]
+fn the_cell_s_lease_request_is_this_module_s_text_behind_its_opening_comment() {
+    let own = include_str!("lease.rs");
+    let cell =
+        include_str!("storage/device/spdk/hardware_tests/cell/commands_tests/lease_tests.rs");
+    let (opening, body) = own.split_once("\n\n").unwrap();
+    assert!(
+        opening.lines().all(|line| line.starts_with("//!")),
+        "{opening}"
+    );
+    assert_eq!(body, cell, "the two copies of the lease request differ");
+}
