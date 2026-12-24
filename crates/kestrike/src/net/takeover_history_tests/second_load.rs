@@ -248,13 +248,6 @@ fn covers(ranges: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
 /// C's takeover and C's tenure once its bootstrap ended, as [`attached_from`] runs them, with
 /// `Fault::CorruptSuccess` armed on the bootstrap's read of device unit `unit`: the device answers that read with
 /// success and with every byte changed, and the media keep the unit's bytes.
-///
-/// # Panics
-///
-/// When C's takeover is refused, when a read of the bootstrap that meets `unit` starts elsewhere or is not one
-/// unit long, when the device refuses the fault, when the bootstrap is still initializing after 2,000 rounds, when
-/// other than one read was armed with the fault, and when the unit's bytes on the media differ behind the bootstrap
-/// from those ahead of it.
 fn attached_under_a_corrupt_read<'w>(
     world: &mut World,
     ground: (&'w Grounds, &'w Pools<'w>),
@@ -283,8 +276,8 @@ fn attached_under_a_corrupt_read<'w>(
     let ended = !serving.owner.readiness().initializing();
     assert!(ended, "premise: C's bootstrap finished");
     assert_eq!(
-        armed, 1,
-        "premise: one read of C's bootstrap was armed with the fault"
+        armed, 2,
+        "premise: the read of C's bootstrap and its second read of the failed unit were armed with the fault"
     );
     let kept = world.unit(unit) == at_rest;
     assert!(kept, "premise: the media keep unit {unit}'s bytes");

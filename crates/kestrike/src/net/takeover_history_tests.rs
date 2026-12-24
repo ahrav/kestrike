@@ -149,6 +149,7 @@ mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
+mod pair_histories;
 mod readmitted;
 mod report_match;
 mod second_load;
@@ -670,12 +671,6 @@ struct World {
     /// units of the cut's slot last took new bytes, read when the history recorded the cut ([`World::record_cut`]),
     /// and zero for the seeded cut, whose units were on the media before the record's first version.
     landings: Vec<(CutId, u64)>,
-    /// The device units whose read a successor's bootstrap is lied about, each with its lie. [`serve`] arms each on
-    /// the first read of a bootstrap that covers its unit ([`World::arm_lies`]), and [`activate`] requires the list
-    /// empty behind that bootstrap and records each lie's damage row behind the activation of the tenure that took
-    /// it. A history lists a lie for its last successor alone: the oracle reads the lie's damage row as lasting
-    /// damage of the unit, so the row would also excuse what a later tenure lost on it. [`activate`] refuses a
-    /// tenure behind the one whose bootstrap took a lie, and [`World::history`] a world that still lists one.
     lies: Vec<(u32, Lie)>,
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
     /// device, and the bytes its arming kept ([`Kept`]), which [`World::lies_spent`] holds to the media.
@@ -1310,10 +1305,12 @@ impl World {
             // A disk candidate holds its acceptance ordinal in bytes 2 to 9.
             let ordinal = u64::from_be_bytes(candidate.0[2..10].try_into().expect("eight bytes"));
             let listed = |(unit, _): &(u32, Lie)| reads_unit(&candidate, *unit);
-            let Some(at) = self.lies.iter().position(listed) else {
+            let Some(&(unit, lie)) = self.lies.iter().find(|lie| listed(lie)) else {
                 continue;
             };
-            let (unit, lie) = self.lies.remove(at);
+            if self.lied.iter().any(|&(_, armed, _)| armed == ordinal) {
+                continue;
+            }
             assert!(
                 self.lie_taken.is_none_or(|taken| taken == serving.tenure),
                 "a lie is listed for a history's last successor alone"
@@ -1340,21 +1337,16 @@ impl World {
         }
     }
 
-    /// Asserts behind `serving`'s bootstrap that no lie is left listed, as one is that no read of the bootstrap
-    /// took armed, and that each armed lie is spent, with the lie's witness: the device delivered the armed read
-    /// with success, which it does only for a read that executed and so took its fault, and the bytes on the
-    /// media of the lied unit and, for a misdirected read, of the copy's unit are the ones the arming found. So the
-    /// bytes a misdirected read delivered are the ones the arming held to fail the lied unit's chunk checksum. The
-    /// delivery is read from the device's capture, so it is asked for
-    /// only of a capture that held every event: one that passed its bound shows no delivery behind the bound, and
-    /// the lie is then held by its bytes on the media alone. Returns the units of the lies it checked, in arming
-    /// order, for the damage rows that [`activate`] records; a lie whose check fails stays armed in the world.
     fn lies_spent(&mut self, serving: &Serving<'_>) -> Vec<u32> {
-        let unread = &self.lies;
+        let armed = |(unit, _): &(u32, Lie)| self.lied.iter().any(|(at, ..)| at == unit);
+        let unread: Vec<(u32, Lie)> = (self.lies.iter().copied())
+            .filter(|lie| !armed(lie))
+            .collect();
         assert!(
             unread.is_empty(),
             "the bootstrap read no unit of {unread:?} with its lie armed"
         );
+        self.lies.clear();
         if self.lied.is_empty() {
             return Vec::new();
         }
@@ -1376,8 +1368,13 @@ impl World {
                 );
             }
         }
-        let checked = std::mem::take(&mut self.lied).into_iter();
-        checked.map(|(unit, ..)| unit).collect()
+        let mut units: Vec<u32> = Vec::new();
+        for (unit, ..) in std::mem::take(&mut self.lied) {
+            if !units.contains(&unit) {
+                units.push(unit);
+            }
+        }
+        units
     }
 
     /// Lands again every write attempt of A that wrote device unit `unit`, in A's order, and returns their number.
@@ -3497,6 +3494,16 @@ fn serve<R>(
     source: Source,
     body: impl for<'w> FnOnce(&mut World, &mut Serving<'w>, MetadataOutcome) -> R,
 ) -> R {
+    serve_rounds(world, taken, source, |_, serving| _ = serving.step(), body)
+}
+
+fn serve_rounds<R>(
+    world: &mut World,
+    taken: Restarted,
+    source: Source,
+    mut round: impl for<'w> FnMut(&mut World, &mut Serving<'w>),
+    body: impl for<'w> FnOnce(&mut World, &mut Serving<'w>, MetadataOutcome) -> R,
+) -> R {
     let grounds = Grounds::over(storage(1));
     let pools = Pools::new(&grounds);
     let mut serving = open(world, (&grounds, &pools), taken, source, 0);
@@ -3510,7 +3517,7 @@ fn serve<R>(
             break;
         }
         world.arm_lies(&serving);
-        serving.step();
+        round(world, &mut serving);
     }
     drop(inline);
     assert!(
@@ -3725,7 +3732,7 @@ impl<'w> Serving<'w> {
 /// row is recorded directly behind the `Activate` event, ahead of the tenure's restores and reads. The oracle tags
 /// an untagged row with the latest activation at or before it, so it reads the row as damage found from the tenure
 /// that took the lie on: the row accounts for that tenure's loss on the unit, and an earlier tenure's account stays
-/// as it was. The same check stops a tenure whose bootstrap left a lie listed, whichever driver ran the bootstrap,
+/// as it was. The same check stops a tenure whose bootstrap left a listed lie unarmed, whichever driver ran the bootstrap,
 /// so a listed lie waits for no later successor.
 ///
 /// `source` is how the attach found its entries: [`Source::Named`] when the tenure's authority carried a warm source
@@ -3735,7 +3742,7 @@ impl<'w> Serving<'w> {
 /// # Panics
 ///
 /// When a tenure activates behind another whose bootstrap took a lie, when the history gained a unit damage row
-/// or the world a repair while the tenure's bootstrap was open, when the bootstrap left a lie listed or an
+/// or the world a repair while the tenure's bootstrap was open, when the bootstrap left a listed lie unarmed or an
 /// armed lie unspent, and when the device's write count contradicts `source`. A damage row written between the
 /// bootstrap's start and this call stands ahead of the `Activate` row, where the legs read it as damage the load
 /// found, and the rows do not tell whether the load read the unit ahead of it. A repair recorded in that time

@@ -96,6 +96,20 @@ pub(crate) fn limits() -> LoadLimits {
 impl Medium {
     /// The suffix-only replay of `ancestry` from `cut`, as [`Medium::replay`] reads it.
     fn patch(&self, cut: u64, ancestry: &[Suffix]) -> (Vec<CaptureEntry>, SuffixReport, Patch) {
+        let (live, report, patch, _) = self.patched(cut, ancestry);
+        (live, report, patch)
+    }
+
+    fn checked(&self, cut: u64, ancestry: &[Suffix]) -> (SuffixReport, Checked) {
+        let (_, report, _, checked) = self.patched(cut, ancestry);
+        (report, checked)
+    }
+
+    fn patched(
+        &self,
+        cut: u64,
+        ancestry: &[Suffix],
+    ) -> (Vec<CaptureEntry>, SuffixReport, Patch, Checked) {
         let layout = Layout {
             units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
             slots: 0,
@@ -117,7 +131,7 @@ impl Medium {
     }
 }
 
-fn suffix(start: u64, certified: u64, end: u64) -> Suffix {
+pub(super) fn suffix(start: u64, certified: u64, end: u64) -> Suffix {
     Suffix {
         session: SESSION,
         start,
@@ -798,6 +812,85 @@ fn a_suffix_whose_first_block_continues_an_unseen_record_is_a_hole() {
             lsn: 0,
             cause: BlockHole::Content
         }]
+    );
+}
+
+/// Block 0 holds one insert and the first part of a second, and block 1 holds that insert's last part and a third
+/// insert.
+#[test]
+fn a_failed_record_check_names_the_blocks_it_read_and_a_failure_behind_a_hole_names_none() {
+    let (a, wide_b, c) = (wide(0, 0, 1), wide(1, 8, 700), wide(2, 800, 1));
+    let past = wide(limits().slot_count, 900, 1);
+    let wide_past = wide(limits().slot_count, 8, 700);
+    let blocks = |middle: &CaptureEntry, last: &CaptureEntry| {
+        let records = [a.clone(), middle.clone(), last.clone()].map(Record::Insert);
+        let units = packed(0, &records);
+        assert_eq!(units.len(), 2, "the wide insert spans both blocks");
+        units
+    };
+    let chain = [suffix(0, 0, 2)];
+    let content = |lsn: u64| Hole {
+        lsn,
+        cause: BlockHole::Content,
+    };
+    let chunk = Hole {
+        lsn: 0,
+        cause: BlockHole::Chunk,
+    };
+
+    let mut medium = Medium::default();
+    medium.write(0, blocks(&wide_b, &c));
+    medium.damage(0);
+    let (report, checked) = medium.checked(0, &chain);
+    assert_eq!(
+        (&report.damage[..], &report.dropped[..]),
+        (&[chunk][..], &ids(std::slice::from_ref(&c))[..]),
+        "block 1 passes its checks behind the hole, and its whole insert is dropped"
+    );
+    assert_eq!(checked, Checked::new(), "block 0 fails its chunk check");
+
+    let mut medium = Medium::default();
+    medium.write(0, blocks(&wide_b, &past));
+    let (report, checked) = medium.checked(0, &chain);
+    assert_eq!(
+        (&report.damage[..], &checked[..]),
+        (&[content(1)][..], &[(1, 1)][..]),
+        "block 1 holds every part of the insert that names a slot past the limits"
+    );
+    medium.damage(0);
+    let (report, checked) = medium.checked(0, &chain);
+    assert_eq!(
+        (&report.damage[..], &checked[..]),
+        (&[chunk][..], &[][..]),
+        "the same failure behind the hole in block 0 names no range"
+    );
+
+    let mut medium = Medium::default();
+    medium.write(0, blocks(&wide_past, &c));
+    let (report, checked) = medium.checked(0, &chain);
+    assert_eq!(
+        (&report.damage[..], &checked[..]),
+        (&[content(1)][..], &[(0, 1)][..]),
+        "the insert past the limits has its first part in block 0 and completes in block 1"
+    );
+
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(a.clone())]));
+    medium.write(1, packed_at(block(1), [(7, &Record::Insert(c.clone()))]));
+    let (report, checked) = medium.checked(0, &chain);
+    assert_eq!(
+        (&report.damage[..], &checked[..]),
+        (&[content(1)][..], &[(0, 1)][..]),
+        "block 1 opens with sequence 7 behind sequence 0 in block 0"
+    );
+
+    let mut medium = Medium::default();
+    medium.write(0, blocks(&wide_b, &c)[..1].to_vec());
+    let (report, checked) = medium.checked(0, &[suffix(0, 0, 1)]);
+    assert_eq!(
+        (&report.damage[..], &checked[..]),
+        (&[content(0)][..], &[(0, 0)][..]),
+        "the suffix ends with the wide insert open"
     );
 }
 
@@ -2912,5 +3005,33 @@ fn control_inserts_dropped_behind_a_hole_and_not_named_fail_the_replay_table_s_d
     assert_eq!(
         refused.expect_err("the dropped inserts differ"),
         "the report names other dropped inserts than the reference: 0 named, 3 dropped behind the hole"
+    );
+}
+
+#[test]
+fn a_record_of_three_blocks_that_fails_its_check_names_each_of_its_blocks() {
+    let past = wide(limits().slot_count, 8, 1400);
+    let units = packed(0, &[Record::Insert(past)]);
+    assert_eq!(units.len(), 3, "the insert spans three blocks");
+    let content = |lsn: u64| Hole {
+        lsn,
+        cause: BlockHole::Content,
+    };
+    let mut medium = Medium::default();
+    medium.write(0, units.clone());
+    let (report, checked) = medium.checked(0, &[suffix(0, 0, 3)]);
+    assert_eq!(
+        (&report.damage[..], &checked[..]),
+        (&[content(2)][..], &[(0, 2)][..]),
+        "the insert past the limits completes in block 2 and opened in block 0"
+    );
+
+    let mut medium = Medium::default();
+    medium.write(0, units[..2].to_vec());
+    let (report, checked) = medium.checked(0, &[suffix(0, 0, 2)]);
+    assert_eq!(
+        (&report.damage[..], &checked[..]),
+        (&[content(1)][..], &[(0, 1)][..]),
+        "the suffix ends with the insert open behind its second part"
     );
 }
