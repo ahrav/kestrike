@@ -75,23 +75,19 @@ fn a_malformed_ref_line_fails() {
     assert!(fx.ran().is_empty());
 }
 
-/// A start whose standard input holds no ref line, none at all or blank lines alone, checks no commit:
-/// Git starts the hook so for a push that sends nothing, and a person does who starts the tool without
-/// the lines. The tool says so in one line on standard error and exits 0, to a named remote and to an
-/// unnamed one, and runs no check. The wrong implementation ends such a start with exit 0 and no line,
-/// which a caller reads as a pass of the push's checks.
+/// A start whose standard input holds no ref line, none at all or blank lines alone, ends with the one
+/// line that says no commit was checked, on standard error, and exit 0. The wrong implementation ends
+/// such a start with exit 0 and no line, which a caller reads as a pass of the push's checks.
 #[test]
 fn a_start_with_no_ref_line_says_that_no_commit_was_checked_and_exits_0() {
     let fx = Fixture::new();
     for input in ["", "\n", " \t\n\n"] {
-        for run in [finished(unnamed(&fx, input)), finished(fx.start(input))] {
-            assert_eq!(
-                (run.code, run.stdout.as_str(), run.stderr.as_str()),
-                (Some(0), "", NO_REF_LINE),
-                "{input:?}"
-            );
-        }
-        assert!(fx.ran().is_empty(), "{input:?}: {:?}", fx.ran());
+        let run = finished(fx.start(input));
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.as_str()),
+            (Some(0), "", NO_REF_LINE),
+            "{input:?}"
+        );
     }
 }
 

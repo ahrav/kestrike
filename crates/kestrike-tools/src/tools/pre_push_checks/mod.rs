@@ -10,7 +10,8 @@
 //! lines, and refuses the input before any Git read where a line's local or remote field is no full
 //! object id. Where standard input holds no ref line, none at all or blank lines alone, as where Git
 //! starts the hook for a push that sends nothing and where a person starts the tool without the lines,
-//! the tool checks no commit, and where no step refuses it ends with [`NO_REF_LINE`] and exit 0.
+//! the tool checks no commit, and where no step refuses it ends with [`NO_REF_LINE`] and exit 0, or
+//! 120 where standard error does not take the line.
 //! [`Plan`] decides each line's checks, scans, guarded records and sent commits; the tool then
 //! runs the weakened-test scan of each range through [`scan_range`], with standard error as its report
 //! stream, the research-artifact scan of each sent commit through [`research_artifacts::scan`], with
@@ -356,7 +357,7 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
         cancel::check()?;
         said?;
     }
-    if unlined && failures.is_empty() {
+    if unlined {
         let said = say(NO_REF_LINE);
         cancel::check()?;
         said?;

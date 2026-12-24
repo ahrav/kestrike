@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use kestrike_tools::hook::Check;
 
-use super::push::{BINARY, Fixture, Run, Tool, finished, spawn_with_input};
+use super::push::{BINARY, Fixture, NO_REF_LINE, Run, Tool, finished, spawn_with_input};
 use super::sent::PROJECT;
 
 const LIMIT: u64 = 1024;
@@ -192,6 +192,25 @@ fn a_push_whose_standard_error_stands_at_the_file_size_limit_exits_120() {
             Some(_) => (120, String::new()),
             None => (0, announced(&base, &head) + REPORT + &swept(&head)),
         };
+        assert_eq!(run.code, Some(code), "{soft:?}");
+        assert_eq!(grown(&errors), added, "{soft:?}");
+        assert!(run.stdout.is_empty(), "{soft:?}: {}", run.stdout);
+    }
+}
+
+/// The line of a start with no ref line is written as the tool's other lines are: where standard error
+/// stands at the file size limit the start exits 120 and adds no byte, and with no limit it exits 0 and
+/// adds the line. The wrong implementation drops the failed write and exits 0, so the start that
+/// checked no commit ends as a pass with nothing said.
+#[test]
+fn a_start_with_no_ref_line_whose_standard_error_stands_at_the_file_size_limit_exits_120() {
+    let fx = Fixture::new();
+    let errors = fx.temp.join("errors");
+    for (soft, code, added) in [(Some(LIMIT), 120, ""), (None, 0, NO_REF_LINE)] {
+        at_limit(&errors);
+        let mut command = fx.tool();
+        started(&mut command, libc::SIG_DFL, soft);
+        let run = appending(command, "", &errors);
         assert_eq!(run.code, Some(code), "{soft:?}");
         assert_eq!(grown(&errors), added, "{soft:?}");
         assert!(run.stdout.is_empty(), "{soft:?}: {}", run.stdout);

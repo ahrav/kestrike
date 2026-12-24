@@ -3902,11 +3902,12 @@ commit pushed under a new name included; the test selection's check, receipt
 admission, receipt replay, links check and Verus reconciliation run the hook's
 own image on the tip's tree. A failed check blocks the push. A start whose
 standard input holds no ref line, none at all or blank lines alone, checks no
-commit: Git starts the hook so for a push that sends nothing, and so does a
-start of the tool by hand without the lines. Where no step refuses such a
+commit: Git starts the hook so for a push that sends nothing, and a person
+starts the tool so by hand without the lines. Where no step refuses such a
 start, the tool ends it with
 ``pre-push: standard input holds no ref line, so no commit was checked; a ref line is `<local ref> <local id> <remote ref> <remote id>`, as Git writes it to the hook``
-on standard error and exit 0. The
+on standard error and exit 0, or 120 where standard error does not take the
+line. The
 tool trusts no more of the directory `TMPDIR` names than its checks show. For
 the scratch directory, the
 tool reads each owner as `stat` reports it, and classifies a reported owner
@@ -4484,9 +4485,8 @@ require:
   receipt or a `chaos/runs/*/run.json` whose `system_build` is not 64
   lowercase hexadecimal digits, and a `chaos/project.yaml` with no
   `out_of_scope` item, one line on standard output for each refusal. The tool
-  reads no word behind its name: a path or an option there selects no other
-  tree and no part of one, and the replay is of the working directory's
-  `chaos/` whatever the word names, with no line where that tree passes. The judges
+  reads no word behind its name: it replays the working directory's `chaos/`
+  whatever a path or an option there names. The judges
   run in a scratch copy of `chaos/` without its receipts under `TMPDIR`, or
   `/tmp` where it is unset or empty. The tool trusts the working directory
   its starter names: it reads under the root as given, with the starter's
