@@ -428,6 +428,56 @@ fn a_refused_tick_latches_a_takeover_that_a_restart_s_report_alone_shows() {
     }
 }
 
+/// The one tick that shows a takeover by the canary's own host is a tick under a halt of another reason that the
+/// gate refuses at its bound. Tick by tick: the `Start` admits host 1's restart of shard 1; the store client's
+/// alarm latches `StoreRegression` and clears; the restart completes, host 1's report reads a takeover recovery
+/// at the new tenure, and the view omits one baseline more than the bound; the view lists every shard and the
+/// report reads no takeover; a `Resume`; a second `Resume`. The record names host 1 before and behind, so no
+/// fitting tick reads the takeover. The first `Resume` reads `Takeover` and admits nothing, and the second ends
+/// that halt. A gate that reads no grade on a refused tick under a halt admits the next restart behind the first
+/// `Resume`.
+#[test]
+fn a_refused_tick_under_another_halt_notes_a_takeover_that_a_restart_s_report_alone_shows() {
+    let standing = (State::Halted, Some(Reason::StoreRegression));
+    let (mut gate, mut world, extra) = crowded();
+    let canary = gate.unreleased().next().copied().unwrap();
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let alarmed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&alarmed), standing);
+    world.inputs.store_alarm = false;
+    world.later(20);
+    world.complete(&canary);
+    world.entry(1).recovery.kind = Some(RecoveryKind::Takeover);
+    world.omitted.clone_from(&extra);
+    let over = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        read(&over),
+        standing,
+        "the refused tick keeps the store halt"
+    );
+    world.entry(1).recovery.kind = None;
+    world.omitted.clear();
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (
+            read(&resumed),
+            &resumed.decisions[..],
+            admitted_pairs(&resumed)
+        ),
+        (TAKEOVER, &[Decision::Accepted][..], vec![]),
+        "the resume that ends the store halt reads the takeover that the refused tick's report showed"
+    );
+    world.later(1);
+    let again = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (again.decisions, gate.halt()),
+        (vec![Decision::Accepted], None),
+        "one further resume ends that halt"
+    );
+}
+
 #[test]
 fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
     let rollback = |until_us: u64| Command::Rollback {

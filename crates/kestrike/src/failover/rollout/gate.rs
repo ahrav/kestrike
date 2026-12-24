@@ -2231,6 +2231,8 @@ impl Gate {
         if self.seeded && self.halt.is_none() {
             self.halt = self.passing(observation);
         }
+        // A refused tick records a watched row's reported takeover so resume can act on it.
+        self.note(observation, &BTreeSet::new());
         let (state, reason) = match (self.halt, self.rebuilt) {
             (Some(reason), _) => (State::Halted, Some(reason)),
             (None, false) => (State::Held, Some(Reason::Rebuilding)),
