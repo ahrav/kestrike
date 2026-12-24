@@ -9,9 +9,9 @@
 //! and every reply of the batch has the one form Git writes, and a child that fails, a record
 //! of another form or a reply that does not open with the id asked for, its type and a size,
 //! or does not hold that many bytes and a line feed, is an error with no verdict. The reader
-//! holds no byte of a reply to its id: the bytes are taken as Git gives them. The module names
-//! only the standard library, so the build script of the package `no-python` compiles this
-//! file as the tool does.
+//! holds no byte of a reply to its id: the bytes are taken as Git gives them. Outside its tests
+//! the module names only the standard library and the module `rule` beside it, so the build
+//! script of the package `no-python` compiles this file as the tool does.
 
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};

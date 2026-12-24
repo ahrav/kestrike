@@ -317,8 +317,9 @@ fn cleared(ends: &mut Vec<&[u8]>, set: &mut usize, shared: &mut Option<usize>) {
     ends.truncate(*set);
 }
 
-/// `matched` matches the brackets of `count` pieces of Rust source once, for every start that
-/// asks where a group ends. `mark` gives the byte of the piece at an index where that piece is
+/// `matched` matches the brackets of `count` pieces of Rust source once, for every start and
+/// every `$(` of a `use` that asks where a group ends. `mark` gives the byte of the piece at
+/// an index where that piece is
 /// a mark, and 0 for a word and for a literal. The list holds two indexes for each piece, each
 /// the index behind the group that the piece opens, and 0 where the piece opens none or its
 /// group never closes:
@@ -470,9 +471,11 @@ pub fn valued(
 /// names for names and can miss a rename behind a taken one.
 ///
 /// The count returned is how many times `spread` read a rename behind the sort, to test it
-/// or to take it: one read of the first rename that brings no name spelled above 127 and of
-/// each ahead of it and, for each entry of `names`, the reads of one binary search, one read
-/// of each rename it takes and one of the rename behind them.
+/// or to take it: one read of each rename that brings a name spelled above 127 and, for
+/// each entry of `names`, the reads of one binary search and one read of each rename it
+/// takes, and behind each such run one read of the rename that ends it, where a rename
+/// stands there. With no name in `names`, `spread` returns 0 and leaves `renamed` in the
+/// order given.
 pub fn spread<'a>(
     names: &mut Vec<&'a [u8]>,
     renamed: &mut [(&'a [u8], &'a [u8])],
@@ -706,19 +709,24 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// function other than `Command::new`, an `exec` of the bare name, which the `PATH` resolves,
 /// a script's text with no `#!` line, a line of a script's text that the shell itself joins
 /// with the next, a literal in parentheses, and the code of a doctest, which stands in a
-/// comment. An `exec` in a comment of a script's text is refused as one in its code is. A path
+/// comment. One start through another function draws its line, as a case pins: the
+/// constructor of another type with a type argument named `Command`, as in
+/// `Factory::<Command>::new("python3")`. An `exec` in a comment of a script's text is
+/// refused as one in its code is. A path
 /// to another module's constant of the same name, `Command::new(vcs::PROGRAM)` beside another
 /// module's `PROGRAM = "python3"`, is refused as well though it starts nothing: its writer
-/// renames one of the two constants and its uses or, where a trait fixes the name, moves one
-/// into another source. So is a call behind the `>` at which the count of `<` and `>` alone
+/// renames one of the two constants and its uses or, where a trait fixes the name, moves the
+/// constant that holds the interpreter's name, or the other one with each start that names
+/// it, into another source. So is a call behind the `>` at which the count of `<` and `>` alone
 /// ends a generic list behind `new`, as `Command::new::<{ a > ("python3") }>(x)` holds one
 /// inside the list's braces. A start inside a macro's call is read as the pieces the source
 /// holds, and the reader expands no macro.
 ///
 /// The pieces of the source and the lists the reader makes of them, its constants, its renamed
 /// names, the names that hold the interpreter's, the words that may end the path of a `use`
-/// with a repetition, the matching of its brackets, which
-/// [`matched`] makes for a source with a start that asks where a group ends, the piece that
+/// with a repetition and the stack of its open repetitions, the matching of its brackets,
+/// which [`matched`] makes for a source with a start or with a `$(` in a `use` that asks
+/// where a group ends, the piece that
 /// opens each group, for a source with a start that asks which `<` the `>` behind its
 /// receiver closes, the places of its
 /// findings and its lines,
@@ -726,7 +734,11 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// room that the reader asks for them ahead of each growth, so a source whose pieces and lists
 /// would fit in less can pass the limit: a source whose request passes it has no list of
 /// lines, `None`, and so has one for which the memory is refused, the memory for the copy of a
-/// script's text among it.
+/// script's text among it. Successive repetitions of one `use` that may stand no time and
+/// open with `as`, as `$( as A )?$( as B )?`, record a number of renames that grows with
+/// the square of their count, since each renames the words that those ahead of it leave:
+/// `n` of them record `n * (n + 1) / 2`. A source that passes the room that way, with 2,048
+/// of them under [`SCRATCH`] on a 64-bit host, has no verdict.
 pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // The first form and its constant spell the bare name behind a literal's quote in a source
     // that names `Command`, and every other form spells the name behind a `/`, in each case
@@ -897,7 +909,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                         }
                         // A `}` that the `use` did not open closes the tree around it. A
                         // `use` that holds a repetition ends there; one that holds none is
-                        // read on, as it was before a repetition was read.
+                        // read on behind it.
                         (Piece::Mark(b'}'), ..) => {
                             if repeated && braces == 0 {
                                 break;

@@ -1876,7 +1876,7 @@ fn a_rename_of_a_wide_name_beside_a_chain_of_others_loses_neither_start() {
 /// is no interpreter draw no line, in a source that the reader reads for the name its
 /// constant spells. A list with no such `>` draws its line under either reader. The last
 /// source starts nothing: the count of `<` and `>` alone ends its list inside the braces,
-/// ahead of a literal in parentheses, and the line that this reading draws stays.
+/// ahead of a literal in parentheses, and that reading draws its line.
 #[test]
 fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
     let ahead = "type Named<F> = <F as Tool>::Arg;\nconst NOTE: &str = \"python3 -V\";\n\n";
@@ -1902,7 +1902,8 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
     // inside its brackets, a group or two parameters among its parts, and not where it is a
     // type argument of another receiver, whose
     // constructor starts nothing. Each list holds an arrow, so the count of `<` and `>` alone
-    // finds no call behind it. That count still refuses the last call, as it did.
+    // finds no call behind it. That count refuses the last call, which holds no list behind
+    // `new`.
     let list = "::new::<fn() -> u8>(\"python3\");";
     for (receiver, drawn) in [
         ("<std::process::Command>", true),
