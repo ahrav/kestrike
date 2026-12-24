@@ -65,6 +65,8 @@ pub struct Workspace<'a> {
     pub processes: &'a [&'a OsStr],
     /// The most MiB a library test process may peak at.
     pub peak_mib: &'a Integer,
+    /// `tree_mib` bounds a library test process's tree in MiB.
+    pub tree_mib: Option<&'a Integer>,
     pub unheld_gap: UnheldGap<'a>,
 }
 
@@ -709,6 +711,7 @@ pub fn credit<'a>(
         contract_case,
         processes,
         peak_mib,
+        tree_mib,
         unheld_gap,
     } = lane.workspace;
     if workspace && !contract_passed(lane.evidence, &inputs, contract_case)? {
@@ -719,7 +722,9 @@ pub fn credit<'a>(
         );
         refusals.refuse("missing-result", reason);
     }
-    if workspace && let Some(reason) = peak_gap(lane.evidence, &inputs, processes, peak_mib)? {
+    if workspace
+        && let Some(reason) = peak_gap(lane.evidence, &inputs, processes, peak_mib, tree_mib)?
+    {
         refusals.refuse("missing-result", reason);
     }
     if job == "qemu" {

@@ -845,7 +845,7 @@ fn an_ended_key_registrant_beside_the_recorded_holder_takes_the_arm() {
     assert_eq!(card.log, UNLISTED);
     assert_eq!(card.preempted, [standby_pair().key]);
     assert!(own_bump_first(&trace), "{trace:?}");
-    let (_, _, (admitted, _), _, _, _) = restarted.into_parts();
+    let admitted = restarted.into_parts().recorded;
     assert!(
         admitted.contains(&ended) && admitted.contains(&own()),
         "{admitted:?}"
