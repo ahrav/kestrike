@@ -326,25 +326,31 @@ host's takeover refuses `Holder(Unresolved)`. The host exit parks the
 process (`Exit::Refused`, `host/recover.rs`).
 
 The park publishes a parked status as it begins and again ahead of each status period (`parked` in
-`host/incarnation.rs`; `unheld_status` in `host/recover.rs` builds the status). While the agent's last receipt of
-that status is at most `STALE_US` (3 s) old, each report of the host seals one entry of the shard from it:
+`host/incarnation.rs`; `unheld_status` in `host/recover.rs` builds the status). A report of the host seals one
+entry of the shard from that status only while the agent's last receipt of it is at most `STALE_US` (3 s) old:
 `entries.phase` `parked`, `entries.ended` `refused`, `entries.role` `owner`, a null tenure, a null serving state,
 `entries.flip` false, and a recovery part of kind `restart` that reads outcome `refused`, check `unheld` and next
-`hold`. `hold-no-holder` pages on the first report that carries that entry. The page shows that a restart of this
-host read nobody holding the reservation and parked with no device, and that the agent received the park's
-status at most 3 s before the report. It names no holder to wait for and requests nothing: no flip, no takeover
-and no replacement follows from it. Where the volume record names another shard while the shard record still
-names this host owner of the active volume, the park publishes a parked status with no entry: no report carries
-the refusal, no page fires, and that status does not age.
+`hold`. That receipt is a necessary condition of the entry. Two more causes leave the entry out of a report: a
+later status of the volume, as a successor incarnation's `Starting` status, replaces the parked status at the
+agent, and a report holds at most 128 entries (`MAX_ENTRIES` in `failover/report.rs`; `Agent::seal` in
+`host/agent.rs`). `hold-no-holder` pages on the first report that carries that entry. The page shows that a
+restart of this host read nobody holding the reservation and parked with no device, and that the agent received
+the park's status at most 3 s before the report. It names no holder to wait for and requests nothing: no flip,
+no takeover and no replacement follows from it. The page fires under another shard's name too: where the volume
+record names another shard while the shard record still names this host owner of the active volume, the park of
+a restart that refused `unheld` publishes the same status, with its entry, and that status ages as above. Read
+the volume record's shard first (step U1), and take no exit from the hold while that record names another shard.
 
 The status adds no silence to the host's health bit while the agent's last receipt of it is at most
 `RESTART_GRACE_US` (60 s) old; another process of the host can still turn the bit false. Once that receipt is
-older, as after the parked process stops, the agent reads the process silent, and the health bit reads false
+older, as after the parked process stops or where a park call and the role read behind it together outlast the
+grace, the agent reads the process silent, and the health bit reads false
 where the shard record names this host owner and a standby on another host (`healthy` in `host/agent.rs`). The
 bit is the host's, so it reads false for every shard of the host. That standby can then be nominated. A takeover
 that reaches its first Report while nobody holds refuses `Holder(Unresolved)` behind its shard-record write: the
-record then names the standby owner with no standby, that host's restart refuses `unheld` and parks, and the page
-fires for that host. Read the shard record again before step U1.
+record then names the standby owner with no standby. The page moves to that host only where its restart reaches
+its Report and refuses `unheld`: that restart parks, and the page fires for that host. Where that host's restart
+ends another way, read that host's exit and the shard record. Read the shard record again before step U1.
 
 The entry carries a null tenure, so it joins no shard of the zone and adds no class and no blocker to the shard's
 row: the row keeps the state its record gives, and reads class `silent` where that state fixes no other class and
@@ -359,12 +365,16 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
 
 - **Effect:** READ-ONLY
 - **Precondition:** `entries.recovery.check` reads `unheld` (a parked restart, whose entry reads
-  `entries.phase` `parked` with a null tenure on a report sealed at most 3 s behind the agent's last receipt of
-  the park's status), or the owner entry reads
+  `entries.phase` `parked` with a null tenure; a report carries that entry only while the agent's last receipt
+  of the park's status is at most 3 s old, and this step's Deviation names the two further causes that leave it
+  out), or the owner entry reads
   `entries.withdrawal` `unheld` with `entries.flip` false (a tenure that withdrew while serving: it stays withdrawn
   and polling with no exit, so no recovery check is set and `hold-no-holder` does not fire).
 - **Target proof:** the volume of the alarm's series is the shard record's active volume (step 2 of
-  [RB-unknown-write](RB-unknown-write.md#step-2-read-the-shard-record) shows how to read the record).
+  [RB-unknown-write](RB-unknown-write.md#step-2-read-the-shard-record) shows how to read the record). For the
+  parked restart, read that volume's record first: `kestrike-record 'volume#<volume id>'`
+  ([reading a store record](README.md#reading-a-store-record)) prints the shard it names in its `shard:` line.
+  The page fires where that line names another shard than the entry's too.
 - **Action:** read `entries.registrants` and `entries.own_records` of the entry; read the reservation's
   registrants on the device: `TBD - BLOCKS EXECUTION` (no production command reads a device's reservation). The
   two entry fields carry the judgment of a serving tenure's last Report, so the withdrawn tenure's entry holds
@@ -384,7 +394,9 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
 - **Timeout:** none.
 - **Deviation:** a holder, or a registrant outside those pairs; for a withdrawn tenure whose store reads fail
   (`entries.store.unavailable` rises), a registrant outside them is the unread case of the invariant and no
-  deviation until a poll reads the record. While the entry reads as in the Precondition,
+  deviation until a poll reads the record. For the parked restart, a volume record whose `shard:` line names
+  another shard than the entry's, or that the Target proof left unread: record the two records and escalate to
+  `{escalation_owner}`; step U2 is not taken while the volume record names another shard. While the entry reads as in the Precondition,
   it shows on the device read of this step's Action alone; a later judgment of each path can read it. A parked
   restart issues only role reads, and its park has four ends: a stop request, a changed role other than a
   retired one, a role read that unwinds, and a role read that fails on a store client that has withdrawn, which
@@ -393,9 +405,10 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
   Report and a listing read for each poll, until one retires or deposes (POST-WITHDRAWAL-POLL in
   `failover/poll.rs`), so a later poll judges a holder that appears; the rest of this Deviation reads its
   outcomes. The stop and restart of an owner process is `TBD - BLOCKS EXECUTION`. Escalate to
-  `{escalation_owner}` with the read. For the parked restart, a later report with no such entry shows that the
-  agent received no status of the park inside 3 s: its process stopped, a later incarnation's status replaced
-  it, or a role read outlasted that bound. Keep the report that carried the entry and read the shard record
+  `{escalation_owner}` with the read. For the parked restart, a later report with no such entry has one of three
+  causes: the agent's last receipt of the park's status is older than 3 s, as where its process stopped or a park
+  call and the role read behind it together outlasted that bound; a later status of the volume replaced the parked
+  status, as a successor incarnation's does; or the report held 128 entries without it. Keep the report that carried the entry and read the shard record
   again. Where its owner changed, return to step 2. Where its active volume is no longer the entry's, the entry
   states the earlier hold on that volume: keep it and return to step 1 for the active volume. Otherwise escalate
   with both, the volume retained. For the
@@ -414,7 +427,8 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
 ### Step U2: Operator exit of an unheld reservation
 
 - **Effect:** `TBD - BLOCKS EXECUTION`
-- **Precondition:** step U1 holds on two reports in a row.
+- **Precondition:** step U1 holds on two reports in a row, and the volume record that step U1 read names the
+  entry's shard.
 - **Target proof:** the shard record names this host owner of this active volume.
 - **Action:** `TBD - BLOCKS EXECUTION`. No code ends this hold and no owner ruling names the operator's exit
   (O-13). A replacement needs control-plane evidence of volume loss and runs only under
