@@ -26,24 +26,38 @@ use crate::fixture::Scratch;
 struct FakeVolumes {
     answer: Result<Vec<ListedVolume>, Unlisted>,
     calls: Vec<Zone>,
+    /// The sightings of the last call, until `sighted` takes them.
+    sighted: Vec<(VolumeId, Vec<String>)>,
+}
+
+impl FakeVolumes {
+    fn answering(answer: Result<Vec<ListedVolume>, Unlisted>) -> Self {
+        Self {
+            answer,
+            calls: Vec::new(),
+            sighted: Vec::new(),
+        }
+    }
 }
 
 impl VolumeSource for FakeVolumes {
+    /// A failed listing leaves one sighting, as the service's listing leaves the rows it read ahead of its
+    /// refusal. A run prints no line of it.
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
         self.calls.push(zone);
-        self.answer.clone()
-    }
-
-    /// A failed listing offers one sighting, as the service's listing offers the rows it read ahead of its
-    /// refusal. A run prints no line of it.
-    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
-        match self.answer {
+        self.sighted = match self.answer {
             Ok(_) => Vec::new(),
             Err(Unlisted) => {
                 let instance = "i-0000000000000000b".to_owned();
                 vec![(VolumeId::new("vol-0a").unwrap(), vec![instance])]
             }
-        }
+        };
+        self.answer.clone()
+    }
+
+    /// Takes the sightings, as the service's listing does, so a second call returns none.
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        std::mem::take(&mut self.sighted)
     }
 }
 
@@ -69,10 +83,7 @@ fn read(
     now_us: u64,
     answer: Result<Vec<ListedVolume>, Unlisted>,
 ) -> (String, u8) {
-    let mut volumes = FakeVolumes {
-        answer,
-        calls: Vec::new(),
-    };
+    let mut volumes = FakeVolumes::answering(answer);
     let mut out = Vec::new();
     let exit = report(&service.bounds, &mut volumes, || Ok(now_us), &mut out);
     assert_eq!(volumes.calls, [service.bounds.config().zone]);
@@ -178,6 +189,23 @@ fn a_failed_read_prints_incomplete_and_no_volume_line_and_ends_5() {
     let (text, code) = read(&service, NOW_US, Err(Unlisted));
     assert_eq!(text, head("incomplete", None));
     assert_eq!(code, 5);
+}
+
+/// The fake hands a failed listing's sighting out once, as the service's listing does
+/// (`VolumeSource::sighted`): the first take behind a failed call returns the one sighting and a second take
+/// returns none. A source that was not called holds none, and a whole answer leaves none.
+#[test]
+fn the_fake_volume_source_hands_a_failed_listing_s_sighting_out_once() {
+    let mut failed = FakeVolumes::answering(Err(Unlisted));
+    assert!(failed.sighted().is_empty());
+    assert_eq!(failed.volumes(Zone(1)), Err(Unlisted));
+    let instance = "i-0000000000000000b".to_owned();
+    let sighting = (VolumeId::new("vol-0a").unwrap(), vec![instance]);
+    assert_eq!(failed.sighted(), [sighting]);
+    assert!(failed.sighted().is_empty());
+    let mut whole = FakeVolumes::answering(Ok(Vec::new()));
+    assert_eq!(whole.volumes(Zone(1)), Ok(Vec::new()));
+    assert!(whole.sighted().is_empty());
 }
 
 /// The volume source gives a volume its status listing left out the status `InsufficientData`, the row this case
@@ -311,6 +339,64 @@ fn a_volume_named_in_two_forms_reads_incomplete() {
     }
 }
 
+/// A listing that names a volume in two forms is fed as no listing to a memory that a whole listing fed one tick
+/// period earlier, as the loop reads tick after tick on one memory. The earlier listing shows the volume in
+/// state `error` and starts its run. The refused listing leaves the memory no row of the volume and no health
+/// for its observation, and a whole listing behind it under the same observation number starts the run anew, so
+/// the volume reads `Impaired` there. The control feeds the same listing with the pair in one form: it continues
+/// the run, and the volume reads `Lost` behind the same whole listing. Each of the four ways in which two rows
+/// of one volume differ reads as the first does.
+#[test]
+fn a_listing_in_two_forms_behind_a_whole_one_feeds_the_memory_no_listing_and_ends_the_error_run() {
+    let scratch = Scratch::new("verdict-two-forms-fed");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    let bounds = &service.bounds;
+    let later_us = NOW_US + bounds.config().tick_us;
+    let id = VolumeId::new("vol-0a").unwrap();
+    let errored = || volume("vol-0a", ListedVolumeState::Error, VolumeStatus::Ok);
+    let other = || volume("vol-0b", ListedVolumeState::InUse, VolumeStatus::Ok);
+    // What a memory reads for the volume behind `middle`, fed as the second observation one tick period
+    // behind a whole listing, and then behind a whole listing under that same observation number.
+    let behind = |middle: Vec<ListedVolume>| {
+        let mut memory = VolumeMemory::new(bounds);
+        let whole = vec![errored(), other()];
+        let taken = volume_read(&mut memory, Ok(whole.clone()), 1, NOW_US);
+        assert_eq!(taken, Ok(whole));
+        assert_eq!(memory.health(id, 1), Some(Health::Impaired));
+        let taken = volume_read(&mut memory, Ok(middle), 2, later_us);
+        let read = (memory.listed(id, 2), memory.health(id, 2));
+        let again = volume_read(&mut memory, Ok(vec![errored()]), 2, later_us);
+        assert_eq!(again, Ok(vec![errored()]));
+        (taken, read, memory.health(id, 2))
+    };
+    let seconds = [
+        volume("vol-0a", ListedVolumeState::Error, VolumeStatus::Warning),
+        ListedVolume {
+            attachments: vec!["i-0000000000000000b".to_owned()],
+            ..errored()
+        },
+        ListedVolume {
+            units: 65,
+            ..errored()
+        },
+        ListedVolume {
+            layout: Some(bounds.config().replacement),
+            ..errored()
+        },
+    ];
+    for second in seconds {
+        let (taken, read, restarted) = behind(vec![errored(), other(), second.clone()]);
+        assert_eq!(taken, Err(Unlisted), "{second:?}");
+        assert_eq!(read, (false, None), "{second:?}");
+        assert_eq!(restarted, Some(Health::Impaired), "{second:?}");
+    }
+    let one_form = vec![errored(), other(), errored()];
+    let (taken, read, continued) = behind(one_form.clone());
+    assert_eq!(taken, Ok(one_form));
+    assert_eq!(read, (true, Some(Health::Lost)));
+    assert_eq!(continued, Some(Health::Lost));
+}
+
 /// The command's verdicts are the loop's. The loop's own volume read (`volume_read`, which feeds a listing to the
 /// volume memory in `ZoneLoop::observe`) takes one listing at the loop's first tick, and the run over that
 /// listing prints, for each volume the read returned, the health that memory holds for it: `Available`,
@@ -361,10 +447,7 @@ fn each_volume_line_carries_the_health_the_loops_volume_read_holds_for_the_volum
 fn a_boot_clock_that_fails_to_read_ends_1_with_no_line_on_its_writer_and_no_call() {
     let scratch = Scratch::new("verdict-clock");
     let service = load(&scratch.config(|_| {})).unwrap();
-    let mut volumes = FakeVolumes {
-        answer: Ok(Vec::new()),
-        calls: Vec::new(),
-    };
+    let mut volumes = FakeVolumes::answering(Ok(Vec::new()));
     let mut out = Vec::new();
     let clock = || Err(io::Error::other("no clock"));
     let exit = report(&service.bounds, &mut volumes, clock, &mut out);
@@ -399,10 +482,7 @@ fn the_exit_status_stands_when_the_writer_refuses_the_lines() {
     let scratch = Scratch::new("verdict-refusing");
     let service = load(&scratch.config(|_| {})).unwrap();
     for (answer, code) in [(Ok(Vec::new()), 0), (Err(Unlisted), 5)] {
-        let mut volumes = FakeVolumes {
-            answer,
-            calls: Vec::new(),
-        };
+        let mut volumes = FakeVolumes::answering(answer);
         let exit = report(&service.bounds, &mut volumes, || Ok(NOW_US), &mut Refusing);
         assert_eq!(exit.code(), code);
         assert_eq!(volumes.calls, [Zone(1)]);
@@ -514,10 +594,7 @@ fn a_run_creates_no_entry_at_the_configured_state_path() {
     unchanged("a complete run");
     assert_eq!(read(&service, NOW_US, Err(Unlisted)).1, 5);
     unchanged("an incomplete run");
-    let mut volumes = FakeVolumes {
-        answer: Ok(Vec::new()),
-        calls: Vec::new(),
-    };
+    let mut volumes = FakeVolumes::answering(Ok(Vec::new()));
     let clock = || Err(io::Error::other("no clock"));
     let exit = report(&service.bounds, &mut volumes, clock, &mut Vec::new());
     assert!(matches!(exit, Exit::Clock(_)), "{exit:?}");
@@ -628,7 +705,8 @@ fn the_command_line_takes_the_word_with_its_configuration() {
 /// the ones `fn init` and `fn run` reach the two by: `State` and `.state(` in the first, `aws::table` and
 /// `run::` in the second. The case finds each name in that function's body through the cut it bans the name
 /// with, so a cut that took no text fails here. No case runs `fn verdict`, whose listing calls the provider, so
-/// this one reads names; it holds neither the text of a statement nor the arms of the dispatch.
+/// this one reads names; it holds no statement's text, and
+/// `the_dispatch_hands_the_verdict_command_to_fn_verdict_alone` holds the arms of the dispatch.
 #[test]
 fn the_binary_names_neither_the_state_directory_nor_the_table_in_or_ahead_of_its_verdict() {
     let main = include_str!("main.rs");
@@ -651,4 +729,38 @@ fn the_binary_names_neither_the_state_directory_nor_the_table_in_or_ahead_of_its
         assert!(!entry.contains(name), "fn main: {name}");
         assert!(!command.contains(name), "fn verdict: {name}");
     }
+}
+
+/// The arms of the dispatch in `fn main` that hand a configuration's path on with a function: the command's
+/// variant and the function's name, in the order of the source.
+fn dispatched(main: &str) -> Vec<(&str, &str)> {
+    fn arm(line: &str) -> Option<(&str, &str)> {
+        let handed = line.trim().strip_prefix("Command::")?;
+        let (command, function) = handed.split_once(" { config } => (config, ")?;
+        Some((command, function.strip_suffix("),")?))
+    }
+    let opening = "    let (config, serve): (_, fn(&Service) -> u8) = match command {\n";
+    let (_, rest) = main.split_once(opening).expect("the dispatch");
+    let (arms, _) = rest.split_once("\n    };\n").expect("the dispatch's end");
+    arms.lines().filter_map(arm).collect()
+}
+
+/// The dispatch arm, at the binary: `fn main` hands the `verdict` command to `fn verdict` and to no other
+/// function, hands `fn verdict` no other command, names the command's variant in that one arm alone, and calls
+/// what the dispatch bound over the loaded configuration as its last statement. No case runs `fn verdict`, whose
+/// listing calls the provider, so this one reads the arms as text. The control plants `fn run` in the arm of the
+/// `verdict` command, and the same reading names it.
+#[test]
+fn the_dispatch_hands_the_verdict_command_to_fn_verdict_alone() {
+    let main = include_str!("main.rs");
+    let arms = [("Init", "init"), ("Run", "run"), ("Verdict", "verdict")];
+    assert_eq!(dispatched(main), arms);
+    assert_eq!(main.matches("Command::Verdict").count(), 1);
+    let (_, entry) = main.split_once("\nfn main() -> ExitCode {\n").unwrap();
+    let (entry, _) = entry.split_once("\n}\n").unwrap();
+    assert!(entry.ends_with("\n    ExitCode::from(serve(&service))"));
+    let arm = "Command::Verdict { config } => (config, verdict),";
+    let planted = main.replacen(arm, "Command::Verdict { config } => (config, run),", 1);
+    let wrong = [("Init", "init"), ("Run", "run"), ("Verdict", "run")];
+    assert_eq!(dispatched(&planted), wrong);
 }
