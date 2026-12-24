@@ -804,7 +804,9 @@ fn a_re_initialization_on_a_full_error_stream_returns_inside_its_watch_and_reads
             assert!(watch.arm(), "premise: the watch arms");
             let (step, attached, start) = reinitialized_over(PROBED[0]);
             let (_, other, _) = reinitialized_over(PROBED[1]);
-            assert!(!watch.disarm(), "the watch expired");
+            let expired = watch.disarm();
+            error.restored();
+            assert!(!expired, "the watch expired");
             assert_eq!(supervisor.requests(), 0);
             assert!(
                 matches!(attached, Some(PortError::Native("configure", _))),

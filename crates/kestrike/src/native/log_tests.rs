@@ -11,7 +11,9 @@
 //! Each case runs its body in a fresh child of the test executable:
 //! descriptor 2, DPDK's ops table, the process's latch and the native log
 //! streams are the process's. A case reads return values and what a reader
-//! of descriptor 2 gets, and nothing else.
+//! of descriptor 2 gets, and nothing else. It points descriptor 2 back at
+//! the child's own error stream behind the calls it holds to their return,
+//! so its assertions report there and wait on no reader.
 
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -53,12 +55,18 @@ pub(super) struct Unread {
     size: usize,
     /// The bytes the reader took so far.
     text: Vec<u8>,
+    /// The error stream the child was started with.
+    started: std::os::fd::OwnedFd,
 }
 
 impl Unread {
     /// Points descriptor 2 at a new pipe of the smallest capacity the kernel
-    /// gives, one page.
+    /// gives, one page, and keeps the error stream the child was started
+    /// with for [`restored`](Self::restored).
     pub(super) fn standard_error() -> Self {
+        use std::os::fd::AsFd;
+        let started = std::io::stderr().as_fd().try_clone_to_owned();
+        let started = started.expect("descriptor 2 is saved");
         let (read, write) = std::io::pipe().expect("a pipe");
         // SAFETY: plain descriptor calls on this child's own table; descriptor 2 is no `OwnedFd`'s.
         let size = unsafe {
@@ -76,7 +84,19 @@ impl Unread {
             read,
             size,
             text: Vec::new(),
+            started,
         }
+    }
+
+    /// Points descriptor 2 back at the error stream the child was started
+    /// with. A case calls it behind the calls it holds to their return and
+    /// ahead of its assertions, so a failed assertion's message reaches
+    /// the child's supervisor and waits on no reader. The pipe keeps what
+    /// it holds, and a destination that duplicated it goes on writing to
+    /// it.
+    pub(super) fn restored(&self) {
+        // SAFETY: both descriptors are open, and `dup2` repoints descriptor 2, which no `OwnedFd` owns.
+        assert_eq!(unsafe { libc::dup2(self.started.as_raw_fd(), 2) }, 2);
     }
 
     /// The bytes the pipe holds unread.
@@ -97,11 +117,13 @@ impl Unread {
     pub(super) fn filled_behind(&self, lines: usize) -> usize {
         let began = Instant::now();
         while self.held() != lines * REFUSED.len() {
-            assert!(
-                began.elapsed() < ARRIVAL,
-                "premise: the pipe holds {lines} refusal lines, not {} bytes",
-                self.held()
-            );
+            if began.elapsed() >= ARRIVAL {
+                self.restored();
+                panic!(
+                    "premise: the pipe holds {lines} refusal lines, not {} bytes",
+                    self.held()
+                );
+            }
             std::thread::yield_now();
         }
         // SAFETY: plain descriptor calls on this child's own table; the byte is a live one.
@@ -115,11 +137,10 @@ impl Unread {
             assert_eq!(libc::fcntl(2, libc::F_SETFL, flags), 0);
             fill
         };
-        assert_eq!(
-            fill,
-            self.size - lines * REFUSED.len(),
-            "premise: the fill takes the pipe's last byte"
-        );
+        if fill != self.size - lines * REFUSED.len() {
+            self.restored();
+            panic!("premise: the fill takes the pipe's last byte, not {fill} bytes");
+        }
         self.size
     }
 
@@ -141,10 +162,10 @@ impl Unread {
             if whole(&behind) {
                 return behind.into_owned();
             }
-            assert!(
-                began.elapsed() < ARRIVAL,
-                "the reader waited {ARRIVAL:?} and holds {behind:?}"
-            );
+            if began.elapsed() >= ARRIVAL {
+                self.restored();
+                panic!("the reader waited {ARRIVAL:?} and holds {behind:?}");
+            }
         }
     }
 }
@@ -194,6 +215,7 @@ fn a_start_with_a_full_error_stream_returns_its_refusal_and_its_line_follows_the
         let code = ops_table_filled();
         let full = error.filled_behind(1);
         let refused = Environment::initialize(&valid()).err();
+        error.restored();
         assert_eq!(refused, Some(EnvError::PreInit(code)));
         let fill = "f".repeat(full - REFUSED.len());
         let expected = format!("{REFUSED}{fill}{REFUSED}");
@@ -241,6 +263,7 @@ fn lines_past_the_queue_s_bound_are_dropped_and_their_count_stands_in_their_plac
         let full = error.filled_behind(2);
         let burst: String = (0..OFFERED).map(|line| format!("line {line}\n")).collect();
         super::env::echo(&burst);
+        error.restored();
         let mut offered = OFFERED;
         let text = loop {
             let last = format!("line {offered}\n");
@@ -290,6 +313,7 @@ fn an_spdk_line_with_a_full_error_stream_returns_and_follows_the_fill() {
         let mut id = sys::spdk_nvme_transport_id::default();
         // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
         let parsed = unsafe { sys::spdk_nvme_transport_id_parse(&raw mut id, c"traddr".as_ptr()) };
+        error.restored();
         assert_ne!(parsed, 0, "premise: SPDK refuses the transport ID");
         let text = error.read_behind(full, |text| text.ends_with(REFUSED_PARSE[1]));
         let lines: Vec<&str> = text.split_inclusive('\n').collect();
