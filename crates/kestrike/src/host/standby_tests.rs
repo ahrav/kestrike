@@ -3298,6 +3298,76 @@ fn a_takeover_that_unwinds_leaves_its_attempt_running() {
 }
 
 #[test]
+fn a_waiting_host_enrolls_and_publishes_standby_only_under_a_record_version_its_build_writes() {
+    use crate::failover::report::RecordedRole::{Standby as Listed, Unrecorded};
+    use crate::storage::store_tests::ending_at;
+    for (named, version) in [(false, 5), (true, 6)] {
+        let store = store(shard_record(), with_c());
+        fence_page_zero(&store);
+        record_d(&store);
+        designate(&store, named.then(d_host));
+        let narrow = ending_at(shard_now(&store), 0xFFFF_FFFF);
+        let wide = ending_at(narrow, (1 << 32) + 5);
+        rewrite(&store, |_| wide);
+        let bytes = store.0.borrow().current(&Key::Shard(shard())).cloned();
+        assert_eq!(bytes.unwrap().value[4..6], [0, version], "premise");
+        let registry = own_holds();
+        let link = super::Link::default();
+        let now = Cell::new(0);
+        let raw = store.clone();
+        let mut published = Vec::new();
+        let stood = stood(
+            &store,
+            &Standby {
+                link: Some(&link),
+                ..standby(d_host(), d_record(), &registry, &now)
+            },
+            &mut |period, stop| {
+                published.extend(link.status.take());
+                match period {
+                    3 => rewrite(&raw, |_| narrow),
+                    5 => rewrite(&raw, |_| wide),
+                    7 => stop.store(true, Ordering::Release),
+                    _ => {}
+                }
+                None
+            },
+            &persist_d,
+        );
+        assert_eq!(stood.exit, Some(Exit::Stopped), "format {version}");
+        let roles: Vec<_> = (published.iter())
+            .map(|status| status.entry.and_then(|entry| entry.role).unwrap())
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                Unrecorded, Unrecorded, Unrecorded, Listed, Unrecorded, Unrecorded
+            ],
+            "format {version}: the role of periods 1 to 6"
+        );
+        for period in [1, 2, 5, 6] {
+            assert_eq!(
+                stood.period(period),
+                two_reads(),
+                "format {version} period {period}: the role read alone"
+            );
+        }
+        assert_eq!(stood.persists.len(), 1, "format {version}");
+        assert_eq!(
+            writes(&stood.calls),
+            [Key::Volume(volume_id()), Key::Shard(shard())],
+            "format {version}: the one enrollment write and its shard write-back"
+        );
+        assert!(
+            stood.period(3).contains(&(true, Key::Volume(volume_id()))),
+            "format {version}: the enrollment follows the first role read of a format-{} record",
+            version - 3
+        );
+        assert!(commands(&registry).is_empty(), "format {version}");
+    }
+}
+
+#[test]
 fn a_wait_behind_an_unwound_takeover_publishes_it_running_until_a_witness_starts_the_next() {
     use crate::failover::report::{RecoveryCheck, RecoveryOutcome, RecoveryStatus};
     let store = store(shard_record(), with_c());

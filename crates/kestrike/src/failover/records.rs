@@ -378,8 +378,12 @@ impl Ancestry {
             .enumerate()
             .all(|(at, (new, old))| {
                 let extended = Some(at) == last && new.session == current && new.end > old.end;
+                let followed = kept[at + 1..]
+                    .iter()
+                    .any(|later| later.session != old.session);
                 (new.session, new.start) == (old.session, old.start)
                     && new.certified >= old.certified
+                    && (!followed || new.certified <= old.certified.max(cut))
                     && (new.end == old.end || extended)
             });
         let top = retained.last().or(prior.last());
@@ -1287,7 +1291,11 @@ impl ShardRecord {
     }
 
     pub(crate) fn storable(&self) -> bool {
-        self.format().0 <= SHARD_SUCCESSOR_MAX
+        self.version() <= SHARD_SUCCESSOR_MAX
+    }
+
+    pub(crate) fn version(&self) -> u16 {
+        self.format().0
     }
 
     /// # Errors
@@ -3282,7 +3290,8 @@ mod tests {
 
     /// The checkpoint moves only to a strictly later `(session, capture)` with a cut not lower, and the ancestry
     /// drops only the leading suffixes the new cut subsumes, keeps every other suffix's session, start and end,
-    /// raises the certified end of any kept suffix, extends only a last suffix of the current session `g·2^32 + 2E`,
+    /// raises a kept suffix's certified end past the new cut only if every later suffix belongs to the kept suffix's
+    /// session, extends only a last suffix of the current session `g·2^32 + 2E`,
     /// and appends only a suffix of the current session after every prior suffix, which may continue the current
     /// session's own suffix once a cut drops it. A deposed tenure's session neither appends nor extends.
     #[test]
@@ -3383,15 +3392,73 @@ mod tests {
             };
             assert_eq!(next.succeeds(&prior), Ok(()), "{what}");
         }
-        let uncertified = ShardRecord {
-            ancestry: chain(&[suffix(8, 90, 120, 140), suffix(10, 140, 150, 160)]),
-            ..shard
+        let ended_at = |certified: u64, follower: Option<u64>| {
+            let earlier = suffix(8, 90, certified, 140);
+            let follower = follower.map(|epoch| suffix(epoch, 140, 150, 160));
+            let suffixes: Vec<Suffix> = std::iter::once(earlier).chain(follower).collect();
+            ShardRecord {
+                ancestry: chain(&suffixes),
+                ..shard
+            }
         };
-        assert_eq!(
-            shard.succeeds(&uncertified),
-            Ok(()),
-            "a successor certifies an earlier tenure's suffix"
-        );
+        let raised_cut = |certified: u64| ShardRecord {
+            checkpoint: Some(later),
+            cut: 120,
+            ..ended_at(certified, Some(10))
+        };
+        let certified_ends = [
+            (
+                "no suffix follows",
+                ended_at(95, None),
+                ended_at(140, None),
+                Ok(()),
+            ),
+            (
+                "a suffix of the same session follows",
+                ended_at(95, Some(8)),
+                ended_at(140, Some(8)),
+                Ok(()),
+            ),
+            (
+                "a suffix of another session follows and the end stays",
+                ended_at(95, Some(10)),
+                ended_at(95, Some(10)),
+                Ok(()),
+            ),
+            (
+                "a suffix of another session follows and the end rises to the cut",
+                ended_at(95, Some(10)),
+                ended_at(100, Some(10)),
+                Ok(()),
+            ),
+            (
+                "a suffix of another session follows and the end rises past the cut",
+                ended_at(95, Some(10)),
+                ended_at(101, Some(10)),
+                Err(SuccessorRule::Ancestry),
+            ),
+            (
+                "a suffix of another session follows and the end rises to the new cut",
+                ended_at(95, Some(10)),
+                raised_cut(120),
+                Ok(()),
+            ),
+            (
+                "a suffix of another session follows and the end rises past the new cut",
+                ended_at(95, Some(10)),
+                raised_cut(121),
+                Err(SuccessorRule::Ancestry),
+            ),
+            (
+                "a suffix of another session follows an end above the cut, which rises",
+                ended_at(120, Some(10)),
+                ended_at(140, Some(10)),
+                Err(SuccessorRule::Ancestry),
+            ),
+        ];
+        for (what, prior, next, admitted) in certified_ends {
+            assert_eq!(next.succeeds(&prior), admitted, "{what}");
+        }
         let deposed = ShardRecord {
             attempts: 6,
             ..shard

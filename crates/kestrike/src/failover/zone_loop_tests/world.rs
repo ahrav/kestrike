@@ -68,6 +68,8 @@ pub(crate) struct Faults {
     pub(crate) listed: Option<ListingHook>,
     /// The sightings `VolumeSource::sighted` takes behind a volume listing that `volumes` refuses.
     pub(crate) sightings: Vec<(VolumeId, Vec<String>)>,
+    /// `InstanceSource::late` returns the first flag; `VolumeSource::late` returns the second.
+    pub(crate) late: (bool, bool),
 }
 
 /// A volume and the callback [`Faults::listed`] runs behind that volume's next attachment listing.
@@ -307,6 +309,10 @@ impl InstanceSource for World {
             false => Ok(self.instances.clone()),
         }
     }
+
+    fn late(&mut self) -> bool {
+        self.faults.late.0
+    }
 }
 
 impl VolumeSource for World {
@@ -324,6 +330,10 @@ impl VolumeSource for World {
             true => std::mem::take(&mut self.faults.sightings),
             false => Vec::new(),
         }
+    }
+
+    fn late(&mut self) -> bool {
+        self.faults.late.1
     }
 }
 
