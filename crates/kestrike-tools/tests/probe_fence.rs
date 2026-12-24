@@ -5,8 +5,8 @@
 #![cfg(target_os = "linux")]
 
 use std::ffi::OsString;
-use std::fs::{self, Permissions};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -114,13 +114,11 @@ fn tree(identity: &str, command: &str, expect: &str) -> Scratch {
             "echo 'unix user stand-in'\nexit 4\n".to_owned(),
         ),
         ("silent.sh", "echo '  '\n".to_owned()),
-        ("unformatted", "echo 'unix user stand-in'\n".to_owned()),
     ];
     for (name, text) in files {
         fs::write(top.join(name), text).expect("a file of the tree is written");
     }
-    fs::set_permissions(top.join("unformatted"), Permissions::from_mode(0o755))
-        .expect("the file is made executable");
+    crate::stand_in::executable(&top.join("unformatted"), "echo 'unix user stand-in'\n");
     scratch
 }
 
