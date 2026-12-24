@@ -252,6 +252,8 @@ impl Scene {
                 preceded_us: Some(u64::MAX),
                 // A scene's lost host stands for one whose instance ended.
                 down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
+                held_us: 0,
+                gap_us: None,
             })
             .collect();
         let shards = (self.shards.iter())
@@ -1652,6 +1654,47 @@ fn a_host_that_reports_a_held_load_s_entry_with_no_refusal_is_barred_from_no_pla
     }
 }
 
+#[test]
+fn a_predecessor_s_device_hold_behind_the_fence_s_mark_keeps_the_guard_while_the_successor_holds() {
+    let fenced = |predecessor: bool| {
+        let mut scene = guard_scene(true, predecessor);
+        let active = &mut scene.shards[0].active;
+        let (seq, _) = active.latest(host(12)).expect("host 12's entry");
+        let entry = active.events.iter_mut().find(|event| event.seq == seq);
+        let entry = entry.expect("host 12's entry");
+        entry.kind = EventKind::Ended;
+        entry.instance = entry
+            .instance
+            .or(Some(crate::failover::takeover::tests::instance_of(host(
+                12,
+            ))));
+        let era = entry.era;
+        active.push(EventKind::Detach, host(12), era).unwrap();
+        let active = &scene.shards[0].active;
+        assert_eq!(
+            active.live(host(12)),
+            None,
+            "the fence ended host 12's attach"
+        );
+        assert!(
+            active.deposed(host(12)).is_some(),
+            "the fence's mark stands"
+        );
+        scene.plan()
+    };
+    let held = fenced(true);
+    assert!(
+        guarded(&held),
+        "the deposed predecessor's device hold keeps the guard, and the plan reserves no standby for the held \
+         successor: {:?}",
+        held.steps
+    );
+    assert!(
+        !reserves(&fenced(false)).is_empty(),
+        "a deposed predecessor with no device hold leaves the guard off"
+    );
+}
+
 /// With a serving owner, a slot host that reports the device-failure hold on the shard's active volume retains its
 /// slot and counts as one in-flight unit. The hold blocks `Attach` in `Recorded` and `Designate` in `Enrolled`.
 #[test]
@@ -1873,15 +1916,19 @@ fn a_self_suspecting_standby_outranks_quorum_unreachable() {
 
 #[test]
 fn a_flip_request_at_the_current_tenure_plans_no_step() {
-    let mut scene = Scene::standby_needs(1);
-    scene.shards[0].entries = vec![owner_entry(1, |entry| entry.flip = true)];
-    let plan = scene.plan();
-    let retirement = (
-        ShardState::RetirementRequested,
-        Some(Blocker::RetirementRequested),
-    );
-    assert_eq!(state_of(&plan, 1), retirement);
-    assert!(plan.steps.is_empty());
+    use crate::failover::records::Reach;
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut scene = Scene::standby_needs(1);
+        scene.shards[0].record.reach = reach;
+        scene.shards[0].entries = vec![owner_entry(1, |entry| entry.flip = true)];
+        let plan = scene.plan();
+        let retirement = (
+            ShardState::RetirementRequested,
+            Some(Blocker::RetirementRequested),
+        );
+        assert_eq!(state_of(&plan, 1), retirement, "{reach:?}");
+        assert!(plan.steps.is_empty(), "{reach:?}: {:?}", plan.steps);
+    }
 }
 
 #[test]
@@ -2665,11 +2712,18 @@ fn only_the_owner_entry_for_the_active_volume_requests_a_flip() {
         vec![other(false), active(true)],
         vec![active(true), other(false)],
     ] {
-        let mut scene = Scene::standby_needs(1);
-        scene.shards[0].entries = entries;
-        let plan = scene.plan();
-        assert_eq!(state_of(&plan, 1), retirement);
-        assert!(plan.steps.is_empty());
+        for reach in [
+            crate::failover::records::Reach::Shared,
+            crate::failover::records::Reach::Instance,
+            crate::failover::records::Reach::Attached,
+        ] {
+            let mut scene = Scene::standby_needs(1);
+            scene.shards[0].record.reach = reach;
+            scene.shards[0].entries = entries.clone();
+            let plan = scene.plan();
+            assert_eq!(state_of(&plan, 1), retirement, "{reach:?}");
+            assert!(plan.steps.is_empty(), "{reach:?}: {:?}", plan.steps);
+        }
     }
     // The owner's entry alone requests a flip: with another host's entry for the active volume at the record's
     // tenure, ahead of the owner's entry or after it, the enrollment stays planned.
@@ -5839,9 +5893,10 @@ fn a_shard_read_failure_beside_a_read_census_keeps_the_census_and_its_in_flight_
     let read = surveyed(&mut fixture, START + 20 * S).status().clone();
     assert_eq!(read.shards[0].target, Some(slot.target()));
     assert_eq!((read.census, read.inflight), (Some(1), Some(1)));
+    surveyed(&mut fixture, START + 30 * S);
     fixture.store.schedule(Arm::Pass);
     fixture.store.schedule(Arm::Unavailable);
-    let survey = surveyed(&mut fixture, START + 30 * S);
+    let survey = surveyed(&mut fixture, START + 40 * S);
     let zone = survey.observation().zone.as_ref().unwrap();
     assert!(zone.census.is_ok() && zone.shards[0].records.is_err());
     let status = survey.status();
@@ -8820,7 +8875,7 @@ fn a_bare_slot_whose_host_cannot_take_a_new_attach_plans_no_attach_record() {
         scene.reports.get_mut(&16).unwrap().host.build.era = crate::failover::records::MIN_ERA - 1;
     };
     let shown = |scene: &mut Scene| {
-        scene.volumes = vec![listed(volume(1), &[16])];
+        scene.volumes = vec![listed(volume(1), &[OWNER, 16])];
     };
     let records_attach = |plan: &Plan, at: u64| {
         (plan.steps.iter())
@@ -8829,6 +8884,10 @@ fn a_bare_slot_whose_host_cannot_take_a_new_attach_plans_no_attach_record() {
     let open = scene(12, &|scene| {
         below(scene);
         shown(scene);
+        let active = &mut scene.shards[0].active;
+        let seq = active.live(host(OWNER)).unwrap();
+        let entry = active.events.iter_mut().find(|event| event.seq == seq);
+        entry.unwrap().instance = Some(instance(OWNER));
     })
     .plan();
     assert!(records_attach(&open, 12), "{:?}", open.steps);

@@ -377,6 +377,15 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     assert_eq!((shard.reads, shard.writes), ((2, 4), (2, 4)));
     assert_eq!(
         (
+            records::WIDE_SHARD_VERSION,
+            records::WIDE_STANDBY_VERSION,
+            records::WIDE_SINGLE_REACH_VERSION,
+        ),
+        (5, 6, 7),
+        "one wide version for each record length, each above the declared ranges"
+    );
+    assert_eq!(
+        (
             records::SHARD_VERSION,
             records::STANDBY_VERSION,
             records::SINGLE_REACH_VERSION,
@@ -506,6 +515,109 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
         ),
     ] {
         assert_eq!(compatible(&present, &target), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_writer_of_a_wide_shard_version_is_refused_beside_this_build_and_admitted_beside_a_reader_of_them()
+ {
+    let current = FormatSet::current();
+    let with_shard = |reads, writes| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::ShardRecord.position()] = Versions { reads, writes };
+        FormatSet::new(rows).unwrap()
+    };
+    let landed = with_shard((2, 4), (2, 4));
+    let reader = with_shard((2, 7), (2, 4));
+    let writer = with_shard((2, 7), (2, 7));
+    assert_eq!(
+        current, landed,
+        "this build declares the landed build's row: reads and writes of 2 to 4"
+    );
+    let unread = Family::ShardRecord;
+    for top in [5, 6, 7] {
+        let writes = with_shard((2, top), (2, top));
+        assert_eq!(
+            compatible(&current, &writes),
+            Err(FormatRefusal::PresentReads(unread)),
+            "a writer of versions up to {top} over this build"
+        );
+        assert_eq!(
+            compatible(&writes, &current),
+            Err(FormatRefusal::TargetReads(unread)),
+            "a writer of versions up to {top} rolled back to this build"
+        );
+    }
+    assert_eq!(
+        (compatible(&landed, &current), compatible(&current, &landed)),
+        (Ok(()), Ok(())),
+        "this build beside the landed build, in both orders"
+    );
+    let cases = [
+        (
+            "this build beside the landed build",
+            landed,
+            current,
+            Ok(()),
+        ),
+        (
+            "a reader of the wide versions over this build",
+            current,
+            reader,
+            Ok(()),
+        ),
+        (
+            "a writer of the wide versions over this build",
+            current,
+            writer,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the reader rolled back to this build",
+            reader,
+            current,
+            Ok(()),
+        ),
+        ("the reader beside itself", reader, reader, Ok(())),
+        ("the writer over the reader", reader, writer, Ok(())),
+        (
+            "the writer rolled back to this build",
+            writer,
+            current,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+        (
+            "the writer rolled back to the reader",
+            writer,
+            reader,
+            Ok(()),
+        ),
+        ("the writer beside itself", writer, writer, Ok(())),
+    ];
+    for (id, (what, present, target, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(id as u64 + 2, NEW);
+        release.formats = vec![(OLD, present), (NEW, target)];
+        let command = Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        };
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        let decision = match expected {
+            Ok(()) => Decision::Accepted,
+            Err(_) => Decision::Refused(Reason::Incompatible),
+        };
+        assert_eq!(outcome.decisions, [decision], "{what}");
+        assert_eq!(outcome.admitted.is_empty(), expected.is_err(), "{what}");
     }
 }
 
