@@ -205,9 +205,9 @@ fn a_changed_prepare_to_a_failed_row_with_a_shape_conflicts_and_the_error_still_
 /// An upload cancelled while its writes are held, whose PUT ERROR a full
 /// reply ring dropped, still drains under its binding. Each changed PREPARE
 /// draws `ConflictingRequest` and keeps that binding and the draining
-/// record; the original PREPARE then replays `Cancelled` under the serial
-/// that PREPARE carried, which frees the binding once sent, and the fill
-/// drains when its writes return.
+/// record; the original PREPARE then replays `Cancelled` under the request,
+/// the key and the serial that PREPARE carried, which frees the binding
+/// once sent, and the fill drains when its writes return.
 #[test]
 fn a_changed_prepare_to_a_draining_failed_row_conflicts_and_keeps_the_binding() {
     scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
@@ -270,8 +270,9 @@ fn a_changed_prepare_to_a_draining_failed_row_conflicts_and_keeps_the_binding() 
             "the matching duplicate recovers the original terminal"
         );
         assert_eq!(
-            replay.allocation, original.allocation,
-            "the replayed terminal names the serial its PREPARE carried"
+            (replay.request, replay.key, replay.allocation),
+            (original.request, original.key, original.allocation),
+            "the replayed terminal names the request, the key and the serial its PREPARE carried"
         );
         assert!(
             !slot_bound(&scene, 1),
