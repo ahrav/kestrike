@@ -2957,3 +2957,45 @@ fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion()
     drop((buffers, held));
     assert!(arena.release().is_ok());
 }
+
+/// Each length takes sixty-four media in a row on one thread, so an allocator that hands a later medium an
+/// earlier one's block hands it that medium's bytes. The first twenty-four read and write a byte at each end
+/// and one in the middle and nothing else, so each later one of them meets a block with a few resident pages:
+/// the discarded road, with a byte ahead of the first whole page and one behind the last. The others read every
+/// byte, which makes every page resident, and write every byte or a byte on each side of every page boundary:
+/// the written road, through two runs of it that end in a discard. The lengths lie under the discard floor, at
+/// it, one byte past it, at the fixture's media, and at a length that ends inside a page.
+#[test]
+fn fresh_media_reads_as_zeros_whatever_earlier_media_held() {
+    for capacity in [4096_u64, 1 << 20, (1 << 20) + 1, 1 << 22, (1 << 22) + 4097] {
+        for round in 0..64 {
+            let media = super::sim::media(capacity);
+            let mut bytes = media.borrow_mut();
+            assert_eq!(bytes.len() as u64, capacity);
+            let last = bytes.len() - 1;
+            if round < 24 {
+                for at in [0, last / 2, last] {
+                    assert_eq!(
+                        bytes[at], 0,
+                        "byte {at} of medium {round} of {capacity} bytes is an earlier medium's"
+                    );
+                    bytes[at] = 0x3C;
+                }
+                continue;
+            }
+            assert_eq!(
+                bytes.iter().position(|&byte| byte != 0),
+                None,
+                "medium {round} of {capacity} bytes holds a byte an earlier medium wrote"
+            );
+            if round % 3 == 0 {
+                bytes.fill(0xA5);
+            } else {
+                for at in (0..=last).step_by(4096).chain([last]) {
+                    bytes[at] = 0x5A;
+                    bytes[at.saturating_sub(1)] = 0x5A;
+                }
+            }
+        }
+    }
+}
