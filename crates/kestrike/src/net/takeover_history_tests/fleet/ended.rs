@@ -16,16 +16,46 @@ pub(crate) enum Ended {
     Unheld,
 }
 
+/// A host crash's effect on the host's registrations in the cells' reservation tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Boot {
+    /// The crash removes the host's registrations.
+    Crash,
+    /// The host's registrations stand through the crash.
+    Kept,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Case {
     pub(crate) ended: Option<Ended>,
     pub(crate) detach: Option<(usize, u64)>,
+    /// With `detach`, the event ends the owner's registration. The owner's attachment, device and process remain
+    /// live.
+    pub(crate) live: bool,
+    /// When `boot` is `Some`, the first host crash marks the event. Every host crash applies the selected `Boot`
+    /// behavior.
+    pub(crate) boot: Option<Boot>,
+    pub(crate) handed: bool,
+    /// The restart grace of every host agent, in rounds.
+    pub(crate) grace: Option<u64>,
+    /// The number of rounds the crashed host stays down in the restart scenario.
+    pub(crate) down: Option<u64>,
+    /// The member the restart scenario crashes.
+    pub(crate) member: Option<usize>,
+    pub(crate) plain: bool,
     pub(crate) observe: u64,
     pub(crate) silent: bool,
     pub(crate) armed: Option<u64>,
+    /// The round of the event.
+    pub(crate) event: Option<u64>,
     pub(crate) done: Option<u64>,
     pub(crate) removed: Vec<(usize, bool)>,
     pub(crate) target: Option<(VolumeId, Host)>,
+    /// Each entry has the form `(cell, owner, attempts, round)`.
+    pub(crate) owners: Vec<(usize, u64, u32, u64)>,
+    /// Each cell's count of rounds with no live endpoint.
+    pub(crate) not_live: Vec<u32>,
+    pub(crate) flips: Vec<usize>,
     pub(crate) tables: Vec<String>,
     pub(crate) trace: Vec<String>,
     pub(crate) last: String,
@@ -33,6 +63,15 @@ pub(crate) struct Case {
 
 thread_local! {
     pub(crate) static CASE: RefCell<Option<Case>> = const { RefCell::new(None) };
+}
+
+impl Case {
+    fn begin(&mut self, round: u64, cells: usize) {
+        self.event = Some(round);
+        self.done = Some(round.saturating_add(self.observe));
+        self.not_live = vec![0; cells];
+        self.flips = vec![0; cells];
+    }
 }
 
 fn with<T>(read: impl FnOnce(&mut Case) -> T) -> Option<T> {
@@ -45,6 +84,23 @@ pub(super) fn absent(volume: VolumeId, host: Host) -> bool {
 
 pub(super) fn silent() -> bool {
     with(|case| case.silent).unwrap_or(false)
+}
+
+pub(super) fn down() -> Option<u64> {
+    with(|case| case.down).flatten()
+}
+
+pub(super) fn member() -> Option<usize> {
+    with(|case| case.member).flatten()
+}
+
+pub(super) fn plain() -> bool {
+    with(|case| case.plain).unwrap_or(false)
+}
+
+pub(super) fn grace() -> Option<u64> {
+    let rounds = with(|case| case.grace).flatten()?;
+    rounds.checked_mul(super::ROUND_US)
 }
 
 fn pairs_of(cell: &Cell, member: usize) -> Vec<Pair> {
@@ -112,11 +168,68 @@ impl Fleet<'_> {
         done.unwrap_or(false)
     }
 
+    pub(super) fn ended_boot(&mut self, member: usize) {
+        let Some(form) = with(|case| case.boot).flatten() else {
+            return;
+        };
+        let (round, cells) = (self.round, self.cells.len());
+        let mut removed = Vec::new();
+        if form == Boot::Crash {
+            for (at, cell) in self.cells.iter().enumerate() {
+                if let Some(held) = release(cell, &pairs_of(cell, member), Ended::Removed) {
+                    removed.push((at, held));
+                }
+            }
+        }
+        with(|case| {
+            case.trace.push(format!(
+                "round {round}: host {member} crashed, removed {removed:?}"
+            ));
+            case.removed.extend(removed);
+            if case.event.is_none() {
+                case.armed.get_or_insert(round);
+                case.begin(round, cells);
+            }
+        });
+    }
+
+    fn ended_handed(&mut self) {
+        if with(|case| case.handed && case.event.is_none()) != Some(true) {
+            return;
+        }
+        let Some((shard, from, to)) = self.waves.first_transfer() else {
+            return;
+        };
+        let handed = |at: &usize| self.cells[*at].placement.shard.get() == shard;
+        let Some(at) = (0..self.cells.len()).find(handed) else {
+            return;
+        };
+        if self.record_now(at).owner.get() != to {
+            return;
+        }
+        let (round, cells) = (self.round, self.cells.len());
+        let outgoing = self.member_of(crate::failover::sim::host(from));
+        let cell = &self.cells[at];
+        let held =
+            outgoing.and_then(|member| release(cell, &pairs_of(cell, member), Ended::Removed));
+        let table = table_of(cell, self.topology.members.len());
+        with(|case| {
+            case.trace.push(format!(
+                "round {round}: transfer committed, the outgoing host booted, removed {held:?}, table {table}"
+            ));
+            case.removed = held.map(|held| (at, held)).into_iter().collect();
+            case.begin(round, cells);
+        });
+    }
+
     fn ended_event(&mut self, live: &Live<'_>, round: u64) {
+        if with(|case| case.boot.is_some() || case.handed) == Some(true) {
+            return;
+        }
         let Some((detach, ended)) = with(|case| (case.detach, case.ended)) else {
             return;
         };
-        let members = self.topology.members.len();
+        let (members, cells) = (self.topology.members.len(), self.cells.len());
         match detach {
             None => {
                 if self.hosts[0].up == Up::Running {
@@ -134,7 +247,7 @@ impl Fleet<'_> {
                     case.trace
                         .push(format!("round {round}: host 0 lost, removed {removed:?}"));
                     case.removed = removed;
-                    case.done = Some(round + case.observe);
+                    case.begin(round, cells);
                 });
             }
             Some((at, lead)) => {
@@ -144,6 +257,18 @@ impl Fleet<'_> {
                 }
                 let member = self.cells[at].placement.owner;
                 let (volume, pair) = (self.cells[at].placement.volume, self.cells[at].pair);
+                if with(|case| case.live) == Some(true) {
+                    let held = ended.and_then(|form| release(&self.cells[at], &[pair], form));
+                    let table = table_of(&self.cells[at], members);
+                    with(|case| {
+                        case.trace.push(format!(
+                            "round {round}: the registration of member {member} ended, removed {held:?}, table {table}"
+                        ));
+                        case.removed = held.map(|held| (at, held)).into_iter().collect();
+                        case.begin(round, cells);
+                    });
+                    return;
+                }
                 let of = self.topology.members[member];
                 let zone = self.zone_of(at);
                 let double = self.double(zone).expect("the case's zone double");
@@ -161,7 +286,7 @@ impl Fleet<'_> {
                     ));
                     case.removed = held.map(|held| (at, held)).into_iter().collect();
                     case.target = Some((volume, of.host));
-                    case.done = Some(round + case.observe);
+                    case.begin(round, cells);
                 });
             }
         }
@@ -178,9 +303,10 @@ impl Fleet<'_> {
             }
             with(|case| case.armed = Some(round));
         }
-        if with(|case| case.done.is_none()) == Some(true) {
+        if with(|case| case.event.is_none()) == Some(true) {
             self.ended_event(live, round);
         }
+        self.ended_handed();
         let members = self.topology.members.len();
         let ups: String = (self.hosts.iter())
             .map(|host| match host.up {
@@ -189,7 +315,7 @@ impl Fleet<'_> {
                 Up::Down => 'd',
             })
             .collect();
-        let (mut parts, mut tables) = (Vec::new(), Vec::new());
+        let (mut parts, mut tables, mut read) = (Vec::new(), Vec::new(), Vec::new());
         for (cell, serving) in live.iter().enumerate().take(self.cells.len()) {
             let record = self.record_now(cell);
             let serving = serving.as_ref();
@@ -212,11 +338,21 @@ impl Fleet<'_> {
                 record.standby.map(Host::get),
             ));
             tables.push(table);
+            let owner = (record.owner.get(), record.attempts);
+            read.push((owner, stands && ready, requests));
         }
         let line = format!("hosts {ups} | {}", parts.join(" "));
         with(|case| {
             if case.done.is_some_and(|done| round < done) {
                 case.tables = tables;
+                for (cell, &((owner, tries), live, requests)) in read.iter().enumerate() {
+                    let mut seen = case.owners.iter();
+                    if !seen.any(|&(of, host, at, _)| (of, host, at) == (cell, owner, tries)) {
+                        case.owners.push((cell, owner, tries, round));
+                    }
+                    case.not_live[cell] = case.not_live[cell].saturating_add(u32::from(!live));
+                    case.flips[cell] = requests;
+                }
             }
             if case.last != line {
                 case.trace.push(format!("round {round}: {line}"));
