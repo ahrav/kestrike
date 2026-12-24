@@ -9,7 +9,7 @@
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
 | Entry conditions | A device alarm fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`; `{store_read_role}`; for step G3, read access to the image, which `{escalation_provider}` grants. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`; `{store_read_role}`; for step G3, read access to the image, granted with its handover. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -143,21 +143,27 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Effect:** READ-ONLY
 - **Precondition:** the `read-defect` row's escalation has handed over an image: a volume made from a snapshot
   of the volume, or the volume itself once `kestrike-bind` has released it. A bound volume has no block device.
-  Nothing writes the image while this step runs. With no image, record that and stop: this step makes none.
-- **Target proof:** the handover names the image's source volume, and it is the volume the alarm's series
-  names. With no such record, stop.
-- **Action:** `kestrike-inspect --image <image>`; keep the report, standard error and the exit status.
+  The handover says what keeps the image unwritten while this step runs. With no image or no such word, record
+  that and stop: this step makes none.
+- **Target proof:** the handover names the image and its source volume, and the source is the volume the
+  alarm's series names. Ahead of each scan the path is that image: for a volume, the serial of its controller
+  under `/sys/class/nvme/` reads the handed-over volume's id without its hyphen; for a file, the handover's
+  record of it. With a link missing or differing, stop.
+- **Action:** `kestrike-inspect --image <image>`, run alone, with each stream sent to a new file outside the
+  image; keep both files, the status the shell reports behind the scan and the inspector's SHA-256.
 - **Expected invariant:** the image keeps its bytes. A complete report ends with the lines `scanned`, `roots:`,
   `unseen:`, `authority:` and `mapper:`, and `failed:` ahead of `authority:` where a record failed.
 - **Timeout:** none; the scan's time grows with the image, and output that lacks the closing lines is no report.
 - **Deviation:** by the exit status. Exit 1 with a `failed` verdict on a `record at` line: that record's bytes
   fail the check the words name; by the `failed:` line it can be a record the cache freed, which the scan
   cannot tell from a damaged record in service. Exit 1 with `0 records found`, or with no `whole block` on the
-  `roots:` line: check the target proof again; a `roots:` line that names a version of another encoding asks
-  for the inspector of the build that serves the volume. Exit 0: every record found is valid, and the `roots:`
-  line says what the root slots read; the rise stands, and the `unseen:` line names what the scan does not
-  find. Exit 2: no report stands; standard error names the error. Give what the step kept to the escalation.
-- **Retry or reconcile:** the scan may repeat. Two complete reports of one unwritten image under one build
-  differ in no line but `image`; a later capture of the volume is the escalation's to compare.
+  `roots:` line: check the target proof again. Exit 0: every record found is valid, and the `roots:` line says
+  what the root slots read; the rise stands, and the `unseen:` line names what the scan does not find. Exit 2:
+  no report stands; keep what was written as incomplete. On any complete report, a slot of the `roots:` line
+  that names a version of another encoding, without `another role`, goes to the escalation with that version.
+  Give what the step kept to the escalation.
+- **Retry or reconcile:** the scan may repeat behind the target proof. Two complete reports of one image under
+  one inspector that differ outside the `image` line go to the escalation together; equal reports clear
+  nothing.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the report, standard error and the exit status.
+- **Evidence:** both stream files, the exit status, the inspector's SHA-256 and the target proof's readings.
