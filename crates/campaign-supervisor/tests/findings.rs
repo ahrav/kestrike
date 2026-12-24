@@ -7,6 +7,9 @@ use campaign_supervisor::record::{
 use campaign_supervisor::store::{Name, Store};
 use std::{fs, process::Command};
 
+#[path = "findings/words.rs"]
+mod words;
+
 fn text(value: &str) -> Text {
     Text::new(value).unwrap()
 }

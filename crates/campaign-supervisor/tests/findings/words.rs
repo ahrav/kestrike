@@ -1,5 +1,3 @@
-#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
-
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -34,9 +32,9 @@ const ROUTES: [&str; 5] = [
     "admission-probe",
 ];
 
-struct Scratch(PathBuf);
+struct Fresh(PathBuf);
 
-impl Scratch {
+impl Fresh {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
@@ -52,7 +50,7 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Fresh {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
@@ -106,7 +104,7 @@ fn the_command_list_answers_help_at_exit_0_and_no_command_at_exit_2() {
 
 #[test]
 fn a_state_path_with_no_directory_is_refused_and_nothing_is_made() {
-    let scratch = Scratch::new();
+    let scratch = Fresh::new();
     let asset = "a".repeat(64);
     let absent = scratch.0.join("no/such/state");
     let path = absent.to_str().expect("the scratch path is UTF-8");
@@ -242,7 +240,7 @@ fn a_state_path_with_no_directory_is_refused_and_nothing_is_made() {
 
 const SWEEP: &str = r#"{"build":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","campaign":"host","counts":{},"archive":"kept","profiles":{"upload":{"next":5,"runs":5,"pass":5,"uncredited":{},"suspects":0,"replays":0,"turns":0,"operations":0,"decisions":0,"faults_delivered":0,"active_us":0,"skipped_s":0,"skipped_us":0,"busy_us":0,"history":false}},"elapsed_ms":7000}"#;
 
-fn swept(scratch: &Scratch) -> String {
+fn swept(scratch: &Fresh) -> String {
     let root = scratch.0.join("root");
     fs::DirBuilder::new()
         .mode(0o700)
@@ -264,7 +262,7 @@ fn lines(root: &str) -> Vec<Vec<&str>> {
 
 #[test]
 fn a_full_device_at_standard_output_is_told_and_exits_4() {
-    let scratch = Scratch::new();
+    let scratch = Fresh::new();
     let root = swept(&scratch);
     let whole = campaign(&["sweep-status", "--root", &root]);
     assert_eq!(whole.status.code(), Some(0), "{}", text(&whole.stderr));
@@ -292,7 +290,7 @@ fn a_full_device_at_standard_output_is_told_and_exits_4() {
 
 #[test]
 fn a_pipe_with_no_reader_at_standard_output_is_told_and_exits_4() {
-    let scratch = Scratch::new();
+    let scratch = Fresh::new();
     let root = swept(&scratch);
     for line in lines(&root) {
         let (reader, writer) = std::io::pipe().expect("a pipe opens");
@@ -315,7 +313,7 @@ fn a_pipe_with_no_reader_at_standard_output_is_told_and_exits_4() {
 
 #[test]
 fn a_refusal_with_nothing_to_print_keeps_its_status_and_names_no_stream() {
-    let scratch = Scratch::new();
+    let scratch = Fresh::new();
     let root = scratch.0.to_str().expect("the scratch path is UTF-8");
     let full = fs::OpenOptions::new()
         .write(true)
@@ -337,7 +335,7 @@ fn a_refusal_with_nothing_to_print_keeps_its_status_and_names_no_stream() {
 
 #[test]
 fn a_command_that_ends_nonzero_keeps_its_status_and_still_names_the_stream() {
-    let scratch = Scratch::new();
+    let scratch = Fresh::new();
     let artifacts = scratch.0.join("artifacts");
     let line = [
         "sim",
