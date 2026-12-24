@@ -680,10 +680,11 @@ fn bind_slip(
                  its devices; the bind reads neither its contents nor its boot"
             ),
             format!(
-                "a release restores every device the record names, so compare the record with \
-                 the devices this bind meant, as RB-bind-volume step 3 states for a volume of \
-                 kind ebs and with the owner of the host's bindings for any other bind, and keep every \
-                 other bind, release and client start off the directory from that compare until \
+                "a release of a record of this boot restores every device the record names, so \
+                 compare the record with the devices this bind meant, as RB-bind-volume step 3 \
+                 states for a volume of kind ebs and with the owner of the host's bindings for any \
+                 other bind, and keep every other bind, release and client start off the \
+                 directory from that compare until \
                  the release takes its lock; where the record names those devices and no other \
                  and their dataplane has stopped, release it with {}, and with --other-state-dir \
                  for each other owner's state directory that this command did not give; where \
@@ -2456,7 +2457,7 @@ mod tests {
                 "neither its contents nor its boot",
             ],
             &[
-                "a release restores every device the record names, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
+                "a release of a record of this boot restores every device the record names, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
                 "keep every other bind, release and client start off the directory from that compare until the release takes its lock",
                 "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b, and with --other-state-dir for each other owner's state directory that this command did not give;",
                 "where it records a binding of an earlier boot of this instance, as a reboot leaves it in a state directory that it keeps, run that same release, which clears the record where each device it names is on its kernel driver and prints cleared the record of the earlier boot, and run this bind again;",
@@ -3820,8 +3821,9 @@ mod tests {
         const EARLIER: &str = "6f2a9a1c-0000-4000-8000-000000000001";
         if std::env::var_os(REPORT_CHILD).is_some() {
             let boot = EARLIER.to_owned();
-            let cleared = Ok::<_, String>(verdict(Released::Cleared { boot }));
-            std::process::exit(i32::from(ended(cleared, [""; 0], one_pipe)))
+            let cleared = Ok(verdict(Released::Cleared { boot }));
+            let status = reported(cleared, [""; 0], &release_request(&[]), None);
+            std::process::exit(i32::from(status))
         }
         let id =
             "tests::a_release_that_cleared_prints_the_clear_s_line_on_standard_output_and_exits_0";

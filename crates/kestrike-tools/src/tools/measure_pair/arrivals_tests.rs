@@ -120,15 +120,17 @@ fn rows() -> Vec<Request> {
 
 /// The reading of [`rows`], each figure worked by hand from the stamps its text gives. The
 /// small class holds one first hit, three beside, two behind a short gap and one idle: an
-/// idle share of a sixth, which reads 0.166, rounded down. The large class holds no first hit,
-/// 197 beside, one behind a short gap and two idle, a share of 0.01, and its lags, 0 to 195
+/// idle share of a sixth of its six hits of a known form, which reads 0.166, rounded down, and
+/// its two misses stand in neither count. The large class holds no first hit,
+/// 197 beside, one behind a short gap and two idle, a share of 0.010 of 200, and its lags, 0 to 195
 /// beside 2, 5, 9 and 40, stand at 95, 193 and 195. The small fills were first tried 30 and 5
 /// microseconds behind their misses' ends and the large one 12.
 ///
 /// The case rejects a reading that counts a miss as a request in flight, under which the
 /// large hit at 20,800 arrives beside; one that reads the rows in the file's order, under
 /// which that hit stands behind its neighbour's fill; one that rounds the share to the
-/// nearest thousandth, 0.167; and one that gives a greatest value as the 99th percentile.
+/// nearest thousandth, 0.167; one that counts a miss among the successful reads of the
+/// share, 8 for the small class; and one that gives a greatest value as the 99th percentile.
 #[test]
 fn the_reading_gives_each_class_s_arrivals_by_form_with_their_share_medians_and_lags() {
     let lines = observed(&run(false, rows()));
@@ -154,14 +156,14 @@ fn the_reading_gives_each_class_s_arrivals_by_form_with_their_share_medians_and_
         hits(
             SMALL,
             [3, 2, 1, 1],
-            "idle share 0.166 of the 6 arrivals whose form is known",
+            "idle share 0.166 of the 6 successful reads whose form is known",
             ["320", "300", "450", "400"],
             "median 1, 99th percentile 7, greatest 7",
         ),
         hits(
             LARGE,
             [197, 1, 2, 0],
-            "idle share 0.01 of the 200 arrivals whose form is known",
+            "idle share 0.010 of the 200 successful reads whose form is known",
             ["6000", "6000", "5500", "none"],
             "median 95, 99th percentile 193, greatest 195",
         ),
@@ -209,17 +211,19 @@ fn stamped(fill: bool, stamps: [u64; 4], outcome: Outcome) -> Request {
 /// Which rows hold the volume, how two equal stamps are read and which stamps the two
 /// intervals take, on rows whose every figure is worked by hand from the stamps below.
 ///
-/// The fills alone decide three hits. The hit at 2,000 starts at the end of an acknowledged
-/// fill, the only row that holds ahead of it, and so arrives beside; it holds to 2,300. The
+/// The fills alone decide three hits. The hit at 2,000 starts at the microsecond at which an
+/// acknowledged fill ends, the only row that holds ahead of it: that fill has ended, so the
+/// hit arrives behind a gap of 0, a short gap, as the raw tool's reader counts it; it holds to
+/// 2,300. The
 /// hit at 4,100 stands 100 microseconds behind the end of a fill that failed at 4,000, a
 /// short gap, and holds to 4,500. The hit at 6,100 stands 100 behind the end of a refused
 /// fill, which holds nothing, and 1,600 behind 4,500: idle, to 6,350. The hit at 7,000 starts
 /// inside a GET that failed, from 6,400 to 7,500, which holds nothing, 650 behind 6,350: idle,
 /// to 7,200. Two hits start at 8,000: the one the file holds first, which ends at 8,300,
 /// stands 800 behind 7,200, idle, and the other, which ends at 8,100, starts under it,
-/// beside. So two arrive beside, with ends less starts of 300 and 100, one behind a short
-/// gap, with 400, and three idle, with 250, 200 and 300: an idle share of 0.5, and medians
-/// of 100, 400 and 250.
+/// beside. So one arrives beside, with an end less its start of 100, two behind a short
+/// gap, with 300 and 400, and three idle, with 250, 200 and 300: an idle share of 0.500 of
+/// six, and medians of 100, 300 and 250.
 ///
 /// The hit at 2,000 was intended at 1,990 and first tried at 1,995, so its start stands 10
 /// behind its intended send, the greatest lag of six, the others 0. The acknowledged fill
@@ -228,7 +232,8 @@ fn stamped(fill: bool, stamps: [u64; 4], outcome: Outcome) -> Request {
 ///
 /// The case rejects a reading in which no fill holds, one in which a refused fill holds,
 /// one in which a failed fill does not, one in which a failed GET holds, one in which a
-/// start at the greatest holding end is a gap, one that walks two rows of one start in
+/// start at the greatest holding end arrives beside that request, one that walks two rows of
+/// one start in
 /// another order than the file's, one that takes a hit's lag from its first attempt and one
 /// that takes a fill's wait from its start.
 #[test]
@@ -250,13 +255,13 @@ fn the_reading_holds_the_volume_by_outcome_and_reads_equal_stamps_and_first_atte
         hit([8_000, 8_000, 8_000, 8_300]),
         hit([8_000, 8_000, 8_000, 8_100]),
     ];
-    let hits = "steady hits of 8192 bytes: 2 arrived beside a request in flight, 1 behind a gap \
+    let hits = "steady hits of 8192 bytes: 1 arrived beside a request in flight, 2 behind a gap \
                 shorter than 250 microseconds with none in flight, 3 idle behind 250 \
                 microseconds or more with none in flight, 0 first or with an unknown \
-                predecessor; idle share 0.5 of the 6 arrivals whose form is known; median of \
-                end less start in microseconds: beside 100, short gap 400, idle 250, first or \
-                unknown none; lag of a start behind its intended time in microseconds: median \
-                0, 99th percentile 10, greatest 10";
+                predecessor; idle share 0.500 of the 6 successful reads whose form is known; \
+                median of end less start in microseconds: beside 100, short gap 300, idle 250, \
+                first or unknown none; lag of a start behind its intended time in \
+                microseconds: median 0, 99th percentile 10, greatest 10";
     let fills = "steady fills of 8192 bytes behind a miss: 3; first attempt less the miss's end \
                  in microseconds: median 10, 99th percentile 20, greatest 20";
     let expected = [hits, super::BESIDE, fills, super::COPY];
@@ -275,10 +280,10 @@ fn a_phase_whose_every_arrival_is_first_or_unknown_prints_no_share() {
     let line = "steady hits of 8192 bytes: 0 arrived beside a request in flight, 0 behind a gap \
                 shorter than 250 microseconds with none in flight, 0 idle behind 250 \
                 microseconds or more with none in flight, 1 first or with an unknown \
-                predecessor; no arrival's form is known, so no idle share is given; median of \
-                end less start in microseconds: beside none, short gap none, idle none, first \
-                or unknown 400; lag of a start behind its intended time in microseconds: \
-                median 4, 99th percentile 4, greatest 4";
+                predecessor; no successful read's form is known, so no idle share is given; \
+                median of end less start in microseconds: beside none, short gap none, idle \
+                none, first or unknown 400; lag of a start behind its intended time in \
+                microseconds: median 4, 99th percentile 4, greatest 4";
     assert_eq!(lines, [line.to_owned(), super::BESIDE.to_owned()]);
 
     let none: Vec<String> = Vec::new();
