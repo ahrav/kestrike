@@ -5338,8 +5338,10 @@ Abstractions:
 - `rearm` is enabled only while no deadline runs or the worker expired, the
   order the recovery watch keeps and a debug build asserts.
 - The drop of the watchdog, a worker thread that cannot start and a
-  containment that unwinds are omitted. The join of an expired worker is the
-  containment a latching `disarm` counts in its own step.
+  containment that unwinds are omitted. A latching `disarm` counts in its own
+  step the containment request its reading leads to. `Rearmable::disarm`
+  then joins the expired worker and returns once that containment has
+  returned, a wait the model omits.
 - `Rearmable::due`, the owner's reading of the clock under the lock between
   two stages, has no action. At or past the deadline it latches the expiry
   as the model's `disarm` does and leaves the stamp in place, and the
@@ -5347,8 +5349,10 @@ Abstractions:
   driver runs `due` ahead of every `disarm` and requires the model's states.
 - `waits` and `wait` are the count of waits the worker entered and the
   timeout of the last, which the scripted timer records. `armedAt`, `arms`,
-  `idleContained`, `early`, `rearmedExpired` and `latched` are history the
-  invariants and witnesses read; production keeps none of them.
+  `idleContained`, `early` and `rearmedExpired` are history the invariants
+  and witnesses read. `latched` holds behind the disarm whose own reading
+  expired the deadline, and every other disarm clears it. Production keeps
+  none of them.
 
 | Property | Guarantee |
 |---|---|
@@ -5356,7 +5360,7 @@ Abstractions:
 | `IdleNeverContains` | No containment request leaves a worker with no running deadline. |
 | `DeadlineFromOwnArm` | A containment request comes at least a deadline after the clock reading of the arm it ends. |
 | `ExpiredRefusesRearm` | No arm is honored after the expiry. |
-| `WorkerOutlivesDisarm` | The worker ends only by expiring, so a disarmed worker serves the next arm. |
+| `WorkerOutlivesDisarm` | The worker ends only by expiring: a disarm that latches no expiry leaves the worker to serve the next arm. |
 
 The watchdog cases, which [the watchdog family](../crates/kestrike-tools/src/quint_check/watchdog.rs) declares and the tool
 `quint-check` runs from `crates/kestrike-tools/src/quint_check/watchdog.rs`, check
@@ -5367,30 +5371,37 @@ reachability witnesses, each checked as the inverted invariant
 refused arm, a disarm before and after the expiry, a silent advance, a wake
 that leaves the worker idle, waiting, contained or already ended) and four
 further states: a wait shorter than the deadline, a second honored arm, a
-disarm that reaches the lock ahead of the worker with the clock past the
-deadline and reports the expiry by its own reading, and an idle wake with
-the clock past the deadline. Two
+disarm that reaches the lock ahead of the worker with the clock at or past
+the deadline and reports the expiry by its own reading, which a later disarm
+that reads no deadline does not reach, and an idle wake with
+the clock past the deadline. Three
 directed runs are checked with `BOUND` set to the recipe's length, each with
 its reachability case: `watchdog-run-idle-then-full-deadline` (an idle wake
 past the deadline, an arm, a partial wait, the expiry, the disarm that
-reports it and the refused arm) and `watchdog-run-disarm-then-rearm` (an
+reports it and the refused arm), `watchdog-run-disarm-then-rearm` (an
 episode that disarms in time, then a second whose disarm arrives with the
 clock past its deadline, latches the expiry with one containment and leaves
-the worker ended at the next wake).
+the worker ended at the next wake) and `watchdog-run-disarm-at-deadline` (an
+arm, a silent advance of the deadline's two ticks, the disarm whose reading
+at the deadline expires the arm with one containment, and a second disarm,
+which reports that expiry while `witnessDisarmWinsRace` is false).
 Five mutations each break the property that names the case: a worker that
 keeps running after its expiry (`ContainsAtMostOnce`), an idle worker that
 times the clock (`IdleNeverContains`), an arm that stamps reading zero
 (`DeadlineFromOwnArm`), an arm that ignores the expiry
 (`ExpiredRefusesRearm`) and a disarm that ends the worker
-(`WorkerOutlivesDisarm`). These are finite checks at the stated bounds; no
+(`WorkerOutlivesDisarm`). A sixth,
+`watchdog-mutant-disarm-reads-past-the-deadline`, expires a deadline in the
+disarm only where the clock reads past it, and fails the `runSafety` of the
+third run in the state its last action makes. These are finite checks at the stated bounds; no
 refinement mapping to the implementation is claimed.
 
 ### Replay against the rearmable worker
 
-`bash scripts/tool.sh watchdog_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes ten
-traces with `quint run --mbt`: four directed recipes
+`bash scripts/tool.sh watchdog_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes eleven
+traces with `quint run --mbt`: five directed recipes
 (`idle_then_full_deadline`, `disarm_then_rearm`, `partial_then_expiry`,
-`three_episodes`) and six traces of ten steps of the model's own `step`
+`three_episodes`, `disarm_at_deadline`) and six traces of ten steps of the model's own `step`
 under pinned seeds. They are committed under
 `crates/kestrike/src/native/watchdog_tests/replay_fixtures`, each naming
 the model's sha256, its recipe, its seed and its step count, and

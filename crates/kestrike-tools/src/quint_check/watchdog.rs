@@ -1,5 +1,4 @@
-//! Watchdog cases check `RECIPES[0]` and `RECIPES[1]` as directed runs and add one mutant for each
-//! listed invariant.
+//! Each listed invariant rejects one mutant. The deadline-boundary run rejects [`READS_PAST`].
 
 use super::dispatch::Module;
 use super::{Case, Family, Refusal, Traces, forms};
@@ -21,10 +20,17 @@ const WITNESSES: [&str; 13] = [
     "witnessDisarmWinsRace", "witnessIdlePastDeadline",
 ];
 
+/// `AT_DEADLINE` checks that expiry includes the `DEADLINE` boundary.
+const AT_DEADLINE: &str = concat!(
+    "st.expired and st.contained == 1 and st.now - st.armedAt == DEADLINE and witnessExpiredDisarm ",
+    "and not(witnessDisarmWinsRace)",
+);
+
 #[rustfmt::skip]
-const RUNS: [forms::Run; 2] = [
+const RUNS: [forms::Run; 3] = [
     (RECIPES[0], "st.expired and st.contained == 1 and witnessRefused and st.waits == 4"),
     (RECIPES[1], "st.expired and st.contained == 1 and st.latched and witnessEnded and st.arms == 2"),
+    (RECIPES[4], AT_DEADLINE),
 ];
 
 /// Each mutant's first field is the invariant that rejects it.
@@ -55,6 +61,32 @@ const MUTANTS: [(&str, &[&str], forms::Mutation); 5] = [
 /// Each named mutant's rule breaks at the first occurrence of the paired action in its recipe, before
 /// the recipe's last action.
 const KILLS: [(&str, &str); 1] = [("DeadlineFromOwnArm", "rearm")];
+
+/// A disarm that expires a running deadline only when the clock reads past it.
+const READS_PAST: forms::Mutation = (
+    "s.now - s.armed >= DEADLINE) {...woken(s)",
+    "s.now - s.armed > DEADLINE) {...woken(s)",
+);
+
+/// `READS_PAST` violates the `runSafety` condition of `RUNS[2]` after the recipe's final action, so the
+/// violating trace holds one state more than the recipe holds actions.
+///
+/// # Errors
+///
+/// A `Refusal` that names the run when `cases` holds no case of that name.
+fn reads_past(cases: &[Case]) -> Result<Case, Refusal> {
+    let ((row, recipe), _) = RUNS[2];
+    let run = format!("{FAMILY_NAME}-run-{}", row.replace('_', "-"));
+    let Some(checked) = cases.iter().find(|case| case.fields().name == run) else {
+        return Err(Refusal(format!("{FAMILY_NAME}: no run is named {run}")));
+    };
+    let name = format!("{FAMILY_NAME}-mutant-disarm-reads-past-the-deadline");
+    let trace = Some(Integer::from(recipe.len() + 1));
+    let mutant = forms::mutant(FAMILY_NAME, name, "runSafety", &[recipe], READS_PAST, trace)?;
+    let mut fields = mutant.fields().clone();
+    fields.extra.clone_from(&checked.fields().extra);
+    Case::try_from(fields)
+}
 
 /// The violating trace holds the initial state and one state for each action through the first
 /// `action` of `recipe`.
@@ -103,6 +135,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             trace,
         )?);
     }
+    cases.push(reads_past(&cases)?);
     Ok(cases)
 }
 
