@@ -618,7 +618,7 @@ fn every_composition_holds_the_chunk_length_and_the_header_version_its_volumes_w
         3,
         "the record header version that the build writes and reads: {PLANNED}"
     );
-    let soak = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery())
+    let soak = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
         .expect("the smoke configuration");
     let fixture = crate::storage::test_volume_with(1 << 20, 64, 4);
     let chunks = [
