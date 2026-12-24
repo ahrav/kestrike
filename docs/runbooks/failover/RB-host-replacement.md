@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 55 |
+| Revision | 56 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -512,7 +512,9 @@ For the shard of each role, the named host:
    later document and it runs at the second read. An `InvocationID` that differs reads as a restart: the
    documents can be the earlier run's, and the new run owes its restart read, so take the check again on two
    documents of the new run. A unit in any other state than `active` is stopping, stopped or waiting for its
-   restart, and a stopped unit keeps the `InvocationID` of its last run: the documents count for nothing, and
+   restart, and a stopped unit keeps the `InvocationID` and the exit status of its last run only where it is
+   enabled or ended `failed`; a unit that is not enabled and reads `inactive (dead)` holds neither, and its
+   last run's end stands in the journal's `Main process exited` line alone: the documents count for nothing, and
    the check is taken again once the unit reads `active`. For a shard that every survey of the last
    `debt_max_us` read, the count from the records is the most the loop charges the host: a host that this count
    leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard
