@@ -394,7 +394,8 @@ struct Left {
 ///
 /// `second` is `first` for two owners of one host, who share its device
 /// locks' directory. Another tree gives the second owner a directory of
-/// its own, as on no host two owners have.
+/// its own, as two owners have where a deployment gives each another
+/// `/run/kestrike-bind`: such owners share no route-step lock.
 fn released_at_once(first: &Tree, second: &Tree) -> Left {
     let captured = |interface: Interface| {
         (

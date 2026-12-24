@@ -308,7 +308,10 @@ aliases with no newline, and aliases with no backslash ahead of
 `altname`; names
 files in which each name stands for one value and no name spells
 another value's number, with each built-in name at its built-in value
-and each recorded name at its value through the release; and
+and each recorded name at its value through the release; one device
+lock directory, `/run/kestrike-bind`, that every release and every
+rollback of the host reaches, so that all share its entry
+`route-step.lock`; and
 mappings files that the
 bind tool alone writes. The host gate that admits a host to serve
 establishes none of them.
@@ -484,17 +487,24 @@ hold behind the other route, and replaces every other recorded route. It
 tells the ENI's routes in the host's listing by the name the ENI's link
 line gives in that same read, and writes over no route it read as
 another device's. From ahead of that read to behind its last route
-command a release holds one host-wide lock, an entry of the device lock
-directory, and so does the rollback of a failed bind: a release waits
-there while another owner's release or rollback reads and writes its
-routes, for one route read and the route commands behind it, and then
-reads the routes that owner wrote. So the route commands of two owners
-released at once write over no route the other's wrote, while each
-release runs to its end: a release that is killed while it writes its
-routes frees the lock, as does one that gives up an `ip` it could not
-reap, and the `ip` it started can still write behind another owner's
-read. A release that cannot take that lock, as where the device lock
-directory no longer passes its checks, fails at its `network` step
+command a release holds one host-wide lock, the entry `route-step.lock`
+of the device lock directory `/run/kestrike-bind`, and so does the
+rollback of a failed bind: a release waits there while another owner's
+release or rollback reads and writes its routes, for one route read and
+the route commands behind it, and then reads the routes that owner
+wrote. It waits for each holder ahead of it in turn, prints nothing
+while it waits and keeps its owner lock and its device locks that long;
+a release that is stopped and has not ended keeps the lock, and every
+other owner's release waits that long. So the route commands of two
+owners released at once write over no route the other's wrote, while
+each release runs to its end and where both reach that same entry: a
+release whose `/run/kestrike-bind` is another directory than the other
+owner's shares no lock with it. A release that is killed while it
+writes its routes frees the lock, as does one that gives up an `ip` it
+could not reap, and the `ip` it started can still write behind another
+owner's read. A release that cannot take that lock, as where the device
+lock directory no longer passes its checks or the entry has a second
+name, fails at its `network` step
 behind its addresses and before its route read, with the mappings file
 kept, and its line names `the route-step lock in <directory>` ahead of
 the error. What it can still write over, or fail on: a route

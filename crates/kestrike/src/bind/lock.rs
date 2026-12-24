@@ -99,19 +99,28 @@
 //!   the host's routes to behind its last route command
 //!   (`Binder::restore_net_at`), so a replay's route commands write over no
 //!   route that another owner's route commands wrote: of two replays at
-//!   once the second reads the first one's routes and appends beside them.
+//!   once the second reads the first one's routes and appends beside
+//!   them, where its read lists them (`HostRoutes` in `eni.rs` states what
+//!   a read can leave out).
 //!   The lock is taken last, behind the owner lock and each device lock
 //!   that its release or bind holds, and no lock is acquired under it, so
-//!   it closes no cycle. It waits, where every other lock of this module
-//!   refuses at once: a refusal would come behind the driver restores, and
-//!   would fail all releases but one where every owner of a host is
-//!   stopped at once.
+//!   it closes no cycle. Its entry is held to one name ahead of the lock
+//!   request: a second name of it can be the entry of a device lock the
+//!   caller holds, and a request on that file would wait for the caller
+//!   itself. A file mounted at the entry is the caller's to keep out, as
+//!   the directory's entries are. It waits, where every other lock of
+//!   this module refuses at once: a refusal would come behind the driver
+//!   restores, and would fail all releases but one where every owner of a
+//!   host is stopped at once.
 //!   A holder keeps it for one route read and the route commands behind
 //!   it, each `ip` run inside the tool runner's deadline and reap
-//!   (`LIMITS` in `tool.rs`), and the kernel frees it when its holder's
-//!   process ends, also where an `ip` that process started still runs:
-//!   that `ip` runs the route commands it has left outside the lock, and
-//!   the next holder can make its route read ahead of them. So can an
+//!   (`LIMITS` in `tool.rs`), and, where the step fails, the read of the
+//!   device's state. A holder that is stopped and not ended keeps the
+//!   lock, and every other owner's replay waits that long. The kernel
+//!   frees the lock when the last descriptor of its open file closes, as
+//!   at its process's end, also where an `ip` that process started still
+//!   runs: that `ip` runs the route commands it has left outside the lock,
+//!   and the next holder can make its route read ahead of them. So can an
 //!   `ip` that the tool runner gave up unreaped, whether it killed that
 //!   `ip` or no signal of its stop reached it: its replay fails and
 //!   returns, which frees the lock. The acquisition holds the directory
@@ -211,9 +220,18 @@ fn locked(file: File) -> io::Result<File> {
     Ok(file)
 }
 
-/// ROUTE-STEP: takes the lock on `file` as [`locked`] does, but waits while another open file holds it. A wait that a signal interrupts is taken up again.
+/// ROUTE-STEP: takes the lock on `file` as [`locked`] does, but waits while another open file holds it. A wait that a
+/// signal interrupts is taken up again. Ahead of the request it holds the entry to one name: a second name of the
+/// file can be the entry of a device lock this caller holds, and a request on that file would wait for the caller
+/// itself.
 fn waited(file: File) -> io::Result<File> {
     let file = regular(file)?;
+    if file.metadata()?.nlink() != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("the entry {ROUTE_STEP_LOCK} has another count of names than one"),
+        ));
+    }
     while let Err(error) = file.lock() {
         if error.kind() != io::ErrorKind::Interrupted {
             return Err(error);
@@ -679,6 +697,9 @@ impl DeviceLock {
 /// stands. Each lock of the directory takes its lock on the file this returns, so each opens its entry in the checked
 /// directory.
 ///
+/// `name` is one path component that is neither `.` nor `..`, as both callers give it: a canonical PCI address with
+/// `.lock`, and [`ROUTE_STEP_LOCK`]. The function joins `name` behind the descriptor's path and judges none of it.
+///
 /// # Errors
 ///
 /// Those [`DeviceLock::acquire`] lists from the read of `/proc/sys/kernel/overflowuid` to the entry's open, in that
@@ -737,12 +758,14 @@ impl RouteStepLock {
     /// `acquire` opens its entry, [`ROUTE_STEP_LOCK`], as [`DeviceLock::acquire`] opens a device's: in a directory
     /// held to that function's checks, with the owner of `/proc/thread-self` as the expected owner, made where it is
     /// missing, and through the checked directory's `/proc/thread-self/fd` path. The caller's duties toward `dir`,
-    /// the directories above it and the lock entry are the ones `DeviceLock::acquire` states.
+    /// the directories above it and the lock entry are the ones `DeviceLock::acquire` states, and one more: no file
+    /// is mounted at the entry. A file mounted there can be a device lock's, and the request would wait on it.
     ///
     /// # Errors
     ///
-    /// Those of [`DeviceLock::acquire`] but its `InvalidInput` and its `WouldBlock`, and an error of the lock request
-    /// other than its interruption by a signal.
+    /// Those of [`DeviceLock::acquire`] but its `InvalidInput` and its `WouldBlock`; `PermissionDenied`, ahead of
+    /// the lock request, for an opened entry that has another count of names than one; and an error of the lock
+    /// request other than its interruption by a signal.
     pub(super) fn acquire(dir: &Path) -> io::Result<Self> {
         let owner = fs::metadata("/proc/thread-self")?.uid();
         let file = waited(lock_directory_entry(dir, ROUTE_STEP_LOCK, owner)?)?;

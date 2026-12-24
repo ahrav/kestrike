@@ -32,6 +32,13 @@ type Listing = Vec<(OsString, Option<String>)>;
 /// acceptance, runs the host's network tools, solicits neighbors, opens
 /// and queries VFIO group files, and opens a namespace's block device,
 /// reads and sets its soft block size and syncs it.
+///
+/// The route read and the route commands of a replay of an ENI's network
+/// state, in a release and in a failed bind's rollback, run under the
+/// host's route-step lock (`RouteStepLock` in `lock.rs`), which the replay
+/// holds to its return. An implementation starts and waits for no other
+/// replay of that host from the runs it is asked for: that replay would
+/// wait for the lock its caller holds.
 pub trait Kernel {
     /// # Errors
     ///

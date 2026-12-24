@@ -166,6 +166,8 @@ pub enum EarlierBoot {
 #[derive(Debug)]
 pub enum BindError {
     /// An [`OwnerLock::acquire`] error, which is `WouldBlock` while a bind, release, or state-directory owner holds the owner lock, and carries [`LockOwnerRefusal`](super::LockOwnerRefusal) where the owner lock's file has another owner than the state directory; another bind, release, or driver holds a requested device's lock; or the device lock directory is a link, grants group or other users access, or has an owner other than the caller's effective user, read as the owner of `/proc/thread-self`; or another [`DeviceLock::acquire`] error, such as a failed read of `/proc/thread-self` or `AlreadyExists` for an existing non-directory entry at the lock directory path.
+    /// The host's route-step lock (`RouteStepLock` in `lock.rs`) never answers as `Lock`: it waits for its holder,
+    /// and an acquisition of it that fails is a [`Step`](Self::Step) of `network`.
     Lock(io::Error),
     /// Another owner's state directory records the device at this address.
     OtherOwner {
@@ -234,6 +236,10 @@ pub enum BindError {
     /// the group's status.
     VfioGroup(&'static str),
     /// A driver step failed; `state` is the device's actual state afterwards.
+    /// The `network` step also fails where a replay cannot take the host's
+    /// route-step lock (`RouteStepLock` in `lock.rs`), behind the addresses
+    /// and ahead of the route read: its error names the lock and its
+    /// directory.
     Step {
         step: &'static str,
         error: Option<io::Error>,
@@ -1026,6 +1032,12 @@ impl<K: Kernel> Binder<K> {
     /// driver write blocks every later bind until `release` removes it, so
     /// its removal error outranks the refusal, which the next run
     /// reproduces. `Unrestored` keeps the record for `--release`.
+    ///
+    /// A rollback that restores the ENI waits for the host's route-step
+    /// lock (`RouteStepLock` in `lock.rs`) while another owner's release or
+    /// rollback holds it, so a bind that fails can wait for another owner's
+    /// route step. Where it cannot take that lock, its `network` step's
+    /// error stands in `Unrestored`.
     pub fn bind(&self, request: &BindRequest<'_>) -> Result<Mappings, BindError> {
         self.bind_kept(request).0
     }
@@ -1669,8 +1681,6 @@ impl<K: Kernel> Binder<K> {
                 .map_err(failed)
         };
         ahead.iter().try_for_each(run)?;
-        #[cfg(test)]
-        super::replay_control::act_ahead_of("routeStepLock");
         // ROUTE-STEP: held to this function's return. A release or a rollback of another owner waits here
         // until this replay returns or its process ends, and then reads the routes this replay wrote. Its
         // addresses stand by then: the address batch above runs ahead of the lock.
@@ -1835,6 +1845,12 @@ impl<K: Kernel> Binder<K> {
     /// refusal and failure keeps the file, a failed unlink included, except
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
+    ///
+    /// A release that restores an ENI waits for the host's route-step lock
+    /// (`RouteStepLock` in `lock.rs`) while another owner's release or
+    /// rollback holds it, so it can wait for another owner's route step.
+    /// Where it cannot take that lock, it fails its `network` step with the
+    /// file kept.
     pub fn release(&self, others: &[PathBuf]) -> Result<(), BindError> {
         self.release_kept(others).0.map(drop)
     }
