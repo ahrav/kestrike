@@ -1316,7 +1316,9 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
 #[test]
 fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() {
     let state = Path::new("/var/lib/kestrike/client/state");
-    let page = include_str!("../../../../docs/client-host.md");
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
+    let page = std::fs::read_to_string(&page)
+        .unwrap_or_else(|error| panic!("{}: {error}", page.display()));
     let unit = page
         .lines()
         .find_map(|line| line.strip_prefix("ExecStart="));
