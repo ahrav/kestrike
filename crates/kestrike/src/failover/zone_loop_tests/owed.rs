@@ -224,12 +224,7 @@ enum Alternates {
 #[test]
 fn a_failing_owed_write_yields_its_write_while_its_volume_s_row_alternates() {
     for alternates in [Alternates::Attachment, Alternates::Health] {
-        let mut config = config_of(8);
-        config.writes_per_tick = 1;
-        config.replacements_inflight_max = 2;
-        let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
-        cell.run_until(400, Cell::designated);
-        let before = [cell.shard(1), cell.shard(2)];
+        let (mut cell, before) = two_shards_at_one_write();
         let layout = cell.bounds.config().replacement;
         open_with(&mut cell, &before[0], layout, true);
         cell.fixture.world.volume(before[0].active, error());
@@ -441,12 +436,7 @@ enum Since {
 fn an_owed_step_that_its_receipt_read_stops_leaves_the_tick_s_write_to_the_next_shard() {
     let mut rows = Vec::new();
     for since in [Since::Unchanged, Since::Moved, Since::Unread] {
-        let mut config = config_of(8);
-        config.writes_per_tick = 1;
-        config.replacements_inflight_max = 2;
-        let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
-        cell.run_until(400, Cell::designated);
-        let before = [cell.shard(1), cell.shard(2)];
+        let (mut cell, before) = two_shards_at_one_write();
         let layout = cell.bounds.config().replacement;
         open_with(&mut cell, &before[0], layout, true);
         cell.fixture.world.volume(before[0].active, error());
@@ -609,7 +599,7 @@ fn witnessed_beside(
     cell: &mut Cell,
     first: VolumeId,
     numbers: Range<usize>,
-) -> Vec<(Shard, VolumeId, Retired)> {
+) -> Vec<(Shard, Owing)> {
     let (record, retired) = (cell.shard(1), record_of(cell, first));
     assert_eq!(retired.state, VolumeState::Retired);
     let held = receipt(cell, 1).unwrap();
@@ -644,7 +634,7 @@ fn witnessed_beside(
     let mut minter = Reconciler::new(reconciler_client(&scratch));
     let mut beside = Vec::new();
     for (own, request) in &requests {
-        let owing = Owing {
+        let mut entry = || Owing {
             request: Request {
                 shard: *own,
                 ..held.request
@@ -653,9 +643,8 @@ fn witnessed_beside(
             volume: request.volume,
             retired: Some(minter.retire_spare(*own, request).unwrap()),
         };
-        assert!(cell.zone.owed.insert(*own, owing).is_none());
-        let witness = minter.retire_spare(*own, request).unwrap();
-        beside.push((*own, request.volume, witness));
+        assert!(cell.zone.owed.insert(*own, entry()).is_none());
+        beside.push((*own, entry()));
     }
     relist(cell, |shards| {
         let listed = shards[0];
@@ -668,11 +657,14 @@ fn witnessed_beside(
     beside
 }
 
-fn witnessed(cell: &Cell, beside: &[(Shard, VolumeId, Retired)]) -> usize {
-    let holds = |(shard, volume, witness): &&(Shard, VolumeId, Retired)| {
+fn witnessed(cell: &Cell, beside: &[(Shard, Owing)]) -> usize {
+    fn fields(owing: &Owing) -> (Request, u32, VolumeId, Option<&Retired>) {
+        let retired = owing.retired.as_ref();
+        (owing.request, owing.attempt, owing.volume, retired)
+    }
+    let holds = |(shard, kept): &&(Shard, Owing)| {
         let owing = cell.zone.owed.get(shard);
-        owing
-            .is_some_and(|owing| owing.volume == *volume && owing.retired.as_ref() == Some(witness))
+        owing.is_some_and(|owing| fields(owing) == fields(kept))
     };
     beside.iter().filter(holds).count()
 }
@@ -707,12 +699,7 @@ fn waits_for_the_operator(cell: &mut Cell, replacement: VolumeId, ticks: usize) 
 /// shard 2 leaves.
 #[test]
 fn a_retirement_that_commits_nothing_keeps_yielding_to_another_shard_s_ready_write() {
-    let mut config = config_of(8);
-    config.writes_per_tick = 1;
-    config.replacements_inflight_max = 2;
-    let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
-    cell.run_until(400, Cell::designated);
-    let before = [cell.shard(1), cell.shard(2)];
+    let (mut cell, before) = two_shards_at_one_write();
     let layout = cell.bounds.config().replacement;
     open_with(&mut cell, &before[0], layout, true);
     cell.fixture.world.volume(before[0].active, error());

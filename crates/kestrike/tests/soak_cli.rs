@@ -643,6 +643,7 @@ fn capped(command: &mut Command, dir: &Path, name: &str) -> (std::process::ExitS
 #[test]
 fn usage_and_setup_errors_still_exit_2_when_standard_error_hits_the_file_size_limit() {
     use std::os::unix::process::ExitStatusExt;
+    const PART: u64 = 8;
     let dir = scratch("capped-standard-error");
     let mut shell = Command::new("/bin/sh");
     shell.args(["-c", "echo line >&2"]).env_clear();
@@ -677,6 +678,21 @@ fn usage_and_setup_errors_still_exit_2_when_standard_error_hits_the_file_size_li
         let (status, taken) = capped(&mut command, &dir, row);
         assert_eq!(status.code(), Some(2), "{row}: {status}");
         assert_eq!(taken, 0, "{row}: the capped file took no byte");
+        let part = dir.join(format!("{row}-part"));
+        let errors = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .unwrap();
+        let partial = file_size_limit::capped(&mut command, PART)
+            .stderr(errors)
+            .output()
+            .unwrap();
+        assert_eq!(
+            (partial.status.code(), fs::read(&part).unwrap()),
+            (Some(2), written.stderr[..PART as usize].to_vec()),
+            "{row}: under a cap of {PART} bytes the run writes its line's first bytes and keeps its status"
+        );
     }
 }
 
