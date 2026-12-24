@@ -163,11 +163,18 @@ pub(crate) fn anonymous(flags: libc::c_uint) -> io::Result<File> {
 }
 
 /// `sealed` adds the image's seals to `image` and reads them back: `Ok` means the kernel reports every one of them set.
+///
+/// Each `fcntl` call passes a third argument of the width of `unsigned long`, which musl's
+/// wrapper reads from its variable arguments for every command.
 fn sealed(image: &File) -> io::Result<()> {
+    let (added, unused) = (
+        libc::c_ulong::from(SEALS.cast_unsigned()),
+        0 as libc::c_ulong,
+    );
     // SAFETY: `image` holds its descriptor open across both calls, and `fcntl` with these commands reads and writes no memory of this process.
     let seals = unsafe {
-        match libc::fcntl(image.as_raw_fd(), libc::F_ADD_SEALS, SEALS) {
-            0 => libc::fcntl(image.as_raw_fd(), libc::F_GET_SEALS),
+        match libc::fcntl(image.as_raw_fd(), libc::F_ADD_SEALS, added) {
+            0 => libc::fcntl(image.as_raw_fd(), libc::F_GET_SEALS, unused),
             refused => refused,
         }
     };
