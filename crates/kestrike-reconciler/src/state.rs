@@ -138,6 +138,8 @@ impl LockedState {
         if !crate::file::private(&meta).map_err(StateError::Io)? {
             return Err(StateError::Shared);
         }
+        kestrike::bind::reaches_held(&within(&handle, "."), handle.as_fd())
+            .map_err(StateError::Io)?;
         match handle.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(StateError::Busy),
@@ -176,7 +178,7 @@ impl LockedState {
 
     pub fn swept(self) -> Result<State, StateError> {
         let State { path, handle } = &self.state;
-        let kept = FileLog::new(within(handle, WATERMARK))
+        let kept = FileLog::in_dir(handle.as_fd(), WATERMARK)
             .map_err(StateError::Io)?
             .swept(handle.as_fd());
         if !kept.is_empty() {
@@ -257,11 +259,11 @@ impl State {
             return Err(StateError::Uninitialized);
         }
         let log = self.file_log()?;
-        Ok(Watermarks { log, state: self })
+        Ok(Watermarks { log, _state: self })
     }
 
     fn file_log(&self) -> Result<FileLog, StateError> {
-        FileLog::new(self.at(WATERMARK)).map_err(StateError::Io)
+        FileLog::in_dir(self.handle.as_fd(), WATERMARK).map_err(StateError::Io)
     }
 }
 
@@ -269,14 +271,14 @@ impl State {
 /// descriptor, beside the [`State`] that holds that descriptor and its lock.
 pub struct Watermarks {
     log: FileLog,
-    state: State,
+    _state: State,
 }
 
 impl Watermarks {
     /// `unshared` returns [`StateError::Linked`] when the watermark entry is a regular file with more than one hard
     /// link.
     pub fn unshared(&self) -> Result<(), StateError> {
-        let entry = (self.state.at(WATERMARK).symlink_metadata()).map_err(StateError::Io)?;
+        let entry = self.log.entry().map_err(StateError::Io)?;
         match entry.is_file() && entry.nlink() > 1 {
             true => Err(StateError::Linked),
             false => Ok(()),
