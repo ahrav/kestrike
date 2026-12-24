@@ -100,7 +100,7 @@ use super::dma::{DmaPolicy, DmaReport};
 use super::ena::{EnaPort, PortError};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
-use super::pci::Function;
+use super::pci::Command;
 use super::recovery::RecoveryWatch;
 use super::registration::{
     ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, Retained,
@@ -637,12 +637,12 @@ pub(crate) trait Stages<P: Platform> {
         reason = "a refused release hands the arena back by value, as the arena's own release does"
     )]
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>>;
-    /// The network function `mappings` record, opened through its own configuration space for the bus-master clear a hosted start makes where it ends with no stop of a port proven. The bring-up calls it nowhere: its release clears a function's bus mastering through an attached port's stop alone.
+    /// The command register of the network function `mappings` record, opened through the function's `config` alone for the bus-master clear a hosted start makes where it ends with no stop of a port proven. The bring-up calls it nowhere: its release clears a function's bus mastering through an attached port's stop alone.
     ///
     /// # Errors
     ///
     /// `NotFound` for an inventory that records no network interface, and the error of the function's open.
-    fn function(&mut self, mappings: &Mappings) -> std::io::Result<Function>;
+    fn function(&mut self, mappings: &Mappings) -> std::io::Result<Command>;
     /// The environment's native log of initialization, taken once, where
     /// the stages kept it for their caller in place of its write to the
     /// process's error stream; `None` where they wrote it there or made
@@ -875,10 +875,10 @@ impl<P: Platform> Stages<P> for Native {
         arena.release()
     }
 
-    fn function(&mut self, mappings: &Mappings) -> std::io::Result<Function> {
+    fn function(&mut self, mappings: &Mappings) -> std::io::Result<Command> {
         let eni = mappings.eni.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
-        // The judged open the port's attach makes for its own handle, of the same function.
-        Function::open(&Host::system(), &eni.eni.bdf)
+        // The judgments the port's attach holds its own `config` to, at the same address; the clear needs no `reset`.
+        Command::open(&Host::system(), &eni.eni.bdf)
     }
 
     fn native_log(&mut self) -> Option<String> {

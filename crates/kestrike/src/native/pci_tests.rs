@@ -4,7 +4,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::pci::{Access, Function, attribute};
+use super::pci::{Access, Command, Function, attribute};
 use crate::bind::Host;
 
 /// A scratch function directory, an entry of the crate's checked scratch base, whose `config` is 256 bytes with the command register `command` and, when `capabilities` is `Some(flr)`, a power-management capability then a PCI Express capability whose function-level-reset bit is `flr`.
@@ -291,6 +291,39 @@ fn a_mount_at_config_is_refused_by_the_rule_of_covers() {
 #[test]
 fn a_mount_at_reset_is_refused_by_the_rule_of_covers() {
     a_mount_at_reset_refuses(Function::open);
+}
+
+/// The opener of the command register judges the function's `config` and no other entry. Under a mount that the host's mount table lists at the function's `reset`, which refuses the port's opener by the rule of covers, it gets behind that rule and is refused by its own read of the descriptor alone: the scratch host's `config` is an ordinary file. Under a mount at `config` the rule of covers refuses it as it refuses the port's opener, and [`Host::function_config`] names that one path where nothing covers it.
+///
+/// The case rejects an opener of the command register that asks the port's whole judgment: a `reset` that a mount covers would then refuse a clear that needs `config` alone.
+#[test]
+fn the_command_register_s_opener_judges_config_and_not_reset() {
+    let opened = |entry: &str| {
+        let scratch = Scratch::new(&format!(
+            "tmpfs /sys/bus/pci/devices/{BDF}/{entry} tmpfs rw 0 0\n"
+        ));
+        (Command::open(&scratch.host, BDF).map(drop)).map_err(refusal)
+    };
+    assert_eq!(opened("reset"), not_an_attribute(), "a mount at `reset`");
+    assert_eq!(opened("config"), covered(), "a mount at `config`");
+    let scratch = Scratch::new("");
+    let judged = scratch.host.function_config(BDF).map_err(refusal);
+    assert_eq!(judged, Ok(scratch.host.pci(BDF).join("config")));
+}
+
+/// A function that has no `reset` entry still takes the clear of its bus mastering through its command register, which reads the clear back, while the port's file-backed opener refuses it for the entry it lacks.
+///
+/// The case rejects a command register that opens or reads the function's `reset`.
+#[test]
+fn a_function_with_no_reset_entry_takes_the_clear_through_its_command_register() {
+    let dir = Dir::new(0x0406, Some(true));
+    fs::remove_file(dir.0.join("reset")).unwrap();
+    let whole = Function::file_backed(&dir.0).map(drop);
+    assert_eq!(whole.map_err(|e| e.kind()), Err(io::ErrorKind::NotFound));
+    let command = Command::file_backed(&dir.0).unwrap();
+    command.set_bus_master(false).unwrap();
+    assert_eq!(dir.command(), 0x0402);
+    assert_eq!(command.command().unwrap(), 0x0402);
 }
 
 /// The rule of covers answers only under a mount table it read and checked, so the port's opener refuses a function on a host whose table cannot be read, and on one whose table is malformed, each with the table's own error. The opener asks ahead of either open: the host shows no file at the function's two places, and the refusal is the table's all the same.

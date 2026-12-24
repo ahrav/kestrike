@@ -32,7 +32,7 @@ use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::hosted::{self, Counts, Given, Locked, Ran, Record, Streams};
 use super::mempool::{MempoolError, OpsState, PacketMempool, Role};
 use super::mock::{self, MockPool};
-use super::pci::{BUS_MASTER, Function};
+use super::pci::{BUS_MASTER, Command, Function};
 use super::pci_tests::Dir;
 use super::recovery::RecoveryWatch;
 use super::registration::{
@@ -875,7 +875,7 @@ impl Stages<TestPlatform> for Scripted {
         self.script.kept.take()
     }
 
-    fn function(&mut self, _: &Mappings) -> std::io::Result<Function> {
+    fn function(&mut self, _: &Mappings) -> std::io::Result<Command> {
         self.script.counted.clears.fetch_add(1, Ordering::SeqCst);
         // A removal that fails leaves the function as it stood, and the case then reads another end than the one it scripts.
         if self.script.unopenable.get() {
@@ -884,7 +884,7 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.resetless.get() {
             let _ = std::fs::remove_file(self.pci.0.join("reset"));
         }
-        Function::file_backed(&self.pci.0)
+        Command::file_backed(&self.pci.0)
     }
 }
 
