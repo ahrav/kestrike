@@ -4378,9 +4378,10 @@ counts `init` itself. Of the first state it requires each field of `st` to
 hold the value that `init` assigns, a `#map` field in any order of its rows,
 `st` to hold no other field, `turn` to be 0, the action label to be `init`,
 and the state to hold no member beside `st`, `turn` and the writer's `#meta`,
-`mbt::actionTaken` and `mbt::nondetPicks`; it names the first field, member
-or label that differs with its value, and its other checks run from the
-second state on. After every step the replay requires the replies the
+`mbt::actionTaken` and `mbt::nondetPicks`; it names the first field, `turn`
+or label that differs with its value and names alone a field or a member
+that `init` does not assign, and its comparisons with the owner run from
+the second state on. After every step the replay requires the replies the
 owner sent each peer to equal the step's recorded reply. It takes those
 replies from the datagrams on each peer's link: it keeps the ones that
 parse as PUT kinds and drops every other datagram. Each reply's kind,
@@ -4414,7 +4415,8 @@ Together the traces reach every choice of `step`, every reply of a terminal
 (`RESULT`, `Contended`, `DeviceError` and none), `Contended` at a DATA,
 `ConflictingData` at a differing DATA, `Cancelled` at a cancel and the
 successor's `RESULT` and `DeviceError`; the test asserts that set. The
-replay refuses a trace of another model text, one whose `states` or
+replay refuses a trace in which an object names a member twice, a trace of
+another model text, one whose `states` or
 `recipe` is no array, or one that holds no state or whose state count
 differs from its recorded steps plus one, before any state replays. It
 refuses there as well a number in a form the writer does not produce: an
@@ -5540,7 +5542,8 @@ references, which the device reference count shows as their sum, and its
 `issued` and `reissued` history stays inside the model. Together the traces
 reach `init`, every choice of `step`, the refusal `Exhausted` of `acquire`
 and of `post`, and every outcome of `ret` and `view`; the test asserts that
-set. The replay refuses a trace of another model text, one whose `states`
+set. The replay refuses a trace in which an object names a member twice, a
+trace of another model text, one whose `states`
 is no array, or one that holds no state or whose state count differs from
 its recorded steps plus one, before any state replays. It refuses there as
 well a number in a form the writer does not produce: an object that holds
@@ -6194,7 +6197,8 @@ recorded as `NotHeld` goes to the allocator, and the replay compares the
 allocator's refusal with the recorded outcome. The model's `held` set and
 `misplaced` history stay inside the model. Together the traces reach
 `init` and every outcome of both actions; the test asserts that set. The
-replay refuses a trace of another model text, one whose `states` or
+replay refuses a trace in which an object names a member twice, a trace of
+another model text, one whose `states` or
 `recipe` is no array, or one that holds no state or whose state count
 differs from its recorded steps plus one, before any state replays. It
 refuses there as well
