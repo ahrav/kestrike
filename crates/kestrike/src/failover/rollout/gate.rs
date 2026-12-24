@@ -88,6 +88,19 @@
 //!   `HostMoved`, and an `Abandon` of an action that is no longer unverified. It refuses every other command
 //!   with [`Reason::Inventory`]. [`Gate::deliverable`] reads both bounds on the view it is given, so a view past
 //!   one that no tick read delivers nothing.
+//! - PROVISIONAL: a transfer that explains an owner change ([`Gate::explains`]) holds that reading as provisional
+//!   ([`Admitted::provisional`]). The gate reads the transfer's row on every tick, also after an `Abandon` or a
+//!   rebuild ended the row, until the transfer verifies or a tick reads the shard under another owner than the
+//!   transfer's target or at another generation. A tick that reads the transfer refused, resumed in place or
+//!   its target's takeover ([`Latched::against`]) takes the explained change as a takeover of the shard
+//!   ([`Gate::settle`]). With no halt standing that tick latches [`Reason::Takeover`], a tick refused at the bound
+//!   of the kept baselines included (KEPT), and the transfer keeps its slot. Under a halt of another reason the
+//!   gate notes the takeover, and the latch behind the `Resume` raises it once ([`Gate::latch`]).
+//!   [`Gate::deliverable`] applies the takeover criteria to the supplied view. While a kept baseline stands
+//!   (KEPT), the gate also holds the owner and tenure that its last fitting tick read for the shard without a
+//!   takeover, and each fitting tick compares the shard's record with that owner ([`Gate::remember`]). So a
+//!   record that names a transfer's target on one tick and the baseline's host again on a later tick reads as a
+//!   takeover, and a target that bumps its own tenure reads as the same owner.
 //! - COMPLETE: a wave's install fixes the wave's membership ([`Gate::members_of`]). A shard is a member when its
 //!   owner is a listed host of the wave's color. The install reads the owner from the tick's record of the shard,
 //!   or from the shard's baseline when the tick holds no record of the shard, and adds the members a rebuild
@@ -1340,7 +1353,7 @@ pub struct Gate {
     halt: Option<Reason>,
     held_us: Option<u64>,
     owners: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
-    kept: BTreeSet<Shard>,
+    kept: BTreeMap<Shard, (Host, ShardGeneration, u32)>,
     recovered: Option<Members>,
     began: Began,
     dispatched: BTreeSet<[u8; 16]>,
@@ -1498,7 +1511,7 @@ impl Gate {
             halt: None,
             held_us: None,
             owners: BTreeMap::new(),
-            kept: BTreeSet::new(),
+            kept: BTreeMap::new(),
             recovered: None,
             began: Began::default(),
             dispatched: BTreeSet::new(),
@@ -1637,9 +1650,12 @@ impl Gate {
                     self.moves.values_mut().for_each(Move::lapse);
                 }
                 for (shard, (before, marked)) in kept {
-                    self.owners.insert(shard, before);
+                    let replaced = self.owners.insert(shard, before) != Some(before);
+                    if let Some(read) = self.kept.get_mut(&shard).filter(|_| replaced) {
+                        *read = before;
+                    }
                     if marked {
-                        self.kept.insert(shard);
+                        self.kept.entry(shard).or_insert(before);
                     }
                 }
                 for (host, id) in moves {
@@ -2230,16 +2246,30 @@ impl Gate {
 
     /// Marks the recorded owner of each shard the view omits as a kept baseline.
     fn mark(&mut self, observation: &Observation<'_>) {
-        let (owners, kept) = (&self.owners, &mut self.kept);
-        kept.extend((owners.keys()).filter(|shard| observation.shard(**shard).is_none()));
+        for (&shard, &before) in &self.owners {
+            if observation.shard(shard).is_none() {
+                self.kept.entry(shard).or_insert(before);
+            }
+        }
     }
 
     fn remember(&mut self, observation: &Observation<'_>) {
         self.mark(observation);
+        let taken = self.began.taken.as_ref();
         for fact in &observation.shards {
-            if let Some(record) = fact.record.filter(|_| !self.kept.contains(&fact.shard)) {
-                let tenure = (record.owner, record.generation, record.attempts);
-                self.owners.insert(fact.shard, tenure);
+            let Some(record) = fact.record else {
+                continue;
+            };
+            let tenure = (record.owner, record.generation, record.attempts);
+            match self.kept.get_mut(&fact.shard) {
+                Some(read) => {
+                    if taken.is_none_or(|taken| !taken.contains(&fact.shard)) {
+                        *read = tenure;
+                    }
+                }
+                None => {
+                    self.owners.insert(fact.shard, tenure);
+                }
             }
         }
     }
@@ -2280,10 +2310,11 @@ impl Gate {
         }
         self.settle(observation);
         if self.seeded && self.halt.is_none() {
-            let reason = self.passing(observation);
-            let told = reason.is_none_or(|reason| reason == Reason::Takeover);
-            let noted = told && std::mem::take(&mut self.changed);
-            self.halt = reason.or(noted.then_some(Reason::Takeover));
+            self.halt = self.passing(observation);
+            let told = self.halt.is_none_or(|reason| reason == Reason::Takeover);
+            if told && std::mem::take(&mut self.changed) {
+                self.halt = Some(Reason::Takeover);
+            }
         }
         // A refused tick records a watched row's reported takeover so resume can act on it.
         self.note(observation, &BTreeSet::new());
@@ -2469,7 +2500,7 @@ impl Gate {
             owner,
             generation,
             attempts,
-            marked: self.kept.contains(&shard),
+            marked: self.kept.contains_key(&shard),
         })
     }
 
@@ -2583,7 +2614,7 @@ impl Gate {
     }
 
     fn consume(&mut self, shard: Shard) -> bool {
-        self.kept.remove(&shard)
+        self.kept.remove(&shard).is_some()
     }
 
     /// `Gate::note` sets `changed` on the first qualifying takeover reading during a halt for a reason other than
@@ -2602,7 +2633,7 @@ impl Gate {
                 let shown = self.watched(observation).any(graded);
                 !taken.is_empty() || shown || self.ended_taken(observation)
             }
-            false => taken.iter().any(|shard| self.kept.contains(shard)),
+            false => taken.iter().any(|shard| self.kept.contains_key(shard)),
         };
     }
 
@@ -2659,7 +2690,7 @@ impl Gate {
         observation: &Observation<'_>,
         taken: &BTreeSet<Shard>,
     ) -> (usize, Option<Reason>) {
-        let marked = |fact: &ShardFact<'_>| self.kept.contains(&fact.shard);
+        let marked = |fact: &ShardFact<'_>| self.kept.contains_key(&fact.shard);
         let taken = (observation.shards.iter())
             .position(|fact| marked(fact) && taken.contains(&fact.shard));
         match taken {
@@ -2677,7 +2708,8 @@ impl Gate {
         &self,
         fact: &ShardFact<'a>,
     ) -> Option<(&'a ShardRecord, (Host, ShardGeneration, u32))> {
-        let read = (fact.record).zip(self.owners.get(&fact.shard).copied());
+        let before = (self.kept.get(&fact.shard)).or_else(|| self.owners.get(&fact.shard));
+        let read = (fact.record).zip(before.copied());
         read.filter(|(record, before)| before.0 != record.owner)
     }
 

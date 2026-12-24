@@ -2959,3 +2959,129 @@ fn a_handoff_that_completes_in_each_order_of_its_reports_halts_nothing_and_verif
         }
     }
 }
+
+#[test]
+fn a_takeover_back_to_the_source_of_an_ended_handoff_halts_behind_the_resume_beside_a_kept_baseline()
+ {
+    for kept in [true, false] {
+        let (mut world, replaced, [first, second]) = two_sent(World::new(), kept);
+        named_owner(&mut world, 3, 2);
+        let (mut standing, mut gate) = twins(&replaced, second, world.now_us);
+        world.later(1);
+        let abandon = Command::Abandon { id: first.id };
+        let on_replaced = tick(&mut standing, &mut world.clone(), vec![abandon]);
+        let on_reopened = tick(&mut gate, &mut world.clone(), Vec::new());
+        let owner = match kept {
+            true => vec![(host(1), true)],
+            false => vec![(host(3), false)],
+        };
+        assert_eq!(
+            (
+                read(&on_replaced),
+                read(&on_reopened),
+                recorded(&standing),
+                recorded(&gate),
+                pairs(&unreleased_rows(&standing)),
+                pairs(&unreleased_rows(&gate)),
+            ),
+            (
+                ALARMED,
+                ALARMED,
+                owner.clone(),
+                owner,
+                vec![(2, 2)],
+                vec![(2, 2)]
+            ),
+            "tick 5, kept {kept}: the record names host 3 owner of shard 1 two attempts above the first \
+             handoff's, and every report reads as on tick 4. The replaced gate takes an abandon of that \
+             handoff, and the gate of the reopen ticks behind a rebuild whose log leaves it out. The sent \
+             handoff explains host 3 and does not verify, so a kept baseline stays host 1"
+        );
+        named_owner(&mut world, 1, 1);
+        world.later(1);
+        let on_replaced = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
+        let on_reopened = tick(&mut gate, &mut world.clone(), vec![Command::Resume]);
+        assert_eq!(
+            (read(&on_replaced), read(&on_reopened)),
+            (TAKEOVER, TAKEOVER),
+            "tick 6, kept {kept}: the record names host 1 owner again, one attempt higher, and a resume. \
+             Host 1 took the shard back from host 3, the owner that tick 5 read"
+        );
+        world.later(1);
+        let on_replaced = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
+        let on_reopened = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (
+                read(&on_replaced),
+                read(&on_reopened),
+                standing.halt(),
+                gate.halt()
+            ),
+            (WAITING, WAITING, None, None),
+            "tick 7, kept {kept}: one further resume ends that halt, with the second handoff in flight"
+        );
+    }
+}
+
+#[test]
+fn an_ended_handoff_whose_target_then_completes_it_halts_nothing_beside_a_kept_baseline() {
+    for exit_first in [true, false] {
+        let (mut world, replaced, [first, second]) = two_sent(World::new(), true);
+        let admitted = world.entries[&shard(1)];
+        named_owner(&mut world, 3, 1);
+        let (mut standing, mut gate) = twins(&replaced, second, world.now_us);
+        world.later(1);
+        let abandon = Command::Abandon { id: first.id };
+        let on_replaced = tick(&mut standing, &mut world.clone(), vec![abandon]);
+        let on_reopened = tick(&mut gate, &mut world.clone(), Vec::new());
+        assert_eq!(
+            (
+                read(&on_replaced),
+                read(&on_reopened),
+                recorded(&standing),
+                recorded(&gate)
+            ),
+            (
+                ALARMED,
+                ALARMED,
+                vec![(host(1), true)],
+                vec![(host(1), true)]
+            ),
+            "tick 5, exit first {exit_first}: the record names host 3 owner of shard 1 at the attempt the \
+             first handoff wrote, and every report reads as on tick 4. The replaced gate takes an abandon \
+             of that handoff, and the gate of the reopen ticks behind a rebuild whose log leaves it out"
+        );
+        match exit_first {
+            true => world.departed.push((host(1), departed(admitted, first.id))),
+            false => target_recovered(&mut world),
+        }
+        world.later(1);
+        let on_replaced = tick(&mut standing, &mut world.clone(), Vec::new());
+        let on_reopened = tick(&mut gate, &mut world.clone(), Vec::new());
+        assert_eq!(
+            (read(&on_replaced), read(&on_reopened)),
+            (ALARMED, ALARMED),
+            "tick 6, exit first {exit_first}: where exit first holds, host 1 reports the handoff's exit \
+             exited behind its planned withdrawal; else the record names host 3 one attempt higher, its \
+             own bump, and host 3 reports that tenure's completed lineage recovery"
+        );
+        match exit_first {
+            true => target_recovered(&mut world),
+            false => world.departed.push((host(1), departed(admitted, first.id))),
+        }
+        world.later(1);
+        let on_replaced = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
+        let on_reopened = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(
+            (
+                read(&on_replaced),
+                read(&on_reopened),
+                standing.halt(),
+                gate.halt()
+            ),
+            (WAITING, WAITING, None, None),
+            "tick 7, exit first {exit_first}: the other of the two reports shows, and a resume. Host 3 \
+             owns the shard by the handoff, on the tick that read it first and on each tick behind it"
+        );
+    }
+}
