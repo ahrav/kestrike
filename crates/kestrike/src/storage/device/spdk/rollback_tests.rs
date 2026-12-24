@@ -479,4 +479,15 @@ fn a_null_connect_keeps_the_address_the_lock_and_a_lease_only_where_the_library_
         let released = refused(row, &format!("0000:5c:1a.{index}"), CONFIG, unconnected);
         assert_eq!(released, left(false), "{kind:?}");
     }
+    let counted = |keeps: bool| {
+        move |script: &mut Script| {
+            script.controller = None;
+            script.keeps = keeps;
+            script.kept = 1;
+        }
+    };
+    let released = refused(0, "0000:5c:1b.0", CONFIG, counted(false));
+    assert_eq!(released, left(false), "a count that stands at 1");
+    let kept = refused(0, "0000:5c:1b.1", CONFIG, counted(true));
+    assert_eq!(kept, left(true), "a count that rises from 1 to 2");
 }

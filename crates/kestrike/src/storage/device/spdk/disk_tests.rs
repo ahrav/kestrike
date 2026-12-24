@@ -169,7 +169,7 @@ pub(super) struct Script {
     pub(super) controller: Option<Box<sys::spdk_nvme_ctrlr_data>>,
     /// Whether a connect that answers null adds one to `kept`.
     pub(super) keeps: bool,
-    kept: u64,
+    pub(super) kept: u64,
     /// The namespace Identify data attach reads; `None` answers a null pointer.
     pub(super) namespace_data: Option<Box<sys::spdk_nvme_ns_data>>,
     /// The PCI vendor and device IDs attach reads.
