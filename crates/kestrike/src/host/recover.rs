@@ -1167,8 +1167,8 @@ where
 /// The status a waiting host publishes for one view period's role read: phase `Standby` at the shard record's
 /// `(g, owner, E)`, and an entry whose role is `Standby` while the volume read lists this host's enrolled pair for a
 /// live attach that binds this host's instance or none (INSTANCE-BOUND, `restart::enrolled`), on an active volume the
-/// shard record names active, whose volume record names that shard or leaves its shard unset, and `Unrecorded`
-/// otherwise. The entry's `named` and `volume_state` come from the same
+/// shard record names active, whose volume record names that shard or leaves its shard unset, and for which
+/// [`ShardRecord::storable`] holds, and `Unrecorded` otherwise. The entry's `named` and `volume_state` come from the same
 /// two records. `attempt` is [`RecoveryStatus::takeover`]'s value: the last takeover's recovery part and the
 /// `(g, owner, E)` its nomination named. The entry carries that part and, as its tenure, the `(g, 2E)` that
 /// [`held_tenure`] gives that target (WAITING-TARGET in `failover::report`). When `attempt` is `None`, the entry
@@ -1183,7 +1183,7 @@ pub(crate) fn standing(
     let current = matches!(volume_state(record, volume), Ok(VolumeState::Active));
     let enrolled = (volume.enrolled(holder.host))
         .is_some_and(|pair| restart::enrolled(holder, volume, pair).is_ok());
-    let role = match active && current && enrolled {
+    let role = match active && current && enrolled && record.storable() {
         true => RecordedRole::Standby,
         false => RecordedRole::Unrecorded,
     };

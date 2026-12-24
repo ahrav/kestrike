@@ -3156,48 +3156,111 @@ fn an_earlier_color_that_gains_a_shard_after_it_finished_lets_the_next_color_sta
     assert_eq!(order.first(), Some(&(3, 3)));
 }
 
-/// A gate keeps each handoff's receipt for its life, and holds at most `MAX_HOSTS` of them: once that many
-/// handoffs were admitted, a handoff under a new id is refused, while a replay of a held id still answers its first
-/// action and admits nothing.
-#[test]
-fn a_gate_at_its_bound_of_handoff_receipts_refuses_a_new_handoff_and_answers_a_replay() {
-    use crate::failover::zone_loop::directory::MAX_HOSTS;
-    let wide = |n: usize| {
-        let mut bytes = [0xA0; 16];
-        bytes[..8].copy_from_slice(&(n as u64 + 1).to_be_bytes());
-        ExitOperation::new(bytes).unwrap()
-    };
-    let command = |world: &World, n: usize| {
-        let record = &world.records[&shard(1)];
-        Command::Handoff {
-            id: wide(n),
-            shard: shard(1),
-            generation: record.generation,
-            attempts: record.attempts,
-        }
-    };
+fn receipt_id(n: usize) -> ExitOperation {
+    let mut bytes = [0xA0; 16];
+    bytes[..8].copy_from_slice(&(n as u64 + 1).to_be_bytes());
+    ExitOperation::new(bytes).unwrap()
+}
+
+fn receipt_command(world: &World, n: usize) -> Command {
+    let record = &world.records[&shard(1)];
+    Command::Handoff {
+        id: receipt_id(n),
+        shard: shard(1),
+        generation: record.generation,
+        attempts: record.attempts,
+    }
+}
+
+fn receipts(count: usize) -> (World, Gate, Action) {
     let mut world = World::new();
     let mut gate = gate();
     let mut first = None;
-    for n in 0..MAX_HOSTS {
-        let abandon = Command::Abandon { id: wide(n) };
-        let commands = vec![command(&world, n), abandon];
+    for n in 0..count {
+        let abandon = Command::Abandon { id: receipt_id(n) };
+        let commands = vec![receipt_command(&world, n), abandon];
         let outcome = tick(&mut gate, &mut world, commands);
         let [Decision::Admitted(action), Decision::Accepted] = outcome.decisions[..] else {
             panic!("handoff {n}: {:?}", outcome.decisions);
         };
         first.get_or_insert(action);
     }
-    let commands = vec![command(&world, MAX_HOSTS), command(&world, 0)];
+    (world, gate, first.expect("a count above zero"))
+}
+
+/// A gate keeps each handoff's receipt for its life, and holds at most `MAX_HOSTS` of them: once that many
+/// handoffs were admitted, a handoff under a new id is refused, while a replay of a held id still answers its first
+/// action and admits nothing.
+#[test]
+fn a_gate_at_its_bound_of_handoff_receipts_refuses_a_new_handoff_and_answers_a_replay() {
+    use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let (mut world, mut gate, first) = receipts(MAX_HOSTS);
+    let commands = vec![
+        receipt_command(&world, MAX_HOSTS),
+        receipt_command(&world, 0),
+    ];
     let full = tick(&mut gate, &mut world, commands);
     assert_eq!(
         full.decisions,
         [
             Decision::Refused(Reason::Receipts),
-            Decision::Admitted(first.unwrap())
+            Decision::Admitted(first)
         ]
     );
     assert_eq!(full.admitted, []);
+}
+
+#[test]
+fn a_rebuild_adds_no_handoff_receipt_past_the_bound() {
+    use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let (mut world, below, first) = receipts(MAX_HOSTS - 1);
+    let mut full = below.clone();
+    let abandon = Command::Abandon {
+        id: receipt_id(MAX_HOSTS - 1),
+    };
+    let last = vec![receipt_command(&world, MAX_HOSTS - 1), abandon];
+    let taken = tick(&mut full, &mut world, last);
+    assert!(
+        matches!(
+            taken.decisions[..],
+            [Decision::Admitted(_), Decision::Accepted]
+        ),
+        "one more handoff, admitted and abandoned, brings the second gate to the bound: {:?}",
+        taken.decisions
+    );
+    let rows = [
+        ("one below the bound", below.clone(), MAX_HOSTS - 1, Ok(())),
+        ("the bound", full, MAX_HOSTS, Err(RebuildError::Length)),
+    ];
+    for (name, mut gate, held, answer) in rows {
+        let copy = gate.rebuild([first], [], [], None, world.now_us);
+        assert_eq!(
+            (copy, gate.rebuilt()),
+            (Ok(()), true),
+            "{name}: the state is a gate with {held} receipts, and a log row that repeats one adds none"
+        );
+        let new = Action {
+            id: receipt_id(MAX_HOSTS),
+            ..first
+        };
+        let added = gate.rebuild([new], [], [], None, world.now_us);
+        assert_eq!(
+            (added, gate.rebuilt()),
+            (answer, answer.is_ok()),
+            "{name}: the command is a rebuild whose log holds one handoff under an id the gate lacks"
+        );
+    }
+    let mut gate = below;
+    let two = [MAX_HOSTS, MAX_HOSTS + 1].map(|n| Action {
+        id: receipt_id(n),
+        ..first
+    });
+    let added = gate.rebuild(two, [], [], None, world.now_us);
+    assert_eq!(
+        (added, gate.rebuilt(), gate.unreleased().count()),
+        (Err(RebuildError::Length), false, 0),
+        "one below the bound, a log with two handoffs under ids the gate lacks is refused, and neither is kept"
+    );
 }
 
 #[test]
@@ -3276,6 +3339,20 @@ fn a_retry_that_resumed_in_place_refuses_a_rollback_of_another_release_until_it_
     assert_eq!(
         (resumed.state, resumed.reason, gate.halt()),
         (State::Halted, halted, halted)
+    );
+    let mut waiting = Gate::succeeding(bounds(), &gate);
+    let again = tick(&mut waiting, &mut world.clone(), vec![Command::Resume]);
+    assert_eq!(
+        (again.decisions, waiting.halt(), waiting.rebuilt()),
+        (vec![Decision::Accepted], halted, false),
+        "a resume in the rebuild wait of a reopen reads the retry's second resume and latches the halt again"
+    );
+    let commands = vec![Command::Abandon { id: retry.id }, Command::Resume];
+    let ended = tick(&mut waiting, &mut world.clone(), commands);
+    assert_eq!(
+        (ended.decisions, waiting.halt()),
+        (vec![Decision::Accepted; 2], None),
+        "behind an abandon of the retry one resume ends the halt in the rebuild wait"
     );
     world.later(1);
     let rollback = Command::Rollback {
@@ -6608,4 +6685,110 @@ fn control_finished_builds_unread_fails_the_finished_release_scenario() {
         ]
     );
     assert_eq!(refusals, [None; 6]);
+}
+
+#[test]
+fn a_rebuild_counts_and_compares_the_rows_that_stay_unverified_behind_its_retry_pass() {
+    let max = crate::failover::zone_loop::directory::MAX_HOSTS;
+    let (world, action, retry) = retried();
+    let filler = |at: usize| Action {
+        id: ExitOperation::new((at as u128 + 1).to_be_bytes()).unwrap(),
+        ..action
+    };
+    let mut full = Gate::new(bounds());
+    let log: Vec<Action> = (std::iter::once(action).chain((1..max).map(filler))).collect();
+    assert_eq!(full.rebuild(log, [], [], None, world.now_us), Ok(()));
+    assert_eq!(
+        (
+            full.rebuild([retry], [], [], None, world.now_us),
+            full.unreleased().count()
+        ),
+        (Ok(()), max),
+        "a gate at one unverified row for each zone host takes the retry of a row it holds, in that row's place"
+    );
+    for log in [[action, retry], [retry, action]] {
+        let mut short = Gate::new(bounds());
+        let fillers = (1..max).map(filler);
+        assert_eq!(short.rebuild(fillers, [], [], None, world.now_us), Ok(()));
+        assert_eq!(
+            (
+                short.rebuild(log, [], [], None, world.now_us),
+                short.unreleased().count()
+            ),
+            (Ok(()), max),
+            "a gate one row below the bound takes an action and its retry of one log as one unverified row"
+        );
+    }
+    let mut world = world;
+    let mut gate = Gate::new(bounds());
+    assert_eq!(gate.rebuild([retry], [], [], None, world.now_us), Ok(()));
+    world.later(1);
+    let abandon = Command::Abandon { id: retry.id };
+    let ended = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    let mut record = world.records[&shard(1)];
+    record.attempts += 1;
+    world.put(record);
+    let newer = logged(&world, 9, 1);
+    assert_eq!(gate.rebuild([newer], [], [], None, world.now_us), Ok(()));
+    let unreleased: Vec<ExitOperation> = {
+        let later = gate.rebuild([newer, action], [], [], None, world.now_us);
+        assert_eq!(
+            later,
+            Ok(()),
+            "the action's abandoned retry replaces it, so it names no second predecessor of shard 1"
+        );
+        gate.unreleased().map(|row| row.id).collect()
+    };
+    assert_eq!(unreleased, [newer.id]);
+}
+
+#[test]
+fn a_handoff_that_the_gate_holds_by_its_retry_alone_counts_as_one_receipt() {
+    use crate::failover::zone_loop::directory::MAX_HOSTS;
+    let (parent, retry) = {
+        let mut world = World::new();
+        let mut first = gate();
+        let command = handoff(&world, 1, 7);
+        let moved = (first.tick(&world.observation(), vec![command])).admitted;
+        world.later(1);
+        world.entry(1).exit = exit(moved[0].id, resumed());
+        tick(&mut first, &mut world, Vec::new());
+        world.later(100);
+        let retry = tick(&mut first, &mut world, Vec::new()).admitted;
+        assert_eq!(
+            (retry[0].retry, retry[0].shard),
+            (1, moved[0].shard),
+            "a handoff of shard 1 resumed in place and took its retry"
+        );
+        (moved[0], retry[0])
+    };
+    let (world, mut full, _) = receipts(MAX_HOSTS);
+    assert_eq!(
+        (
+            full.rebuild([retry], [], [], None, world.now_us),
+            full.rebuilt()
+        ),
+        (Err(RebuildError::Length), false),
+        "the state is a gate at its bound of receipts, and the command a rebuild whose log holds the retry \
+         of a handoff the gate lacks"
+    );
+    let (mut world, mut short, _) = receipts(MAX_HOSTS - 1);
+    assert_eq!(
+        short.rebuild([retry], [], [], None, world.now_us),
+        Ok(()),
+        "one receipt below the bound the gate takes the retry alone"
+    );
+    let commands = vec![receipt_command(&world, MAX_HOSTS)];
+    let refused = tick(&mut short, &mut world, commands);
+    assert_eq!(
+        refused.decisions,
+        [Decision::Refused(Reason::Receipts)],
+        "the retry is its handoff's receipt, so a handoff under a new id is past the bound"
+    );
+    assert_eq!(
+        short.rebuild([retry, parent], [], [], None, world.now_us),
+        Ok(()),
+        "the row of the retry's own handoff adds no receipt at the bound"
+    );
 }
