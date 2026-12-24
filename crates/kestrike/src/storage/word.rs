@@ -7,8 +7,9 @@
 //! 34; [`VISITED`] in bit 35; the [`SlotState`] in bits 36 to 38
 //! ([`STATE`]); the eviction policy's [`LINKED`], [`DETACHED`] and
 //! [`EVICTED`] in bits 39 to 41 ([`POLICY`]); the recovered-origin
-//! [`MARKER`] in bit 42; bits 43 to 45 zero ([`RESERVED`]); and the
-//! reference count, external read rights plus the anchor, in bits 46 to 63.
+//! [`MARKER`] in bit 42; bits 43 and 44 zero ([`RESERVED`]); the
+//! failed-write mark [`WRITE_FAILED`] in bit 45; and the reference count,
+//! external read rights plus the anchor, in bits 46 to 63.
 //!
 //! The restored install is the one writer that sets [`MARKER`], on a slot it
 //! installs from a `Free` word, and the extent's return clears it.
@@ -22,8 +23,10 @@
 //! retries when a gate holder moved the state or a policy bit between its
 //! load and its exchange, like any other write it races.
 //!
-//! A word with a reserved bit set is malformed and fails closed wherever it
-//! is read: a reader without the gate refuses it, a park, a retain and an
+//! A word is malformed when a reserved bit is set, or when [`WRITE_FAILED`]
+//! is set in a `Free`, `Resident` or `Quarantined` word. A malformed word
+//! fails closed wherever it is read: a reader without the gate refuses it,
+//! a park, a retain and an
 //! install leave it unchanged, a gate holder that acts on it panics and
 //! poisons the gate, and drain and finalization never count it drained. A
 //! state encoding past `Quarantined` is malformed for gate holders, which
@@ -38,13 +41,14 @@
 //! installs a fill's write right; the retain's compare-exchange, which a
 //! lookup and a volume read make; the `Release` `fetch_sub` of a dropped
 //! lease, a refunded reservation, a refused fill publication and a write or
-//! read operation's right; the park's
+//! read operation's right; the `fetch_or` of [`WRITE_FAILED`], which a fill's
+//! write set makes under its write right; the park's
 //! compare-exchange; the gate-held retirement's `AcqRel` `try_update` in
 //! `abandon`, which also moves the state to `Retired`; the anchor release's
 //! compare-exchange; the gate holder's state `fetch_xor` and `fetch_or`
 //! and the policy's bit writes; and the `fetch_and` of the
-//! return, which also moves the state to `Free` and clears the policy bits
-//! and the marker,
+//! return, which also moves the state to `Free` and clears the policy bits,
+//! the marker and [`WRITE_FAILED`],
 //! and of the SIEVE hand. So each writer changes only its own bits, and
 //! every release decrement heads a release sequence that every later write
 //! of the word extends: a reader whose acquire load reads any later value
@@ -96,12 +100,14 @@ pub(crate) const EVICTED: u64 = 1 << 41;
 pub(crate) const POLICY: u64 = LINKED | DETACHED | EVICTED;
 /// The slot's binding was restored from recovery metadata, not filled by this storage.
 pub(crate) const MARKER: u64 = 1 << 42;
+/// The device failed a write command.
+pub(crate) const WRITE_FAILED: u64 = 1 << 45;
 /// Position of the reference count.
 pub(crate) const REFS_SHIFT: u32 = 46;
 /// One reference in the count.
 pub(crate) const REF: u64 = 1 << REFS_SHIFT;
 /// Bits that are zero in every well-formed word.
-pub(crate) const RESERVED: u64 = REF - (1 << 43);
+pub(crate) const RESERVED: u64 = WRITE_FAILED - (1 << 43);
 /// The largest count the word holds; validation keeps `object_rights + 1`
 /// at or below it, so the anchor and every right always fit.
 pub(crate) const REFS_MAX: usize = (1 << (64 - REFS_SHIFT)) - 1;
@@ -116,15 +122,28 @@ const _: () = assert!(
         | POLICY
         | MARKER
         | RESERVED
+        | WRITE_FAILED
         | (REFS_MAX as u64) << REFS_SHIFT
         == u64::MAX
         && INCARNATION
-            & (ABANDONED | RETIRED | ANCHORED | VISITED | STATE | POLICY | MARKER | RESERVED)
+            & (ABANDONED
+                | RETIRED
+                | ANCHORED
+                | VISITED
+                | STATE
+                | POLICY
+                | MARKER
+                | RESERVED
+                | WRITE_FAILED)
             == 0
-        && (ABANDONED | RETIRED | ANCHORED | VISITED) & (STATE | POLICY | MARKER | RESERVED) == 0
-        && STATE & (POLICY | MARKER | RESERVED) == 0
-        && POLICY & (MARKER | RESERVED) == 0
-        && MARKER & RESERVED == 0
+        && (ABANDONED | RETIRED | ANCHORED | VISITED)
+            & (STATE | POLICY | MARKER | RESERVED | WRITE_FAILED)
+            == 0
+        && STATE & (POLICY | MARKER | RESERVED | WRITE_FAILED) == 0
+        && POLICY & (MARKER | RESERVED | WRITE_FAILED) == 0
+        && MARKER & (RESERVED | WRITE_FAILED) == 0
+        && RESERVED & WRITE_FAILED == 0
+        && WRITE_FAILED < REF
         && REFS_MAX == (1 << 18) - 1
 );
 
@@ -166,8 +185,8 @@ const _: () = assert!(
 ///
 /// # Panics
 ///
-/// If the word is malformed: a reserved bit set or a state encoding past
-/// `Quarantined`. The caller holds the gate, so the panic poisons it.
+/// If the word is malformed: [`well_formed`] returns false for it, or its
+/// state encoding is past `Quarantined`. The caller holds the gate, so the panic poisons it.
 #[inline(always)]
 pub(crate) fn state(word: u64) -> SlotState {
     match checked(word) & STATE {
@@ -210,10 +229,15 @@ pub(crate) const fn refs(word: u64) -> usize {
     (word >> REFS_SHIFT) as usize
 }
 
-/// Whether every reserved bit of `word` is zero.
+/// Whether every reserved bit of `word` is zero and [`WRITE_FAILED`] is set
+/// only in a `Filling` or `Retired` word.
 #[inline(always)]
 pub(crate) const fn well_formed(word: u64) -> bool {
+    let state = word & STATE;
     word & RESERVED == 0
+        && (word & WRITE_FAILED == 0
+            || state == SlotState::Filling.bits()
+            || state == SlotState::Retired.bits())
 }
 
 /// Whether `word` holds its slot for a drain count: a nonzero count, or a
@@ -233,9 +257,18 @@ pub(crate) const fn held(word: u64) -> bool {
 #[inline(always)]
 pub(crate) fn checked(word: u64) -> u64 {
     if !well_formed(word) {
-        panic!("a slot word with a reserved bit set");
+        malformed(word);
     }
     word
+}
+
+#[cold]
+#[inline(never)]
+fn malformed(word: u64) -> ! {
+    if word & RESERVED != 0 {
+        panic!("a slot word with a reserved bit set");
+    }
+    panic!("a slot word with the failed-write mark outside Filling and Retired");
 }
 
 /// The word a park of `incarnation` leaves when it finds `word`: `word` with
@@ -336,7 +369,10 @@ mod tests {
             [39, 40, 41]
         );
         assert_eq!(POLICY, 0b111 << 39);
-        assert_eq!((MARKER, RESERVED), (1 << 42, 0b111 << 43));
+        assert_eq!(
+            (MARKER, RESERVED, WRITE_FAILED),
+            (1 << 42, 0b11 << 43, 1 << 45)
+        );
         assert_eq!(STATE, 0b111 << 36);
         assert_eq!(
             [
@@ -353,6 +389,7 @@ mod tests {
         let word = 7 | ANCHORED | (3 * REF);
         assert_eq!((incarnation(word), refs(word)), (7, 3));
         assert_eq!(refs(!RESERVED), REFS_MAX);
+        assert_eq!(refs(WRITE_FAILED), 0);
     }
 
     #[test]
@@ -423,6 +460,40 @@ mod tests {
             let word = 5 | REF | encoding << STATE_SHIFT;
             assert!(well_formed(word), "{encoding}");
             assert!(std::panic::catch_unwind(|| super::state(word)).is_err());
+        }
+    }
+
+    #[test]
+    fn the_failed_write_mark_is_well_formed_on_a_filling_or_retired_word_alone() {
+        for state in [SlotState::Filling, SlotState::Retired] {
+            let word = 5 | state.bits() | WRITE_FAILED | REF;
+            assert!(well_formed(word), "{state:?}");
+            assert_eq!(super::state(word), state);
+            assert!(held(word) && !held(word - REF), "{state:?}");
+            assert_eq!(parked(word, 5, 0), Some(word | ABANDONED));
+            assert_eq!(retained(word, 5), Some((word | VISITED) + REF));
+            let idle = AtomicU64::new(5 | state.bits());
+            idle.fetch_or(WRITE_FAILED, Ordering::Relaxed);
+            assert_eq!(
+                idle.load(Ordering::Relaxed),
+                5 | state.bits() | WRITE_FAILED
+            );
+            assert!(install(&idle, 5, 1));
+        }
+        for state in [SlotState::Free, SlotState::Resident, SlotState::Quarantined] {
+            let word = 5 | state.bits() | WRITE_FAILED;
+            assert!(!well_formed(word) && held(word), "{state:?}");
+            assert_eq!(parked(word + REF, 5, 0), None, "{state:?}");
+            assert_eq!(retained(word + REF, 5), None, "{state:?}");
+            let panic = std::panic::catch_unwind(|| checked(word)).expect_err("a malformed word");
+            assert_eq!(
+                panic.downcast_ref::<&str>(),
+                Some(&"a slot word with the failed-write mark outside Filling and Retired"),
+                "{state:?}"
+            );
+            let idle = AtomicU64::new(word);
+            assert!(!install(&idle, 5, 1), "{state:?}");
+            assert_eq!(idle.load(Ordering::Relaxed), word, "{state:?}");
         }
     }
 

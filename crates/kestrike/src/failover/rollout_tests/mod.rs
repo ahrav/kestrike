@@ -33,6 +33,7 @@ mod host_move;
 mod landed;
 mod print;
 mod refused;
+mod reopen;
 mod rules;
 mod send;
 mod unknown_build;
