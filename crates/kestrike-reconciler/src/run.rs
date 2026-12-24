@@ -254,7 +254,7 @@ where
     let mut clock = || marks.mark();
     let client = match Client::open(Dynamo(exchange), log) {
         Ok(client) => client,
-        Err(error) => return Exit::State(StateError::Io(error)),
+        Err(error) => return Exit::State(StateError::log(error)),
     };
     let config = service.bounds.config();
     let (zone, tick_us) = (config.zone, config.tick_us);

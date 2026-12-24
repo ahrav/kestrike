@@ -5,7 +5,7 @@
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt;
 
-use super::tests::{staged, state};
+use super::tests::{first_marks_exchanged, staged, state};
 use super::*;
 
 fn placed(cause: fn(std::ffi::OsString) -> Misplaced) -> io::Error {
@@ -67,8 +67,11 @@ fn the_reset_s_look_refuses_a_plan_where_the_watermark_s_load_returns_a_placemen
         &directory.join("watermark"),
         &Watermark::default().encode().unwrap(),
     );
-    let stage = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
-    staged(&directory.join("watermark.tmp"), stage);
+    let committed = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    staged(
+        &directory.join("watermark.tmp"),
+        &first_marks_exchanged(committed),
+    );
     let dir = HeldDir::open(&directory).unwrap();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let store = LocalStore::over(dir.clone(), owner).unwrap();

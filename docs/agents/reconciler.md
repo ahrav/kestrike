@@ -31,14 +31,18 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   `init` cannot tell that from an entry that was there before the service,
   such as a file system root's `lost+found`. Every open of the state directory, by `init` and by `run`,
   first removes a `watermark.tmp` of the service's user that holds no bytes or
-  the empty watermark. It removes one that holds marks where its bytes are the
+  the empty watermark. It removes one that holds marks, in either format the
+  service reads, where its bytes are the
   table a whole record writes for those marks, the file a crash between the
   record writer's link and its rename leaves, or the marks of the `watermark`
   beside it in key order in that file's slot count, the file a stop inside a
-  converting reload leaves. Before that removal the open reads the
+  converting reload leaves. A build that writes the other format the service
+  reads leaves such a file in that format, and the open removes it on the
+  same conditions. Before that removal the open reads the
   `watermark`, writes its bytes back and syncs it. The open
   refuses with exit 4 and a line that names the entry and its directory
-  where another `watermark.tmp` stands: one in another layout, or a whole one
+  where another `watermark.tmp` stands: one that decodes in neither format
+  the service reads, one in another layout, or a whole one
   that holds marks beside a `watermark` that is missing, stands on another
   mount than the state directory, fails to load, or
   fails its write-back or its sync. Both commands ignore `SIGXFSZ` before the
@@ -48,7 +52,12 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   `watermark`; a missing or damaged `watermark` is restored as
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
   line whose cause is the `watermark`'s mount gives no such step
-  ([State directory](#state-directory)).
+  ([State directory](#state-directory)). A line that names a format version
+  of the `watermark` names a file whose header another build wrote: run that
+  build and restore nothing ([State directory](#state-directory)). A kept
+  staging entry beside such a `watermark` stays in place for that build, which
+  opens the directory with it, and only an entry that build keeps as well is
+  moved aside.
 - `run` validates the same files, takes the state directory's lock, loads
   the recorded watermark before it sends any request, opens the store
   client over it and starts a
@@ -524,7 +533,7 @@ shard.
 | 1 | `--version` of a build that recorded no revision, or a version text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or an input file stands in the state directory (`init`, `run`). For `check`: the candidate failed a check of the directory file, the file it is compared with failed one, or the loop's succession rule refuses the candidate behind that file. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
-| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, or `does not decode as a watermark`; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
+| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
 
 Under the unit the service manager names an ended run's exit in the
@@ -655,23 +664,28 @@ attachments. The zone loop's gated actuation, which only test builds and a
 lab build construct a gate for, binds a volume's attach entries to it: the
 standby attach record gives each live attach entry that names no instance,
 the owner's first attach among them, the instance the directory lists for
-the entry's host. Where the volume's attachment listing omits that instance
-and shows an instance that no attach or ended entry of the volume record
-binds once its live entries hold their instances, and that the directory
-lists for no host whose newest entry names no instance, the plan gives the
+the entry's host. Where the volume's attachment listing shows an instance
+that no attach or ended entry of the volume record binds once its live
+entries hold their instances, and that the directory lists for no host
+whose newest entry is an attach or ended entry that names no instance, the
+plan gives the
 shard's census slot no in-flight unit and no attach record, and a record
 step that meets the same state over a record that moved behind its survey
 waits `RowUnlisted` with no store write (BIND-LISTED in
 `crates/kestrike/src/failover/reconcile.rs`): the listed instance may be the
 host's own attachment under a row that names another instance, or an
 attachment that the volume record binds for no host while the host's own
-attachment has ended. The listing reads the same under both causes: it
-omits the row's instance and shows another. Which instance the host runs
+attachment has ended, or the attachment of a machine that no entry and no
+row names. Which instance the host runs
 on is verified from a source other than the directory and that listing.
 The standby attach record then leaves the entry unbound, the slot keeps its
 census place, and each
 later survey judges its own record and listing: the slot asks for a unit
-again on the first one that admits the binding. The end of an unbound
+again on the first one that admits the binding. A slot that still needs its
+first record takes its unit only on a survey that reads the volume's
+listing, finds the slot host's instance omitted and admits the record, and
+a slot whose host's instance an attach or ended entry already binds is
+parked the same way. The end of an unbound
 entry is a separate write under the same rule: where such an entry of a
 host outside the shard's roles grows stuck, its end binds the host's
 directory instance (`Reconciler::end_attach_bound`), and the detach behind
@@ -681,20 +695,29 @@ listing of the volume.
 
 The first standby record is refused in two cases (`bind_listed`):
 
-1. The listing omits an instance that a row gives an unbound live entry and
-   shows an instance that the check counts for no entry.
-2. The rows cannot fill the record, because an unbound live entry has no
-   single row or two entries would take one instance, and the listing shows
-   an instance that no stored attach or ended entry binds. An empty listing
-   refuses nothing.
+1. The record has an unbound live entry to bind, and the listing shows an
+   instance that the check counts for no entry. A record with no entry to
+   bind asks nothing.
+2. The rows cannot fill the record, and the listing shows an instance that
+   no stored attach or ended entry binds. The rows cannot fill it where an
+   unbound live entry has no single row, where two entries would take one
+   instance, or where a row gives an unbound entry an instance that is
+   another host's: the rows also give it to a host whose newest entry is an
+   attach or ended entry that names no instance, or a gone entry of another
+   host binds it and the listing shows it. An empty listing refuses nothing.
 
 The end of an unbound entry is refused in two cases (`end_refused`):
 
 1. The listing shows an instance that no attach or ended entry binds and
-   that no row gives a host whose newest entry names no instance. This holds
-   whether or not the listing shows the instance of the entry that ends.
-2. The rows give the entry's instance to another unbound live entry. One of
-   the two rows is then wrong.
+   that no row gives a host whose newest entry is an attach or ended entry
+   that names no instance. This holds whether or not the listing shows the
+   instance of the entry that ends.
+2. The rows give the entry's instance to another host whose newest entry is
+   an attach or ended entry that names no instance: a live unbound entry's
+   host, or the host of an older ended or format-2 entry. One of the two
+   rows is then wrong. The same holds where a gone entry of another host
+   binds the instance and the listing shows it: the listed attachment is
+   then that host's, which the loop detaches again.
 
 Where another attach or ended entry already binds the row's instance, the end
 returns `Conflict` and writes nothing, as it did before the listing's check,
@@ -709,8 +732,11 @@ that name different instances for one host account for no listed instance.
 
 Where every row and every binding is true and the listing shows no
 attachment of an unknown machine, which is an instance that no attach or
-ended entry binds and that no row gives a host whose newest entry names no
-instance, no end and no first record is refused. Where
+ended entry binds and that no row gives a host whose newest entry is an
+attach or ended entry that names no instance, no end and no first record is
+refused. A gone entry binds no instance for this rule, so the listed
+instance of a gone entry holds both writes until the loop has detached it
+again. Where
 exactly one row is wrong, no end and no first record binds an entry by it
 while the listing can show the row wrong: the row names another entry's
 instance, or the listing shows the host's own. A wrong row that names an
@@ -896,6 +922,24 @@ other names, and start once `stat -c %h` on the file prints 1.
 the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
 file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a
 second name.
+
+A `watermark` whose header states a format version that the build does not
+read is refused and left as it stands. `run` exits 4 with
+``state directory <path>: the file `watermark`: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written``
+ahead of the store table's open, and the same line ends a start whose
+reload meets such a file. The line names a version only where the first 64
+bytes of the file pass their digest and hold the format's magic, the
+header layout that formats 2 and 3 share; a file that fails either check
+reads as a damaged one does, as the file `watermark` with the condition
+`does not decode as a watermark`. The line
+rests on that header alone, so it shows no damage in the rest
+of the file and rules none out. Keep the file, restore no copy over it and
+run the build that wrote it, which reads the file or names its damage. A
+marked `watermark.tmp` beside such a file is kept; where it is kept for the
+log beside it, its line names the same version and its step says to keep
+both files in place and to run the build that wrote the `watermark`, which
+opens the directory with the stage in place: only a stage that build keeps
+as well is moved aside.
 
 The `watermark` stands on the state directory's own mount. Each open of
 the file, by the sweep of a `watermark.tmp` that holds marks, by `run`'s
