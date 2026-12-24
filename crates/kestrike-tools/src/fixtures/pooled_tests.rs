@@ -2368,3 +2368,62 @@ fn the_pools_read_refuses_a_kernel_file_whose_read_differs_from_its_size() {
         Err("the file shrank while it was read".to_owned())
     );
 }
+
+#[test]
+fn a_stage_count_other_than_the_declared_count_publishes_nothing() {
+    let declared = |names: &[&str]| -> Vec<Trace> {
+        let trace =
+            |name: &&str| Trace::new((*name).into(), 0, None, 1, |_, _| String::new(), vec![]);
+        names.iter().map(trace).collect()
+    };
+    for (names, states) in [(&["a", "b"][..], &["[0]"][..]), (&["a"], &["[0]", "[1]"])] {
+        let scratch = Scratch::new("pool-publish-count");
+        let traces = declared(names);
+        let paths: Vec<PathBuf> = (0..states.len())
+            .map(|at| scratch.0.join(format!("stage-{at}")))
+            .collect();
+        let stages: Vec<Staged> = paths
+            .iter()
+            .zip(states)
+            .map(|(path, states)| {
+                fs::write(path, b"new").unwrap();
+                Staged {
+                    states: (*states).into(),
+                    path: Some(path.clone()),
+                }
+            })
+            .collect();
+        let reads = std::cell::Cell::new(0_u32);
+        let recorded = || {
+            reads.set(reads.get() + 1);
+            None
+        };
+        let fault = publish(
+            OutputPolicy::Existing,
+            &scratch.0,
+            &traces,
+            stages,
+            &recorded,
+        );
+        assert_eq!(
+            fault,
+            Err(Fault::from(format!(
+                "the writer holds {} staged traces for {} declared",
+                states.len(),
+                names.len()
+            )))
+        );
+        assert_eq!(
+            reads.get(),
+            0,
+            "the count stands ahead of the record's read"
+        );
+        for trace in &traces {
+            let installed = scratch.0.join(leaf(trace));
+            assert!(!installed.exists(), "the writer published {}", trace.name());
+        }
+        for path in paths {
+            assert!(!path.exists(), "{} outlived the run", path.display());
+        }
+    }
+}

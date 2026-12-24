@@ -788,6 +788,12 @@ fn publish(
     staged: Vec<Staged>,
     recorded: &dyn Fn() -> Option<i32>,
 ) -> Result<(), Fault> {
+    if traces.len() != staged.len() {
+        let (held, declared) = (staged.len(), traces.len());
+        return Err(
+            format!("the writer holds {held} staged traces for {declared} declared").into(),
+        );
+    }
     let mut seen = BTreeMap::new();
     for (trace, job) in traces.iter().zip(&staged) {
         if let Some(earlier) = seen.insert(&job.states, trace.name()) {
