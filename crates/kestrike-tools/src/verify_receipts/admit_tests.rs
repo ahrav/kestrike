@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use super::{
-    Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, limited, quint_shards_uploaded,
-    read_strict, saved_join_only,
+    Checkout, QUINT_DECLARATION, QuintDeclaration, WORKFLOW, admitted, limited,
+    quint_shards_uploaded, read_strict, saved_join_only,
 };
 use crate::heap::{self, refusals};
 use crate::json::{self, Text, Value};
@@ -1161,4 +1161,28 @@ fn records_of_one_id_that_no_gate_withholds_are_each_named_in_the_saved_join() {
         citing("pair", "unit::free", "unit::free"),
     ];
     assert_eq!(unlisted_join(&records), ["ahead", "pair", "pair"]);
+}
+
+/// The filter copies the records the shape rule admits and no other. A catalog of 100,000 failing
+/// records ahead of one sound record yields that record for fewer bytes than one failing record in
+/// a thousand holds, and a catalog that is no object is lent with no copy.
+#[test]
+fn the_filter_copies_the_records_the_rule_admits_and_none_it_fails() {
+    let sound = r#"{"id": "sound", "property": "p", "transition": "t", "invariant": "i", "job": "workspace", "tests": ["a::one"], "controls": [], "reference": "r"}"#;
+    let failing = r#"{"id": "failing", "tests": ["a::two"]}, "#.repeat(100_000);
+    let catalog =
+        json::parse(&format!(r#"{{"records": [{failing}{sound}]}}"#)).expect("the catalog is JSON");
+    let fuzz: [Text; 0] = [];
+    let (kept, asked) = crate::heap::asked(|| admitted(&catalog, &fuzz));
+    let kept: &Value = &kept;
+    let kept: Vec<String> = records(kept).iter().map(json::line).collect();
+    let written = json::line(&json::parse(sound).expect("the record is JSON"));
+    assert_eq!(kept, [written]);
+    assert!(asked < 4096, "the filter asked for {asked} bytes");
+
+    let listed = json::parse(&format!("[{failing}{sound}]")).expect("the list is JSON");
+    let (lent, asked) = crate::heap::asked(|| admitted(&listed, &fuzz));
+    let lent: &Value = &lent;
+    assert_eq!(lent, &listed);
+    assert_eq!(asked, 0);
 }
