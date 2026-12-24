@@ -3759,8 +3759,7 @@ checks against the source: the case reads no caller of a production start and
 no process a source's cases run in. The cell's own sources stay with the
 cell's case and its two readings.
 
-The library reading leaves these forms unread, and no source under
-`crates/kestrike/src/` writes one of them:
+The library reading has these limits:
 
 - a `child_only` statement in one branch of a closure whose body is a bare
   `if` or `match` credits a start in another branch of that closure;
