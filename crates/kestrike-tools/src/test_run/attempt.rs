@@ -104,6 +104,8 @@ pub fn attempt(
 /// The lines of `output` that open with `test result:`, split at the breaks of
 /// [`Text::line_ranges`]. An `output` that holds a surrogate gives no summary; [`decoded`] returns
 /// none.
+/// The trailing space in `test result: ` distinguishes summaries from test status lines beginning
+/// with `test result::`.
 pub(crate) fn summaries(output: &Text) -> Vec<Text> {
     let Some(whole) = output.to_str() else {
         return Vec::new();
@@ -111,7 +113,7 @@ pub(crate) fn summaries(output: &Text) -> Vec<Text> {
     output
         .line_ranges()
         .map(|range| &whole[range])
-        .filter(|line| line.starts_with("test result:"))
+        .filter(|line| line.starts_with("test result: "))
         .map(Text::from)
         .collect()
 }
