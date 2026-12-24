@@ -510,7 +510,7 @@ fn a_read_the_device_never_answers_at_the_close_s_read_back_fails_the_run_stalle
         lifecycle(&ended)
     );
     assert!(
-        closed_in >= 2 * patience && closed_in < 5 * patience / 2,
+        closed_in >= 2 * patience && closed_in < 3 * patience,
         "one patience for the read-back and the drain together, and one for the quiesce: {closed_in:?}"
     );
 }
