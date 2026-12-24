@@ -283,6 +283,7 @@ struct Watched {
     /// Set by `sync` for a peer whose evidence the sync invalidates.
     changed: bool,
     returned_at: Option<u64>,
+    returned: bool,
 }
 
 impl Watched {
@@ -632,6 +633,7 @@ impl Watch {
                 idle: 0,
                 changed: false,
                 returned_at: None,
+                returned: false,
             });
         }
         for i in 0..self.peers.len() {
@@ -649,6 +651,7 @@ impl Watch {
             p.liveness = Liveness::Alive;
             p.vetoed = false;
             p.returned_at = None;
+            p.returned = false;
             p.restart(Phase::Idle);
         }
         Ok(())
@@ -769,6 +772,7 @@ impl Watch {
             p.idle = 0;
             p.vetoed = false;
             p.returned_at = None;
+            p.returned = false;
             p.restart(Phase::Idle);
         }
         p.boot = Some(boot);
@@ -785,6 +789,7 @@ impl Watch {
         });
         if header.healthy && peer_of(&self.detector, p.slot).suspicion().is_some() {
             p.returned_at.get_or_insert(now);
+            p.returned = true;
         }
         if header.healthy && header.pending == 0 {
             p.idle = p.idle.saturating_add(1);
@@ -989,6 +994,7 @@ impl Watch {
             if peer.suspicion().is_none() || peer.empty() >= self.bounds.detect.d {
                 p.returned_at = None;
             }
+            p.returned &= peer.suspicion().is_some();
             if observed {
                 p.observed_at = due;
             }
@@ -1224,7 +1230,7 @@ impl Watch {
             }
             let silent = matches!(p.liveness, Liveness::Dead(s) if s.failure == Failure::Silent)
                 || (peer.suspicion()).is_some_and(|s| s.failure == Failure::Silent);
-            returned += usize::from(silent && p.returned_at.is_some());
+            returned += usize::from(silent && p.returned);
             match silent && self.heard_within_return(p) {
                 true => heard += 1,
                 false => counted += 1,

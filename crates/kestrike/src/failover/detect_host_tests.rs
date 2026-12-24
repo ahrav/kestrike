@@ -1368,7 +1368,7 @@ fn three_owners_heard_in_one_window_of(every: u64, stagger: u64) -> (Vec<u32>, O
 #[test]
 fn three_silent_suspects_heard_now_and_then_hold_the_observer_in_self_suspicion_past_their_return_span()
  {
-    for (every, stagger) in [(2, 0), (3, 1)] {
+    for (every, stagger) in [(2, 0), (3, 1), (4, 1), (5, 1)] {
         let (shards, last) = three_owners_heard_in_one_window_of(every, stagger);
         assert_eq!(
             (shards, last),
