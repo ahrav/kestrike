@@ -588,6 +588,35 @@ pub(crate) fn the_gate_starts_the_verified_worker_behind_a_replaced_name() {
 
 /// A summary claiming credit with no decision exits 4 although the
 /// worker exits 0.
+pub(crate) fn a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written() {
+    let case = Case::new("counting-unwritten");
+    let (archive, _) = archive();
+    let manifest = case.manifest();
+    let args = case.run_args(archive, &manifest, &["--run-id", "attempt-1"]);
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the full device opens");
+    let ended = case
+        .command(&args)
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("campaign starts");
+    assert_eq!(
+        String::from_utf8_lossy(&ended.stderr),
+        "campaign: standard output: No space left on device (os error 28)\n"
+    );
+    let dir = case.dir.join("artifacts/attempt-1");
+    let view = View::open(&dir).expect("the artifact directory opens");
+    let name = Name::new("artifact").expect("a name");
+    let stored = view
+        .read_record::<Artifact>(view.root(), &name)
+        .expect("the record reads")
+        .expect("the launch stored its record");
+    assert_eq!(stored.record().class.as_str(), "counts");
+    assert_eq!(ended.status.code(), Some(0));
+}
 pub(crate) fn counts_with_no_decision_is_incomplete() {
     let one = Case::new("one-decision");
     let printed = summary(&[("decisions: 61", "decisions: 1")]);

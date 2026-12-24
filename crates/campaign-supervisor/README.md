@@ -2339,6 +2339,6 @@ records and probes subtract from both, as step 3 states.
 | 2 | refused arguments or inputs |
 | 3 | the archive build failed; for `sim archive`, this includes a workspace root that holds no `Cargo.lock` |
 | 4 | the run ended without a complete result; for `sim archive`, the archive earns no use |
-| 4 | the command would have exited 0 and its standard output could not be written; standard error holds `campaign: standard output:` and the system's error, and a command that ends with another code keeps it |
+| 4 | `sim archive` would have exited 0 and its standard output could not be written; standard error holds `campaign: standard output:` and the system's error. A launch that stored its artifact record keeps its class as its exit code, since the supervisor reads that code beside the record, and prints the same line |
 | 5 | a signal stopped the run |
 | 6 | the run outlived its watchdog |

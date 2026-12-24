@@ -254,6 +254,10 @@ const CASES: &[(&str, fn())] = &[
         a_counting_run_records_every_form_under_the_launch_contract,
     ),
     (
+        "a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written",
+        a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written,
+    ),
+    (
         "counts_with_no_decision_is_incomplete",
         counts_with_no_decision_is_incomplete,
     ),

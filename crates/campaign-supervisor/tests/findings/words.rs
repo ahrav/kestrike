@@ -422,3 +422,40 @@ fn each_command_prints_its_usage_for_help_alone_at_exit_0() {
         );
     }
 }
+
+#[test]
+fn a_standard_output_opened_for_reading_alone_is_told_and_exits_4() {
+    let scratch = Fresh::new();
+    let root = swept(&scratch);
+    let held = scratch.0.join("held");
+    fs::write(&held, "kept").expect("the file is written");
+    for line in lines(&root) {
+        let reading = fs::File::open(&held).expect("the file opens for reading");
+        let ended = Command::new(env!("CARGO_BIN_EXE_campaign"))
+            .args(&line)
+            .stdin(Stdio::null())
+            .stdout(reading)
+            .stderr(Stdio::piped())
+            .output()
+            .expect("the binary starts");
+        assert_eq!(
+            text(&ended.stderr),
+            "campaign: standard output: Bad file descriptor (os error 9)\n",
+            "{line:?}"
+        );
+        assert_eq!(ended.status.code(), Some(4), "{line:?}");
+    }
+    assert_eq!(fs::read(&held).expect("the file reads"), b"kept");
+    let refused = Command::new(env!("CARGO_BIN_EXE_campaign"))
+        .args(["sweep-status", "--root", scratch.0.to_str().expect("UTF-8")])
+        .stdin(Stdio::null())
+        .stdout(fs::File::open(&held).expect("the file opens for reading"))
+        .stderr(Stdio::piped())
+        .output()
+        .expect("the binary starts");
+    assert_eq!(
+        text(&refused.stderr),
+        "campaign sweep-status: the root holds no sweep\n"
+    );
+    assert_eq!(refused.status.code(), Some(2));
+}

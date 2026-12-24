@@ -777,7 +777,7 @@ impl Write for Full {
 #[test]
 fn a_sweep_with_a_verdict_keeps_exit_1_where_its_output_cannot_be_written() {
     use crate::exit::Exit;
-    let line = "campaign: standard output: No space left on device (os error 28)\n";
+    let line = "campaign: standard output: No space left on device (os error 28)";
     for (totals, whole, unwritten) in [
         (
             serde_json::json!({"runs": 9, "alarm": "1 control runs were missed"}),
@@ -788,20 +788,19 @@ fn a_sweep_with_a_verdict_keeps_exit_1_where_its_output_cannot_be_written() {
         (serde_json::json!({"runs": 9}), 0, 4),
     ] {
         let output = output("sweep", totals);
-        let code = Exit::Supervisor(output.exit()).code();
-        assert_eq!(code, whole);
+        let exit = Exit::Supervisor(output.exit());
+        assert_eq!(exit.code(), whole);
 
         let told = crate::output::Told::new();
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        told.write(&mut out, &mut err, |out| written(&output, out));
-        assert!(out.ends_with(b"}\n") && err.is_empty());
-        assert_eq!(told.status(code), whole);
+        let mut out = Vec::new();
+        told.write(&mut out, |out| written(&output, out));
+        assert!(out.ends_with(b"}\n"));
+        assert_eq!(told.line(), None);
 
-        let told = crate::output::Told::new();
-        told.write(&mut Full, &mut err, |out| written(&output, out));
-        assert_eq!(String::from_utf8(err).unwrap(), line);
-        assert_eq!(told.status(code), unwritten);
+        told.write(&mut Full, |out| written(&output, out));
+        assert_eq!(told.line(), Some(line));
+        assert_eq!(exit.unwritten().code(), unwritten);
     }
     assert!(!line.contains(sim_host::runner::OMITTED_REFUSALS));
-    assert!(!sim_host::runner::is_backlog_hold(line.trim_end()));
+    assert!(!sim_host::runner::is_backlog_hold(line));
 }
