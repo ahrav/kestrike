@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -57,7 +57,8 @@
   stop anyway waits for that hold or window: under a hold it reads no `CensusFull`, and under the full window it
   reads `CensusFull` only when the fresh need took a start credit.
 - A row prints one blocker: the enrollment's own or, where the enrollment names none, the shard's host-side
-  blocker (`blocker.or(host_side)` in `Zone::assess`, `failover/zone_loop/plan.rs`). The host-side blocker is
+  blocker (`blocker.or(host_side)` in `Zone::assess`, `failover/zone_loop/plan.rs`). The row of a shard whose
+  named standby the loop reads silent prints `StandbySilent` in place of both (`ShardPlan::name_silent`). The host-side blocker is
   `RestartHeld` for a held restart, else `RecordedHolderHold` or `DeviceFailureHold` by the owner's entry, else
   the named standby's `SelfSuspect` (`Zone::host_side`). `CensusFull` is the enrollment's own, so a full census
   hides the host-side blocker of each shard it stops, and the row shows it once the enrollment goes on with no
@@ -320,6 +321,18 @@
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
+  The restart starts the file that the unit's `ExecStart=` names as it stands on disk and waits for no reader
+  check: the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+  gates an install and holds no start. The same holds for each further start that this step issues, the start
+  behind an exit 2 with the previous file restored and the restart that returns the previous value among them.
+  Read the evidence of [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1
+  immediately ahead of the restart and of each of those starts, as
+  [RB-control-plane](RB-control-plane.md) step 3 reads it ahead of its own. Where a record of step R1 holds the
+  unit, or the read does not show the unit free of such a hold, restore the previous file where one is owed,
+  restart nothing and start nothing, and escalate a unit whose disposition is unknown to `{escalation_owner}`.
+  Behind each start, read the run's `status_schema=` line and take the entry's running-file record where no
+  record covers the file.
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
   directory does not list that the census keeps. The cap counts every entry, those among them (What the code
   does). On a document with no `Unobserved` row, `census` less the shard rows that print a `target` is the number
@@ -381,28 +394,58 @@
   stopped unit, and [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it may start.
   The directory proof fails: stop. Every stop of this step ahead of the restart resumes the deploy dispatch
   from the stop that this step set. With `{directory_lock}` held, and behind a rename of the file where the
-  operator made one, read `date -u +%s` on `{reconciler_host}` first, and hold the document's whole seconds
-  against that reading and against the two counts that the target proof takes from `stat`. Where the
-  document's whole seconds read at or below one of the three, it says nothing of the file on disk, whatever its
+  operator made one, read the baseline first: the unit's `InvocationID`, which
+  `systemctl show -p InvocationID --value kestrike-reconciler` prints, and the `tick` of the document in place.
+  `tick` is the loop's count of its ticks in one run, from 1, so it orders two documents of one run on no
+  clock. The document's whole seconds and the two counts that the target proof takes from `stat` are readings
+  of the wall clock, which can step: record them, and order no refusal by them. Where a document's `tick`
+  reads less than two above the baseline `tick`, it says nothing of the file on disk, whatever its
   `directory_version` and its shard rows read: change nothing, and read the proof again on the next tick's
-  document. A refusal is one of this file only on a document whose whole seconds read above that reading and
-  above both counts, since no rename follows the reading under the lock and the loop takes a tick's time ahead
-  of its read of the file. Where such a document reads `directory_version` null, or a shard
+  document. One whose `tick` reads below the baseline's shows that an earlier run wrote the baseline's
+  document: take that lower `tick` as the baseline. Read the `InvocationID` and the document together at each
+  reading. Under another `InvocationID`
+  the unit has started again and counts its ticks from 1: take a new baseline under that run and read the
+  proof again from it. A refusal is one of this file only on a document whose `tick` reads two or more above
+  the baseline `tick`, read under the baseline `InvocationID`, since no rename follows the baseline under the
+  lock, the tick one above it can have read the file ahead of the baseline, and each later tick reads the
+  file behind the document of the tick before it. Where such a document reads `directory_version` null, or a shard
   `Unobserved` with source `Succession` or `Directory`, read the journal's line for that tick, which names
   the cause, since the document reads the same for a file that the loop could not read: where the line names
   a failed read, or cannot be read, keep the file as it is and escalate to `{escalation_owner}`. The line
-  counts for that document only where the four things that
+  counts for that document only where the three things that
   [editing the directory file](README.md#editing-the-directory-file) asks are shown: the unit reads `active`
   under one `InvocationID` ahead of the journal's read and ahead of the restore, the line's path is
-  `{directory_file}`, the line stands at the place of the document's tick in the journal read by that ID,
-  and a step of the wall clock between the counts is ruled out. Where one of them is not shown, change
+  `{directory_file}`, and the line stands at the place of the document's tick in the journal read by that ID. Where one of them is not shown, change
   nothing and escalate to `{escalation_owner}`, with the line where one was read. Follow that rule for a
-  refused file only where a line that meets the four names a check that this file failed. The wait for a later document ends behind two ticks: then release
-  `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the counts and the last
-  document. Where a document
-  later than the reading and both counts reads another `directory_version` than the file's `version`, the
-  next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
-  value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
+  refused file only where a line that meets the three names a check that this file failed. The wait for a later document ends three
+  tick periods behind the baseline: then release `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the baseline, the counts and
+  the last document. Where a document
+  two or more above the baseline reads another `directory_version` than the file's `version`, the
+  next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: read
+  the program's line ahead of that exit in the journal, which stands behind the path of `{config}`, and make
+  no read of `status.json` or of any other name in `{state_dir}` behind that exit, as
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) rules. An exit
+  2 is the refusal of any check of the load, so restore the previous `{config}`, and start
+  it behind the Action's read of step R1's evidence alone, only where the
+  line names a check that this edit failed: `zone configuration refused: Zero(PopulationCap)`, a cap of 0 or
+  a removed `population_cap` over a directory file that lists no shard;
+  `zone configuration refused: PopulationCap`, a cap above 4096; a `configuration file: ...` line that names
+  a line and a column, a syntax or field error of the edited file; or
+  `configuration file: it belongs to a user other than root and this process's user`,
+  `configuration file: its group or others may write it` or
+  `configuration file: Permission denied (os error 13)`, where the edit's write changed the file's owner or
+  mode. Record a `configuration file: ...` line that names a line and a column by the exit status and its
+  opening words alone, and copy no word of it, as
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules: a line that an
+  earlier build wrote can quote a value of the file. Every other line names a check that this edit did not
+  fail, as a `directory file: ...` line, a line on another field and a line on an input that stands in the
+  state directory do. For such a line, where no line can be read, and where the restored file's start exits 2
+  as well, restore nothing more and start nothing: keep the unit stopped and go to RB-control-plane step 3
+  with the exit status. Keep `{directory_lock}` held in this shell through that step, whose repair of the
+  directory file runs as a caller that holds the lock, and keep the deploy dispatch stopped, since a stopped
+  unit decides no command. Release the lock and resume the dispatch from the stop this step set behind the
+  first document of the run that step starts. Where that step ends with the unit stopped, release the lock,
+  leave the dispatch stopped and hand both to `{escalation_owner}` with this step's record. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
   opens no procedure: a shard with no held restart, no hold on its owner's entry and no standby that suspects
   itself has none (`Zone::host_side`). A row that carries one of the blockers below shows that blocker's reading,
@@ -420,7 +463,9 @@
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap
-  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. A restart resets
+  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. While a record of
+  [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1 holds the
+  unit, read as that step's Rollback reads it, this undo restores the file and starts nothing. A restart resets
   the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
 - **Evidence:** both configuration values.
 
