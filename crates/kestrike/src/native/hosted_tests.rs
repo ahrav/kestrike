@@ -1082,10 +1082,14 @@ fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
                 "the start failed: the mappings: \"{file}\": the file was written on another instance; `kestrike-bind` writes this file when it binds this host's network device: {typed}"
             ),
             _ => format!(
-                "the start failed: the mappings: \"{file}\": the record was made on an earlier boot of this host: release it with `kestrike-bind --release --state-dir /var/lib/kestrike/client`, then bind again: {typed}"
+                "the start failed: the mappings: \"{file}\": the record names another boot of this host than the present one; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: {typed}"
             ),
         };
-        assert_eq!(shown.said.first(), Some(&failed), "{step}");
+        let said = shown.said.first().expect("the failed start's line");
+        assert_eq!(said, &failed, "{step}");
+        for command in ["--release", "bind again"] {
+            assert!(!said.contains(command), "{step}: {said}");
+        }
         assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
         assert!(!state.join("ready").exists(), "{step}");
         let end = record(&state, "end");
