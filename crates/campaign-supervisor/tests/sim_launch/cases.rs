@@ -588,6 +588,35 @@ pub(crate) fn the_gate_starts_the_verified_worker_behind_a_replaced_name() {
 
 /// A summary claiming credit with no decision exits 4 although the
 /// worker exits 0.
+pub(crate) fn a_counting_launch_keeps_exit_0_where_its_result_line_cannot_be_written() {
+    let case = Case::new("counting-unwritten");
+    let (archive, _) = archive();
+    let manifest = case.manifest();
+    let args = case.run_args(archive, &manifest, &["--run-id", "attempt-1"]);
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the full device opens");
+    let ended = case
+        .command(&args)
+        .stdout(full)
+        .stderr(Stdio::piped())
+        .output()
+        .expect("campaign starts");
+    assert_eq!(
+        String::from_utf8_lossy(&ended.stderr),
+        "campaign: standard output: No space left on device (os error 28)\n"
+    );
+    let dir = case.dir.join("artifacts/attempt-1");
+    let view = View::open(&dir).expect("the artifact directory opens");
+    let name = Name::new("artifact").expect("a name");
+    let stored = view
+        .read_record::<Artifact>(view.root(), &name)
+        .expect("the record reads")
+        .expect("the launch stored its record");
+    assert_eq!(stored.record().class.as_str(), "counts");
+    assert_eq!(ended.status.code(), Some(0));
+}
 pub(crate) fn counts_with_no_decision_is_incomplete() {
     let one = Case::new("one-decision");
     let printed = summary(&[("decisions: 61", "decisions: 1")]);
@@ -1926,6 +1955,81 @@ pub(crate) fn capabilities_list_the_verified_worker_contract() {
         ended.reason()
     );
 }
+
+/// `capabilities --profile` applies the sweep's profile rule to each name
+/// in order. At the first failing name, the command exits 2 with class
+/// `rejected` and writes one JSON line to standard output. The line's
+/// `reason` names the failing profile and explains why the rule rejects it.
+/// The `capabilities` field is null.
+pub(crate) fn capabilities_refuse_the_first_profile_a_sweep_cannot_freeze() {
+    let run = |name: &str, profiles: &str, listing: Option<&str>| {
+        let case = Case::new(name);
+        if let Some(listing) = listing {
+            case.plan("capabilities.out", listing);
+        }
+        let ended = case.ended(self::output(case.command(&[
+            OsStr::new("capabilities"),
+            OsStr::new("--archive"),
+            archive().0.as_os_str(),
+            OsStr::new("--profile"),
+            OsStr::new(profiles),
+        ])));
+        assert_eq!(case.calls(), ["capabilities"], "{name}");
+        ended
+    };
+    let taken = run("profiles-taken", "upload,planted,upload", None);
+    taken.class(0, "counts");
+    let line: serde_json::Value = serde_json::from_str(taken.stdout.trim()).expect("JSON");
+    assert_eq!(line["capabilities"].as_str(), Some(LISTING));
+    assert!(
+        taken
+            .reason()
+            .starts_with("capabilities 2, manifest 2, summary 1, "),
+        "{}",
+        taken.reason()
+    );
+    let planned = LISTING.replacen(
+        "profile: planted class=control support=implemented",
+        "profile: planted class=control support=planned",
+        1,
+    );
+    assert_ne!(planned, LISTING, "the listing holds the planted profile");
+    for (name, profiles, listing, reason) in [
+        (
+            "profile-unlisted",
+            "upload,uploads,settled-batched",
+            None,
+            "profile uploads has no listed held bounds",
+        ),
+        (
+            "profile-family",
+            "settled-batched",
+            None,
+            "profile settled-batched has no listed held bounds",
+        ),
+        (
+            "profile-planned",
+            "upload,planted",
+            Some(planned.as_str()),
+            "profile planted must be implemented and unqualified",
+        ),
+    ] {
+        let refused = run(name, profiles, listing);
+        refused.class(2, "rejected");
+        assert_eq!(refused.reason(), reason, "{name}");
+        assert_eq!(refused.stderr, "", "{name}");
+        let lines: Vec<&str> = refused.stdout.lines().collect();
+        assert_eq!(lines.len(), 1, "{name}: {}", refused.stdout);
+        let line: serde_json::Value = serde_json::from_str(lines[0]).expect("JSON");
+        assert_eq!(line["reason"].as_str(), Some(reason), "{name}");
+        assert_eq!(line["class"].as_str(), Some("rejected"), "{name}");
+        assert_eq!(
+            line.get("capabilities"),
+            Some(&serde_json::Value::Null),
+            "{name}: {line}"
+        );
+    }
+}
 pub(crate) fn fresh_replay_preserves_the_frozen_failure() {
     let (case, source) = triage_case("reproduced-failure", true);
     let before = fs::read(&source).expect("source");
@@ -2693,6 +2797,53 @@ pub(crate) fn unreducible_inputs_and_passing_reruns_have_distinct_statuses() {
             assert_eq!(comparison.candidate, None);
         }
     }
+}
+pub(crate) fn an_unreducible_reason_carries_the_workers_first_standard_error_line() {
+    let failure = "the worker could not reduce the reproduced failure";
+    let long = format!("{}\u{e9}b", "a".repeat(255));
+    for (name, stream, reason) in [
+        (
+            "says-why",
+            &b"reduce: the scenario holds one record\nsecond line\n"[..],
+            format!("{failure}: reduce: the scenario holds one record"),
+        ),
+        ("says-nothing", b"", failure.to_owned()),
+        ("says-no-text", b"\xff\xfe\n", failure.to_owned()),
+        (
+            "says-much",
+            long.as_bytes(),
+            format!("{failure}: {}", "a".repeat(255)),
+        ),
+    ] {
+        let (case, source) = triage_case(name, true);
+        case.plan("reduce.exit", "1")
+            .plan("reduce.nobundle", "")
+            .plan("reduce.out", "");
+        fs::write(case.dir.join("reduce.err"), stream).expect("the plan is written");
+        let ended = case.ended(self::output(triage_command(&case, &source, "reduce")));
+        let artifact = ended.class(1, "complete");
+        let comparison = artifact.comparison.as_ref().expect("comparison");
+        assert_eq!(comparison.status.as_str(), "unreducible", "{name}");
+        assert_eq!(ended.reason(), reason, "{name}");
+    }
+
+    let (case, source) = triage_case("panic-says-why", false);
+    case.plan("inspect-original.out", &truncated_summary())
+        .plan(
+            "panic-original.out",
+            "run: the run panicked at src/x.rs:1:1: boom\n",
+        )
+        .plan("panic-original.exit", "3")
+        .plan("reduce.exit", "1")
+        .plan("reduce.out", "")
+        .plan("reduce.nobundle", "")
+        .plan("reduce.err", "reduce: no shorter history panics\n");
+    let ended = case.ended(self::output(triage_command(&case, &source, "reduce")));
+    ended.class(1, "complete");
+    assert_eq!(
+        ended.reason(),
+        "the worker could not reduce the reproduced panic: reduce: no shorter history panics"
+    );
 }
 pub(crate) fn a_disappearing_replay_input_is_incomplete() {
     let (case, source) = triage_case("unreadable-replay", true);

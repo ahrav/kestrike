@@ -33,8 +33,8 @@ const LANDED: &[Row] = &[
     ("Frame", (3, 3), (3, 3)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (3, 3), (3, 3)),
-    ("Report", (4, 4), (4, 4)),
+    ("Link", (4, 4), (4, 4)),
+    ("Report", (5, 5), (5, 5)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -46,7 +46,7 @@ const ENTERED: &[Row] = &[];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
-    ("ShardRecord", (2, 4), (2, 4)),
+    ("ShardRecord", (2, 7), (2, 4)),
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
@@ -61,8 +61,8 @@ const TABLE: &[Row] = &[
     ("Frame", (3, 3), (3, 3)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (4, 4), (4, 4)),
-    ("Report", (5, 5), (5, 5)),
+    ("Link", (5, 5), (5, 5)),
+    ("Report", (6, 6), (6, 6)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -106,14 +106,16 @@ impl Break {
 
 const STATUS_ROAD: &str = "\
 ahead of the first start of a reconciler executable in a zone, the operator's evaluator takes a reader for the \
-schema that executable seals, built from the status contract of its build, beside its reader for the schema the \
+schema that executable seals, built from the status contract of its build, \
+with the alarm catalog of that build, which pins that contract, beside its reader for the schema the \
 running reconciler seals, a check waived only where both schemas are read and equal, the executable's read from \
-that executable, and \
-keeps the earlier reader until no reconciler executable that a zone's deployment can start seals its schema and \
+that executable, in a waiver that covers the reader and reads no catalog, and \
+keeps the earlier reader until no reconciler process that runs seals its schema, \
+no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 7] = [
+const BREAKS: [Break; 11] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -136,6 +138,22 @@ const BREAKS: [Break; 7] = [
         change: "status-lsn-budget",
         migration: Migration::Telemetry {
             step: (2, 3),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-fence-alarms",
+        migration: Migration::Telemetry {
+            step: (3, 4),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-standby-silent-count",
+        migration: Migration::Telemetry {
+            step: (4, 5),
             reader: STATUS_ROAD,
         },
     },
@@ -172,6 +190,24 @@ const BREAKS: [Break; 7] = [
         migration: Migration::Owed {
             before: Versions::one(4),
             after: Versions::one(5),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "clock-class-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(4),
+            after: Versions::one(5),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "clock-class-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(5),
+            after: Versions::one(6),
             work: "format-step-migrations",
         },
     },
@@ -421,8 +457,8 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
         ["Status left the table at 3 with no telemetry break that ends there"]
     );
     assert_eq!(
-        unrecorded(&with_row("Status", 4), &BREAKS),
-        ["Status left the table at 4 with no telemetry break that ends there"]
+        unrecorded(&with_row("Status", 6), &BREAKS),
+        ["Status left the table at 6 with no telemetry break that ends there"]
     );
     let mut listed = BREAKS.to_vec();
     listed[1].family = "Report";
