@@ -1456,7 +1456,9 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
     // call inside no brace alone passes one of them; one that found a call
     // with a parenthesis alone, or behind a `;` and a `{` alone, passes a
     // call with a bracket at the file's start, one with a brace behind an
-    // attribute or one behind an item's closing brace; and one that refused
+    // attribute or one behind an inline module's closing brace; one that
+    // kept a closed inline module as the scope of what stands behind it
+    // passes that last call too; and one that refused
     // each `!` refuses the last file, whose calls stand in an initializer
     // and in a function's body.
     let enters = "#[path = \"../benches/tool/entry.rs\"]\nmod entry;\nfn main() {}";
@@ -1472,7 +1474,7 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
         ("mod inner {\n    kestrike_aws::declare!(hidden);\n}".to_owned(), true),
         ("kestrike_aws::declare![hidden];".to_owned(), true),
         ("#[cfg(unix)]\nkestrike_aws::declare! { hidden }".to_owned(), true),
-        ("fn f() {}\nkestrike_aws::declare!(hidden);".to_owned(), true),
+        ("mod inner {}\nkestrike_aws::declare!(hidden);".to_owned(), true),
         (
             "#![allow(dead_code)]\nstatic WORDS: &str = concat!(\"a\", \"b\");\nfn f() { assert!(!WORDS.is_empty()); }"
                 .to_owned(),
