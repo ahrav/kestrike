@@ -299,7 +299,9 @@ impl Sleeper {
     }
 
     /// `within` sets the polling deadline. `ended` returns `true` once `/proc/<pid>/stat` shows the copy in
-    /// state `Z`, ended and unreaped, and `false` once that file is gone.
+    /// state `Z`, ended and unreaped, whatever the clock read. It returns `false` once a read gives no state,
+    /// as when that file is gone, or once a read behind a clock reading at or past the deadline shows another
+    /// state.
     fn ended(&self, within: Duration) -> bool {
         let until = Instant::now() + within;
         loop {

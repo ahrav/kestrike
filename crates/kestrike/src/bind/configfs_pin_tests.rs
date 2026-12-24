@@ -238,10 +238,10 @@ fn forked<F: FnOnce() -> i32>(run: F) -> (libc::pid_t, F) {
 }
 
 /// [`ended`] returns `Some(status)` once `waitpid` reaps `copy`, and `None`
-/// once a wait that began at or past `until` finds `copy` running. Each
-/// wait follows its reading of the clock, so a copy that ended ahead of
-/// `until` is reaped before a late reading can end the call. The
-/// caller must be the sole reaper of `copy`. Where a wait of the first
+/// once a wait behind a clock reading at or past `until` finds `copy`
+/// running. Each wait follows its reading of the clock, so a copy that
+/// ended ahead of `until` is reaped before a late reading can end the call.
+/// The caller must be the sole reaper of `copy`. Where a wait of the first
 /// [`ended`] call fails, the call panics before any `kill`.
 fn ended(copy: libc::pid_t, until: Instant) -> Option<libc::c_int> {
     let mut status = 0;
