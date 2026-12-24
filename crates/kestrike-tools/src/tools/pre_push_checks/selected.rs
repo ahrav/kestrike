@@ -7,11 +7,14 @@
 //! [`validator_change`]. When the read succeeds with an empty path list, [`worded`] returns
 //! [`UNNAMED`] for `Check::Judges` if any scan matches `tip`; otherwise it returns [`UNBASED`].
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 
 use crate::git;
 use crate::hook::{Check, Failure, Held, Members, Plan, argument, checks_for, validator_change};
 use crate::text::Text;
+
+use super::cancel;
 
 const UNBASED: &str = "selected with no comparison base";
 
@@ -82,6 +85,7 @@ fn selecting<'a>(
                 "--".into(),
                 format!(":(literal){marker}").into(),
             ];
+            cancel::check().map_err(Failure::Cancelled)?;
             git::git(environ, &args)?
                 .split_terminator('\0')
                 .filter_map(|record| record.split_once('\t'))
@@ -103,7 +107,9 @@ fn selecting<'a>(
     };
     let none = Members::default();
     let mut found = Vec::new();
+    let mut seen = HashSet::new();
     for base in bases {
+        cancel::check().map_err(Failure::Cancelled)?;
         let args = [
             OsString::from("diff"),
             "--no-renames".into(),
@@ -118,11 +124,13 @@ fn selecting<'a>(
             let one = [path];
             let validator = validator_change(&one, &[])?;
             let rows = checks_for(&one, Some(&none), Some(&none), false, validator, held);
-            let shown = plain(path);
-            if rows.contains(&check) && !found.contains(&shown) {
-                found.push(shown);
+            if rows.contains(&check) && seen.insert(path.to_owned()) {
+                found.push(path.to_owned());
             }
         }
+    }
+    if let Some(first) = found.first_mut() {
+        *first = plain(first);
     }
     Ok(found)
 }
