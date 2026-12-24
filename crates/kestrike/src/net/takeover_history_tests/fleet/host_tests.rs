@@ -16530,6 +16530,48 @@ fn a_sweep_get_cut_behind_its_whole_bytes_is_unserved_and_a_stale_hit_of_a_cover
     assert_eq!(met, 2, "each sweep ended");
 }
 
+#[test]
+fn a_sweep_before_a_volume_loss_sends_an_unanswered_get_again_and_stalls_past_its_bound() {
+    use super::super::{Answer, Event};
+    use super::volumes::Device;
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let n = 6;
+    for (unanswered, stalls) in [(1, false), (3, false), (4, true)] {
+        let mut met = false;
+        let ran = settled_fleet(&config, |fleet, live, slots| {
+            let events = fleet.cells[AT].world.events.len();
+            fleet.cut_sweeps = vec![(n, 0); unanswered];
+            let failed = fleet.fail_volume(live, slots, AT, Device::Lost);
+            let world = &fleet.cells[AT].world;
+            let rows = &world.events[events..];
+            let of_n = |event: &Event| match event {
+                Event::Read { n: of, answer, .. } if *of == n => {
+                    Some(matches!(answer, Answer::Hit(..)))
+                }
+                _ => None,
+            };
+            let asked: Vec<bool> = rows.iter().filter_map(of_n).collect();
+            let mut expected = vec![false; unanswered];
+            expected.extend((!stalls).then_some(true));
+            assert_eq!(asked, expected, "the rows of the object's GETs");
+            let lost = rows.iter().any(|event| matches!(event, Event::VolumeLost));
+            assert_eq!(lost, !stalls);
+            match (stalls, failed) {
+                (false, Ok(())) => world.damage_outside_reads(),
+                (true, Err(Stopped::Stalled(stall))) => {
+                    assert_eq!(stall.waited, "an answered GET ahead of the volume's loss");
+                }
+                (_, failed) => panic!("{unanswered} unanswered: {failed:?}"),
+            }
+            met = true;
+            Ok(())
+        });
+        ran.expect("a run inside the limits");
+        assert!(met, "{unanswered} unanswered: the sweep ended");
+    }
+}
+
 /// A drawn link delay counts only when it held its own rounds and the run sent a message under a delay: one count of
 /// delayed rounds for each delay drawn, each at least `LINK_ROUNDS` and together the run's delayed rounds, and one
 /// message at least; a run that drew none delayed neither a round nor a message. Equal totals do not pass for a

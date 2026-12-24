@@ -36,13 +36,14 @@ use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, V
 use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
 
-use super::super::Event;
+use super::super::{Answer, Event};
 use super::hosts::Up;
 use super::reconcile::{Aim, Ending};
 use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
 
 /// The rounds the operator's release follows the latched hold by.
 pub(crate) const RELEASE_ROUNDS: u64 = 20;
+const SWEEP_RESENDS: u32 = 3;
 
 thread_local! {
     /// `SEEDED` selects the initial contents of replacement media on the calling thread: `Some(seed)` selects `seeded_media(seed)`; `None` selects zeroed media.
@@ -464,13 +465,25 @@ impl Fleet<'_> {
             // The history's grouped judgement needs a tenure that read before a damage row to have read every object,
             // those published during the sweep's own turns included.
             let mut read = std::collections::BTreeSet::new();
+            let mut resends = SWEEP_RESENDS;
             while let Some(n) = (self.cells[at].world.objects.iter())
                 .map(|o| o.n)
                 .find(|n| !read.contains(n))
             {
-                read.insert(n);
+                let events = self.cells[at].world.events.len();
                 self.send(live, at, n, super::Purpose::Sweep);
                 self.drain(live)?;
+                let joined = &self.cells[at].world.events[events..];
+                let unanswered = |event: &Event| matches!(event, Event::Read { n: of, answer: Answer::Unanswered(_), .. } if *of == n);
+                if !joined.iter().any(unanswered) {
+                    read.insert(n);
+                } else if resends == 0 {
+                    return Err(
+                        self.stalled(Some(at), "an answered GET ahead of the volume's loss")
+                    );
+                } else {
+                    resends -= 1;
+                }
             }
         }
         if let Some(serving) = live[at].take() {
