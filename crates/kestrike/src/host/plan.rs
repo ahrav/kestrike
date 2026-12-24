@@ -44,6 +44,11 @@
 //! be the storage configuration's own constructor's, which holds an object to its ceiling and to no extent
 //! count.
 //!
+//! The reservation pool's buffers are held to the arena's hugepage alone, so the plan admits up to 32,766
+//! registrants. The storage driver issues no command above 256 KiB or above the device's grant, and an attach
+//! that reserves refuses a report above that transfer: the report passes 262,144 bytes from 4,095 registrants
+//! on. That ceiling is the driver's and the device's, judged at the attach.
+//!
 //! The plan sets no maintenance watermarks and the owner's caps fund no maintenance work, so nothing services
 //! a fill's record behind its fill. An owner started from these caps takes four PUT BEGINs a tenure, one for
 //! each fill record of its shard. A later BEGIN that reaches the fill table is answered `InProgress` for a key
