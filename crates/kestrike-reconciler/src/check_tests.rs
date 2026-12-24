@@ -49,7 +49,7 @@ fn a_successor_is_admitted_with_one_phrase_for_each_change() {
         "zone_hold false -> true",
         "host 11 partition 1 -> 9",
         "host 12 state active -> draining",
-        "host 13 added, active",
+        "host 13 added, active, instance i-0000000000000000d, zone 1, partition 3, color 0",
         "host 11 report key replaced",
         "shard 3 added",
         "shard 2 removed",

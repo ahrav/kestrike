@@ -51,8 +51,13 @@ pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
         match prior.host(entry.host) {
             Some(earlier) => host(entry, earlier, &mut out),
             None => {
-                let (number, state) = (entry.host.get(), state(entry.state));
-                out.push(format!("host {number} added, {state}"));
+                let (number, state, placed) =
+                    (entry.host.get(), state(entry.state), entry.placement);
+                let instance = entry.instance.as_str();
+                out.push(format!(
+                    "host {number} added, {state}, instance {instance}, zone {}, partition {}, color {}",
+                    placed.zone.0, placed.partition.0, placed.color.0
+                ));
             }
         }
     }
