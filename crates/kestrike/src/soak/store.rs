@@ -169,6 +169,10 @@ const STORE_RECORDS: [Family<'static>; 1] = [Family {
     },
 }];
 
+pub(crate) fn store_record(name: &[u8]) -> bool {
+    STORE_RECORDS.iter().any(|family| (family.names)(name)) || name == b"watermark"
+}
+
 /// For `Key::Page(..)`, `names_key` validates only that `value` decodes as a `CoveragePage`.
 fn names_key(key: &Key, value: &[u8]) -> bool {
     use crate::failover::records::{CoveragePage, VolumeRecord};
@@ -578,7 +582,7 @@ impl std::fmt::Display for UnfitRecord {
 impl std::error::Error for UnfitRecord {}
 
 /// DIRECTORY-LOCK: `flock` associates the exclusive lock with the store directory's open file description.
-struct DirectoryLock(File);
+pub(crate) struct DirectoryLock(File);
 
 impl DirectoryLock {
     /// # Errors
@@ -587,12 +591,24 @@ impl DirectoryLock {
     /// returns `InvalidData` when the two opens differ in device or inode, and `WouldBlock` carrying [`Taken`]
     /// when another open of the directory holds the lock.
     fn of(dir: &HeldDir) -> io::Result<Self> {
-        let held = dir.itself();
+        Self::through(dir.itself(), || dir.0.metadata())
+    }
+
+    /// DIRECTORY-LOCK: `held` takes the lock through `store`'s descriptor of the store directory.
+    ///
+    /// # Errors
+    ///
+    /// `held` has the same error conditions as [`Self::of`].
+    pub(crate) fn held(store: &crate::bind::HeldDirectory) -> io::Result<Self> {
+        Self::through(store.anchored(), || store.metadata())
+    }
+
+    fn through(held: PathBuf, kept: impl FnOnce() -> io::Result<Metadata>) -> io::Result<Self> {
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY)
             .open(&held)?;
-        let (own, kept) = (file.metadata()?, dir.0.metadata()?);
+        let (own, kept) = (file.metadata()?, kept()?);
         if (own.dev(), own.ino()) != (kept.dev(), kept.ino()) {
             return Err(io::ErrorKind::InvalidData.into());
         }

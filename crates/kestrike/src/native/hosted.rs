@@ -348,6 +348,10 @@ const RECORDS: [crate::bind::Family<'static>; 2] = [
     },
 ];
 
+pub(crate) fn state_record(name: &[u8]) -> bool {
+    RECORDS.iter().any(|family| (family.names)(name))
+}
+
 fn staged_pairs(
     file: &std::fs::File,
 ) -> std::io::Result<Option<(BTreeMap<String, String>, String)>> {

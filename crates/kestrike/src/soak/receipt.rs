@@ -979,7 +979,7 @@ const FIXED: [&str; 4] = [
 ];
 const DIGESTED: [&str; 2] = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX];
 
-fn digested(name: &[u8]) -> bool {
+pub(crate) fn digested(name: &[u8]) -> bool {
     DIGESTED.iter().any(|prefix| {
         let mut ascii = name.iter().filter(|byte| byte.is_ascii());
         prefix.bytes().all(|expected| {

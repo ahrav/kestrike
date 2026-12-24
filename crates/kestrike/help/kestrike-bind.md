@@ -6,6 +6,7 @@ kernel drivers.
 kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--state-dir /run/kestrike]
     [--other-state-dir <dir>]...
 kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>]...
+kestrike-bind --move-kept --state-dir <dir>
 kestrike-bind --help
 kestrike-bind --version
 
@@ -631,9 +632,11 @@ from `!` to `~` other than `=`, an `eni-` ENI ID, an IPv4 peer. `--kind`
 and `--serial` each need `--volume`. Where no `--help` or `-h`
 takes effect first, a missing, conflicting, unknown or
 malformed argument, a non-UTF-8 textual one, a single-valued option
-given twice, or a bind without `--wc-manifest`, exits 2 with the
+given twice, a bind without `--wc-manifest`, or a `--move-kept` with no
+`--state-dir` or with an option of a bind or a release, exits 2 with the
 usage line before the privilege check, the PID-namespace check or any
-file, kernel or metadata effect. Every other refusal and failure exits 1;
+file, kernel or metadata effect. Every other refusal and failure of a bind
+or a release exits 1, and `--move-kept` ends at 0, 1 or 3 as stated below;
 a failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
 standard error takes its line, and a bind or release that completes exits
@@ -752,6 +755,89 @@ RB-bind-volume step 3 routes the line of a kept entry, which names the
 step unless its cause is that the mount of the entry or of its directory
 could not be read: that line ends at its cause. The line of a failed
 sweep names no entry and no step.
+
+`--move-kept --state-dir <dir>` moves each entry at a staging name of the
+state directory, and of its `soak-store`, to a name that ends in `.legacy`
+in the same directory. It binds and releases nothing, reads no device and
+no driver file, writes no record and keeps every entry in its directory.
+It runs as root or as the directory's owner, in any PID namespace, and
+takes `--state-dir` alone. A staging name is the name of a record with
+`.tmp` behind it, or another spelling of that name: another ASCII case,
+periods behind it, or bytes outside ASCII in or behind `.tmp`. The records
+are `mappings`, `authority`, `authority-refused-<digest>`,
+`authority-unconfirmed-<digest>`, `ready`, `end`, `host.key` and
+`assignment` in the state directory, and `shard-<n>`, `replacement-<n>`,
+`standbys-<n>`, `volume-<id>`, `page-<n>-<n>` and `watermark` in
+`soak-store`. The run takes every entry at such a name, an entry that the
+lock's sweep removes among them, so a record that an earlier build
+published under such a name stays, under its new name.
+
+The run holds the state directory's path to the rule a bind holds it to,
+with the directory's owner in the place of root, and takes the directory's
+lock on the `bind.lock` that stands. It makes no lock file: a directory
+with no `bind.lock` is one whose lock no process has taken, and the run
+refuses it. Where a bind, a release, a client, a soak or an owner holds
+the lock, the run refuses with `Lock(Kind(WouldBlock))`, as a second bind
+does, and moves nothing. Where `soak-store` is a directory, the run takes
+that directory's lock as well. It holds its locks until its last sync has
+returned, so no process that takes the lock runs between the run's first
+read of the directory and that sync.
+
+Under the lock the run lists both directories and pins each entry at a
+staging name without following a link. Through the pin it reads the
+entry's type, user, count of names, size, device and inode and, for a
+regular file of at most 16 MiB, its SHA-256. Once every entry is pinned,
+it renames each inside its directory, by a rename that replaces no entry,
+to `<name>.legacy` or to the first of `<name>.2.legacy` through
+`<name>.99.legacy` that links nothing, and reads that the new name links
+the pinned file and the staging name links nothing. Behind each rename it
+prints one line on standard output:
+
+```text
+moved the staging entry "<name>" to "<new name>" in "<directory>": <type>, user <uid>, names <count>, bytes <size>, device <number>, inode <number>, sha256 <hex>
+```
+
+Both names and the directory print as a kept line prints a name: inside
+quotation marks, with a byte outside UTF-8 as `\x` and two hexadecimal
+digits and a control character as its escape. `<type>` is `regular file`,
+also for an empty one, `directory`, `symbolic link`, `FIFO`, `socket`,
+`block device` or `character device`. The line holds no `sha256` for an
+entry that is no regular file, and `sha256 unread (<why>)` for a regular
+file that is longer or that the run could not read. Behind the last rename
+the run syncs each directory, also where it moved nothing, so that a
+rename which an earlier run made and did not sync stands across a power
+cut. The run ends in one of three ways:
+
+- Exit 0, with the last line `move-kept: <count> moved; "<dir>" synced`
+  on standard output: every entry at a staging name is moved aside, and
+  each directory is synced. `<count>` is 0 where no such entry stood.
+- Exit 1, with the last line `move-kept: refused, nothing moved` on
+  standard error: the run renamed nothing. The lines ahead of it name
+  each cause: the line of the path rule, the lock's code with a line that
+  says who acts, a failed listing, or
+  `left the staging entry "<name>" in "<directory>": <cause>; <act>` for
+  each entry the run did not take. `<cause>` is `its open failed`,
+  `its read failed`, `its rename to "<new name>" failed`, each with the
+  error, `its name links another file than the one pinned`, as for an
+  entry that a process outside the lock replaced,
+  `each name from "<first>" to "<last>" links an entry`, or
+  `a symbolic link at a name where a soak's receipt check follows a link, under a .legacy name as well`:
+  each name of `soak-store`, and each name of the state directory that
+  opens with `authority-refused-` or `authority-unconfirmed-`, in any
+  ASCII case and past bytes outside ASCII.
+- Exit 3, with the last line
+  `move-kept: stopped after <count> renames with its directory syncs incomplete`
+  on standard error: the run renamed that many entries and did not reach
+  the end of its syncs. The line ahead names the step: a `left` line for
+  a later entry, `renamed the staging entry "<name>" to "<new name>" in
+  "<directory>", and the read behind the rename did not confirm it`, or
+  `the sync of "<directory>" failed`. A second run moves each entry that
+  still stands at a staging name and syncs both directories.
+
+A run that a signal or a power cut ended is run again: an entry it had
+renamed stands under its `.legacy` name, or behind a power cut under its
+staging name again, and the second run syncs the directories in the first
+case and moves the entry in the second.
 
 The first line of a bind or a release that refused or failed names one of
 these codes:

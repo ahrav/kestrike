@@ -1,0 +1,464 @@
+//! `move_kept` moves each entry at a staging name of a state directory to a `.legacy` name in the same
+//! directory for `kestrike-bind --move-kept`.
+//!
+//! [`staging_names`] lists staging names for the owner lock's records, a hosted client's `ready` and `end`,
+//! and an owner's `host.key` and `assignment` in the state directory, plus store records and the watermark in
+//! `soak-store`.
+//!
+//! - HELD-FROM-READ-TO-SYNC: a run acquires the state directory's owner lock before its first listing and
+//!   holds it through its last directory sync, with the store directory's lock beside it where `soak-store`
+//!   is a directory. While the run holds either exclusive lock, another process attempting to acquire that
+//!   lock receives a refusal. The run refuses to proceed if another process holds either required lock.
+//! - ONE-CHANGE: a run's one change to a directory entry is a `renameat2` with `RENAME_NOREPLACE` inside the
+//!   entry's own directory, from the staging name to a `.legacy` name that linked nothing. The lock file is
+//!   the one file a run opens for writing. Each other open is a pin with `O_PATH | O_NOFOLLOW`, a read-only
+//!   open of a pinned regular file, or a read-only open of a directory.
+//! - PINNED: a run takes one `O_PATH | O_NOFOLLOW` pin per entry and reads the file type, UID, link count,
+//!   size, device and inode through that descriptor. It renames the entry only while the staging name links
+//!   the pinned file. After the rename, the run verifies that the `.legacy` name refers to the pinned file
+//!   and that the staging name is absent.
+//! - REFUSED-WHOLE: the run pins and checks every listed entry in both directories before the first rename.
+//!   If the run returns [`Unmoved::Refused`], every listed entry retains its staging name.
+//! - SYNCED: a run returns `Ok` only after syncing every directory it listed, including directories with zero
+//!   listed entries. Those syncs make an earlier run's unsynced renames durable by the time the next run
+//!   returns `Ok`.
+//! - FOLLOWED-LINK: a symbolic link stays under its staging name where a soak's receipt check reads the
+//!   link's target under the `.legacy` name as well: at each name of `soak-store`, and in the state directory
+//!   at each name [`digested`] accepts. The run ends `Unmoved::Refused` and names the link.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, Metadata};
+use std::io::{self, Read as _};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest as _, Sha256};
+
+use super::binder::{BindError, StateDirFault, StateDirRefusal, Trusted};
+use super::held_directory::{HeldDirectory, reopened};
+use super::lock::{OwnerLock, owner_record};
+use super::mappings::{Mappings, staging_names};
+use super::record_step::{RecordStep, step};
+use super::{ASSIGNMENT_NAME, HOST_KEY_NAME};
+use crate::native::hosted::state_record;
+use crate::soak::store::{DirectoryLock, store_record};
+use crate::soak::{STORE_DIR, digested};
+
+pub const ESCALATE: &str = "escalate with this output to the owner of the host's bindings";
+
+/// The run hashes regular files up to this size in bytes.
+const DIGEST_BYTES: u64 = 16 << 20;
+
+/// A run tries `<name>.legacy`, then `<name>.2.legacy` through `<name>.99.legacy`.
+const LEGACY_NAMES: u32 = 99;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    kind: &'static str,
+    user: u32,
+    names: u64,
+    bytes: u64,
+    device: u64,
+    inode: u64,
+    digest: Sha,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Sha {
+    Unasked,
+    Read(String),
+    Unread(String),
+}
+
+impl std::fmt::Display for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            kind,
+            user,
+            names,
+            bytes,
+            device,
+            inode,
+            digest,
+        } = self;
+        write!(
+            f,
+            "{kind}, user {user}, names {names}, bytes {bytes}, device {device}, inode {inode}"
+        )?;
+        match digest {
+            Sha::Unasked => Ok(()),
+            Sha::Read(hex) => write!(f, ", sha256 {hex}"),
+            Sha::Unread(why) => write!(f, ", sha256 unread ({why})"),
+        }
+    }
+}
+
+impl Entry {
+    fn read(name: &OsStr, pin: &File, meta: &Metadata) -> Self {
+        let kind = meta.file_type();
+        let kind = match () {
+            () if kind.is_file() => "regular file",
+            () if kind.is_dir() => "directory",
+            () if kind.is_symlink() => "symbolic link",
+            () if kind.is_fifo() => "FIFO",
+            () if kind.is_socket() => "socket",
+            () if kind.is_block_device() => "block device",
+            () => "character device",
+        };
+        Self {
+            kind,
+            user: meta.uid(),
+            names: meta.nlink(),
+            bytes: meta.len(),
+            device: meta.dev(),
+            inode: meta.ino(),
+            digest: Sha::of(name, pin, meta),
+        }
+    }
+}
+
+impl Sha {
+    fn of(name: &OsStr, pin: &File, meta: &Metadata) -> Self {
+        if !meta.is_file() {
+            return Self::Unasked;
+        }
+        let bytes = meta.len();
+        if bytes > DIGEST_BYTES {
+            return Self::Unread(format!("{bytes} bytes pass the bound of {DIGEST_BYTES}"));
+        }
+        let read = reopened(name, pin, false).and_then(|file| {
+            let mut digest = Sha256::new();
+            let mut taken = file.take(DIGEST_BYTES + 1);
+            let count = io::copy(&mut taken, &mut Hashed(&mut digest))?;
+            Ok((super::wc::hex(digest.finalize()), count))
+        });
+        match read {
+            Ok((hex, count)) if count == bytes => Self::Read(hex),
+            Ok((_, count)) => Self::Unread(format!("{count} bytes read of a file of {bytes}")),
+            Err(error) => Self::Unread(error.to_string()),
+        }
+    }
+}
+
+struct Hashed<'d>(&'d mut Sha256);
+
+impl io::Write for Hashed<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    directory: PathBuf,
+    name: OsString,
+    to: OsString,
+    read: Entry,
+}
+
+impl std::fmt::Display for Moved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            directory,
+            name,
+            to,
+            read,
+        } = self;
+        write!(
+            f,
+            "moved the staging entry {name:?} to {to:?} in {directory:?}: {read}"
+        )
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unmoved {
+    /// The run stopped before the first rename. Each string contains one line: a refusal code, a skipped
+    /// entry and its cause, or the next action.
+    Refused(Vec<String>),
+    /// The run stopped after this many renames. The string contains the line of the step that stopped it.
+    Stopped(usize, String),
+}
+
+struct Listed<'d> {
+    directory: &'d HeldDirectory,
+    shown: PathBuf,
+    records: &'d dyn Fn(&[u8]) -> bool,
+    followed: &'d dyn Fn(&[u8]) -> bool,
+}
+
+struct Pinned<'d> {
+    directory: &'d HeldDirectory,
+    shown: &'d Path,
+    name: OsString,
+    pin: File,
+    read: Entry,
+}
+
+enum Renamed {
+    Moved(OsString),
+    Left(String),
+    Unconfirmed(String),
+}
+
+fn left(name: &OsStr, shown: &Path, cause: impl std::fmt::Display) -> String {
+    format!("left the staging entry {name:?} in {shown:?}: {cause}; {ESCALATE}")
+}
+
+fn state_name(record: &[u8]) -> bool {
+    owner_record(record)
+        || state_record(record)
+        || record == HOST_KEY_NAME.as_bytes()
+        || record == ASSIGNMENT_NAME.as_bytes()
+}
+
+fn admitted(state_dir: &Path) -> Result<(), String> {
+    let unread = |error: io::Error| format!("the state directory {state_dir:?}: {error}");
+    let owner = std::fs::metadata(state_dir).map_err(unread)?.uid();
+    let trusted = Trusted::read(owner).map_err(unread)?;
+    trusted.canonical(state_dir).map(drop).map_err(|refused| {
+        let fault = StateDirFault::Untrusted(refused.fault);
+        StateDirRefusal::new(refused.path, fault).to_string()
+    })
+}
+
+fn unlocked(state_dir: &Path, error: io::Error) -> Vec<String> {
+    let kind = error.kind();
+    let code = BindError::Lock(error).to_string();
+    let act = match kind {
+        io::ErrorKind::WouldBlock => format!(
+            "a bind, a release, a client, a soak or an owner holds the lock of {state_dir:?}; run the command again once that process has ended"
+        ),
+        io::ErrorKind::NotFound => format!(
+            "the lock of {state_dir:?} was not taken; give --state-dir the directory that a kept line names, and where this is that directory, {ESCALATE}"
+        ),
+        _ => format!("the lock of {state_dir:?} was not taken; {ESCALATE}"),
+    };
+    vec![code, act]
+}
+
+fn store_of(state: &HeldDirectory) -> io::Result<Option<HeldDirectory>> {
+    match state.subdirectory(OsStr::new(STORE_DIR)) {
+        Ok(store) => Ok(Some(store)),
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+impl<'d> Listed<'d> {
+    fn pinned(&'d self, causes: &mut Vec<String>) -> Vec<Pinned<'d>> {
+        let Self {
+            directory,
+            shown,
+            records,
+            followed,
+        } = self;
+        let mut names = match staging_names(directory, records) {
+            Ok(names) => names,
+            Err(error) => {
+                causes.push(format!(
+                    "the listing of {shown:?} failed: {error}; {ESCALATE}"
+                ));
+                return Vec::new();
+            }
+        };
+        names.sort();
+        let mut pinned = Vec::new();
+        for name in names {
+            let opened = directory.entry(&name, libc::O_PATH | libc::O_NOFOLLOW, 0);
+            let pin = match opened {
+                Ok(pin) => pin,
+                Err(error) => {
+                    causes.push(left(&name, shown, format_args!("its open failed: {error}")));
+                    continue;
+                }
+            };
+            let meta = match pin.metadata() {
+                Ok(meta) => meta,
+                Err(error) => {
+                    causes.push(left(&name, shown, format_args!("its read failed: {error}")));
+                    continue;
+                }
+            };
+            if meta.file_type().is_symlink() && followed(name.as_bytes()) {
+                let link = "a symbolic link at a name where a soak's receipt check follows a link, under a .legacy name as well";
+                causes.push(left(&name, shown, link));
+                continue;
+            }
+            let read = Entry::read(&name, &pin, &meta);
+            pinned.push(Pinned {
+                directory,
+                shown,
+                name,
+                pin,
+                read,
+            });
+        }
+        pinned
+    }
+}
+
+fn legacy(name: &OsStr, index: u32) -> OsString {
+    let mut to = name.to_owned();
+    match index {
+        1 => to.push(".legacy"),
+        _ => to.push(format!(".{index}.legacy")),
+    }
+    to
+}
+
+impl Pinned<'_> {
+    fn renamed(&self) -> Renamed {
+        let Self {
+            directory,
+            shown,
+            name,
+            pin,
+            ..
+        } = self;
+        match step(RecordStep::Probe, || directory.links(name, pin)) {
+            Ok(true) => {}
+            Ok(false) => {
+                let changed = "its name links another file than the one pinned";
+                return Renamed::Left(left(name, shown, changed));
+            }
+            Err(error) => {
+                let unread = format_args!("its read ahead of the rename failed: {error}");
+                return Renamed::Left(left(name, shown, unread));
+            }
+        }
+        let mut moved = None;
+        for index in 1..=LEGACY_NAMES {
+            let to = legacy(name, index);
+            match step(RecordStep::Rename, || directory.rename_noreplace(name, &to)) {
+                Ok(()) => {
+                    moved = Some(to);
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    let failed = format_args!("its rename to {to:?} failed: {error}");
+                    return Renamed::Left(left(name, shown, failed));
+                }
+            }
+        }
+        let Some(to) = moved else {
+            let (first, last) = (legacy(name, 1), legacy(name, LEGACY_NAMES));
+            let taken = format_args!("each name from {first:?} to {last:?} links an entry");
+            return Renamed::Left(left(name, shown, taken));
+        };
+        let placed = step(RecordStep::Probe, || directory.links(&to, pin));
+        let vacated = step(RecordStep::Probe, || directory.link_metadata(name));
+        let unconfirmed = |what: std::fmt::Arguments<'_>| {
+            Renamed::Unconfirmed(format!(
+                "renamed the staging entry {name:?} to {to:?} in {shown:?}, and the read behind the rename did not confirm it: {what}; {ESCALATE}"
+            ))
+        };
+        match (placed, vacated) {
+            (Ok(true), Err(absent)) if absent.kind() == io::ErrorKind::NotFound => {
+                Renamed::Moved(to)
+            }
+            (Ok(false), _) => unconfirmed(format_args!(
+                "the new name links another file than the one pinned"
+            )),
+            (Err(error), _) => unconfirmed(format_args!("the new name's read failed: {error}")),
+            (Ok(true), Ok(_)) => unconfirmed(format_args!("the staging name links an entry again")),
+            (Ok(true), Err(error)) => {
+                unconfirmed(format_args!("the staging name's read failed: {error}"))
+            }
+        }
+    }
+}
+
+/// `move_kept` calls `told` after each confirmed rename. On success, it has moved every listed entry in
+/// `state_dir` and its `soak-store` aside, synced both directories, and returned the number of entries moved.
+///
+/// # Errors
+///
+/// [`Unmoved::Refused`] for a state directory that fails the bind's path rule or cannot be read, for a lock
+/// that another process holds or that cannot be taken, for a listing, a pin or a metadata read that fails,
+/// for a symbolic link under FOLLOWED-LINK, and for a first rename that fails or whose staging name links
+/// another file than its pin. [`Unmoved::Stopped`] for the same rename failures after a successful rename,
+/// for a rename whose following check fails, and for a directory sync that fails.
+pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(&Moved)) -> Result<usize, Unmoved> {
+    admitted(state_dir).map_err(|cause| Unmoved::Refused(vec![cause]))?;
+    let lock = OwnerLock::acquire_unswept(state_dir)
+        .map_err(|error| Unmoved::Refused(unlocked(state_dir, error)))?;
+    let state = lock.directory();
+    let store_shown = state_dir.join(STORE_DIR);
+    let unread = |error: io::Error| {
+        Unmoved::Refused(vec![format!(
+            "the store directory {store_shown:?}: {error}; {ESCALATE}"
+        )])
+    };
+    let store = store_of(state).map_err(unread)?;
+    let _store_lock = match &store {
+        Some(store) => Some(
+            DirectoryLock::held(store)
+                .map_err(|error| Unmoved::Refused(unlocked(&store_shown, error)))?,
+        ),
+        None => None,
+    };
+    let mut listed = vec![Listed {
+        directory: state,
+        shown: state_dir.to_owned(),
+        records: &state_name,
+        followed: &digested,
+    }];
+    if let Some(store) = &store {
+        listed.push(Listed {
+            directory: store,
+            shown: store_shown.clone(),
+            records: &store_record,
+            followed: &|_| true,
+        });
+    }
+    let mut causes = Vec::new();
+    let pinned: Vec<Pinned<'_>> = (listed.iter())
+        .flat_map(|listed| listed.pinned(&mut causes))
+        .collect();
+    if !causes.is_empty() {
+        return Err(Unmoved::Refused(causes));
+    }
+    let mut moved = 0;
+    for entry in pinned {
+        let to = match entry.renamed() {
+            Renamed::Moved(to) => to,
+            Renamed::Left(cause) if moved == 0 => return Err(Unmoved::Refused(vec![cause])),
+            Renamed::Left(cause) => return Err(Unmoved::Stopped(moved, cause)),
+            Renamed::Unconfirmed(cause) => return Err(Unmoved::Stopped(moved + 1, cause)),
+        };
+        moved += 1;
+        told(&Moved {
+            directory: entry.shown.to_owned(),
+            name: entry.name,
+            to,
+            read: entry.read,
+        });
+    }
+    for Listed {
+        directory, shown, ..
+    } in &listed
+    {
+        Mappings::sync_in(directory).map_err(|error| {
+            let unsynced = format!(
+                "the sync of {shown:?} failed: {error}; run the command again, and where it ends so twice, {ESCALATE}"
+            );
+            Unmoved::Stopped(moved, unsynced)
+        })?;
+    }
+    Ok(moved)
+}

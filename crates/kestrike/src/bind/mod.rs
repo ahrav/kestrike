@@ -226,6 +226,9 @@
 //!   tool between the wait and the signal. The PID can then name another
 //!   process at the signal (`tool`).
 
+mod aside;
+#[cfg(test)]
+mod aside_tests;
 mod authority;
 #[cfg(test)]
 mod authority_mounts_tests;
@@ -408,6 +411,7 @@ mod wc_tests;
 #[cfg(test)]
 mod wc_value_equals_tests;
 
+pub use aside::{ESCALATE, Moved, Unmoved, move_kept};
 pub use authority::FreshRecords;
 #[cfg(test)]
 pub(crate) use authority::private_read;

@@ -20,11 +20,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EarlierBoot, EniClass, EniClasses,
-    EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault,
-    ManifestStep, MappingsError, ModuleLine, PathFault, Released, StateDirFault, StateDirRefusal,
-    SysfsKernel, VFIO_MODULES, VfioPosture, WcError, WcManifest, identities, is_cache_volume,
-    is_eni_id, is_serial, is_volume_id, mappings_path, prepare_state_dir, serial_of, shell_word,
+    BindError, BindRequest, Binder, DeviceKind, DeviceRequest, ESCALATE, EarlierBoot, EniClass,
+    EniClasses, EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging,
+    KernelFault, ManifestStep, MappingsError, ModuleLine, Moved, PathFault, Released,
+    StateDirFault, StateDirRefusal, SysfsKernel, Unmoved, VFIO_MODULES, VfioPosture, WcError,
+    WcManifest, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path,
+    move_kept, prepare_state_dir, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
@@ -121,7 +122,7 @@ impl Arguments {
 
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
     );
     ExitCode::from(2)
 }
@@ -189,6 +190,9 @@ impl std::fmt::Display for Refusal<'_> {
 #[derive(Clone, Copy, Default)]
 struct Given {
     release: bool,
+    move_kept: bool,
+    state_dir: bool,
+    others: bool,
     volume: bool,
     eni: bool,
     peers: bool,
@@ -200,7 +204,37 @@ struct Given {
 
 fn choose_one(given: &Given) -> Option<Slip> {
     let mut parts = Vec::new();
-    if given.release {
+    if given.move_kept {
+        let other = [
+            (given.release, "--release"),
+            (given.volume, "--volume"),
+            (given.eni, "--eni"),
+            (given.peers, "--peer"),
+            (given.manifest, "--wc-manifest"),
+            (given.allow_no_iommu, "--allow-no-iommu"),
+            (given.kind, "--kind"),
+            (given.serial, "--serial"),
+            (given.others, "--other-state-dir"),
+        ];
+        let named: Vec<&str> = (other.iter())
+            .filter(|(on, _)| *on)
+            .map(|(_, name)| *name)
+            .collect();
+        if !named.is_empty() {
+            let named = named.join(", ");
+            parts.push((
+                format!("--move-kept came with {named}, which a bind or a release takes"),
+                format!("drop {named} from the move, or drop --move-kept"),
+            ));
+        }
+        if !given.state_dir {
+            parts.push((
+                "--move-kept came with no --state-dir".to_owned(),
+                "give --state-dir the state directory whose staging entries the run moves aside"
+                    .to_owned(),
+            ));
+        }
+    } else if given.release {
         let bind = [
             (given.volume, "--volume"),
             (given.eni, "--eni"),
@@ -635,8 +669,6 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
         | IdentityError::OpenFile(_) => None,
     }
 }
-
-const ESCALATE: &str = "escalate with this output to the owner of the host's bindings";
 
 const LISTED: usize = 8;
 
@@ -1415,10 +1447,16 @@ fn written(stream: impl std::os::fd::AsFd, text: &str) {
     }
 }
 
-fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, ExitCode> {
+enum Asked {
+    Devices(Arguments),
+    MoveKept(PathBuf),
+}
+
+fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode> {
     let (mut volume, mut eni, mut manifest) = (None, None, None::<PathBuf>);
     let (mut kind, mut serial) = (None::<DeviceKind>, None::<String>);
     let (mut peers, mut release, mut allow_no_iommu) = (Vec::<Ipv4Addr>::new(), false, false);
+    let mut move_kept = false;
     let mut state_dir = None::<PathBuf>;
     let mut others = Vec::new();
     while let Some(arg) = args.next() {
@@ -1484,6 +1522,10 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
                 release = true;
                 Ok(())
             }
+            "--move-kept" => {
+                move_kept = true;
+                Ok(())
+            }
             "--allow-no-iommu" => {
                 allow_no_iommu = true;
                 Ok(())
@@ -1493,10 +1535,12 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
         };
         parsed?;
     }
-    let state_dir = state_dir.unwrap_or_else(|| PathBuf::from("/run/kestrike"));
     let stated = kind.is_some() || serial.is_some();
     let given = Given {
         release,
+        move_kept,
+        state_dir: state_dir.is_some(),
+        others: !others.is_empty(),
         volume: volume.is_some(),
         eni: eni.is_some(),
         peers: !peers.is_empty(),
@@ -1510,6 +1554,10 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
         explain(Some(slip));
         return Err(code);
     }
+    if let (true, Some(state_dir)) = (move_kept, &state_dir) {
+        return Ok(Asked::MoveKept(state_dir.clone()));
+    }
+    let state_dir = state_dir.unwrap_or_else(|| PathBuf::from("/run/kestrike"));
     if stated && volume.is_none() {
         return Err(usage("--kind and --serial need --volume"));
     }
@@ -1524,7 +1572,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
         Some(manifest) => Action::Bind(manifest),
         None => return Err(usage("--wc-manifest is required")),
     };
-    Ok(Arguments {
+    Ok(Asked::Devices(Arguments {
         action,
         volume,
         kind,
@@ -1534,7 +1582,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
         allow_no_iommu,
         state_dir,
         others,
-    })
+    }))
 }
 
 fn main() -> ExitCode {
@@ -1543,7 +1591,8 @@ fn main() -> ExitCode {
         return ExitCode::from(version::answer("kestrike-bind", REVISION, &FORMATS));
     }
     let arguments = match arguments(words.into_iter()) {
-        Ok(arguments) => arguments,
+        Ok(Asked::Devices(arguments)) => arguments,
+        Ok(Asked::MoveKept(state_dir)) => return ExitCode::from(moved_kept(&state_dir)),
         Err(code) => return code,
     };
     // SAFETY: reads the effective user ID.
@@ -1639,6 +1688,49 @@ fn main() -> ExitCode {
     ExitCode::from(reported(result, report, &arguments, approved, &classes))
 }
 
+const STOPPED: u8 = 3;
+
+fn said(stream: impl std::os::fd::AsFd + Send + 'static, text: String) {
+    bounded(move || written(stream, &text));
+}
+
+fn moved_kept(state_dir: &Path) -> u8 {
+    if [libc::SIGXFSZ, libc::SIGTTOU]
+        .into_iter()
+        .any(|signal| ignored(signal).is_err())
+    {
+        return 1;
+    }
+    let mut told = |moved: &Moved| said(std::io::stdout(), format!("{moved}\n"));
+    match move_kept(state_dir, &mut told) {
+        Ok(moved) => {
+            said(
+                std::io::stdout(),
+                format!("move-kept: {moved} moved; {state_dir:?} synced\n"),
+            );
+            0
+        }
+        Err(Unmoved::Refused(causes)) => {
+            let mut lines: String = causes
+                .iter()
+                .map(|cause| format!("kestrike-bind: {cause}\n"))
+                .collect();
+            lines.push_str("kestrike-bind: move-kept: refused, nothing moved\n");
+            said(std::io::stderr(), lines);
+            1
+        }
+        Err(Unmoved::Stopped(moved, cause)) => {
+            said(
+                std::io::stderr(),
+                format!(
+                    "kestrike-bind: {cause}\nkestrike-bind: move-kept: stopped after {moved} renames with its directory syncs incomplete\n"
+                ),
+            );
+            STOPPED
+        }
+    }
+}
+
 fn reported(
     result: Result<String, BindError>,
     kept: impl IntoIterator<Item = impl std::fmt::Display>,
@@ -1710,7 +1802,7 @@ mod tests {
             let args = ["--wc-manifest", "m", "--volume", VOLUME]
                 .iter()
                 .chain(extra);
-            let parsed = arguments(args.map(OsString::from)).expect("premise: a valid request");
+            let parsed = devices(args.map(OsString::from)).expect("premise: a valid request");
             assert_eq!(parsed.device(), Some(expected), "{extra:?}");
         }
     }
@@ -1718,8 +1810,15 @@ mod tests {
     const MANIFEST: &str = "/etc/kestrike/wc.manifest";
     const STATE: &str = "/run/kb";
 
+    fn devices(args: impl Iterator<Item = OsString>) -> Result<Arguments, ExitCode> {
+        arguments(args).map(|asked| match asked {
+            Asked::Devices(arguments) => arguments,
+            Asked::MoveKept(_) => panic!("premise: the words of a bind or a release"),
+        })
+    }
+
     fn request(args: &[&str]) -> Arguments {
-        arguments(args.iter().map(OsString::from)).expect("premise: a valid request")
+        devices(args.iter().map(OsString::from)).expect("premise: a valid request")
     }
 
     fn bind_request(extra: &[&str]) -> Arguments {
@@ -1797,7 +1896,7 @@ mod tests {
             peers: true,
             ..Given::default()
         };
-        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...";
+        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...";
         let cases: [(&Given, &[&str], &[&str]); 6] = [
             (
                 &release,
@@ -1843,8 +1942,8 @@ mod tests {
 
     #[test]
     fn choose_one_action_refuses_exactly_the_requests_that_choose_no_one_action() {
-        for bits in 0u8..=u8::MAX {
-            let on = |bit: u8| bits & (1 << bit) != 0;
+        for bits in 0u16..1 << 11 {
+            let on = |bit: u16| bits & (1 << bit) != 0;
             let given = Given {
                 release: on(0),
                 volume: on(1),
@@ -1854,20 +1953,29 @@ mod tests {
                 allow_no_iommu: on(5),
                 kind: on(6),
                 serial: on(7),
+                move_kept: on(8),
+                state_dir: on(9),
+                others: on(10),
             };
             let binding = given.volume || given.eni;
             let bind_option = given.allow_no_iommu || given.manifest || given.peers;
             let stated = given.kind || given.serial;
             let peers_fit = given.eni != !given.peers;
-            let refused = given.release == binding
-                || (given.release && (bind_option || stated))
-                || (binding && !peers_fit);
+            let alone = !(given.release || binding || bind_option || stated || given.others);
+            let refused = match given.move_kept {
+                true => !(alone && given.state_dir),
+                false => {
+                    given.release == binding
+                        || (given.release && (bind_option || stated))
+                        || (binding && !peers_fit)
+                }
+            };
             let slip = choose_one(&given);
-            assert_eq!(slip.is_some(), refused, "{bits:08b}");
+            assert_eq!(slip.is_some(), refused, "{bits:011b}");
             if let Some(slip) = slip {
                 assert!(
                     !slip.cause.is_empty() && !slip.remedy.is_empty(),
-                    "{bits:08b}"
+                    "{bits:011b}"
                 );
             }
         }
@@ -3960,7 +4068,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 25] = [
+    const OWN: [(&str, &str); 28] = [
         (
             "`<slip>; give --wc-manifest <file> ...`",
             "\"kestrike-bind: {message}; give --wc-manifest <file> with",
@@ -4043,6 +4151,18 @@ mod tests {
             "`cleared the record of the earlier boot <boot>`",
             "format!(\"cleared the record of the earlier boot {boot}\")",
         ),
+        (
+            "`move-kept: <count> moved; \"<dir>\" synced`",
+            "format!(\"move-kept: {moved} moved; {state_dir:?} synced\\n\")",
+        ),
+        (
+            "`move-kept: refused, nothing moved`",
+            "\"kestrike-bind: move-kept: refused, nothing moved\\n\"",
+        ),
+        (
+            "`move-kept: stopped after <count> renames with its directory syncs incomplete`",
+            "kestrike-bind: move-kept: stopped after {moved} renames with its directory syncs incomplete\\n\"",
+        ),
     ];
 
     #[test]
@@ -4105,7 +4225,7 @@ mod tests {
             ]
             .iter()
             .chain(stated);
-            let parsed = arguments(args.map(OsString::from))
+            let parsed = devices(args.map(OsString::from))
                 .expect("a bind of a volume and an ENI takes the statement");
             let device = DeviceRequest {
                 kind,

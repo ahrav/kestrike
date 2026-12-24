@@ -116,6 +116,10 @@ pub(super) const OWNER_RECORDS: [Family<'static>; 2] = [
     },
 ];
 
+pub(super) fn owner_record(name: &[u8]) -> bool {
+    OWNER_RECORDS.iter().any(|family| (family.names)(name))
+}
+
 fn authority_record(name: &[u8]) -> bool {
     let digest = [super::REFUSAL_PREFIX, super::UNCONFIRMED_PREFIX]
         .iter()
@@ -254,19 +258,29 @@ impl OwnerLock {
     /// stores the sweep report on the lock. [`take_kept`](Self::take_kept) returns the report. `acquire`
     /// returns the lock whatever the sweep reports.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
-        Self::acquire_for(state_dir, None)
+        let mut lock = Self::acquire_for(state_dir, None, true)?;
+        lock.kept = sweep(&lock.directory, &OWNER_RECORDS);
+        Ok(lock)
+    }
+
+    pub(crate) fn acquire_unswept(state_dir: &Path) -> io::Result<Self> {
+        Self::acquire_for(state_dir, None, false)
     }
 
     /// [`acquire`](Self::acquire) with `owner` as the user the lock file is to be owned by, so a test can
     /// exercise the refusal of another owner's lock file in a directory of its own.
     #[cfg(test)]
     pub(super) fn acquire_expecting_owner(state_dir: &Path, owner: u32) -> io::Result<Self> {
-        Self::acquire_for(state_dir, Some(owner))
+        let mut lock = Self::acquire_for(state_dir, Some(owner), true)?;
+        lock.kept = sweep(&lock.directory, &OWNER_RECORDS);
+        Ok(lock)
     }
 
-    /// [`acquire`](Self::acquire), with the opened directory's owner as the lock file's expected owner where
-    /// `owner` is `None`.
-    fn acquire_for(state_dir: &Path, owner: Option<u32>) -> io::Result<Self> {
+    /// `acquire_for` returns the lock of `state_dir` once every check of [`acquire`](Self::acquire) has passed,
+    /// with an empty sweep report. The lock file's expected owner is `owner`, or the opened directory's owner
+    /// for `None`. If the lock file is absent, `make = true` creates it; `make = false` returns a `NotFound`
+    /// error that names it.
+    fn acquire_for(state_dir: &Path, owner: Option<u32>, make: bool) -> io::Result<Self> {
         // `Path::parent` returns an empty path for a bare file name. `HeldDirectory::open` needs `.` to open
         // the current directory in that case.
         let given = if state_dir.as_os_str().is_empty() {
@@ -300,8 +314,14 @@ impl OwnerLock {
         }
         // LOCK-FILE: the open makes no file. A file is made only where none stands, by a caller that is the directory's owner.
         let file = match directory.entry(OsStr::new(LOCK_NAME), LOCK_FLAGS, 0) {
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound && make => {
                 Self::made(&directory, owner)?
+            }
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                let unlocked = format!(
+                    "the directory holds no lock file {LOCK_NAME}, so no bind, release, client or owner has taken its lock"
+                );
+                return Err(io::Error::new(io::ErrorKind::NotFound, unlocked));
             }
             opened => opened?,
         };
@@ -332,13 +352,12 @@ impl OwnerLock {
                 return Err(error);
             }
         };
-        let kept = sweep(&directory, &OWNER_RECORDS);
         Ok(Self {
             _file: file,
             directory,
             state_dir: canonical,
             named,
-            kept,
+            kept: Vec::new(),
             _one_thread: std::marker::PhantomData,
         })
     }

@@ -250,14 +250,26 @@ fn matched<'n, 'f>(
     families: &'f [Family<'f>],
 ) -> Option<(&'n [u8], &'f Family<'f>, bool)> {
     let record = staged_record(name)?;
-    let folded = record.to_ascii_lowercase();
-    families.iter().find_map(
-        |family| match ((family.names)(record), (family.names)(&folded)) {
-            (true, _) => Some((record, family, true)),
-            (false, true) => Some((record, family, false)),
-            (false, false) => None,
-        },
-    )
+    families
+        .iter()
+        .find_map(|family| spelled(record, family.names).map(|exact| (record, family, exact)))
+}
+
+fn spelled(record: &[u8], names: &dyn Fn(&[u8]) -> bool) -> Option<bool> {
+    match (names(record), names(&record.to_ascii_lowercase())) {
+        (true, _) => Some(true),
+        (false, true) => Some(false),
+        (false, false) => None,
+    }
+}
+
+pub(crate) fn staging_names(
+    directory: &HeldDirectory,
+    records: &dyn Fn(&[u8]) -> bool,
+) -> io::Result<Vec<OsString>> {
+    directory.names_where(|name| {
+        staged_record(name).is_some_and(|record| spelled(record, records).is_some())
+    })
 }
 
 /// `removed_staging` pins `name` once with `O_PATH | O_NOFOLLOW` and attempts to unlink `name` when the pinned
