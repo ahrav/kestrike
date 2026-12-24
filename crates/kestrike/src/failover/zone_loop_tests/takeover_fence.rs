@@ -1477,7 +1477,7 @@ fn plant_front(cell: &mut Cell, front: &[Planted], behind: &[Planted]) {
         era: ERA,
         instance: bound.then(|| instance(n)),
     };
-    plant_volume(&cell, 1, |held| {
+    plant_volume(cell, 1, |held| {
         for pair in &mut held.pairs {
             pair.attach += front.len() as u32;
             pair.pair.key = attachment_key(pair.attach).unwrap();
