@@ -114,13 +114,16 @@ impl Kept {
             Ok(summaries) => summaries,
             Err(error) => return format!("its output is no libtest report: {error}"),
         };
-        let names: Vec<String> = summaries
+        let mut names = summaries
             .iter()
-            .flat_map(|(_, summary)| summary.failed_names())
+            .flat_map(|(_, summary)| summary.failed_names());
+        let named: Vec<String> = names
+            .by_ref()
+            .take(NAMED_CASES)
             .map(|name| plain(name))
             .collect();
-        if !names.is_empty() {
-            format!("failed: {}", listed(&names, NAMED_CASES))
+        if !named.is_empty() {
+            format!("failed: {}", listed(&named, names.count()))
         } else if summaries.iter().all(|(_, summary)| summary.lines() == 0) {
             "its output holds no test summary".to_owned()
         } else {
