@@ -1046,7 +1046,9 @@ The rules below state what each part shows and where the edit stops:
   `tick`, read under the baseline `InvocationID`: no rename follows the
   baseline under the lock, the tick one above it can have read the file ahead
   of the rename, and each later tick reads the file behind the document of
-  the tick before it. Read the `InvocationID` and the document together at
+  the tick before it. A document whose `tick` reads below the baseline's shows
+  that an earlier run wrote the baseline's document: take that lower `tick` as
+  the baseline and wait from it. Read the `InvocationID` and the document together at
   each reading, as part 2 does. The count of `date -u +%s` that part 5 prints
   and a document's whole seconds are readings of the wall clock of
   `{reconciler_host}`, which can step: record each with its time in UTC, and
@@ -1054,9 +1056,10 @@ The rules below state what each part shows and where the edit stops:
   started again and counts its ticks from 1: the baseline orders none of its
   documents, and the Repair rule below reads a new run. Every other refusal
   changes nothing: read the next tick's document.
-  The wait for such a document ends with the timeout of the step that called
-  for this proof, or behind two ticks where that step gives no time of its own:
-  then release `{directory_lock}`, change nothing, and escalate to the contact
+  The wait for such a document ends three tick periods behind the baseline, or
+  with the timeout of the step that called for this proof where that is longer:
+  a shorter timeout, as one tick, bounds the admission of a good file alone,
+  and the document two above the baseline can come later than that. Then release `{directory_lock}`, change nothing, and escalate to the contact
   that the runbook's Escalation row names, with the baseline, the counts and the last
   document. The document reads the same for a file that the loop could not
   read, and the journal's line for that tick names the cause. A line is the

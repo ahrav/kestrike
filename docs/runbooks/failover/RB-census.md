@@ -401,7 +401,9 @@
   of the wall clock, which can step: record them, and order no refusal by them. Where a document's `tick`
   reads less than two above the baseline `tick`, it says nothing of the file on disk, whatever its
   `directory_version` and its shard rows read: change nothing, and read the proof again on the next tick's
-  document. Read the `InvocationID` and the document together at each reading. Under another `InvocationID`
+  document. One whose `tick` reads below the baseline's shows that an earlier run wrote the baseline's
+  document: take that lower `tick` as the baseline. Read the `InvocationID` and the document together at each
+  reading. Under another `InvocationID`
   the unit has started again and counts its ticks from 1: take a new baseline under that run and read the
   proof again from it. A refusal is one of this file only on a document whose `tick` reads two or more above
   the baseline `tick`, read under the baseline `InvocationID`, since no rename follows the baseline under the
@@ -415,8 +417,8 @@
   under one `InvocationID` ahead of the journal's read and ahead of the restore, the line's path is
   `{directory_file}`, and the line stands at the place of the document's tick in the journal read by that ID. Where one of them is not shown, change
   nothing and escalate to `{escalation_owner}`, with the line where one was read. Follow that rule for a
-  refused file only where a line that meets the three names a check that this file failed. The wait for
-  a later document ends behind two ticks: then release `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the baseline, the counts and
+  refused file only where a line that meets the three names a check that this file failed. The wait for a later document ends three
+  tick periods behind the baseline: then release `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the baseline, the counts and
   the last document. Where a document
   two or more above the baseline reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: read
@@ -429,8 +431,9 @@
   a removed `population_cap` over a directory file that lists no shard;
   `zone configuration refused: PopulationCap`, a cap above 4096; a `configuration file: ...` line that names
   a line and a column, a syntax or field error of the edited file; or
-  `configuration file: it belongs to a user other than root and this process's user` or
-  `configuration file: its group or others may write it`, where the edit's write changed the file's owner or
+  `configuration file: it belongs to a user other than root and this process's user`,
+  `configuration file: its group or others may write it` or
+  `configuration file: Permission denied (os error 13)`, where the edit's write changed the file's owner or
   mode. Record a `configuration file: ...` line that names a line and a column by the exit status and its
   opening words alone, and copy no word of it, as
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules: a line that an

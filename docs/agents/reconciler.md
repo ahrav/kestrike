@@ -1661,12 +1661,18 @@ adds one keeps it above what a run takes:
   lookup in flight opens descriptors of its own. A whole replace of
   `watermark`, which a raise makes where it brings two or more new marks or
   finds no free slot, opens its staging file and its directory on top of
-  those. These are counts of the runs measured and no bound of a run. The
+  those. A start takes more than a tick: until the state directory's check
+  has compared them, it holds one descriptor for each of its three input
+  files and one for each directory of each file's path, the root among them,
+  so three files under `/etc/kestrike-reconciler` take twelve beside the
+  streams and the state directory's own. A start that meets the limit there
+  exits 2, which the unit leaves to an operator. These are counts of the
+  runs measured and of the code, and no bound of a run. The
   operation that meets a limit names the exit. An open of the state
   directory's files at a start or at a publish ends the run at exit 4 with
   `Too many open files (os error 24)` on the state directory's line, and
-  the unit leaves exit 4 to an operator: in the runs measured a limit of 8
-  or 9 ended the run so, 10 ran, and 10 ended it so once a credential
+  the unit leaves exit 4 to an operator: in the runs measured, on a build whose start
+  held none of its inputs' directories, a limit of 8 or 9 ended the run so, 10 ran, and 10 ended it so once a credential
   refresh was in flight. A whole replace that meets the limit fails its
   raise: the store client withdraws under `Log` and the run exits 3, so
   read the unit's descriptor limit ahead of a repair of the disk behind a

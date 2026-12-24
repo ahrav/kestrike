@@ -890,7 +890,7 @@
     above the baseline and that still shows the refusal, and take the journal's line at the place of that document's tick, with the path
     `{directory_file}`, in the journal of the invocation that reads `active` under one `InvocationID` ahead of
     that read and ahead of the restore. Where that later document admits the file, repair nothing. Where no
-    such document comes within two ticks, or one of the three things the rules ask is not shown, repair
+    such document comes within three tick periods of the baseline, or one of the three things the rules ask is not shown, repair
     nothing, release `{directory_lock}`, leave the unit running and escalate to `{escalation_owner}`, with
     the line where one was read. The lock is held through the restore.
     With no copy of an admitted content the repair has no
