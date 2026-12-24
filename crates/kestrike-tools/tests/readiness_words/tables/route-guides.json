@@ -3249,7 +3249,7 @@
   {"case": "the_committed_device_hold_runbook_says_that_no_hold_at_a_device_check_has_an_entry_on_this_tree",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"row": "Revision"}],
-   "equals": "46"},
+   "equals": "47"},
   {"case": "the_committed_telemetry_guide_reads_the_health_bit_past_the_final_status_of_a_hold_on_a_collided_or_metadata_failed_load",
    "document": "docs/runbooks/failover/RB-route-telemetry.md",
    "region": [{"cells": "producer-missing", "cell": 4}],
