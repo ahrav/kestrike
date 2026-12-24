@@ -2165,7 +2165,7 @@ fn a_scratch_parent_is_kept_as_written_only_where_its_text_is_one_dot() {
 #[test]
 fn a_failed_draw_and_a_parent_of_taken_names_end_the_search_and_a_refused_parent_passes_to_the_next()
  {
-    let parents = || ["/first", "/second"].map(PathBuf::from);
+    let parents = || ["/first", "/second", "/third"].map(PathBuf::from);
     let refused = |parent: &Path| {
         let error = io::Error::from_raw_os_error(libc::EACCES);
         temp_dir::TempDirError::Create(crate::ownership::PathError::new(parent, error))
@@ -2179,7 +2179,7 @@ fn a_failed_draw_and_a_parent_of_taken_names_end_the_search_and_a_refused_parent
         }
     });
     assert_eq!(made.unwrap(), Path::new("/second/made"));
-    assert_eq!(asked, parents());
+    assert_eq!(asked, parents()[..2], "the search ends at its first directory");
     asked.clear();
     let drawn = first_made(parents(), |parent| {
         asked.push(parent.to_owned());
@@ -2222,7 +2222,7 @@ fn a_failed_draw_and_a_parent_of_taken_names_end_the_search_and_a_refused_parent
         (none.class(), none.to_string().as_str()),
         (
             "OSError",
-            "No usable temporary directory found in ['/first', '/second']"
+            "No usable temporary directory found in ['/first', '/second', '/third']"
         )
     );
 }
