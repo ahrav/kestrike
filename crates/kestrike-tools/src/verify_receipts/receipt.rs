@@ -17,7 +17,7 @@ use super::evidence::{named, opened, read_committed, read_open};
 use super::fault::Fault;
 use super::fuzz::{Logs, count, fuzz_completion_through};
 use super::lane_evidence::lane_evidence;
-use super::shared::{PINS_LINES, READ_LIMIT, dict_of, pin_lines, positive, read_json, same_json};
+use super::shared::{READ_LIMIT, dict_of, pin_lines, positive, read_json, same_json};
 use super::values::{holds, listed, member};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::text::{newlines, text};
@@ -637,7 +637,8 @@ fn digests(lane: &LaneRun<'_>, held: &mut Held<'_>, fuzz: bool) -> Result<Object
 /// symbolic link, exceeds [`READ_LIMIT`] or is no UTF-8 where its text is read, where the exit
 /// code of a lane without [`selection_args`] is no integer, where the inventory lacks a member a
 /// rule reads, where a committed file cannot be read, and, as a `ValueError` fault, where
-/// `pins.txt` holds more than [`PINS_LINES`] lines.
+/// `pins.txt` holds more than [`super::shared::PINS_LINES`] lines or more than
+/// [`super::shared::PINS_BYTES`] bytes.
 pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault> {
     derived(lane, evidence).map(|(receipt, _)| receipt)
 }
@@ -764,11 +765,13 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
     executed.sort();
     failed.sort();
     let pins = match held.text("pins.txt")? {
-        Some(pins) => pin_lines(&Text::from(pins)).ok_or_else(|| {
+        Some(pins) => pin_lines(&pins, false, |bound| {
             let path = named(evidence, "pins.txt");
-            let reason = text!(path, ": it holds more than ", PINS_LINES, " lines");
-            Fault::new("ValueError", reason)
-        })?,
+            Fault::new("ValueError", text!(path, ": it holds ", bound))
+        })?
+        .into_iter()
+        .map(Value::String)
+        .collect(),
         None => Vec::new(),
     };
     let inputs = digests(lane, &mut held, fuzz)?;

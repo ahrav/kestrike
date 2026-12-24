@@ -21,7 +21,7 @@ use super::envelope::{
 use super::evidence::{opened, read_once};
 use super::fault::Fault;
 use super::peak::peak_gap;
-use super::shared::{PINS_LINES, QUOTED, READ_LIMIT, cut, cut_note, line_cut, pin_lines};
+use super::shared::{QUOTED, READ_LIMIT, cut, cut_note, line_cut, pin_lines};
 use super::values::{items, key, member, members, said};
 use super::workspace::{contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
@@ -488,12 +488,11 @@ fn provenance_gap(receipt: &Object, evidence: &Path, pins: Read) -> Result<Optio
             return Ok(stands.then(unbound));
         }
     };
-    let Some(lines) = pin_lines(&Text::from(pins).strip()) else {
-        return Ok(Some(text!(
-            "the lane's pins.txt holds more than ",
-            PINS_LINES,
-            " lines"
-        )));
+    let lines = match pin_lines(&pins, true, |bound| {
+        text!("the lane's pins.txt holds ", bound)
+    }) {
+        Ok(lines) => lines.into_iter().map(Value::String).collect(),
+        Err(gap) => return Ok(Some(gap)),
     };
     let differs = !python::equal(provenance, &Value::Array(lines));
     Ok(differs

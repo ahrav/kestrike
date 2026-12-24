@@ -578,6 +578,29 @@ fn a_pins_file_past_its_line_bound_is_a_gap_of_its_count() {
 }
 
 #[test]
+fn a_pins_file_past_its_byte_bound_is_a_gap_of_its_count() {
+    let world = World::new("credit-pins-bytes");
+    let pins = world.evidence().join("pins.txt");
+    let judged = |characters: usize| {
+        let text = "\u{1}".repeat(characters);
+        fs::write(&pins, &text).unwrap();
+        let digest = format!(r#""{}""#, python::hexdigest(text.as_bytes()));
+        let provenance = json::line(&Value::Array(vec![Value::String(text.as_str().into())]));
+        let edits = [
+            ("inputs:pins.txt", &*digest),
+            ("tool.provenance", &*provenance),
+        ];
+        campaigns(&world, &edits)
+    };
+    assert_eq!(judged(1 << 20), []);
+    let over = one(
+        "missing-provenance",
+        "the lane's pins.txt holds more than 1048576 bytes",
+    );
+    assert_eq!(judged((1 << 20) + 1), over);
+}
+
+#[test]
 fn a_record_is_credited_by_the_ok_outcome_of_each_test_and_control() {
     let world = World::new("credit-records");
     assert_eq!(

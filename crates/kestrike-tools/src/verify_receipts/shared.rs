@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::fixtures::close;
 use crate::json::{self, Object, Text, Value};
-use crate::text::{is_space, no_memory, text};
+use crate::text::{is_line_break, is_space, no_memory, strip_str, text};
 use crate::{paths, python};
 
 pub const READ_LIMIT: u64 = 1 << 30;
@@ -107,14 +107,48 @@ pub(super) fn line_cut(value: &Value, most: usize) -> Option<(Text, usize)> {
 /// `pin_lines` accepts inputs of at most `PINS_LINES` lines.
 pub const PINS_LINES: usize = 4096;
 
-/// `pin_lines` returns the lines of `pins` as JSON strings, or `None` for a text of more than
-/// [`PINS_LINES`] lines.
-#[cfg(any(test, target_os = "linux"))]
-pub(super) fn pin_lines(pins: &Text) -> Option<Vec<Value>> {
-    if pins.line_ranges().nth(PINS_LINES).is_some() {
-        return None;
+/// `pin_lines` accepts inputs of at most `PINS_BYTES` bytes.
+pub const PINS_BYTES: usize = 1 << 20;
+
+/// `lines_past` holds where [`Text::splitlines`] gives `text` more than `most` lines.
+pub(super) fn lines_past(text: &str, most: usize) -> bool {
+    let (mut lines, mut after_cr) = (0_usize, false);
+    for code in text.chars().map(u32::from) {
+        let joined = after_cr && code == 0xa;
+        after_cr = code == 0xd;
+        if joined {
+            continue;
+        }
+        let ends = is_line_break(code);
+        lines = lines.saturating_add(usize::from(ends));
+        if lines.saturating_add(usize::from(!ends)) > most {
+            return true;
+        }
     }
-    Some(pins.splitlines().into_iter().map(Value::String).collect())
+    false
+}
+
+/// `pin_lines` returns the lines of `pins`, the text of a lane's `pins.txt`, less the white
+/// space at the text's ends where `strip` holds.
+///
+/// # Errors
+///
+/// `pin_lines` returns `refuse` of `more than <PINS_BYTES> bytes` when `pins` exceeds
+/// `PINS_BYTES` bytes, and of `more than <PINS_LINES> lines` when `pins` exceeds `PINS_LINES`
+/// lines after optional trimming.
+pub fn pin_lines<E>(
+    pins: &str,
+    strip: bool,
+    refuse: impl FnOnce(String) -> E,
+) -> Result<Vec<Text>, E> {
+    if pins.len() > PINS_BYTES {
+        return Err(refuse(format!("more than {PINS_BYTES} bytes")));
+    }
+    let pins = if strip { strip_str(pins) } else { pins };
+    if lines_past(pins, PINS_LINES) {
+        return Err(refuse(format!("more than {PINS_LINES} lines")));
+    }
+    Ok(Text::from(pins).splitlines())
 }
 
 /// `Crash` holds the sentence the verifier reports for a failure.

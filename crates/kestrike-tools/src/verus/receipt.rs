@@ -17,7 +17,7 @@ use super::judgment::{Judged, judge_held};
 use crate::environ::{self, Environ};
 #[cfg(target_os = "linux")]
 use crate::genmc::refusal::tool_failure;
-use crate::genmc::refusal::{Code, Error, lines};
+use crate::genmc::refusal::{Code, Error};
 #[cfg(target_os = "linux")]
 use crate::git;
 #[cfg(target_os = "linux")]
@@ -28,6 +28,7 @@ use crate::ownership::{Opened, PathError, open_regular};
 use crate::paths::{pure_os, resolve_spelled_text};
 use crate::python::hexdigest;
 use crate::text::{Text, newlines};
+use crate::verify_receipts::pin_lines;
 
 const EVIDENCE: [&str; 9] = [
     "identity.json",
@@ -244,15 +245,9 @@ fn provenance(path: &Path) -> Result<Vec<Value>, Error> {
     file.read_to_end(&mut bytes)
         .map_err(|error| named(PathError::new(path, error)))?;
     let decoded = newlines(String::from_utf8_lossy(&bytes).into_owned());
-    Ok(lines(
-        Text::from(decoded.as_str())
-            .strip()
-            .to_str()
-            .unwrap_or_default(),
-    )
-    .into_iter()
-    .map(|line| text(&line))
-    .collect())
+    let over = |bound| tool_failure(format!("pins.txt holds {bound}"));
+    let lines = pin_lines(&decoded, true, over)?;
+    Ok(lines.into_iter().map(Value::String).collect())
 }
 
 struct Outcome {

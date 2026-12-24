@@ -8,7 +8,7 @@ use super::{BOUND, Derived, committed, derive};
 #[cfg(target_os = "linux")]
 use super::{pure, under};
 use crate::environ::Environ;
-use crate::genmc::refusal::Error;
+use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Object, Value};
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -570,6 +570,35 @@ fn the_provenance_is_the_stripped_text_s_lines_or_none() {
         let Derived { receipt, .. } = derived(&placed, &Environ::new());
         let provenance = at(members(at(members(&receipt), "tool")), "provenance");
         assert_eq!(texts(provenance), lines, "{pins:?}");
+    }
+}
+
+#[test]
+fn a_pins_txt_past_its_lines_or_its_bytes_is_a_tool_failure_of_the_receipt() {
+    let placed = placed(row("results-exit-1"));
+    let pins = placed.evidence().join("pins.txt");
+    let revision = || Value::String(Text::from("0".repeat(40).as_str()));
+    let at_bound = "- pin\n".repeat(4096);
+    fs::write(&pins, &at_bound).expect("written");
+    let Derived { receipt, .. } = derived(&placed, &Environ::new());
+    let provenance = at(members(at(members(&receipt), "tool")), "provenance");
+    assert_eq!(texts(provenance), vec!["- pin"; 4096]);
+    for (text, bound) in [
+        (format!("{at_bound}- pin\n"), "more than 4096 lines"),
+        ("\u{1}".repeat((1 << 20) + 1), "more than 1048576 bytes"),
+    ] {
+        fs::write(&pins, text).expect("written");
+        let refused = derive(
+            &placed.top(),
+            &placed.evidence(),
+            revision(),
+            &Environ::new(),
+        );
+        let Err(Error::Refusal(refusal)) = refused else {
+            panic!("{bound}: the receipt is refused");
+        };
+        assert_eq!(refusal.code(), Code::ToolFailure, "{bound}");
+        assert_eq!(refusal.reason(), format!("pins.txt holds {bound}"));
     }
 }
 

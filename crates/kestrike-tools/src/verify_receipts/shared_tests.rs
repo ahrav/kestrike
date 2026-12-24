@@ -8,8 +8,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::shared::{
-    PINS_LINES, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, pin_lines,
-    positive, read_json, same_json,
+    PINS_BYTES, PINS_LINES, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank,
+    pin_lines, positive, read_json, same_json,
 };
 use super::test_support::{
     args, ascii_or_utf8, case, field, fifo_at, items, object, recorded_rows, unwaited,
@@ -454,23 +454,68 @@ fn a_file_with_a_number_over_the_bound_is_a_crash() {
 
 #[test]
 fn pin_lines_lists_a_text_at_its_bound_and_counts_a_longer_one_ahead_of_any_copy() {
-    let listed = |text: &str| {
-        let lines = pin_lines(&Text::from(text)).expect("the text is within the bound");
-        lines.iter().map(json::line).collect::<Vec<_>>()
+    let read = |text: &str, strip: bool| {
+        pin_lines(text, strip, |bound| bound)
+            .map(|lines| lines.iter().map(ToString::to_string).collect::<Vec<_>>())
     };
+    let lines = |words: &[&str]| Ok(words.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(read("a\r\nb\n\nc", false), lines(&["a", "b", "", "c"]));
+    assert_eq!(read("\n a\nb \n\n", false), lines(&["", " a", "b ", ""]));
+    assert_eq!(read("\n a\nb \n\n", true), lines(&["a", "b"]));
+    assert_eq!(read("", true), lines(&[]));
+
+    let over_lines = Err("more than 4096 lines".to_owned());
+    let at = "- pin\n".repeat(PINS_LINES);
+    assert_eq!(read(&at, false).map(|lines| lines.len()), Ok(PINS_LINES));
+    assert_eq!(read(&format!("{at}- pin"), false), over_lines);
+    // When `strip` is true, `pin_lines` applies `PINS_LINES` after trimming the white space.
+    let padded = format!("{}{at}{}", "\n".repeat(100), "\n".repeat(100));
+    assert_eq!(read(&padded, true).map(|lines| lines.len()), Ok(PINS_LINES));
+    assert_eq!(read(&padded, false), over_lines);
+
+    let over_bytes = Err("more than 1048576 bytes".to_owned());
+    assert_eq!(PINS_BYTES, 1 << 20);
     assert_eq!(
-        listed("a\r\nb\n\nc"),
-        [r#""a""#, r#""b""#, r#""""#, r#""c""#]
+        read(&"x".repeat(PINS_BYTES), true),
+        lines(&[&"x".repeat(PINS_BYTES)])
     );
-    assert_eq!(listed(&"- pin\n".repeat(PINS_LINES)).len(), PINS_LINES);
-    assert!(pin_lines(&Text::from("- pin\n".repeat(PINS_LINES + 1))).is_none());
-    let flooded = Text::from("\n".repeat(1_000_000));
-    let (lines, asked) = crate::heap::asked(|| pin_lines(&flooded));
-    assert!(lines.is_none());
-    assert_eq!(
-        asked, 0,
-        "a text past the bound is counted with no line copied"
-    );
+    assert_eq!(read(&"x".repeat(PINS_BYTES + 1), true), over_bytes);
+    assert_eq!(read(&" ".repeat(PINS_BYTES + 1), true), over_bytes);
+    assert_eq!(read(&"\n".repeat(PINS_BYTES + 1), false), over_bytes);
+
+    for flooded in ["\n".repeat(PINS_BYTES), "x".repeat(PINS_BYTES + 1)] {
+        let (refused, asked) = crate::heap::asked(|| pin_lines(&flooded, false, drop));
+        assert_eq!(refused, Err(()));
+        assert!(asked < 64, "{asked} bytes asked for a text past a bound");
+    }
+}
+
+#[test]
+fn pin_lines_counts_the_lines_that_a_split_of_the_text_gives() {
+    let breaks = [
+        "\n", "\r", "\r\n", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}",
+        "\u{2029}",
+    ];
+    let mut texts: Vec<String> = vec![String::new(), "a".to_owned(), "a\n\rb\r\r\nc".to_owned()];
+    for first in breaks {
+        texts.push(first.to_owned());
+        for second in breaks {
+            texts.push(format!("{first}{second}"));
+            texts.push(format!("a{first}b{second}"));
+            texts.push(format!("a{first}{second}b"));
+            texts.push(format!("{first}a{second}"));
+        }
+    }
+    for text in &texts {
+        let count = Text::from(text.as_str()).splitlines().len();
+        for most in [count.saturating_sub(1), count, count + 1] {
+            assert_eq!(
+                super::shared::lines_past(text, most),
+                count > most,
+                "{text:?} against {most}"
+            );
+        }
+    }
 }
 
 #[test]

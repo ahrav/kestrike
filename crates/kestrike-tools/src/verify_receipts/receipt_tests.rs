@@ -409,6 +409,38 @@ fn a_pins_file_past_its_line_bound_is_a_fault_and_one_at_the_bound_is_listed() {
     );
 }
 
+/// A JSON string of 11,184,811 U+0001 characters occupies 67,108,868 bytes: six bytes per
+/// character plus two quotes.
+#[test]
+fn a_pins_file_of_one_line_past_its_byte_bound_is_a_fault_and_one_at_the_bound_is_listed() {
+    use crate::verify_receipts::starts::REJUDGE;
+    let bound = usize::try_from(REJUDGE.bytes()).expect("the bound is a length");
+    let receipt = |characters: usize| {
+        let pins = "\u{1}".repeat(characters);
+        Planted::new(&[
+            ("report.json", CREDITED),
+            ("exit.txt", "0\n"),
+            ("pins.txt", &pins),
+        ])
+        .receipt("campaigns")
+    };
+    let listed = receipt(1 << 20).unwrap();
+    assert_eq!(
+        json::line(at(&listed, &["tool", "provenance"])).len(),
+        6 * (1 << 20) + 4
+    );
+    assert!(json::line(&listed).len() < bound);
+    for characters in [(1 << 20) + 1, 11_184_811] {
+        let fault = receipt(characters).expect_err("a pins.txt past 1 MiB is a fault");
+        let (class, reason) = fault.split_once(": ").expect("a class and a reason");
+        assert_eq!(class, "ValueError");
+        assert!(
+            reason.ends_with("/evidence/pins.txt: it holds more than 1048576 bytes"),
+            "{reason}"
+        );
+    }
+}
+
 #[test]
 fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
     for name in ["exit.txt", "failure.txt", "pins.txt", "run.txt"] {
