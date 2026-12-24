@@ -109,7 +109,9 @@ hold.
 - **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; leave
   the unit running, since a restart admits the file on disk with no comparison, and
   follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it.
-  Check the restore with `--prior` and the kept copy, as that rule states.
+  Check the restore with `--prior` and the kept copy, as that rule's repair states: its line reads from the kept
+  version to the restore's, with `zone_hold false -> true` beside it where the restore keeps the hold set over a
+  kept copy that reads `false`, and it holds only under the `InvocationID` read at the edit.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a change that the loop refused and that was

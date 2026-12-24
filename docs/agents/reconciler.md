@@ -120,16 +120,19 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   that the candidate repeats the compared file:
 
   ```text
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active; host 11 report key replaced; shard 3 removed
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0; host 11 report key replaced; shard 3 removed
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: it repeats version 7, with the same listing and keys
   ```
 
-  A phrase names the version, `zone_hold`, `host_roles_max`, a host added,
-  a host's state, partition, color and replaced keys, and a shard added,
-  removed or given another layout, each by number, and holds no text of
-  either file. The loop admits more than an edit rule allows, a removed
+  A phrase names the version, `zone_hold`, `host_roles_max`, a host added
+  with its instance and placement, a host's state, partition, color and
+  replaced keys, and a shard added, removed or given another layout, each by
+  number, and holds no key and no layout value of either file. The loop
+  admits more than an edit rule allows, a removed
   shard or a host set from `draining` back to `active` among it, and the
-  phrases show what the edit changed. Every other outcome exits 2 with one
+  phrases show what the edit changed. A start applies one check more than a
+  tick or `check`: with no `population_cap` in the configuration it refuses
+  a directory file that lists no shard (`Zero(PopulationCap)`). Every other outcome exits 2 with one
   line on standard error: a refused command line, with the usage; a
   configuration file that fails its read, behind its path; and behind
   `candidate <path>: `, `failed a check of the directory file: ...` for a
@@ -366,8 +369,10 @@ name and the condition it refuses, as
 `refused: MissingKey(Host(12)): host 12 lacks a report key or a request key`.
 
 Replace the file whole: write a new file with mode 0600, owned by the
-service's user, run `check` on it, and rename it over the old one, so no
-reader sees it half written.
+service's user, sync it, run `check` on it, rename it over the old one and
+sync its directory, so no reader sees it half written and the rename
+outlasts a crash on a file system that honors the syncs
+([the edit's commands](../runbooks/failover/README.md#editing-the-directory-file)).
 
 ## Status key file
 
@@ -403,11 +408,15 @@ refuse an input whose file stands in the state directory, with exit 2 and
 a line that names the field, as
 `configuration field "directory": its file stands in the state directory /var/lib/kestrike-reconciler, which the service writes`,
 or `configuration file: it stands in the state directory ...` for the
-configuration file itself. They compare the directory that holds each
-file, behind every symbolic link of its path, with the state directory
-they opened and locked, by device and inode number, ahead of their first
-write there. `verdict` and `check` open no state directory and make no
-such comparison.
+configuration file itself. Behind the lock on the state directory they
+opened, and ahead of their first write there, they compare two
+directories of each input with it, by device and inode number: the one
+that holds the path as written and the one that holds the file the path
+resolves to. A chain of links whose middle link stands in the state
+directory, with its first name and its file outside, is not seen, and
+neither is a file moved there later:
+a reread directory file is read as any other. `verdict` and `check` open
+no state directory and make no such comparison.
 
 Keep the directory on a read-write xfs mount or a journaled ext4 mount
 (`data=ordered` or `data=journal`, barriers on), whose syncs make a renamed
@@ -794,7 +803,12 @@ path.
 
 The unit restarts the service after every exit except 2, 3 and 4, which
 need an operator: a configuration or state directory to repair, or a
-withdrawn store client to diagnose. A stop waits for the tick in progress,
+withdrawn store client to diagnose. Ahead of the first restart of the unit
+on a new executable, run that executable's `verdict` over the installed
+configuration as the service's user: exit 2 is the loader's refusal, as
+of a `tick_us` below one millisecond (`TickFloor`), which would stop the
+unit at that restart, so correct the value first; `verdict` makes one
+provider read, and it compares no input with the state directory. A stop waits for the tick in progress,
 up to `TimeoutStopSec` ([Tick timing](#tick-timing)).
 
 The run opens the store table once, by `DescribeTable`, and reads the
