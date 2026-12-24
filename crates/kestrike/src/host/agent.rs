@@ -658,6 +658,7 @@ impl Agent {
             (self.fresh(now).filter(|status| !Self::final_held(status)))
                 .chain(self.latched.iter().filter(standing))
         };
+        let mut reduced: Vec<(Shard, VolumeId)> = Vec::new();
         let entries: Vec<VolumeEntry> = (sealed().filter(listed))
             .chain(sealed().filter(|status| !listed(status)))
             .filter_map(|status| {
@@ -666,7 +667,11 @@ impl Agent {
                     ended: status.ended,
                     ..Self::own_entry(status)?
                 };
-                entry.encode().is_ok().then_some(entry)
+                let carried = entry.carried()?;
+                if carried != entry {
+                    reduced.push((entry.shard, entry.volume));
+                }
+                Some(carried)
             })
             .take(MAX_ENTRIES)
             .collect();
@@ -685,6 +690,7 @@ impl Agent {
             );
             entry.tenure.is_none() && !stands && !credited
         };
+        let whole = |entry: &VolumeEntry| !reduced.contains(&(entry.shard, entry.volume));
         let produced = (self.owned.as_ref()).map(|owned| {
             producer_missing(owned.iter().map(|&(shard, volume)| {
                 (entries.iter()).any(|entry| {
@@ -694,6 +700,7 @@ impl Agent {
                         && !entry.held_unsent()
                         && !entry.held_load()
                         && !ended_early(entry)
+                        && whole(entry)
                 })
             }))
         });

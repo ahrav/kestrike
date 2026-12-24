@@ -4138,6 +4138,91 @@ fn an_owner_in_an_active_roll_counts_in_flight_and_holds_its_standby_s_host() {
 }
 
 #[test]
+fn a_roll_or_an_exit_on_an_entry_the_codec_refuses_keeps_its_host_in_flight() {
+    use crate::failover::report::{ClockClass, Phase, ReportError};
+    use crate::host::agent::tests::{BUILD, first_report};
+    use crate::host::link::Status;
+    use crate::host::link::tests::run;
+    use crate::storage::LoadRefusal;
+    let rolls = |entry: &mut VolumeEntry| entry.roll_active = Some(true);
+    let exits = |entry: &mut VolumeEntry| entry.exit = exit(operation(7), ExitStatus::Draining);
+    let neither = |_: &mut VolumeEntry| ();
+    type Row = (
+        &'static str,
+        fn(&mut VolumeEntry),
+        &'static [u64],
+        usize,
+        Option<Reason>,
+        &'static [(u64, u32)],
+    );
+    let rows: [Row; 3] = [
+        ("a roll at work", rolls, &[1], 0, Some(Reason::HostCap), &[]),
+        (
+            "an exit in progress",
+            exits,
+            &[1],
+            1,
+            Some(Reason::HostCap),
+            &[],
+        ),
+        ("neither", neither, &[], 0, None, &[(2, 2)]),
+    ];
+    for (name, marks, flying, transfers, held, admitted) in rows {
+        let mut world = World::new();
+        world.hosts.get_mut(&host(1)).unwrap().placement = placed(1, B);
+        let fifth = ShardRecord {
+            active: volume("vol-05"),
+            ..world.records[&shard(5)]
+        };
+        world.put(fifth);
+        for at in [1, 5] {
+            world.entry(at).recovery.kind = Some(RecoveryKind::Restart);
+        }
+        marks(world.entry(1));
+        let flight = Flight {
+            hosts: flying.iter().copied().map(host).collect(),
+            transfers,
+        };
+        let mut gate = gate_with(1, 1);
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.flight(&world.observation()), flight, "{name}, whole");
+        let unpaired = VolumeEntry {
+            load_refusal: Some(LoadRefusal::Unrestorable),
+            clock_class: Some(ClockClass::Other),
+            ..world.entries[&shard(1)]
+        };
+        assert_eq!(unpaired.encode(), Err(ReportError::Flag), "{name}");
+        let statuses = [unpaired, world.entries[&shard(5)]].map(|entry| Status {
+            tenure: entry.tenure,
+            entry: Some(entry),
+            ..Status::idle(
+                entry.shard,
+                entry.volume,
+                run(entry.shard.get()),
+                Phase::Serving,
+            )
+        });
+        let records = [1, 5].map(|at| ShardRecord {
+            standby: None,
+            ..world.records[&shard(at)]
+        });
+        let sealed = first_report(&records, &statuses);
+        world.later(20);
+        let mut observation = world.observation();
+        let own = (observation.hosts.iter_mut()).find(|fact| fact.host == host(1));
+        own.unwrap().report = Some(&sealed);
+        assert_eq!(gate.flight(&observation), flight, "{name}, sealed");
+        let mut wave = release(1, NEW);
+        wave.formats
+            .push((BUILD.digest.unwrap(), FormatSet::current()));
+        let outcome = gate.tick(&observation, vec![start(A, wave)]);
+        assert_eq!(outcome.decisions, [Decision::Accepted], "{name}");
+        assert_eq!(outcome.reason, held, "{name}");
+        assert_eq!(admitted_pairs(&outcome), admitted, "{name}");
+    }
+}
+
+#[test]
 fn an_abandoned_action_s_shard_is_proposed_again_only_once_its_record_moves_to_a_new_tenure() {
     let mut world = solo();
     let mut gate = gate();

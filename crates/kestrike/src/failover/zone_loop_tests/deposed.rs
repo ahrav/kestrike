@@ -196,6 +196,55 @@ fn a_reserved_deposed_owner_is_designated_only_once_its_report_shows_no_standing
 }
 
 #[test]
+fn a_deposed_owner_whose_machine_serves_stays_excluded_on_an_entry_the_codec_refuses() {
+    use crate::failover::report::{ClockClass, ReportError};
+    use crate::host::agent::tests::first_report;
+    use crate::host::link::Status;
+    use crate::storage::LoadRefusal;
+    let (mut cell, deposed, lost) = taken_over(2);
+    let sealed_for = |state: State, phase: Phase| {
+        let unpaired = VolumeEntry {
+            serving: Some(state),
+            load_refusal: Some(LoadRefusal::Unrestorable),
+            clock_class: Some(ClockClass::Other),
+            ..lost
+        };
+        assert_eq!(unpaired.encode(), Err(ReportError::Flag));
+        let run = crate::host::link::tests::run(7);
+        let status = Status {
+            tenure: unpaired.tenure,
+            entry: Some(unpaired),
+            ..Status::idle(unpaired.shard, unpaired.volume, run, phase)
+        };
+        let entries = first_report(&[], &[status]).entries;
+        entries.into_iter().map(|entry| (deposed, entry))
+    };
+    let serving: Vec<(Host, VolumeEntry)> = sealed_for(State::Serving, Phase::Serving).collect();
+    let survey = round(&mut cell, &serving);
+    assert_eq!(verdict(&survey, deposed), HostEvidence::Live);
+    let plan = survey.plan();
+    assert!(
+        !plan.steps.iter().any(|step| names(step, deposed)),
+        "{:?}",
+        plan.steps
+    );
+    assert_eq!(
+        (plan.shards[0].state, plan.shards[0].blocker),
+        (ShardState::NoCandidate, Some(Blocker::NoEligibleHost))
+    );
+    let withdrawn: Vec<(Host, VolumeEntry)> =
+        sealed_for(State::Withdrawn, Phase::Withdrawn).collect();
+    let reserves = |step: &Step| matches!(*step, Step::Reserve { host, .. } if host == deposed);
+    let freed = round(&mut cell, &withdrawn);
+    assert!(
+        freed.plan().steps.iter().any(reserves),
+        "{:?}",
+        freed.plan()
+    );
+    cell.clean();
+}
+
+#[test]
 fn a_fixed_deposed_owner_is_reserved_again_only_once_its_report_shows_no_standing_machine() {
     for hosts in [2, 6] {
         let (mut cell, deposed, lost) = taken_over(hosts);

@@ -2587,7 +2587,7 @@
             "host::agent::tests::an_alive_reply_in_the_judging_window_still_vetoes_the_cycle",
             "host::agent::tests::an_answering_agent_replies_with_its_detectors_reading_and_the_bound_reply_reaches_the_detector",
             "host::agent::tests::an_entry_naming_another_volume_or_shard_is_left_out_and_counted_missing",
-            "host::agent::tests::an_entry_whose_cause_and_class_do_not_pair_is_left_out_and_the_other_volume_s_entry_seals",
+            "host::agent::tests::an_entry_whose_cause_and_class_do_not_pair_seals_without_them_for_a_tenure_and_stays_out_for_a_held_load",
             "host::agent::tests::an_observer_that_suspects_itself_sends_no_nomination_and_reports_the_repair_demand",
             "host::agent::tests::an_owned_role_whose_one_entry_is_an_early_end_s_reads_missing",
             "host::agent::tests::an_unhealthy_prober_answers_unknown",
