@@ -2600,9 +2600,8 @@ record since.
 - **Timeout:** `{stale_wait}`.
 - **Deviation:** the host withdraws on its next report: the condition ended; record it. No pair is found while the
   next status still counts one: escalate to `{escalation_owner}` with the status and the reports read. A
-  document of a format below 5 prints no `part`: read the next tick's document, and where none of format 5
-  or above
-  arrives inside the timeout, record the pairs found and that the count was not read, escalate to
+  document of a format below 5 prints no `part`: read the next tick's document, and where none of format 5 or
+  above arrives inside the timeout, record the pairs found and that the count was not read, escalate to
   `{escalation_owner}` with the page and the reports read, and stop; a pair found still
   goes on to step V2 on its own record and entry, which that step reads again.
 - **Retry or reconcile:** none.
