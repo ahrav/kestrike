@@ -61,9 +61,9 @@
 //! stop, and the runner shows nothing of that stop.
 //!
 //! An owner case, which the hardware lane asks to close by SIGTERM, takes
-//! [`IgnoredTerm`] ahead of its start: outside its serving loop the signal is
-//! ignored, so the lane's request ends no owner that drains, tears down,
-//! reads its function's stop or holds.
+//! [`IgnoredTerm`] ahead of its start: outside its serving loop the signal
+//! is ignored, so the lane's request ends no owner that drains, tears
+//! down, reads its function's stop or holds.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};

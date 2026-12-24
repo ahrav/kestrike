@@ -127,12 +127,12 @@ fn told(scene: Scene, ending: Ending) -> mpsc::Receiver<Told> {
             let parked = Told::Parked(why.to_owned(), steps.clears(), command_at(&function));
             let _ = parks.send(parked);
         })));
-        // A RETURN IS WITNESSED AS A RETURN: the call's outcome is bound and told, so a runner that returned or unwound behind its stop is seen as one.
         let supervisor: Arc<dyn Supervisor> = if scene.hardware {
             Arc::new(Unexpected)
         } else {
             process.supervisor.clone()
         };
+        // A RETURN IS WITNESSED AS A RETURN: the call's outcome is bound and told, so a runner that returned or unwound behind its stop is seen as one.
         let ended = started(&mut process, supervisor, ending);
         let (clears, register) = left(&process);
         let steps = process.script.counted.read();
