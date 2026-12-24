@@ -2207,6 +2207,7 @@
             "failover::zone_loop::tests::silent::a_record_that_names_another_owner_starts_a_new_bound",
             "failover::zone_loop::tests::silent::a_report_key_that_changes_between_two_surveys_ends_the_run",
             "failover::zone_loop::tests::silent::a_report_key_that_changes_on_a_survey_that_leaves_the_shard_unread_ends_the_run",
+            "failover::zone_loop::tests::silent::a_report_key_that_changes_on_a_survey_with_no_instance_listing_ends_the_run",
             "failover::zone_loop::tests::silent::a_run_ends_where_its_evidence_stands_on_no_survey_for_longer_than_the_fresh_window",
             "failover::zone_loop::tests::silent::a_standby_beside_an_owner_that_does_not_read_live_is_not_read_silent",
             "failover::zone_loop::tests::silent::a_standby_that_enrolls_a_new_attach_and_pair_starts_a_new_bound",

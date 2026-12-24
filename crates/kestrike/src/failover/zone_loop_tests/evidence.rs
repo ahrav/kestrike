@@ -1752,28 +1752,40 @@ fn waited(reports: &ReportMemory, at: usize) -> Option<u64> {
     reports.waited(host(1), entry.shard, entry.volume)
 }
 
-/// The reader keeps the second boot, and its first higher sequence promotes no boot (`Boot::rose`). A memory that
-/// stamps the waits of promoting reports alone holds no stamp here.
 #[test]
 fn a_report_that_promotes_no_boot_stamps_its_wait_entries() {
     let mut reports = ReportMemory::default();
     reports.track(&directory(1, 1), START);
-    reports.accepted(report(1, 1), BootAdmission::New { slot: 0 }, START);
-    let mut risen = waiting(1, 1..=1);
-    risen.writer.boot = [0x5c; 16];
-    reports.accepted(risen, BootAdmission::Kept { slot: 1 }, START + S);
-    let held = reports.latest(host(1)).map(|held| held.writer.boot);
     let first = report(1, 1).writer.boot;
-    assert_eq!(held, Some(first), "the first boot's report stays held");
-    let unstamped = silence(false, S);
-    assert_eq!(reports.silence(host(1), START + S), unstamped);
-    assert_eq!(waited(&reports, 1), Some(START + S));
-    assert_eq!(reports.taken_us(host(1)), Some(START + S));
-    let repeat = waiting(1, 1..=1);
-    reports.accepted(repeat, BootAdmission::Kept { slot: 0 }, START + 2 * S);
+    reports.accepted(report(1, 1), BootAdmission::New { slot: 0 }, START);
+    let mut second = report(1, 1);
+    second.writer.boot = [0x5c; 16];
+    reports.accepted(second, BootAdmission::New { slot: 1 }, START + S);
+    let older = waiting(2, 1..=1);
+    assert_eq!(older.writer.boot, first);
+    reports.accepted(
+        older.clone(),
+        BootAdmission::Kept { slot: 0 },
+        START + 2 * S,
+    );
+    let held = reports.latest(host(1)).map(|held| held.writer.boot);
     assert_eq!(
-        reports.taken_us(host(1)),
-        Some(START + S),
+        held,
+        Some([0x5c; 16]),
+        "the second boot's report stays held"
+    );
+    let behind_second = silence(true, S);
+    assert_eq!(
+        reports.silence(host(1), START + 2 * S),
+        behind_second,
+        "the older boot's report stamps no advance"
+    );
+    assert_eq!(waited(&reports, 1), Some(START + 2 * S));
+    assert_eq!(reports.taken_us(host(1)), Some(START + 2 * S));
+    reports.accepted(older, BootAdmission::Kept { slot: 0 }, START + 3 * S);
+    assert_eq!(
+        (reports.taken_us(host(1)), waited(&reports, 1)),
+        (Some(START + 2 * S), Some(START + 2 * S)),
         "a sequence the slot holds is not recorded"
     );
 }
