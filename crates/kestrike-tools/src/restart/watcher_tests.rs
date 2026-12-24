@@ -19,13 +19,13 @@ use rustix::process::{
 };
 
 use super::{
-    ACK, ANSWER_MS, Arranged, FLOOR, GO, GROUPED, HANDED, Held, Info, Queued, REPORT, Record,
-    SPARE, Sender, UNHANDED, UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO, acknowledge, answer,
-    answered, arranged, exempt, followed, handed, look, own_child, pair, polled, queued, received,
-    record, said, sent, signalled, stands, told, turned, unwaited,
+    ACK, ANSWER_MS, Arranged, FLOOR, GO, GROUPED, HANDED, HANDLED, Held, Info, Queued, REPORT,
+    Record, SPARE, Sender, UNHANDED, UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO, acknowledge,
+    answer, answered, arranged, exempt, followed, handed, look, own_child, pair, polled, queued,
+    received, record, said, sent, signalled, stands, told, turned, unwaited,
 };
 use crate::chaos_harness::Stopper;
-use crate::chaos_harness::tests::{STARTED, UNWATCHED, alone};
+use crate::chaos_harness::tests::{STARTED, UNHANDLED, UNWATCHED, alone};
 use crate::fixtures::tests::script;
 use crate::json::Integer;
 use crate::paths::tests::Scratch;
@@ -1987,9 +1987,17 @@ fn a_process_whose_watcher_does_not_start_requests_sigkill_and_hands_nothing_ove
 #[test]
 fn a_chaos_case_run_alone_fails_in_a_process_whose_watcher_did_not_start() {
     const NAME: &str = "a_chaos_case_run_alone_fails_in_a_process_whose_watcher_did_not_start";
-    if alone(module_path!(), NAME) {
+    if started_again(STARTED).is_some() {
+        assert!(
+            alone(module_path!(), NAME),
+            "the guard admits the process that claimed its start"
+        );
         return;
     }
+    assert!(
+        !alone(module_path!(), NAME),
+        "the guard starts the case again from the first process"
+    );
     let mut unwatched = launcher();
     // SAFETY: `filtered` must use only async-signal-safe operations in the `pre_exec` callback
     // after `fork`.
@@ -2000,6 +2008,25 @@ fn a_chaos_case_run_alone_fails_in_a_process_whose_watcher_did_not_start() {
     assert!(
         stdout.contains(UNWATCHED),
         "the guard's refusal stands in the child's report:\n{report}"
+    );
+}
+
+#[test]
+fn a_chaos_case_run_alone_fails_in_a_process_whose_fork_handlers_did_not_register() {
+    const NAME: &str =
+        "a_chaos_case_run_alone_fails_in_a_process_whose_fork_handlers_did_not_register";
+    if started_again(START).is_some() {
+        HANDLED.store(false, Ordering::SeqCst);
+        alone(module_path!(), NAME);
+        return;
+    }
+    let mut role = launcher();
+    let admitted = Start::of(&mut role, STARTED);
+    let (stdout, _, report) = rerun_failed(role, module_path!(), NAME, START);
+    admitted.expect_taken();
+    assert!(
+        stdout.contains(UNHANDLED),
+        "the guard's refusal stands in the role's report:\n{report}"
     );
 }
 

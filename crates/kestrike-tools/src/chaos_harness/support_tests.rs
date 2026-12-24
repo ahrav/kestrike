@@ -5,7 +5,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::process::{Held, answered};
-use crate::restart::{rerun, started_again, watcher_answered};
+use crate::restart::{fork_handlers_registered, rerun, started_again, watcher_answered};
 
 pub(crate) const STARTED: &str = "KESTRIKE_CHAOS_HARNESS_ALONE";
 
@@ -13,6 +13,12 @@ pub(crate) const STARTED: &str = "KESTRIKE_CHAOS_HARNESS_ALONE";
 /// `watcher_answered()`.
 pub(crate) const UNWATCHED: &str = "no watcher answered at the start of the process that runs the \
                                     case alone, so no process ends the commands the case leaves";
+
+/// [`alone`] uses this panic message when the process that claims the start gets `false` from
+/// `fork_handlers_registered()`.
+pub(crate) const UNHANDLED: &str = "the fork handlers did not register at the start of the process \
+                                    that runs the case alone, so a command the case forks reaches \
+                                    no watcher";
 
 /// `built` uses the digest from the case's judge table as a stand-in for a source-derived digest.
 pub(crate) fn built(_top: &Path, judge: &super::Judge<'_>) -> Result<String, crate::json::Text> {
@@ -139,6 +145,7 @@ pub(crate) fn vacated(directory: &Path) -> bool {
 pub(crate) fn alone(module: &str, name: &str) -> bool {
     if started_again(STARTED).is_some() {
         assert!(watcher_answered(), "{UNWATCHED}");
+        assert!(fork_handlers_registered(), "{UNHANDLED}");
         return true;
     }
     let launcher = Command::new(std::env::current_exe().expect("the test executable"));

@@ -147,6 +147,10 @@ pub(crate) fn watcher_answered() -> bool {
     arranged().watched
 }
 
+pub(crate) fn fork_handlers_registered() -> bool {
+    arranged().handled
+}
+
 extern "C" fn arrange() {
     let inherited = parent_process_death_signal().map(|signal| signal.map_or(0, Signal::as_raw));
     INHERITED.store(inherited.unwrap_or(-1), Ordering::SeqCst);
