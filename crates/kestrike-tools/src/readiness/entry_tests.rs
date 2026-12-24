@@ -2552,6 +2552,8 @@ fn a_plain_verified_entry_is_held_over_a_line_that_looks_like_a_step_heading_and
     assert_eq!(plain(&noted), Ok(false));
     let linked = page("See [step 1](#step-1-read) and [the next](RB-x.md#step-2-act).\n\n## Steps");
     assert_eq!(plain(&linked), Ok(false));
+    let doubled = page("See [the next](RB-x.md##step-2-act) and the tag ##step-2.\n\n## Steps");
+    assert_eq!(plain(&doubled), Ok(false));
     for unstepped in [
         "> ### Before step 2",
         "Restore the host\n---",

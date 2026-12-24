@@ -32,7 +32,9 @@ use crate::text::{Text, text};
 static STEP: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A {0,3}###[ \t]+Step[ \t]+[A-Za-z-]*[0-9]"));
 static STEPLIKE: LazyLock<Regex> = LazyLock::new(|| {
-    classes::compiled(r"(?:#{3,}[^\p{L}\p{N}]*|#[^\p{L}\p{N}]+)(?i:step)(?:\P{L}|\z)")
+    classes::compiled(
+        r"(?:#{3,}[^\p{L}\p{N}]*|#{1,2}[^\p{L}\p{N}#][^\p{L}\p{N}]*)(?i:step)(?:\P{L}|\z)",
+    )
 });
 static GUIDE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:RB-route-[A-Za-z0-9][A-Za-z0-9_-]*\.md)\z"));
