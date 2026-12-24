@@ -5284,3 +5284,6 @@ fn a_deferred_draw_of_a_kind_the_driver_does_not_attach_ends_at_its_take_ahead_o
     assert_eq!(taken, Err(expected.to_owned()));
     assert_eq!(store_files(&setup.state), None, "no soak store");
 }
+
+#[path = "reach_series_tests.rs"]
+mod series;

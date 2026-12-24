@@ -2668,3 +2668,6 @@ fn only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a
 
 #[path = "serve_generation_tests.rs"]
 mod generation_tests;
+
+#[path = "serve_label_redrawn_tests.rs"]
+mod redrawn_tests;
