@@ -54,6 +54,7 @@ use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::FormatId;
+use crate::storage::checkpoint::suffix_spent;
 
 mod volume_memo;
 
@@ -98,6 +99,26 @@ pub enum StoreError {
     /// The log failed to record the raised watermark, and the client is withdrawn. On a write the store may hold
     /// the written value, and the call returns no value or witness.
     Log,
+}
+
+impl StoreError {
+    /// A `true` result means the write may already have committed or may still commit after the call returns.
+    /// Callers must establish that the error came from a write before interpreting `may_commit`.
+    pub(crate) fn may_commit(&self) -> bool {
+        match self {
+            Self::Unknown | Self::Log | Self::Regression(_) => true,
+            Self::Unavailable
+            | Self::Refused(_)
+            | Self::Absent
+            | Self::Codec(_)
+            | Self::Successor(_)
+            | Self::Flip(_)
+            | Self::Stale(_)
+            | Self::AttemptsExhausted
+            | Self::Withdrawn
+            | Self::Namespace => false,
+        }
+    }
 }
 
 impl From<TenureRefusal> for StoreError {
@@ -1266,6 +1287,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// by an exact-version compare-and-swap on `read`'s version. Every other field is the read value's, so the
     /// retained volume keeps `g`, its identity, `ck` and the recovery manifest, and the witness names the successor.
     ///
+    /// The CAS checks use `read`, `target` and `successor`. The predecessor's recorded pair and the zone loop's fence
+    /// mark (`VolumeRecord::deposed`) are the caller's checks. After `read`, [`Takeover::run`] reads the active
+    /// volume's record and returns `Unfenced` at step 1, before this CAS, if that record lacks the predecessor's mark
+    /// (TAKEOVER-FENCE). After `read`, any other caller reads the active volume's record and sends this CAS only if
+    /// the record shows the predecessor's mark.
+    ///
+    /// [`Takeover::run`]: crate::failover::takeover::Takeover::run
+    ///
     /// # Errors
     ///
     /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `read` holds another `(g, owner, E)` than
@@ -1292,8 +1321,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// acknowledged Publish named, and the caller stopped emitting and withdrew its authority before this call.
     /// `outgoing` names the tenure of an activated session, so a transfer conditions on that tenure only. This method
     /// reads no volume record: the caller reads the volume record of `read`'s active volume after `read` and calls
-    /// it only when that record enrolls a pair for `target`'s live attach, as [`Job::Transfer`] does. That read and
-    /// this write are two requests, so an attach end that commits between them is not excluded.
+    /// this method only when that record enrolls a pair for `target`'s live attach, as [`Job::Transfer`] does. The
+    /// volume read and the shard write are separate requests, so an attach end can commit between them.
     ///
     /// [`Job::Transfer`]: crate::host::lane::Job::Transfer
     ///
@@ -1398,7 +1427,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// # Errors
     ///
     /// `drop_checkpoint` returns [`StoreError::Stale`] with [`Stale::Target`] when `read.value.checkpoint !=
-    /// Some(refused)` or the replacement fails `cleared`.
+    /// Some(refused)` or the replacement fails `cleared`. It returns the same error before any request when
+    /// [`suffix_spent`] holds for `read.value` and `session`.
     pub(crate) fn drop_checkpoint(
         &mut self,
         read: &Read<ShardRecord>,
@@ -1406,7 +1436,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         refused: NamedCheckpoint,
     ) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
-        if !identity(&read.value, session) {
+        if !identity(&read.value, session) || suffix_spent(&read.value, session.get()) {
             return Err(StoreError::Stale(Stale::Target));
         }
         let next = dropped(&read.value, session.target(), refused)?;

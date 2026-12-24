@@ -569,6 +569,7 @@ fn each_survey_state_fixes_its_class_or_defers_to_the_entry() {
         (ShardState::NoCandidate, None),
         (ShardState::Closed, None),
         (ShardState::StandbyUnknown, None),
+        (ShardState::StandbySilent, None),
         (ShardState::OwnerUnknown, None),
         (ShardState::VolumeImpaired, Some(Class::Blocked)),
         (ShardState::LossUnconfirmed, Some(Class::Blocked)),
@@ -749,6 +750,28 @@ fn volume_gauges_reclaim_outcomes_and_closed_causes_count_once_each() {
             "{fed} hosts fed"
         );
     }
+}
+
+#[test]
+fn a_marked_host_counts_under_the_entry_behind_its_mark() {
+    let counted = |volume: &VolumeRecord| {
+        let shards = [(
+            row(1, ShardState::Protected, None),
+            Some(records(1, volume.clone(), vec![])),
+        )];
+        let a = build(&[], &shards, &mut Memory::default(), &wide(), 5).attaches;
+        (a.ended_paired, a.ended_unpaired, a.gone)
+    };
+    let mut held = v3();
+    held.push(EventKind::Detach, host(13), 0).unwrap();
+    assert!(held.deposed(host(13)).is_some(), "premise: 13 is marked");
+    assert_eq!(counted(&held), (1, 0, 1), "marked beside its pair");
+    held.pairs.retain(|pair| pair.host != host(13));
+    assert_eq!(counted(&held), (0, 1, 1), "marked with its pair dropped");
+    let mut events = held.events.iter_mut();
+    let entry = events.find(|event| event.host == host(13) && event.kind == EventKind::Ended);
+    entry.unwrap().kind = EventKind::Gone;
+    assert_eq!(counted(&held), (0, 0, 2), "marked with its entry gone");
 }
 
 /// A volume holding more recorded pairs than the pair cap reads its pairs beside the cap, and the part seals and
@@ -1303,6 +1326,28 @@ fn a_served_shard_past_its_standby_target_takes_a_row() {
         "back within its target"
     );
     assert_eq!(tick(true, &mut memory, 20), vec![past(0)]);
+    assert_eq!(tick(true, &mut memory, 26), vec![past(6)]);
+    let mut status = row(1, ShardState::NoCandidate, Some(9));
+    status.overdue = true;
+    let refused = owner_entry(1, |entry| entry.refusal = Some(REFUSALS[0]));
+    let shards = [(status, Some(records(1, v3(), vec![refused])))];
+    let part = build(&hosts, &shards, &mut memory, &wide(), 27);
+    let recovering = ExceptionRow {
+        shard: shard(1),
+        class: Class::Recovering,
+        standby: Standby::Past,
+        age_us: 0,
+    };
+    assert_eq!(
+        part.rows,
+        vec![recovering],
+        "the row of a refusal tick is aged from that tick"
+    );
+    assert_eq!(
+        tick(true, &mut memory, 30),
+        vec![past(0)],
+        "the served row behind a refusal tick starts a new age"
+    );
     let enrolling = ShardState::Enrolling {
         need: Need::Standby,
         phase: EnrollPhase::Reserved,
