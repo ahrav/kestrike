@@ -858,7 +858,8 @@ asks it of the candidate's own row
 and of each row that fills an unbound live entry, and refuses
 `RowMismatch` with no store write. The plan parks the slot as it does for
 `RowUnlisted`. A parked first record takes no step, and on every tick
-outside warm-up the outcomes name it on a `RecordAttach` of the slot's
+outside warm-up on which the shard row shows no other blocker the outcomes
+name it on a `RecordAttach` of the slot's
 host: `Alarm(Binding)` where the listing refuses the record or an entry
 binds the host's instance (`Plan::parked`), and `Alarm(RowMismatch)` where
 a statement refuses it (`Plan::mismatched`). A record step that meets the state over a record that
