@@ -1249,6 +1249,21 @@ mod leaves {
     #[test]
     fn kept() {}
 }
+#[cfg(feature = \"wide\")]
+#[cfg(any())]
+mod divided;
+mod divided {
+    #[test]
+    fn t() {}
+}
+mod diverges {
+    fn stop() -> ! {
+        fn t() {}
+        loop {}
+    }
+    #[test]
+    fn t() {}
+}
 mod twice {
     #[cfg(feature = \"wide\")]
     #[cfg(any())]
@@ -1288,9 +1303,16 @@ fn a_run_is_weighed_up_to_its_first_cfg_that_fails() {
     });
     let left_out = asked.map(|(test, _)| (test, Ok(false), Ok(false)));
     assert_eq!(answers, left_out);
-    for kept in ["leaves::kept", "twice::t"] {
+    for kept in ["leaves::kept", "twice::t", "divided::t", "diverges::t"] {
         let compiled = both(|arch| root.lane_compiles(kept, arch, false));
         assert_eq!(compiled, (true, true), "{kept}");
+    }
+    for module in ["divided", "diverges"] {
+        let compiled = both(|arch| root.lane_compiles(module, arch, true));
+        assert_eq!(compiled, (true, true), "{module}");
+        let witness = Some(format!("{module}::t"));
+        let found = both(|arch| root.lane_witness(module, arch));
+        assert_eq!(found, (witness.clone(), witness), "{module}");
     }
     for module in ["inline", "noted", "outer", "never"] {
         assert_eq!(both(|arch| root.lane_witness(module, arch)), (None, None));
@@ -1479,18 +1501,19 @@ fn an_unread_declaration_in_a_module_file_is_a_fault_that_names_that_file() {
 }
 
 #[test]
-fn the_witness_search_charges_a_module_that_a_function_s_body_declares() {
+fn the_witness_search_charges_the_modules_its_scope_declares_directly_alone() {
     let scratch = Scratch::new("lane-charged-local");
     let source = scratch.0.join("lib.rs");
-    let text =
-        "mod a {\n    fn helper() {\n        mod local {}\n    }\n    #[test]\n    fn t() {}\n}\n";
+    let text = "mod a {\n    fn helper() {\n        mod local {}\n    }\n    #[cfg(any())]\n    mod never {}\n    #[test]\n    fn t() {}\n}\nmod b {\n    mod child {}\n    #[test]\n    fn t() {}\n}\n";
     let root = LaneRoot::new(text, &scratch.0, &source);
     for arch in Arch::LANE {
-        let fault = root.witness_within("a", arch, 1).unwrap_err();
-        let over = "the module a holds more than 1 module scopes";
-        assert_eq!(told(&fault), ("Crash", over));
-        let found = root.witness_within("a", arch, 2);
+        let found = root.witness_within("a", arch, 1);
         assert_eq!(found, Ok(Some("a::t".to_owned())));
+        let fault = root.witness_within("b", arch, 1).unwrap_err();
+        let over = "the module b holds more than 1 module scopes";
+        assert_eq!(told(&fault), ("Crash", over));
+        let found = root.witness_within("b", arch, 2);
+        assert_eq!(found, Ok(Some("b::t".to_owned())));
     }
 }
 
@@ -1528,8 +1551,8 @@ fn a_module_tree_that_includes_itself_ends_at_a_bound() {
     assert!(forked.witness_within("fork", Arch::X86_64, 7).is_err());
     assert_eq!(forked.lookups(), 4);
     let nested = LaneRoot::new("mod a {\nmod b {\nmod c {}\n}\n}\n", &scratch.0, &source);
-    assert_eq!(nested.witness_within("a", Arch::X86_64, 4).unwrap(), None);
-    assert!(nested.witness_within("a", Arch::X86_64, 3).is_err());
+    assert_eq!(nested.witness_within("a", Arch::X86_64, 3).unwrap(), None);
+    assert!(nested.witness_within("a", Arch::X86_64, 2).is_err());
     // A chain whose paths number the bound is searched whole and in its order: the test of
     // its last scope is the witness, and one path fewer in the bound is the fault.
     let chain = "mod x {\nmod y {\n#[test]\nfn last() {}\n}\n}\n";

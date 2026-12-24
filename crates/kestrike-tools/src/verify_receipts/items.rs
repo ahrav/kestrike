@@ -42,7 +42,7 @@ pub(super) static UNBUILT: LazyLock<Regex> = LazyLock::new(|| {
 /// Whether `lines`, an item's attribute lines in masked code, hold `#[cfg(any())]` or
 /// `#[cfg(false)]` as a direct attribute: a match of [`UNBUILT`] outside every delimiter group
 /// of the lines. A match inside another attribute's arguments is argument text.
-fn unbuilt(lines: &str) -> bool {
+pub(super) fn unbuilt(lines: &str) -> bool {
     let mut found = UNBUILT.find_iter(lines).peekable();
     if found.peek().is_none() {
         return false;

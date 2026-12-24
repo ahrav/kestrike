@@ -17,7 +17,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::fault::Fault;
-use super::items::{ATTRIBUTE, Items, Kind, NAME_CHARACTER};
+use super::items::{ATTRIBUTE, Item, Items, Kind, NAME_CHARACTER, unbuilt};
 use super::shared::spelled;
 use super::views::rust_views;
 use crate::classes::{SPACE, captures_bounded, compiled, is_word};
@@ -376,9 +376,15 @@ impl ScopeViews {
             return false;
         };
         let ahead = masked[..group.start - 1].trim_end_matches(blank);
-        let ahead = ahead.trim_end_matches(is_word).trim_end_matches(blank);
-        let called = ahead.strip_suffix('!');
-        called.is_some_and(|ahead| !ahead.trim_end_matches(blank).ends_with('#'))
+        let called = |ahead: &str, name: fn(&str) -> bool| {
+            let head = ahead.strip_suffix('!');
+            head.is_some_and(|head| name(head.trim_end_matches(blank)))
+        };
+        if called(ahead, |head| head.ends_with(is_word)) {
+            return true;
+        }
+        let ruled = ahead.trim_end_matches(is_word).trim_end_matches(blank);
+        ruled.len() < ahead.len() && called(ruled, |head| head.ends_with("macro_rules"))
     }
 
     /// Each kind and listed name of a `fn` or `mod` header that the scope's build can compile
@@ -703,6 +709,9 @@ impl<'a> LaneRoot<'a> {
         let mut gate = |attributes: &str| {
             // The predicates are weighed on the run's code, with each comment blank.
             let run = rust_views(attributes, &Text::default(), true).ok()?;
+            if unbuilt(run.masked()) {
+                return Some(false);
+            }
             let held = attributes_hold(run.code(), arch);
             held.map_err(|fault| refused = Some(fault)).ok()
         };
@@ -864,6 +873,12 @@ impl<'a> LaneRoot<'a> {
             for (kind, name, found) in scope.items.listed_index() {
                 let test = format!("{path}::{name}");
                 if kind == Kind::Mod {
+                    let mut items = found.iter();
+                    let child =
+                        |item: &&Item| scope.outside_groups(item.span().start) && !item.unbuilt();
+                    if !items.any(|item| child(&item)) {
+                        continue;
+                    }
                     // The path is charged ahead of the push, so the frontier stays in the bound.
                     if pending.len() >= scopes {
                         return Err(over());
