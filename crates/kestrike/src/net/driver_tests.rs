@@ -3859,7 +3859,8 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
             answers, 0,
             "the owner answered no INVALIDATE up to that turn, with an INVALIDATED or with an error"
         );
-        let later = scene.end(behind, 300);
+        // Rounds enough to reach the second invalidate's own deadline, so an owner that never answers it fails the assertion below and not the bound.
+        let later = scene.end(behind, 500);
         assert_eq!(
             (later.outcome, later.admitted_us),
             (Outcome::Acknowledged, Some(ended.decided_us)),
