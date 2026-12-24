@@ -8,11 +8,11 @@
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
 //! 32-byte tag.
 //!
-//! [`SCHEMA`] 7 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
+//! [`SCHEMA`] 6 fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
 //! that, a change to any of them, an appended label included, uses a new schema. The
 //! operator contract, `failover/report/contract.json`, pins the layout, each field's unit and reset identity, the
-//! label tables, the unavailable encodings, the schema-7 field set and sealed fixtures:
+//! label tables, the unavailable encodings, the schema-6 field set and sealed fixtures:
 //!
 //! - `sealed_at_us` is the writer's wall-clock reading in microseconds since the Unix epoch at the seal, or the
 //!   boot's previous stamp when the clock has stepped back below it, so a boot's stamps rise with its sequence. It
