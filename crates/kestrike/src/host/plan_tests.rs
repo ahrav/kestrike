@@ -53,8 +53,9 @@ fn configured() -> Config {
     }
 }
 
+/// The recovery CPUs the cases plan with: two CPUs written out, since no case starts a helper on them.
 fn cpus() -> CpuSet {
-    CpuSet::current().expect("the thread's affinity mask")
+    CpuSet::from_cpus(&[1, 2]).expect("two CPUs inside the set's width")
 }
 
 fn planned(config: &Config) -> Result<Plan, Refused> {
@@ -89,6 +90,8 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
         arena.pool(PoolKind::Reservation).count,
         config.limits.commands()
     );
+    // A report of eight registrants takes 64 * 10 = 640 bytes, and its buffer the least a pool's buffer is.
+    assert_eq!(arena.pool(PoolKind::Reservation).buffer_len, 4096);
     assert_eq!(dataplane.receive, arena.pool(PoolKind::PacketReceive).count);
     assert!(dataplane.reserve < dataplane.receive);
     assert_eq!(dataplane.port, config.port);
@@ -146,7 +149,7 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
 /// fewer and inside the permitted ones. A thread that is permitted one CPU has none apart from its own.
 #[test]
 fn the_recovery_cpus_are_the_permitted_cpus_less_the_threads_own() {
-    let permitted = cpus();
+    let permitted = CpuSet::current().expect("the thread's affinity mask");
     match recovery_cpus() {
         Ok(recovery) => {
             assert_eq!(recovery.len() + 1, permitted.len());
@@ -234,7 +237,12 @@ fn a_report_the_arena_refuses_is_refused_with_the_registrant_key() {
         limits: limits(32_766),
         ..configured()
     };
-    assert!(planned(&fits).is_ok());
+    let plan = planned(&fits).expect("a report of 2 MiB is planned");
+    let arena = plan.dataplane().expect("node 0").arena.validate();
+    let reports = arena
+        .expect("the arena validates")
+        .pool(PoolKind::Reservation);
+    assert_eq!(reports.buffer_len, 2_097_152);
     let past = Config {
         limits: limits(32_767),
         ..configured()
@@ -244,8 +252,9 @@ fn a_report_the_arena_refuses_is_refused_with_the_registrant_key() {
 }
 
 /// A sizing value its constructor refuses is refused with the three sizing keys and that constructor's
-/// words: a volume the metadata prefix fills, a volume off the storage's unit, a key count whose entry cap
-/// passes its type and an object above the storage's ceiling.
+/// words, and one the plan's own arithmetic refuses with the plan's: a volume the metadata prefix fills, a
+/// volume off the storage's unit, a key count whose entry cap passes its type, a volume whose warm guard passes
+/// the plan's limit and an object above the storage's ceiling.
 #[test]
 fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     let sizing = vec!["volume_bytes", "keys_max", "object_bytes"];
@@ -268,6 +277,14 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     };
     let words = "the entry cap passes its type".to_owned();
     assert_eq!(refusal(&countless), (sizing.clone(), words));
+    // A volume of 4 TiB holds 2^30 units, and the warm load's guard a bit for each of them: 2^24 words of eight
+    // bytes, 128 MiB, twice the plan's limit of 64 MiB.
+    let wide = Config {
+        volume_bytes: 1 << 42,
+        ..configured()
+    };
+    let words = "the warm load's guard passes its limit".to_owned();
+    assert_eq!(refusal(&wide), (sizing.clone(), words));
     // An object of 1 GiB lies above the storage's ceiling of 512 MiB. On a volume wide enough for its prefix
     // the storage's own validation refuses it, with its length beside its 64 bytes of metadata.
     let oversized = Config {
@@ -279,9 +296,10 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
     assert_eq!(refusal(&oversized), (sizing, words));
 }
 
-/// The records of the lab configuration's plan: a volume record that holds the plan's layout.
+/// The records of the lab configuration's plan: the record of the shard's active volume, with the plan's layout.
 fn fitting(plan: &Plan) -> VolumeRecord {
     VolumeRecord {
+        volume: record().active,
         layout: plan.layout(),
         ..volume_record()
     }
@@ -314,7 +332,7 @@ fn the_vetting_step_reads_each_page_once_and_refuses_records_that_do_not_fit() {
             units: plan.layout().units + 1,
             ..plan.layout()
         },
-        ..volume_record()
+        ..fitting(&plan)
     };
     let before = page_requests(&store, pages);
     let refused = plan.vet(&mut owner, &other, &shard_record);
@@ -337,9 +355,12 @@ fn the_vetting_step_reads_each_page_once_and_refuses_records_that_do_not_fit() {
     assert_eq!(refused, Err(words.to_owned()));
 
     store.schedule(Arm::Unavailable);
+    let before = page_requests(&store, pages);
     let refused = plan.vet(&mut owner, &fitting(&plan), &shard_record);
     assert_eq!(refused, Err("coverage page 0: Unavailable".to_owned()));
     assert_eq!(owner.outcomes().total(Tallied::Unavailable), 1);
+    let stopped = vec![before[0] + 1, before[1]];
+    assert_eq!(page_requests(&store, pages), stopped, "no read behind it");
 
     let page = Key::Page(shard(), 1);
     let held = owner.read::<CoveragePage>(page).unwrap();
