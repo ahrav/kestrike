@@ -12,7 +12,9 @@ use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{own, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Deposing, Event, State};
-use crate::failover::takeover::tests::{c_host, c_pair, rewrite, stored_c, takeover_of};
+use crate::failover::takeover::tests::{
+    Unfenced, c_host, c_pair, fence_owner, rewrite, stored_c, takeover_of,
+};
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Recovery, Role};
 use crate::host::recover_tests::{own_holds, recovered, recovered_on, tenure};
@@ -170,6 +172,11 @@ impl Rounds<'_> {
     /// Replaces the faults of the link's direction toward the client.
     pub(crate) fn fault_toward_client(&self, faults: Faults) {
         self.net.borrow_mut().set_faults(CLIENT_END, faults);
+    }
+
+    /// Replacing the faults toward the owner ends any drawn burst in that direction and keeps its resend window.
+    pub(crate) fn fault_toward_owner(&self, faults: Faults) {
+        self.net.borrow_mut().set_faults(OWNER_END, faults);
     }
 
     /// The carried ordinal the network gives its next datagram: a datagram sent after this call carries it or a
@@ -485,12 +492,17 @@ fn staged_reading_by<R>(
     )
 }
 
+/// The return of a [`bring_up`] that ended short of `Live`, with the rounds that drove it.
 pub(crate) struct Shorted<'w> {
     pub(crate) unbrought: Box<Unbrought<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>>,
     pub(crate) rounds: Rounds<'w>,
+    /// `given` identifies the checkpoint supplied to the bring-up's load, or is `None` if the load received none.
     pub(crate) given: Option<crate::failover::records::NamedCheckpoint>,
 }
 
+/// A same-host restart of `identity` over the store and media of `volume` and the reservation table `registry`.
+/// Bring-up uses `link` for handover and `holder_of(identity.host)` as the holder. `body` takes the `Live` stage or
+/// the [`Shorted`] bring-up.
 pub(crate) fn staged_unsettled_as<R>(
     identity: crate::host::recover_tests::Identity,
     (volume, registry): ((Shared, Media), Control),
@@ -519,6 +531,9 @@ pub(crate) fn staged_unsettled_as<R>(
     )
 }
 
+/// [`staged_by`] whose volume clock repeats `reading` from bring-up until a test queues another reading and whose
+/// bring-up takes `handover`. `body` receives the `Live` stage if bring-up reaches `Live`; otherwise it receives
+/// the [`Shorted`] bring-up.
 fn staged_unsettled_by<R>(
     (registry, own, driving): (Control, crate::failover::evidence::Pair, bool),
     (store, media): (Shared, Media),
@@ -699,6 +714,16 @@ impl<'w> Stage<'w> {
 /// C's takeover of the volume on `media` through a fencer on the shared reservation table `registry`: it commits
 /// in `store` and preempts.
 pub(crate) fn take_over(registry: &Control, media: &Media, store: &Shared) {
+    fence_owner(store);
+    take_over_as_marked(registry, media, store);
+}
+
+pub(crate) fn take_over_unfenced(registry: &Control, media: &Media, store: &Shared) {
+    let _unfenced = Unfenced::set();
+    take_over_as_marked(registry, media, store);
+}
+
+fn take_over_as_marked(registry: &Control, media: &Media, store: &Shared) {
     let (disk, _control) = host_over(registry, media, c_pair());
     let arena = arena_with(16, 9);
     let clock = Ticking::default();

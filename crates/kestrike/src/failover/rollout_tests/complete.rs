@@ -352,7 +352,17 @@ fn an_accepted_removal_stands_through_an_install_decided_later_in_its_tick() {
     world.later(20);
     let commands = vec![removal(&world, 5), start(B, release(1, NEW))];
     let next = tick(&mut gate, &mut world, commands);
-    assert_eq!(next.decisions, [Decision::Accepted, Decision::Accepted]);
+    assert_eq!(
+        (read(&next), next.decisions),
+        (
+            DONE,
+            vec![Decision::Accepted, Decision::Refused(Reason::Order)]
+        ),
+        "the removal completes color A on this tick, which publishes its Done"
+    );
+    world.later(1);
+    let behind = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+    assert_eq!(behind.decisions, [Decision::Accepted]);
 }
 
 #[test]
@@ -493,6 +503,46 @@ fn a_removal_queued_ahead_of_a_reopen_is_refused_on_the_new_gate_s_first_tick() 
     let behind = tick(&mut reopened, &mut world, vec![command]);
     assert_eq!(behind.decisions, [Decision::Accepted]);
     assert_eq!(kept_shards(&reopened), [] as [u32; 0]);
+}
+
+#[test]
+fn a_removal_queued_ahead_of_a_reopen_over_a_latched_halt_is_read_against_the_names_the_gate_keeps()
+{
+    let (mut gate, mut world, _) = held_by_shard_5();
+    world.unreported.push(shard(5));
+    world.unlisted.push(shard(5));
+    world.later(20);
+    let command = removal(&world, 5);
+    let named = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(named.decisions, [Decision::Refused(Reason::Inventory)]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.halt(), Some(Reason::StoreRegression));
+    world.inputs.store_alarm = false;
+    let mut reopened = Gate::succeeding(bounds(), &gate);
+    world.later(1);
+    let waiting = tick(&mut reopened, &mut world, vec![command.clone()]);
+    assert_eq!(
+        waiting.decisions,
+        [Decision::Refused(Reason::Rebuilding)],
+        "the kept gate decides no removal in its rebuild wait"
+    );
+    let log = gate.unreleased().copied();
+    let rebuilt = reopened.rebuild(log, [], gate.kept(), gate.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    world.later(20);
+    let on_replaced = tick(&mut gate, &mut world.clone(), vec![command.clone()]);
+    let behind = tick(&mut reopened, &mut world, vec![command]);
+    assert_eq!(
+        (behind.decisions.clone(), behind.decisions),
+        (
+            on_replaced.decisions,
+            vec![Decision::Refused(Reason::Inventory)]
+        ),
+        "on its first tick behind the rebuild the kept gate reads the removal against the names it kept"
+    );
+    assert_eq!(kept_shards(&reopened), [5]);
 }
 
 /// Host 4's report names volumes under a shard that no record holds. At `MAX_HOSTS` names the gate keeps each and

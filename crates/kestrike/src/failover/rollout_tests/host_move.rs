@@ -1669,6 +1669,90 @@ fn a_shard_that_returns_inside_a_store_hold_is_restarted_before_its_color_reads_
 }
 
 #[test]
+fn a_later_color_sent_inside_a_hold_leaves_the_installed_color_to_the_tick_that_publishes_done() {
+    const C: Color = Color(3);
+    let held = (State::Held, Some(Reason::Hosts));
+    for rollback in [false, true] {
+        let mut world = ownerless();
+        world.records.remove(&shard(5));
+        world.hosts.get_mut(&host(2)).unwrap().placement = placed(2, C);
+        world.unenrolled.push(shard(2));
+        let mut gate = gate_with(2, 2);
+        let wave = Release {
+            colors: vec![C, A],
+            ..release(1, NEW)
+        };
+        let command = |color: Color| {
+            let authorization = Authorization {
+                wave: Wave { zone: ZONE, color },
+                target: NEW,
+                until_us: u64::MAX,
+            };
+            let release = wave.clone();
+            match rollback {
+                true => Command::Rollback {
+                    release,
+                    authorization,
+                },
+                false => Command::Start {
+                    release,
+                    authorization,
+                },
+            }
+        };
+        let installed = tick(&mut gate, &mut world, vec![command(C)]);
+        assert_eq!(installed.decisions, [Decision::Accepted], "{rollback}");
+        assert_eq!(installed.admitted, [], "{rollback}");
+        world.later(1);
+        let returning = world.records.remove(&shard(2)).unwrap();
+        world.inputs.hosts = true;
+        let removed = removal(&world, 2);
+        let left = tick(&mut gate, &mut world, vec![removed]);
+        assert_eq!(left.decisions, [Decision::Accepted], "{rollback}");
+        assert_eq!(
+            (left.state, left.reason),
+            held,
+            "{rollback}: shard 2, the one member of color C, left the zone inside a hold"
+        );
+        world.later(1);
+        let later = tick(&mut gate, &mut world, vec![command(A)]);
+        assert_eq!(
+            ((later.state, later.reason), later.decisions),
+            (held, vec![Decision::Refused(Reason::Order)]),
+            "{rollback}: no tick has published Done for color C, so the later color installs nothing"
+        );
+        world.put(returning);
+        world.unenrolled.clear();
+        world.later(1);
+        let back = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (back.state, back.reason),
+            held,
+            "{rollback}: shard 2 is back"
+        );
+        world.inputs.hosts = false;
+        world.later(1);
+        let freed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (freed.state, admitted_pairs(&freed)),
+            (State::Admitting, vec![(2, 2)]),
+            "{rollback}: the tick behind the hold reads the returned shard"
+        );
+        world.later(20);
+        world.complete(&freed.admitted[0]);
+        let done = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((done.state, done.reason), (State::Done, None), "{rollback}");
+        world.later(1);
+        let next = tick(&mut gate, &mut world, vec![command(A)]);
+        assert_eq!(
+            next.decisions,
+            [Decision::Accepted],
+            "{rollback}: behind the Done of color C the later color installs"
+        );
+    }
+}
+
+#[test]
 fn a_wave_beside_a_standing_move_publishes_store_behind_a_first_candidate_that_waits() {
     let wave = || Release {
         colors: vec![B, A],

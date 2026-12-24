@@ -15,6 +15,76 @@ pub(crate) const AUTHORITY_NAME: &str = "authority";
 pub(crate) const HOST_KEY_NAME: &str = "host.key";
 pub(crate) const ASSIGNMENT_NAME: &str = "assignment";
 
+/// State directory refusals quote the rule that [`authority_directory`] enforces.
+pub(crate) const STATE_DIRECTORY_RULE: &str = "a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs";
+
+pub(crate) fn state_file_cause(error: AdmissionError) -> String {
+    use crate::failover::assignment::AssignmentError;
+    let cause = match error {
+        AdmissionError::HostKey => {
+            "host.key, the key that verifies the assignment, is absent or is no private 32-byte file of this user"
+        }
+        AdmissionError::Assignment(AssignmentError::Length) => {
+            "assignment, signed by host.key for this instance, volume and attachment, is absent, unreadable, of another length than an assignment's, or no private file of this user"
+        }
+        AdmissionError::Assignment(AssignmentError::Version) => {
+            "assignment holds a version this binary does not read"
+        }
+        AdmissionError::Assignment(AssignmentError::Tag) => {
+            "assignment's tag does not verify under host.key: the two files are not of one signing, or one of them changed"
+        }
+        AdmissionError::Assignment(AssignmentError::Field) => {
+            "assignment holds a field this binary refuses"
+        }
+        AdmissionError::Record => {
+            "authority, this attachment's local record, is absent from the state directory"
+        }
+        AdmissionError::Key => {
+            "authority holds another key incarnation than the assignment names for this attachment"
+        }
+        AdmissionError::RecordCodec(_) => {
+            "authority, this attachment's local record, or an authority-refused record beside it, is no private file of this user, cannot be read or does not decode"
+        }
+        AdmissionError::Binding => {
+            "authority, an authority-refused record beside it, or mappings names another instance, volume, attachment, boot or device entry than the assignment, this host and the connect's own read"
+        }
+        AdmissionError::Volume => {
+            "mappings cannot be read, holds no NVMe mapping, or names another volume than the assignment"
+        }
+        AdmissionError::Unattached => {
+            "mappings records a device whose kind, identity, namespace or geometry the driver does not attach"
+        }
+        AdmissionError::Retained => {
+            "an authority-refused record of this attachment and key incarnation stands in the state directory"
+        }
+        AdmissionError::AttemptConsumed => {
+            "the shard record counts an attempt of this attachment (E above 0), so the fresh path writes no authority"
+        }
+        AdmissionError::DurableWrite => {
+            "authority could not be written and synced in the state directory"
+        }
+        AdmissionError::StateDirectory => {
+            return format!(
+                "the state directory was not shown to meet its rule: {STATE_DIRECTORY_RULE}"
+            );
+        }
+        AdmissionError::OverflowUser => {
+            "the kernel's overflow user ID (/proc/sys/kernel/overflowuid) could not be read, so no owner of the state directory can be judged"
+        }
+        AdmissionError::Instance => {
+            "the host's own instance and boot IDs could not be read, or the host, the instance metadata service and the assignment name different instances"
+        }
+        AdmissionError::Az => {
+            "the instance metadata service's availability zone is no zone name, or is another zone than the assignment names"
+        }
+        AdmissionError::DeleteOnTermination => {
+            "assignment's delete-on-termination setting disagrees with the attachment's reach"
+        }
+        AdmissionError::Entropy => "no host ID could be drawn for authority",
+    };
+    cause.to_owned()
+}
+
 /// Durable assignment/record agreement used by the production driver.
 #[derive(Debug)]
 pub(crate) struct AttachAuthority {

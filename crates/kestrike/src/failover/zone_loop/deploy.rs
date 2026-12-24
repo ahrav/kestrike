@@ -162,6 +162,9 @@ pub enum OpenRefusal {
     /// The resend interval leaves no resend tick inside the gate's progress bound for a first copy sent on the tick
     /// after its admission.
     RetryWindow,
+    /// The open phase's gate holds a latched halt, and [`Gate::fits`] rejects the new bounds for the state retained
+    /// across a reopen.
+    Unfit(Reason),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,8 +252,11 @@ impl Deploy {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The gate admits only after [`ZoneLoop::rebuild_deploy`] takes the controller's action log and standing moves.
-    /// The controller's record is the one source of a reopened phase's moves ([`Gate::rebuild`]).
-    /// The gate of a reopened phase inherits the halt that the earlier gate latched ([`Gate::succeeding`]).
+    /// When a phase reopens over an unhalted gate, the controller's record supplies all its moves
+    /// ([`Gate::rebuild`]).
+    /// A phase that reopens over a latched halt keeps the earlier gate in its rebuild wait, with its halt, its
+    /// wave, its rows, its recorded owners and its members ([`Gate::succeeding`]): the rebuild of that phase
+    /// takes the log and the moves, and the controller's lists of owners and members reach a new gate alone.
     ///
     /// ```compile_fail,E0599
     /// # use kestrike::failover::reconcile::StandbyGate;
@@ -273,7 +279,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// period plus one tick), rounded up to the loop's tick, reaches the gate's progress bound, so a first copy sent on
     /// the tick after its admission and delivered `Unknown` would halt before its resend. An accepted open holds one
     /// resend tick inside the bound for that copy; each copy still waits for [`Gate::deliverable`], and the bound
-    /// runs from the admission whenever the first copy leaves. A refused open leaves the phase as it stood: a
+    /// runs from the admission whenever the first copy leaves. [`OpenRefusal::Unfit`] when the open phase's gate
+    /// holds a latched halt and the state that the reopen keeps ([`Gate::succeeding`]) does not fit `bounds`
+    /// ([`Gate::fits`]). A refused open leaves the phase as it stood: a
     /// refused reopen keeps the open phase and its gate, and a refused first open leaves the phase closed.
     pub fn open_deploy(
         &mut self,
@@ -298,6 +306,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if resent.is_none_or(|resent_us| resent_us >= bounds.progress_us()) {
             return Err(OpenRefusal::RetryWindow);
         }
+        if let Some(Err(reason)) = (self.deploy.as_ref()).map(|deploy| deploy.gate.fits(&bounds)) {
+            return Err(OpenRefusal::Unfit(reason));
+        }
         let (gate, commands) = match self.deploy.take() {
             Some(reopened) => {
                 self.survey.revoke();
@@ -321,7 +332,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// [`Gate::rebuild`] on the open phase's gate, over the controller's action log, its standing moves outside
     /// the gate, the recorded owners of its last [`ZoneLoop::kept`] read and the whole record of its last
     /// [`ZoneLoop::handover`] read: every member, complete or owed, and any canary.
-    /// `members` is `None` where that read held no record: the gate then takes no member and no canary. `None`
+    /// `None`
     /// while the phase is closed. A rebuild that succeeds withdraws the identity of the loop's latest survey
     /// (TICK-ORDER in `zone_loop::actuate`), whose plan read the gate's rows and moves as they stood
     /// before it, so [`ZoneLoop::actuate`] refuses that survey `Superseded` whether or not the rebuild changed the
@@ -345,19 +356,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Some(rebuilt)
     }
 
-    /// The controller hands the phase gate's complete [`Gate::handover`] record to its successor. The
-    /// outer `None` is no reading: the phase is closed or its gate has not rebuilt, and the controller keeps its
-    /// last record. `Some` is the rebuilt gate's answer and replaces that record.
+    /// The controller hands the phase gate's complete [`Gate::handover`] record to its successor. The controller
+    /// keeps its last record on `None`, and `Some` replaces that record.
     pub fn handover(&self) -> Option<Handover> {
         let seeded = (self.deploy.as_ref()).filter(|deploy| deploy.gate.seeded());
         seeded.map(|deploy| deploy.gate.handover())
     }
 
-    /// The recorded owners of the phase's gate, for the controller to hand a successor ([`Gate::kept`]). `None`
-    /// is no reading: the phase is closed or its gate has not rebuilt, and the controller keeps its last record.
+    /// The controller passes the gate's recorded owners ([`Gate::kept`]) to its successor. The
+    /// controller keeps its last record on `None`.
     pub fn kept(&self) -> Option<impl Iterator<Item = Kept> + '_> {
         let seeded = (self.deploy.as_ref()).filter(|deploy| deploy.gate.seeded());
         seeded.map(|deploy| deploy.gate.kept())
+    }
+
+    /// `Some(false)` means the open phase's gate is waiting for its rebuild ([`Gate::rebuilt`]), `Some(true)` that
+    /// it stands rebuilt, and `None` that the phase is closed.
+    pub fn rebuilt(&self) -> Option<bool> {
+        (self.deploy.as_ref()).map(|deploy| deploy.gate.rebuilt())
     }
 
     /// # Errors

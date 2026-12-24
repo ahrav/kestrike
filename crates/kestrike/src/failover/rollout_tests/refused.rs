@@ -527,6 +527,35 @@ fn a_refused_tick_halts_on_an_owner_change_that_its_view_alone_shows() {
 }
 
 #[test]
+fn an_owner_change_that_a_refused_tick_reads_under_another_halt_halts_as_a_takeover_behind_the_resume()
+ {
+    let alarmed = (State::Halted, Some(Reason::StoreRegression));
+    let (mut gate, mut world, extra) = crowded();
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&halted), alarmed);
+    world.inputs.store_alarm = false;
+    taken_by(&mut world, 3, 4);
+    world.omitted.clone_from(&extra);
+    world.later(1);
+    let over = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (read(&over), over.decisions),
+        (alarmed, vec![Decision::Refused(Reason::Inventory)]),
+        "the refused tick keeps the store halt and records no owner under it"
+    );
+    world.omitted.clear();
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (read(&resumed), resumed.decisions, resumed.admitted.len()),
+        (TAKEOVER, vec![Decision::Accepted], 0),
+        "the fitting tick of the resume compares shard 3 with the owner the gate recorded ahead of the halt"
+    );
+}
+
+#[test]
 fn a_refused_tick_latches_an_owner_change_ahead_of_the_store_alarm_as_a_fitting_tick_does() {
     for refused in [true, false] {
         let (mut gate, mut world, extra) = crowded();
