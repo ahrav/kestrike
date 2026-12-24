@@ -2608,12 +2608,15 @@ impl Index {
             return;
         }
         match meta {
-            Meta::List(list) => self.opaque_at(
-                span,
-                &format!("attribute {}", path_names(&list.path).join("::")),
-                &list.tokens,
-                OpaqueSource::Attribute,
-            ),
+            Meta::List(list) => {
+                self.mark_named(&list.tokens);
+                self.opaque_at(
+                    span,
+                    &format!("attribute {}", path_names(&list.path).join("::")),
+                    &list.tokens,
+                    OpaqueSource::Attribute,
+                );
+            }
             Meta::NameValue(value) if let Expr::Macro(expr) = &value.value => self.opaque_at(
                 expr.span(),
                 &path_names(&expr.mac.path).join("::"),
@@ -3218,6 +3221,18 @@ impl Index {
                 Stmt::Item(Item::Macro(node)) if self.active(&node.attrs) => {
                     defined.extend(self.macro_constants(&node.mac.tokens));
                     words.extend(token_names(&node.mac.tokens));
+                }
+                Stmt::Item(item) if !disabled(item_attrs(item)) => {
+                    for attr in item_attrs(item) {
+                        let read = ["cfg", "path", "test"]
+                            .iter()
+                            .any(|name| config::key(attr.path(), name));
+                        if let syn::Meta::List(list) = &attr.meta
+                            && !read
+                        {
+                            declared.extend(self.macro_constants(&list.tokens));
+                        }
+                    }
                 }
                 Stmt::Macro(node) if self.active(&node.attrs) => {
                     invokes = true;
@@ -3861,6 +3876,11 @@ impl Index {
                 sink |= keyword == "type" && violation_alias(&tokens[index + 1..]);
             }
             headers(&tokens, &mut constants);
+        }
+        // An attribute macro can emit a constant under a rule name in its
+        // tokens.
+        if matches!(source, OpaqueSource::Attribute) {
+            constants.extend(words.iter().filter(|word| rule_name(word)).cloned());
         }
         // A forwarded attribute can carry a `path` to any `mod` the tokens
         // write.

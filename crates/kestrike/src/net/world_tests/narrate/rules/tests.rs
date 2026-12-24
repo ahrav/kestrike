@@ -9142,3 +9142,36 @@ fn a_macro_whose_input_parses_as_items_can_call_a_helper_it_names() {
         assert_ast_rules(ast_scan(&source), &["cataloged"]);
     }
 }
+
+#[test]
+fn an_attribute_of_a_block_item_can_declare_each_name_it_holds() {
+    let remote = ("remote.rs", "const RULE_TEXT: &str = \"remote\";");
+    let declared = "opaque attribute declare can declare rule constant RULE_TEXT";
+    for (source, refusal) in [
+        (
+            r#"const RULE_TEXT: &str = "own"; fn run() { #[declare(RULE_TEXT)] struct Marker; Violation { rule: RULE_TEXT }; }"#,
+            declared,
+        ),
+        (
+            r#"fn run() { #[declare(RULE_TEXT)] struct Marker; Violation { rule: RULE_TEXT }; }"#,
+            declared,
+        ),
+        (
+            r#"fn run() { const RULE_TEXT: &str = "outer"; { #[declare(RULE_TEXT)] struct Marker; Violation { rule: RULE_TEXT }; } }"#,
+            declared,
+        ),
+        (
+            r#"#[declare(RULE_TEXT)] struct Marker; fn run() { Violation { rule: RULE_TEXT }; }"#,
+            declared,
+        ),
+        (
+            r#"fn run() { let rule = "old"; { #[declare(rule)] struct Marker; Violation { rule }; } }"#,
+            "rule binding can be changed",
+        ),
+    ] {
+        let report = ast_fixture(&[("fixture.rs", source), remote], false).scan();
+        assert_ast_refusal(&report, refusal);
+    }
+    let derive = r#"const RULE_TEXT: &str = "own"; fn run() { #[derive(Debug)] struct Marker; Violation { rule: RULE_TEXT }; }"#;
+    assert_ast_rules(ast_scan(derive), &["own"]);
+}
