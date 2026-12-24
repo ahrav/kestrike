@@ -32,7 +32,8 @@ Pull requests and pushes to `main` run, in dependency order:
    `contract.txt` in the evidence and fails without the case's passing
    line there; the workspace receipt binds that file, and credit reads
    the line from it again, so a completed receipt whose `contract.txt`
-   lacks the line is refused. Cargo starts each test binary of the suite
+   lacks the line is refused. The lab step for the owner binary's
+   package, which follows the contract case, is stated at the end of this item. Cargo starts each test binary of the suite
    through the tool `peak-rss`, by the path of the tools' binary that
    the step `tool` built, `target/tools/<host>/debug/kestrike-tools`,
    and its `run` records two figures of the binary's peak resident
@@ -430,8 +431,11 @@ Pull requests and pushes to `main` run, in dependency order:
    outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
    lane whose target directory holds no tools' binary those seconds
    stand in the line of `fmt`, the lane's first step with a `deadline`,
-   ahead of that step's 1 minute. The step `tool`'s 1 minute holds the
-   launcher's check of the built tools and the tool's start; the lane's
+   ahead of that step's 1 minute; in a hand run at two Cargo jobs in a
+   runner service's cgroup on an aarch64 host of 16 CPUs `fmt` itself
+   took 25 seconds. The step `tool`'s 1 minute holds the
+   launcher's check of the built tools and the tool's start, which took
+   under a second in that hand run; the lane's
    `tool took` line on the runner class that runs the job is the figure
    to judge that deadline by. The step `measure`, behind `check`, runs
    `cargo check --locked -p kestrike --features measure --bin kestrike-measure`
@@ -560,6 +564,64 @@ Pull requests and pushes to `main` run, in dependency order:
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
    of 5.1 GiB resident in its largest process. Its 10 minutes hold
    twice that.
+
+   The lab step follows the contract case. Its first two commands, the
+   steps `lab-clippy` and `lab-test`, run `clippy --all-targets` and
+   `test --bins` for `-p kestrike-aws`, the one package whose
+   `src/bin/` holds the owner binary, each with
+   `CARGO_ENCODED_RUSTFLAGS` unset, `RUSTFLAGS` of
+   `--cfg kestrike_lab -D warnings` and `CARGO_TARGET_DIR` and
+   `CARGO_BUILD_BUILD_DIR` set to the workspace target directory with
+   `-lab` appended, so Cargo's intermediate units and its build lock
+   stand in the step's directory whatever build directory the
+   environment or a configuration file names. On aarch64 the
+   flags end with `-C target-feature=+lse`: a set `RUSTFLAGS` replaces
+   the flags of `.cargo/config.toml`, and the lab cfg is no exemption
+   of the kernel crate's LSE guard. `kestrike_lab` is the build cfg
+   under which `HostGate::lab` and `StandbyGate::lab` compile. The
+   commands that follow those two, in the step and in the lane case
+   behind it, take it from the same flags, and no other command of the
+   lane sets it: the tools crate's case
+   `the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_and_block`
+   holds the script to the one setting. No manifest, Cargo
+   configuration, workflow, unit file or build script sets it either:
+   the kernel crate's `gates_closed_tests` holds the files it reads to
+   that. The lane prints one
+   line ahead of the step with those two commands' flags, their package
+   and their target and build directory, writes their output to
+   `lab-clippy.txt` and
+   `lab-test.txt` in the evidence, and fails without the passing line
+   of each case of `LAB_CASES` in `lab-test.txt`, since a run that
+   selects no case exits 0.
+
+   The step's limits. Under the cfg clippy lints the targets of that
+   one package and the library of each workspace crate it depends on,
+   the kernel crate's among them, so a lab item of the kernel crate's
+   library is held by the compiler's warnings, which the flags deny,
+   and by clippy; the kernel crate's test targets stand outside the
+   build, and no lint reads them under the cfg.
+   Those two commands run no doctest, and the step's third command,
+   `lab-doc`, selects none of the `compile_fail` doctests that name a
+   lab constructor: they pass only where the cfg is unset, and the default
+   build's doctest run holds them. The lab cases are unit tests of the
+   binary's own target, because a lab build of the package compiles
+   the kernel crate without its test build. The workspace receipt
+   binds no file of the step, and no obligation record cites a
+   lab case. No receipt credits a case behind the lab cfg, and a
+   record that comes to cite one needs completion evidence of the lab
+   commands first. An artifact in the step's target directory is a lab
+   build: it stays on the host that built it, and no release command
+   reads that directory. In a hand run from an empty target directory
+   at two Cargo jobs, in a cgroup with a runner service's four-CPU
+   quota and 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16
+   CPUs), `lab-clippy` took 24 seconds and `lab-test` 65; they have 1
+   and 3 minutes. Those two figures and the figures of `fmt`, `check`
+   and `tool`, whose deadlines gave the step its five minutes, are an
+   aarch64 host's, and neither x64 runner class of the lane is
+   measured. The `took` lines of the first `workspace` job on each
+   class are the figures these five deadlines are judged by: a step
+   whose run there stands under the multiple its deadline is stated
+   to hold is rebalanced inside the lane's sum of 298 minutes.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -593,12 +655,12 @@ not run yet is named as one, with the commands it takes.
 | `workspace` | the atomic-site census check and the census library's cases | every landing: `bash scripts/tool.sh classify-atomics check`, and `cargo test -p kestrike-tools --lib -- classify_atomics::` |
 | `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
-| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
+| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lab step's lints and lab cases, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
 | `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool builds the suite's test programs in one build step, runs the suite as three streams side by side, takes its two listings and then judges once, in its own process, the selector's `run --cfg ordinary --arch ARCH` over the listings, the streams' output and the suite's status |
 | `rc11` | the pinned herd7, each litmus outcome, the receipt and its credit | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
 | `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
-| `fuzz-smoke` | the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
+| `fuzz-smoke` | the doctests of the crates that hold `compile_fail` blocks under the pinned nightly, the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
 | `rust-gate` | the job results and the receipts of one run | the workflow's own runs alone: `gate` and `aggregate` read what only a workflow run holds |
 
 The selection entry at a landing reads three files: the suite's judged text
@@ -1412,7 +1474,15 @@ when the step's test selection or the nightly pin changes.
   the record of a native sanitized install,
   `x86_64-unknown-linux-gnu-native-asan`, holds the header digest of one
   host's `-march=native` build. The portable record holds one header digest,
-  taken on Amazon Linux 2023 with GCC 11.5.0; the build of a runner whose
+  taken on Amazon Linux 2023 with GCC 11.5.0 from an install under
+  `/opt/spdk-v25.05.1-asan`. Where the install's include root is its prefix
+  and `/include`, as the record's is, the build takes a runner's digest with
+  the install's prefix replaced by the record's, so the same headers under
+  another prefix have the record's digest, apart from a prefix that leads a
+  path a header holds as a fixed literal, the exception that
+  `crates/spdk-sys/src/lib.rs` states under "Prerequisite install"; of an
+  install of another layout it compares the digest of the raw bytes. The
+  build of a runner whose
   install's headers digest otherwise fails, naming the record. The record
   holds its target line, header digest and output and no lineage. A
   record's lineage is two lines, `Source` and `Patches`: the pinned SPDK
@@ -2038,7 +2108,11 @@ share one attachment mode, since its one volume admits one: the `single`
 profiles need Multi-Attach disabled, and the `-multi-attach` profiles need
 Multi-Attach enabled with exactly one settled attachment, the declared one.
 The controller's cases with the `aws` stand-in cover that guard; they are no hardware or
-provider qualification. A campaign lists the other mode's profiles as unrun,
+provider qualification. An owner's attach under kind `ebs` refuses a controller that reports
+bit 0 of CTRATT clear, and the repository holds no record of what a volume of that kind
+with Multi-Attach disabled reports: the attach makes that check, which the crate documentation
+states with the host requirement (`crates/kestrike/src/lib.rs`), whatever the volume's attachment
+mode. A campaign lists the other mode's profiles as unrun,
 so with the checked-in manifest the matrix is covered once the campaigns on
 hosts of each mode together leave every profile with a HELD receipt. The
 module comments of `crates/kestrike-tools/src/hardware_run/` and
@@ -3441,8 +3515,70 @@ The cases under `crates/kestrike-tools/tests/cell_start_scan/` parse each Rust
 source under the measurement cell's test directory
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
 process start there that their read of the source's syntax credits neither to
-a live spawn guard of its function nor to the cache crate's spawner written by
-its whole path. The credit is a read of syntax. A source whose one item is a
+a live spawn guard of its function, nor to the guard parameter of a cell start
+function, nor to the cache crate's spawner written by its whole path. The
+credit is a read of syntax.
+
+The cell's two binding forms, the directory's `binding.rs` and
+`binding_start.rs`, define the guard type `Quiet`. Its one private field takes
+its value from `bind::fixture::spawn_quiet()` in each form's wrapper
+`spawn_quiet`, the one function of the tree that builds a `Quiet`. Two cell
+start functions stand beside the wrapper in both forms: `spawned` takes
+`&mut Quiet` and a `&mut Command` and returns the result of that command's
+`spawn`, and `unshared`, an `unsafe` function built under `cfg(test)`, takes
+`&mut Quiet` and the flags of `unshare` and returns that call's result. A call
+of either builds only with an exclusive borrow of a `Quiet`, so the compiler
+holds that a `Quiet` is live across the call. A `Quiet` holds a `MutexGuard`,
+which is not `Send`, so an exclusive borrow of one stays on the thread that
+holds it, and the call runs on that thread. The scan reads no start at the
+call. Rust's privacy admits the field to the form's own module and to every
+module nested under it at any depth, the sources under `binding/` among them,
+and the compiler refuses a `Quiet` built in any other module, a sibling such
+as the binding cases' included. A raw `Command` or `unshare` start still
+builds in every build of the cell, since the crate's
+`clippy::disallowed_methods` list names no process start, so the scan fails on
+one outside a guard as before. The scan credits a start in the body of a cell
+start function to that function's guard parameter. It reads such a function by
+syntax: a top-level function, `async` excepted, with a parameter written
+`NAME: &mut Quiet`, the parameter and its pattern under no attribute, in a
+source that the directory walk names `binding.rs` or `binding_start.rs`; the
+first such parameter of a function gives the credit. It gives that credit
+only where the source's tokens hold the name `Quiet`, at any depth, in these
+places alone: once as the name of a top-level struct with one field, named
+`_spawn_guard`, of inherited visibility, an empty generics list and no
+attribute but `doc` attributes, a doc comment among them; in one top-level
+function named `spawn_quiet`, `async` excepted, as its return type and in its
+body, whose one statement is the tail expression
+`Quiet { _spawn_guard: bind::fixture::spawn_quiet() }` under no
+attribute; and as the type of such parameters. So it credits no start under a
+parameter typed by an alias of the type, by `MutexGuard`, by `&Quiet` or by
+`Quiet` itself, none in a method or in a function inside a module or a block,
+none in a source of another name, and none in a form that names `Quiet` in
+another place, as in a second constructor, an `impl` block, a type alias, a
+macro's tokens or such a parameter of a method, of an `async` function or of
+a function inside a module: one name out of place takes the credit of every
+start function of that form. The parameter's credit follows a guard's rules:
+a statement that names the parameter ends it, a closure in the function reads
+apart, the scan fails on a fork there, and it fails on a call of the spawner
+there. The scan reads those names and shapes and no type behind them. It holds
+the wrapper's field to the written call `bind::fixture::spawn_quiet()` and
+reads neither what that path resolves to nor which mutex the guard locks, and
+the compiler checks that the call's value has the field's type, which the
+guard of any `static Mutex<u32>` has. The scan fails on the field's name,
+`_spawn_guard`, wherever a source of the directory writes it, a macro's tokens
+included, outside two places of a form: the field of such a struct and the
+field of such a wrapper's literal. A `Quiet` built in another place and a
+write or a read of its field each write that name, so the scan fails on one
+in a form and in a module nested under a form alike. In a form the scan also
+passes the name of such a wrapper; in a source of another name it fails on
+that name, as it does on any function named `spawn_quiet` whose body is not
+the one call `bind::fixture::spawn_quiet()`. Each wrapper is marked must-use,
+so a bare call of one fails the build under `-D warnings`, and the scan fails
+on a statement `let _ = PATH();`, with or without a type on the wildcard,
+where `PATH` ends in `spawn_quiet`: the wildcard binds no guard, so the guard
+ends with that statement.
+
+A source whose one item is a
 call of a macro whose path ends in `head_form`, with no outer attribute on the
 call, reads as a source of the items that the call's tokens parse to. The
 reading matches the call by its path's last segment alone: a call that the
@@ -3595,6 +3731,31 @@ The `search-nightly` lane also runs the fleet's scheduled roots in its row
 `fleet-scheduled-roots`: the ignored library cases that run a fleet scenario's
 further roots and crash cells. It is the nightly lane that selects ignored
 tests of the `kestrike` library target.
+
+The two fuzz lanes also run, under the pinned nightly, the doctests of the
+crates whose documentation holds `compile_fail` blocks, in the step `doctests`
+of the function `fuzz` of `scripts/rust-lane.sh`, ahead of the frame run:
+`cargo "+$NIGHTLY" test --locked --doc` with one `-p` word for each such
+crate. The pinned nightly's rustdoc fails a `compile_fail` block whose stated
+error code the compiler does not give; the pinned stable's, under which the
+workspace lane runs the doctests, checks only that the block fails to compile.
+A failing run fails the lane ahead of the frame run and leaves its output in
+`doctests.txt` in the evidence; the step stands behind the lane's seeds-only
+`fuzz.json` and the removal of a former `exit.txt`, so in an evidence
+directory that an earlier attempt filled a failing run leaves neither that
+attempt's count of runs in `fuzz.json` nor its `exit.txt`; that attempt's
+fuzz logs, `run.txt` among them, stay. A fuzz lane's receipt binds no digest of
+`doctests.txt`, and the step credits no obligation record. The step's
+6-minute deadline holds four times its longest cold run on an aarch64 host,
+and the comment at the step states the figures. The x86-64 runner classes
+that run the two lanes are unmeasured, and there the `took` line of a job
+whose fuzz target directory held no build is the figure to judge the deadline
+by; a built directory's line says nothing of the cold build. The case
+`the_doctest_step_names_exactly_the_packages_whose_sources_hold_a_compile_fail_block`
+of `crates/kestrike-tools/tests/rust_lane_text.rs` holds the step's packages
+to the crates that hold such a block, and a case of
+`crates/kestrike-tools/tests/rust_lane_fuzz.rs` holds the step's command in
+both lanes.
 
 Lane policy lives once, in `FAST_JOBS`, `HEAVY_JOBS`, `ADVISORY_JOBS`,
 `PENDING_JOBS`, and `EVENT_HEAVY` of the tool `verify-receipts`; its `gate`
@@ -5179,7 +5340,8 @@ require:
   cases parse each Rust source under the measurement cell's test directory
   `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
   process start there that their read of the source's syntax credits neither
-  to a live spawn guard of its function nor to the cache crate's spawner
+  to a live spawn guard of its function, nor to the guard parameter of a cell
+  start function, nor to the cache crate's spawner
   written by its whole path, a check the cell's own tests leave to these cases. A
   change at or under the cases'
   directory `crates/kestrike-tools/tests/cell_start_scan/` runs them at any
