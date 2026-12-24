@@ -1080,7 +1080,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
         }
         self.unplanned_barriers(gate, &tick);
-        self.held_barriers(gate, &tick);
+        let unheld = self.held_barriers(gate, &tick);
         // `ZoneLoop::leftovers` can spend calls reserved for `Replace` to detach a retired displaced volume's
         // attachments.
         budget.kept = 0;
@@ -1091,7 +1091,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.unissued.remove(&shard);
         }
         self.deploy(survey, now_us, effects);
-        let mut lines = Vec::new();
+        let mut lines: Vec<Outcome> = unheld;
         for (step, reason) in survey.plan().unrun() {
             let verdict = match reason {
                 Some(reason) => Verdict::Alarm(reason),

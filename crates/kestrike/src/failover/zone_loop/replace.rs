@@ -232,14 +232,14 @@ use crate::failover::report::status::AttachOutcome;
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
-    Budget, Reason, Tick, Verdict, backoff_us, lost, records, retiring,
+    Budget, Outcome, Reason, Tick, Verdict, backoff_us, lost, records, retiring,
 };
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    attacher, complete_loss, created, listed_layout, names_other_spare, next_generation, pending,
-    retired, unissuable,
+    Step, attacher, closed_by_takeover, complete_loss, created, listed_layout, names_other_spare,
+    next_generation, pending, retired, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fenced, sighted, sights};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, Witness};
@@ -1513,7 +1513,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// HOLD-BARRIER: The tick can observe a held `Phase::Created` receipt before its shard barrier lands.
-    pub(super) fn held_barriers(&mut self, gate: &StandbyGate, tick: &Tick<'_>) {
+    pub(super) fn held_barriers(&mut self, gate: &StandbyGate, tick: &Tick<'_>) -> Vec<Outcome> {
+        let mut lost = Vec::new();
         for view in &tick.ordered {
             let Some(held) = records(tick.view, view.shard) else {
                 continue;
@@ -1531,10 +1532,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     self.hold_barred.insert(view.shard, kept);
                 }
                 Err(error) => {
-                    self.failed(error);
+                    let verdict = self.failed(error);
+                    if error == ReconcileError::HoldLost {
+                        lost.push(Outcome {
+                            step: Step::Replace {
+                                shard: view.shard,
+                                target: Target::of(&held.record),
+                                host: None,
+                            },
+                            verdict,
+                            reply: None,
+                            reclaim: None,
+                            replaced: None,
+                        });
+                    }
                 }
             }
         }
+        lost
     }
 
     /// SHARD-BARRIER treats a shard's sightings as covered when `self.barriers` records the tick's sighting count for
