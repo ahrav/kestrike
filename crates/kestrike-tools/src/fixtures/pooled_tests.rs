@@ -1239,6 +1239,7 @@ fn readable(end: &std::os::fd::OwnedFd, wait: Duration) -> bool {
     let wait = libc::c_int::try_from(wait.as_millis()).expect("the wait fits an int");
     // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
     let found = unsafe { libc::poll(&raw mut polled, 1, wait) };
+    assert!(found >= 0, "the poll: {}", io::Error::last_os_error());
     found == 1 && polled.revents & libc::POLLIN != 0
 }
 
@@ -1533,7 +1534,7 @@ fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_de
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_start_released_inside_the_wait_behind_its_cut_ends_at_its_permit() {
+fn a_start_released_inside_the_wait_behind_its_cut_starts_no_quint() {
     use super::super::quint::{Cause, Failure};
     use std::os::fd::AsRawFd;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -2288,10 +2289,9 @@ fn one_read_takes_a_starts_permit_and_every_other_read_takes_none() {
     let permit = permit().expect("the permit is made");
     // SAFETY: `F_GETFL` uses only its descriptor and command arguments.
     let status = unsafe { libc::fcntl(permit.as_raw_fd(), libc::F_GETFL) };
-    assert_ne!(
-        status & libc::O_NONBLOCK,
-        0,
-        "an empty permit blocks its read"
+    assert!(
+        status != -1 && status & libc::O_NONBLOCK != 0,
+        "an empty permit blocks its read: {status}"
     );
     let copy = permit.try_clone().expect("the permit is copied");
     assert!(took(copy.as_fd()), "the first read takes the permit");
@@ -2432,8 +2432,12 @@ fn a_start_with_a_limit_runs_its_program_from_a_writer_whose_descriptor_1_is_clo
     let closed = unsafe { libc::close(1) };
     let made = permit().map(|permit| {
         let number = permit.as_raw_fd();
-        let nonblocking = flags(number, libc::F_GETFL) & libc::O_NONBLOCK != 0;
-        let close_on_exec = flags(number, libc::F_GETFD) & libc::FD_CLOEXEC != 0;
+        let set = |query, flag| {
+            let found = flags(number, query);
+            found != -1 && found & flag != 0
+        };
+        let nonblocking = set(libc::F_GETFL, libc::O_NONBLOCK);
+        let close_on_exec = set(libc::F_GETFD, libc::FD_CLOEXEC);
         (number, nonblocking, close_on_exec)
     });
     let free = flags(1, libc::F_GETFD) == -1;

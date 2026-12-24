@@ -6,7 +6,7 @@
 //! directory.
 //!
 //! On Linux, each job with a `limit` leads its own process group and starts on a thread of its
-//! own.
+//! own. Each limited start needs a permit to run Quint.
 //!
 //! A writer whose jobs have a limit records SIGINT, SIGTERM and SIGHUP. [`publish`] reads that
 //! record once, behind its check of the staged traces and ahead of its first install. A signal
