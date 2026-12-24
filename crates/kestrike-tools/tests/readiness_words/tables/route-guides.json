@@ -1983,7 +1983,7 @@
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Revision"}],
-   "equals": "48"},
+   "equals": "49"},
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Decision authority"}],
@@ -3154,5 +3154,10 @@
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"cells": "load-refused", "cell": 4}],
    "in": ["Each build's recovery-block version belongs in the escalation where it can be read: a lab build of the owner's program prints it, to a user who may read and execute that executable, in the row `family=RecoveryBlock` of its word `kestrike-owner build`, each bound a decimal number, and outside a lab build the read of a serving build's format set reads `TBD - BLOCKS EXECUTION`. A report's `build.digest` names the build that sealed the report, so a print's row counts for the build that last served the volume only where evidence binds that owner's incarnation to an executable digest and the print's build line states the same digest, as step M1 states, which marks the read of that evidence as blocked; until both can be read say that the versions are unread."],
-   "out": ["the tool that prints a build's format set"]}
+   "out": ["the tool that prints a build's format set"]},
+  {"case": "the_committed_recovery_guide_names_the_word_that_prints_an_owner_build_s_recovery_block_version",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [{"section": "## An owner entry that reads `entries.metadata` `unsupported`"}],
+   "in": ["ends at an escalation that carries the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, the last serving build's only under step M1's binding"],
+   "out": ["and the last serving build's `build.digest`"]}
 ]}

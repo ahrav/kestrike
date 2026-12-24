@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires no row either; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -255,7 +255,8 @@ which lists the label's three causes on such a shard (a root at another layout's
 label's own ID, a nominal slot that records another layout than the area's, and two nominal slots that hold
 valid roots of two format IDs), retains both root slots (on an atomic area the whole root area,
 the device's first 32,768 bytes) and the record, and ends at an escalation that carries the device's
-persistence unit where read and the last serving build's `build.digest`; it sends every other entry to step M1,
+persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the
+volume, the last serving build's only under step M1's binding; it sends every other entry to step M1,
 which says what the label shows on each area and ends at an escalation.
 
 An entry that reads `entries.metadata` `slot-unreadable` holds a volume whose root slot could not be read: the
