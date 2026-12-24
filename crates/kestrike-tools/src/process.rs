@@ -1816,6 +1816,105 @@ pub(crate) fn killed_through(descriptor: &OwnedFd) -> io::Result<()> {
     Err(io::Error::last_os_error())
 }
 
+/// `RIGHTS_ROOM` counts the `u64` words reserved for one `SCM_RIGHTS` header and one descriptor.
+const RIGHTS_ROOM: usize = 4;
+
+/// `sent_own` opens a process descriptor on the calling process, sends it over `socket` as the
+/// `SCM_RIGHTS` of a one-byte message and closes its own copy. It calls `getpid`, `pidfd_open`,
+/// `sendmsg` with `MSG_NOSIGNAL` and `close`, each async-signal-safe, and allocates nothing, so
+/// a forked child can call `sent_own` before `execve`.
+///
+/// # Errors
+///
+/// `sent_own` returns the error of `pidfd_open` or of `sendmsg`, `EPIPE` included, and `EIO`
+/// for a send of another length.
+pub(crate) fn sent_own(socket: RawFd) -> io::Result<()> {
+    // SAFETY: `getpid` takes no arguments; `pidfd_open` takes its PID and flags by value. The
+    // arguments are six long words for musl's `syscall`; the kernel's `pidfd_open` reads the
+    // first two.
+    let own = unsafe {
+        let id = Word::from(libc::getpid());
+        libc::syscall(libc::SYS_pidfd_open, id, ZERO, ZERO, ZERO, ZERO, ZERO)
+    };
+    let Ok(own) = RawFd::try_from(own) else {
+        return Err(io::Error::from_raw_os_error(libc::EBADF));
+    };
+    if own < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut room = [0_u64; RIGHTS_ROOM];
+    let mut byte = [0_u8; 1];
+    let mut part = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: byte.len(),
+    };
+    // SAFETY: all-zero bytes are a valid `msghdr`. `part`, `byte` and `room` outlive the send,
+    // and `room` holds the header and the one descriptor that `CMSG_SPACE` counts. `sent_own`
+    // owns `own` and closes it exactly once after `sendmsg` returns.
+    let (sent, error) = unsafe {
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &raw mut part;
+        message.msg_iovlen = 1;
+        message.msg_control = room.as_mut_ptr().cast();
+        message.msg_controllen = libc::CMSG_SPACE(RawFd::BITS / 8) as _;
+        let header = libc::CMSG_FIRSTHDR(&raw const message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(RawFd::BITS / 8) as _;
+        libc::CMSG_DATA(header).cast::<RawFd>().write_unaligned(own);
+        let sent = libc::sendmsg(socket, &raw const message, libc::MSG_NOSIGNAL);
+        let error = io::Error::last_os_error();
+        libc::close(own);
+        (sent, error)
+    };
+    if sent == 1 {
+        Ok(())
+    } else if sent < 0 {
+        Err(error)
+    } else {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    }
+}
+
+/// `received` peeks at the message [`sent_own`] sent from the peer of `socket` and returns the
+/// close-on-exec process descriptor it carries. The message stays queued for a later call.
+/// `None` covers an empty queue, a failed or truncated read and a message of another form.
+pub(crate) fn received(socket: &OwnedFd) -> Option<OwnedFd> {
+    let mut room = [0_u64; RIGHTS_ROOM];
+    let mut byte = [0_u8; 1];
+    let mut part = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: byte.len(),
+    };
+    let flags = libc::MSG_PEEK | libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT;
+    // SAFETY: all-zero bytes are a valid `msghdr`. `part`, `byte` and `room` outlive `recvmsg`,
+    // which writes at most `msg_controllen` bytes into `room`. The header that `CMSG_FIRSTHDR`
+    // returns lies inside `room`, and its data is read only for the length of one descriptor.
+    let descriptor = unsafe {
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &raw mut part;
+        message.msg_iovlen = 1;
+        message.msg_control = room.as_mut_ptr().cast();
+        message.msg_controllen = size_of_val(&room) as _;
+        if libc::recvmsg(socket.as_raw_fd(), &raw mut message, flags) != 1
+            || message.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0
+        {
+            return None;
+        }
+        let header = libc::CMSG_FIRSTHDR(&raw const message);
+        if header.is_null()
+            || (*header).cmsg_level != libc::SOL_SOCKET
+            || (*header).cmsg_type != libc::SCM_RIGHTS
+            || (*header).cmsg_len != libc::CMSG_LEN(RawFd::BITS / 8) as _
+        {
+            return None;
+        }
+        libc::CMSG_DATA(header).cast::<RawFd>().read_unaligned()
+    };
+    // SAFETY: `recvmsg` installed `descriptor` in this process, and the result alone owns it.
+    (descriptor >= 0).then(|| unsafe { OwnedFd::from_raw_fd(descriptor) })
+}
+
 /// When leader identity acquisition fails, `unstopped` preserves `error.kind()`. The message
 /// identifies `call`, includes `error`, and says that the group of the leader `pid` was not
 /// stopped. Where `error` is the code `lacking`, which `call` returns on a kernel older than the

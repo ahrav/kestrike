@@ -1292,6 +1292,87 @@ fn a_stop_whose_descriptor_cannot_be_read_ends_the_group_of_a_leader_that_has_en
     assert!(status.success(), "{status}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_read_of_a_running_leader_stops_its_group() {
+    use super::super::quint::{Failure, led_by};
+    use std::os::unix::process::ExitStatusExt;
+
+    let scratch = Scratch::new("pool-unread-leader");
+    let quint = scratch.0.join("quint");
+    let token = format!("unread-leader-{}", std::process::id());
+    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let mut child = leader(&quint, &scratch.0);
+    let pinned = member(&scratch.0.join("member"), &token);
+    let mut reads = 0;
+    let mut unread = |_: u32| {
+        reads += 1;
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    };
+    let long = Duration::from_secs(60);
+    let open = &mut crate::process::pidfd;
+    let outcome = led_by(&mut child, long, &|| None, open, &mut unread);
+    let member_ended = pinned
+        .as_ref()
+        .is_ok_and(|pinned| ends_within(pinned, Duration::from_secs(10)));
+    let left = child.try_wait();
+    let _ = child.kill();
+    let _ = child.wait();
+    let pinned = pinned.expect("the member is pinned while the leader runs");
+    assert_eq!(reads, 1, "the first failed read ends the wait");
+    assert!(
+        member_ended,
+        "the member {} outlived the failed read: {outcome:?}",
+        pinned.pid
+    );
+    let Err(Failure::Wait(error)) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(error.raw_os_error(), Some(libc::EIO), "{error}");
+    let status = left
+        .expect("the handle reads")
+        .expect("the stop reaped the leader");
+    assert!(status.signal().is_some(), "{status}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_started_leader_that_reaches_no_worker_is_stopped_with_its_group() {
+    use super::super::quint::Handed;
+    use crate::process::{self, Held};
+    use std::os::fd::AsRawFd;
+    use std::sync::mpsc;
+
+    for row in ["queued", "refused"] {
+        let scratch = Scratch::new("pool-handed");
+        let quint = scratch.0.join("quint");
+        let token = format!("handed-{row}-{}", std::process::id());
+        super::super::tests::script(&quint, &grouped(&token, "wait"));
+        let child = leader(&quint, &scratch.0);
+        let pinned = member(&scratch.0.join("member"), &token);
+        let own = process::pidfd(child.id()).expect("the leader's descriptor opens");
+        let (handed, taken) = mpsc::channel();
+        if row == "queued" {
+            handed
+                .send(Handed::new(child))
+                .expect("the receiver stands");
+            drop(taken);
+        } else {
+            drop(taken);
+            drop(handed.send(Handed::new(child)));
+        }
+        let pinned = pinned.unwrap_or_else(|error| panic!("{row}: {error}"));
+        assert!(
+            ends_within(&pinned, Duration::from_secs(10)),
+            "{row}: the member {} outlived the drop",
+            pinned.pid
+        );
+        let through = libc::id_t::try_from(own.as_raw_fd()).expect("an open descriptor");
+        let reaped = process::answered(libc::P_PIDFD, through, libc::WNOHANG);
+        assert_eq!(reaped.ok(), Some(Held::Gone), "{row}: the leader is reaped");
+    }
+}
+
 /// `piped` is a pipe whose ends close at an `execve`: its read end and its write end.
 #[cfg(target_os = "linux")]
 fn piped() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {

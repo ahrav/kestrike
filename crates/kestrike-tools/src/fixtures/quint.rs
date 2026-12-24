@@ -283,52 +283,89 @@ fn spawned(
     command.spawn()
 }
 
-/// `reporting` registers on `command` a hook that writes the child's process id to `report`,
-/// the write end of a pipe that the caller holds open through the start. The caller registers
-/// the hook ahead of every hook that can block, so the id is read while the child still searches.
-/// The standard library has put the child in its process group by then.
+/// `reporting` registers on `command` a hook that sends the child's process descriptor over the
+/// socket `report`.
 #[cfg(target_os = "linux")]
 fn reporting(command: &mut Command, report: &std::os::fd::OwnedFd) {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
 
     let report = report.as_raw_fd();
-    // SAFETY: the hook runs in the forked child ahead of `execve` and calls `getpid` and `write`,
-    // both async-signal-safe. It allocates nothing and its error holds a raw code alone. `report`
-    // is the child's copy of a descriptor the caller keeps open through the fork.
+    // SAFETY: the hook calls `process::sent_own` alone, which a forked child can call before
+    // `execve`.
     unsafe {
-        command.pre_exec(move || {
-            let id = libc::getpid().to_ne_bytes();
-            let wrote = libc::write(report, id.as_ptr().cast(), id.len());
-            if usize::try_from(wrote) == Ok(id.len()) {
-                Ok(())
-            } else {
-                Err(io::Error::from_raw_os_error(libc::EIO))
-            }
-        });
+        command.pre_exec(move || crate::process::sent_own(report));
     }
 }
 
-/// `pinned` reads the process id a start reported and opens a process descriptor on it. It
-/// keeps the descriptor where a state read through it answers for a child of this process, so
-/// the descriptor names the start's child whatever process the id names later. `None` covers a
-/// report that has yet to arrive, an id the start has reaped, and a refused open or read.
+/// On success, `make` must transfer ownership of two distinct open descriptors through the
+/// slots.
 #[cfg(target_os = "linux")]
-fn pinned(mut report: &std::fs::File) -> Option<std::os::fd::OwnedFd> {
-    use crate::process::{self, Held};
-    use std::io::Read;
-    use std::os::fd::AsRawFd;
+fn paired(
+    make: impl FnOnce(*mut libc::c_int) -> libc::c_int,
+) -> io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::{FromRawFd, OwnedFd};
 
-    let mut id = [0; size_of::<libc::pid_t>()];
-    if report.read(&mut id).ok()? != id.len() {
-        return None;
+    let mut ends = [-1; 2];
+    if make(ends.as_mut_ptr()) != 0 {
+        return Err(io::Error::last_os_error());
     }
-    let pid = u32::try_from(libc::pid_t::from_ne_bytes(id)).ok()?;
-    let descriptor = process::pidfd(pid).ok()?;
-    let through = libc::id_t::try_from(descriptor.as_raw_fd()).ok()?;
-    match process::answered(libc::P_PIDFD, through, libc::WNOHANG) {
-        Ok(Held::Gone) | Err(_) => None,
-        Ok(_) => Some(descriptor),
+    if ends.iter().any(|end| *end < 0) {
+        return Err(io::Error::from_raw_os_error(libc::EBADF));
+    }
+    // SAFETY: `make` must transfer exclusive ownership of two distinct open descriptors on
+    // success. The nonnegative checks establish only their sign.
+    Ok(unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
+}
+
+/// `above_streams` keeps the descriptor available to child hooks across standard-stream setup.
+#[cfg(target_os = "linux")]
+fn above_streams(end: std::os::fd::OwnedFd) -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    if end.as_raw_fd() > libc::STDERR_FILENO {
+        return Ok(end);
+    }
+    // SAFETY: `F_DUPFD_CLOEXEC` uses only the open descriptor of `end` and its integer minimum.
+    let copy = unsafe {
+        libc::fcntl(
+            end.as_raw_fd(),
+            libc::F_DUPFD_CLOEXEC,
+            libc::STDERR_FILENO + 1,
+        )
+    };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fcntl` returned a new open descriptor, and `OwnedFd` takes its sole ownership.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+}
+
+/// `Handed` holds a started leader until [`Handed::taken`] returns it. Dropping a `Handed` that
+/// holds its leader calls [`stopped`] on it.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub(super) struct Handed(Option<std::process::Child>);
+
+#[cfg(target_os = "linux")]
+impl Handed {
+    pub(super) fn new(child: std::process::Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn taken(mut self) -> std::process::Child {
+        self.0
+            .take()
+            .expect("a `Handed` holds its leader until it is taken")
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Handed {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            drop(stopped(&mut child, &mut crate::process::pidfd));
+        }
     }
 }
 
@@ -351,19 +388,18 @@ pub(super) struct Started {
 ///
 /// The wait takes one more read of the start behind `limit`, and a start that has returned by
 /// that read is the result. For a start that is still out, `launched` cuts it: the child
-/// reported its process id ahead of its search, `launched` sends it SIGKILL through a process
-/// descriptor on that id and waits up to [`REAP_LIMIT`] for the start's return. A child the
+/// sent its own process descriptor ahead of its search, `launched` sends it SIGKILL through
+/// that descriptor and waits up to [`REAP_LIMIT`] for the start's return. A child the
 /// start then hands back is stopped as [`stopped`] states.
 ///
 /// # Errors
 ///
-/// [`Failure::Start`] with the start's own error, or with the error of the pipe or the thread.
+/// [`Failure::Start`] with the start, socket, or thread error.
 /// [`Failure::Group`] for a start that was cut, with [`Cause::Signal`] where a signal is
 /// recorded and [`Cause::Start`] otherwise. Its `end` is the result of [`stopped`] on the child
 /// the start handed back, or an error of kind `TimedOut` for a start that stayed out, which
-/// says whether the child was sent SIGKILL. `launched` closes the report's read end at its
-/// return, so a child that such a start forks later ends at its report, ahead of its search.
-/// The start's thread stops and reaps the child its start returns.
+/// says whether the child was sent SIGKILL. `launched` closes its report endpoint when it
+/// returns. Dropping the [`Handed`] of a child that such a start returns calls [`stopped`].
 #[cfg(target_os = "linux")]
 pub(super) fn launched(
     program: &OsStr,
@@ -372,21 +408,15 @@ pub(super) fn launched(
     recorded: Recorded<'_>,
 ) -> Result<Started, Failure> {
     use crate::process::{self, polled};
-    use std::os::fd::{FromRawFd, OwnedFd};
     use std::sync::mpsc;
 
-    let mut ends = [0; 2];
-    // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
-    if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
-        return Err(Failure::Start(io::Error::last_os_error()));
-    }
-    // SAFETY: `pipe2` returned two open descriptors that these two values alone own.
-    let (report, reported) = unsafe {
-        (
-            std::fs::File::from_raw_fd(ends[0]),
-            OwnedFd::from_raw_fd(ends[1]),
-        )
-    };
+    let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+    // SAFETY: `socketpair` writes two descriptors through `ends`, which `paired` keeps alive
+    // through the call.
+    let (report, reported) =
+        paired(|ends| unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, ends) })
+            .and_then(|(report, reported)| Ok((report, above_streams(reported)?)))
+            .map_err(Failure::Start)?;
     let (handed, taken) = mpsc::channel();
     let (held, dropped) = mpsc::channel::<()>();
     let program = program.to_owned();
@@ -396,15 +426,11 @@ pub(super) fn launched(
             reporting(command, &reported);
             set(command);
         };
-        let started = spawned(&program, true, configure);
-        match handed.send(started) {
-            // The thread lives until the job's worker drops its hold.
-            Ok(()) => drop(dropped.recv()),
-            // The job's worker has left, so this thread stops the child its start returned.
-            Err(mpsc::SendError(Ok(mut child))) => {
-                drop(stopped(&mut child, &mut process::pidfd));
-            }
-            Err(mpsc::SendError(Err(_))) => {}
+        let started = spawned(&program, true, configure).map(Handed::new);
+        // After a successful send, `held` keeps the starter thread alive until its owner drops
+        // it. If the send fails, the starter drops `started`, including any `Handed` it contains.
+        if handed.send(started).is_ok() {
+            let _ = dropped.recv();
         }
     };
     thread::Builder::new()
@@ -420,20 +446,20 @@ pub(super) fn launched(
     let signalled = || recorded().is_some();
     let waited = polled(limit, POLL, &signalled, || Ok(returned()));
     if let Some(started) = waited.ok().flatten().or_else(returned) {
-        let child = started.map_err(Failure::Start)?;
+        let child = started.map_err(Failure::Start)?.taken();
         return Ok(Started { child, _held: held });
     }
     let cause = recorded().map_or(Cause::Start(limit), Cause::Signal);
     let (mut pin, mut killed) = (None, false);
     let handed_back = polled(REAP_LIMIT, POLL, &|| false, || {
-        pin = pin.take().or_else(|| pinned(&report));
+        pin = pin.take().or_else(|| process::received(&report));
         if let Some(child) = pin.as_ref().filter(|_| !killed) {
             killed = process::killed_through(child).is_ok();
         }
         Ok(returned())
     });
     let end = match handed_back.ok().flatten().or_else(returned) {
-        Some(Ok(mut child)) => stopped(&mut child, &mut process::pidfd),
+        Some(Ok(handed)) => stopped(&mut handed.taken(), &mut process::pidfd),
         Some(Err(error)) => return Err(Failure::Start(error)),
         None => {
             let child = if killed {
@@ -495,20 +521,44 @@ pub(super) fn led(
     recorded: Recorded<'_>,
     open: &mut dyn FnMut(u32) -> io::Result<std::os::fd::OwnedFd>,
 ) -> Result<(), Failure> {
-    use crate::process::{self, Held};
+    led_by(child, limit, recorded, open, &mut crate::process::held)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn led_by(
+    child: &mut std::process::Child,
+    limit: Duration,
+    recorded: Recorded<'_>,
+    open: &mut dyn FnMut(u32) -> io::Result<std::os::fd::OwnedFd>,
+    held: &mut dyn FnMut(u32) -> io::Result<crate::process::Held>,
+) -> Result<(), Failure> {
+    use crate::process::Held;
     let pid = child.id();
-    let ended = || match process::held(pid)? {
+    let mut gone = false;
+    let ended = || match held(pid)? {
         Held::Running => Ok(false),
         Held::Ended(_) => Ok(true),
-        Held::Gone => Err(io::Error::from_raw_os_error(libc::ECHILD)),
+        Held::Gone => {
+            gone = true;
+            Err(io::Error::from_raw_os_error(libc::ECHILD))
+        }
     };
-    let Some(cause) = watched(limit, recorded, ended).map_err(Failure::Wait)? else {
-        let status = child.wait().map_err(Failure::Wait)?;
-        return if status.success() {
-            Ok(())
-        } else {
-            Err(Failure::Exit(status))
-        };
+    let cause = match watched(limit, recorded, ended) {
+        Ok(Some(cause)) => cause,
+        Ok(None) => {
+            let status = child.wait().map_err(Failure::Wait)?;
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(Failure::Exit(status))
+            };
+        }
+        Err(error) => {
+            if !gone {
+                drop(stopped(child, open));
+            }
+            return Err(Failure::Wait(error));
+        }
     };
     let end = stopped(child, open);
     Err(Failure::Group { cause, end })
@@ -629,6 +679,13 @@ mod tests {
         assert!(status.unwrap().is_none());
         assert!(at.elapsed() >= limit);
         assert!(reads >= 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pair_whose_call_returns_success_and_writes_no_descriptor_is_refused() {
+        let refused = paired(|_| 0).expect_err("both slots keep -1");
+        assert_eq!(refused.raw_os_error(), Some(libc::EBADF));
     }
 
     #[cfg(target_os = "linux")]

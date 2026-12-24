@@ -5137,6 +5137,65 @@ fn the_identity_of_a_held_child_answers_for_that_child_and_signals_it() {
     assert!(spared(second), "the second child of the leader's group");
 }
 
+#[test]
+fn a_forked_child_sends_its_own_process_descriptor_to_its_parent() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+
+    let pair = || {
+        let mut ends = [-1; 2];
+        let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+        // SAFETY: `socketpair` writes two descriptors into `ends`, which outlives the call.
+        let made = unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, ends.as_mut_ptr()) };
+        assert_eq!(made, 0, "a socket pair opens");
+        // SAFETY: `socketpair` returned two open descriptors, and each `OwnedFd` takes sole
+        // ownership of one.
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
+    };
+    let reporting = |sender: &OwnedFd| {
+        let sender = sender.as_raw_fd();
+        let mut command = Command::new("sleep");
+        command.arg("600");
+        // SAFETY: `sent_own` must use only async-signal-safe operations between `fork` and
+        // `execve`.
+        unsafe { command.pre_exec(move || super::sent_own(sender)) };
+        command.spawn()
+    };
+    let (report, reported) = pair();
+    assert!(
+        super::received(&report).is_none(),
+        "an empty queue holds no descriptor"
+    );
+    let mut child = reporting(&reported).expect("the child starts behind its report");
+    let first = super::received(&report).expect("the report holds a descriptor");
+    let again = super::received(&report).expect("the report stays queued");
+    for descriptor in [&first, &again] {
+        // SAFETY: `fcntl` with `F_GETFD` takes two integers and touches no memory of the caller.
+        let flags = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0, "{flags}");
+    }
+    let sent = super::killed_through(&again);
+    let status = child.wait().expect("the case reaps its child");
+    sent.expect("the descriptor names a process");
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGKILL),
+        "the descriptor names the child that sent it"
+    );
+    let reaped = super::killed_through(&first).map_err(|error| error.raw_os_error());
+    assert_eq!(reaped, Err(Some(libc::ESRCH)), "behind the child's reap");
+    let (report, reported) = pair();
+    drop(report);
+    match reporting(&reported) {
+        Err(refused) => assert_eq!(refused.raw_os_error(), Some(libc::EPIPE), "{refused}"),
+        Ok(mut started) => {
+            let _ = started.kill();
+            let _ = started.wait();
+            panic!("a child started behind a report to a closed peer");
+        }
+    }
+}
+
 /// When leader identification fails, the stop error preserves the cause's kind and names the
 /// leader, the call, and the cause. It names the Linux 5.4 minimum only for errors indicating
 /// missing pidfd support: `ENOSYS` from `pidfd_open` or `EINVAL` from `waitid` on the leader's
