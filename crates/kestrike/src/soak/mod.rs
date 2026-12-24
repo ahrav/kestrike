@@ -1500,6 +1500,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// The drain polls while a read is live or the open fill has write
     /// commands outstanding, up to the drain's `patience`.
     /// If a fill remains after the drain, `close` records [`SoakFailure::Fill`] with its key when a write terminal reports failure or any command remains outstanding, and aborts the fill.
+    /// A fill open at the close ends aborted and unpublished on either basis.
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
         if self.witnesses.served && self.failure.is_none() && self.paused() {
             self.fail(SoakFailure::Unrenewed {
