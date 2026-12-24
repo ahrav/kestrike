@@ -1001,6 +1001,11 @@ fn blocked(error: &io::Error) -> bool {
     )
 }
 
+/// `SLICE` is the longest `ppoll` timeout of [`poll`], in milliseconds.
+/// A `ppoll` that a stop of the process interrupts resumes with the
+/// timeout it had left at the stop, at most `SLICE`.
+const SLICE: libc::c_int = 1000;
+
 /// Waits up to `left` for any of `fds` to be ready for its event, and
 /// returns which are ready; a closed or failed descriptor counts as ready,
 /// so its next read or write reports it, and an absent one never is.
@@ -1021,7 +1026,8 @@ fn poll<const N: usize>(
         events,
         revents: 0,
     });
-    let millis = libc::c_int::try_from(left.as_millis().max(1)).unwrap_or(libc::c_int::MAX);
+    let millis =
+        libc::c_int::try_from(left.as_millis().max(1)).map_or(SLICE, |millis| millis.min(SLICE));
     let mut timeout = libc::timespec {
         tv_sec: libc::time_t::from(millis / 1000),
         tv_nsec: libc::c_long::from(millis % 1000) * 1_000_000,

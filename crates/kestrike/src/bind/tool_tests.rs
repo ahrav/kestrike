@@ -2993,6 +2993,56 @@ fn a_wait_of_a_second_and_a_fraction_sleeps_in_three_polls_at_most() {
     );
 }
 
+/// `tool::idle` counts time spent stopped toward its deadline.
+#[test]
+fn a_wait_stopped_past_its_bound_returns_within_a_second_of_the_resume() {
+    exact_child::run(
+        "bind::tool_tests::a_wait_stopped_past_its_bound_returns_within_a_second_of_the_resume",
+        CHILD_DEADLINE,
+        || {
+            let bound = Duration::from_secs(3);
+            let script = r#"read line; kill -STOP "$1"; sleep 4; echo resumed; kill -CONT "$1""#;
+            let mut stopper = Reaped(
+                Command::new("sh")
+                    .args(["-c", script, "sh", &std::process::id().to_string()])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .expect("spawn sh"),
+            );
+            let mut stop = stopper.0.stdin.take().expect("a piped input");
+            let mut marks = BufReader::new(stopper.0.stdout.take().expect("a piped output"));
+            let started = Instant::now();
+            let (mark, resumed, waited, returned) = thread::scope(|scope| {
+                let resumed = scope.spawn(move || {
+                    thread::sleep(Duration::from_millis(500));
+                    stop.write_all(b"stop\n").expect("the stopper's line");
+                    let mut mark = String::new();
+                    marks.read_line(&mut mark).expect("the stopper's mark");
+                    (mark, Instant::now())
+                });
+                let waited = tool::idle(bound).map_err(|error| error.to_string());
+                let returned = Instant::now();
+                let (mark, resumed) = resumed.join().expect("the thread that reads the mark");
+                (mark, resumed, waited, returned)
+            });
+            assert!(
+                mark == "resumed\n" && started + bound < resumed && resumed <= returned,
+                "premise: the process stops inside the wait and resumes behind its bound: the \
+                 mark {mark:?} came {:?} into a wait of {bound:?} that returned {:?} into it",
+                resumed - started,
+                returned - started
+            );
+            let behind = returned - resumed;
+            assert!(
+                waited == Ok(()) && behind <= Duration::from_secs(1),
+                "a wait of {bound:?} whose process stopped inside it answered {waited:?} \
+                 {behind:?} behind the resume"
+            );
+        },
+    );
+}
+
 #[test]
 fn a_poll_repeats_only_behind_an_eintr_of_its_own() {
     exact_child::run(
