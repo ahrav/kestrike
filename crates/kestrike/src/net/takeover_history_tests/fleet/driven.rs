@@ -135,9 +135,7 @@ pub(super) fn driven<R>(
     let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
     prepare(&mut fleet);
     let slots = boot.iter().chain(again);
-    let grounds: Vec<Grounds> = slots
-        .map(|&at| Grounds::over(storage_shared(1, fleet.share(at))))
-        .collect();
+    let grounds: Vec<Grounds> = slots.map(|&at| Grounds::shared(fleet.share(at))).collect();
     let pools: Vec<Pools<'_>> = grounds.iter().map(Pools::new).collect();
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
     let _inline = Inline::set();
@@ -401,7 +399,7 @@ fn a_recovery_takes_longer_the_more_owners_its_hosts_share_divides_over() {
             owners,
             ..fleet.share(0)
         };
-        let grounds = Grounds::over(storage_shared(1, share));
+        let grounds = Grounds::shared(share);
         let pools = Pools::new(&grounds);
         let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
         let _inline = Inline::set();
@@ -806,7 +804,7 @@ fn a_recovery_reports_its_rounds_from_the_crash_its_owners_peak_and_its_storages
         ..fleet.share(1)
     };
     assert_ne!(odd, fleet.share(1));
-    let grounds = [fleet.share(0), odd].map(|share| Grounds::over(storage_shared(1, share)));
+    let grounds = [fleet.share(0), odd].map(Grounds::shared);
     let pools = [Pools::new(&grounds[0]), Pools::new(&grounds[1])];
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
     let _inline = Inline::set();

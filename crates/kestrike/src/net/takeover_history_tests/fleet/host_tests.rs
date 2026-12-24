@@ -1287,7 +1287,7 @@ fn a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period() {
     let cell = &fleet.cells[0];
     let member = cell.placement.standby;
     let (pair, local) = cell.local_of(member).expect("the standby's local record");
-    let grounds = Grounds::over(storage_shared(1, fleet.share_on(member)));
+    let grounds = Grounds::shared(fleet.share_on(member));
     let witness = crate::failover::detect::host::Revalidated {
         shard: cell.placement.shard,
         target: crate::failover::retire::Target::of(&fleet.record_now(0)),
@@ -8090,7 +8090,7 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
         assert!(limited.hosts.overlapped >= 1, "{}", limited.summary());
         let loads = h3_takeovers(&limited);
         for (at, recovery) in loads.iter().enumerate() {
-            assert_eq!(recovery.share.bytes, 40_960, "root {root} s{at}");
+            assert_eq!(recovery.share.bytes, 73_728, "root {root} s{at}");
             assert!(recovery.saturated > 0, "root {root} s{at}: {recovery:?}");
             assert!(
                 recovery
@@ -8105,9 +8105,9 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
         assert_eq!(within, &Verdict::Pass, "root {root}");
         let used = &limited.evidence.host_use;
         let h3 = used.iter().find(|used| used.host.get() == H3);
-        assert_eq!(h3.map(|used| used.peak_bytes), Some(81_920), "root {root}");
+        assert_eq!(h3.map(|used| used.peak_bytes), Some(147_456), "root {root}");
         let most = used.iter().map(|used| used.peak_bytes).max();
-        assert_eq!(most, Some(81_920), "root {root}: {used:?}");
+        assert_eq!(most, Some(147_456), "root {root}: {used:?}");
         for (at, host) in [(4, H2), (5, H4)] {
             let boot = limited.shards[at].recoveries[0];
             let alone = (boot.host.get(), boot.share.owners);
@@ -8129,11 +8129,11 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
 }
 
 #[test]
-fn the_limited_share_of_40_kib_passes_the_host_share_check_that_36_kib_fails_and_its_one_owner_part_refuses_none()
+fn the_limited_share_of_72_kib_passes_the_host_share_check_that_68_kib_fails_and_its_one_owner_part_refuses_none()
  {
-    const SHARE: u64 = 40_960;
-    const SMALLER: u64 = 36_864;
-    const TAKEOVER: u64 = 32_768;
+    const SHARE: u64 = 73_728;
+    const SMALLER: u64 = 69_632;
+    const TAKEOVER: u64 = 65_536;
     const BOOT: u64 = 16_384;
     assert_eq!(2 * TAKEOVER + BOOT, 2 * SHARE);
     let h3_use = |report: &Report| {
@@ -8177,7 +8177,7 @@ fn the_limited_share_of_40_kib_passes_the_host_share_check_that_36_kib_fails_and
         assert_eq!(met, Verdict::Pass, "root {root}");
         assert_eq!(h3_boot(&failed).share.owners, 3, "root {root}");
         assert_eq!(h3_use(&failed), (3, 2 * SHARE), "root {root}");
-        let at_h3 = format!("host {H3} read 81920 of 36864");
+        let at_h3 = format!("host {H3} read 147456 of 69632");
         let reads = Verdict::Fail(oracles::READS, at_h3);
         assert_eq!(failed.verdicts.within_share, reads, "root {root}");
         assert_eq!(failed.credit(), reads, "root {root}");
@@ -8220,13 +8220,13 @@ fn a_limiter_that_admits_every_charge_meets_no_refused_window_on_the_limited_sha
     assert!(report.hosts.overlapped >= 1, "{}", report.summary());
     let loads = h3_takeovers(&report);
     for (at, recovery) in loads.iter().enumerate() {
-        assert_eq!(recovery.share.bytes, 40_960, "s{at}");
+        assert_eq!(recovery.share.bytes, 73_728, "s{at}");
         assert_eq!(
             recovery.saturated, 0,
             "s{at} met a refused window under the bypass: {recovery:?}"
         );
     }
-    let at_host = format!("host {H3} share 40960 over 3");
+    let at_host = format!("host {H3} share 73728 over 3");
     assert_eq!(
         oracles::meets_limiter(&loads),
         Verdict::Fail(unrefused, at_host)
@@ -8964,7 +8964,7 @@ fn host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charg
     for root in [1, 2] {
         let unlimited = passing(&Config::host_loss(root));
         let [refused, _] = h3_takeovers(&passing(&Config::limited(root)));
-        assert_eq!(refused.share.bytes, 40_960, "root {root}");
+        assert_eq!(refused.share.bytes, 73_728, "root {root}");
         assert!(refused.saturated > 0, "root {root}: {refused:?}");
         let rule = Verdict::Fail(unrefused, format!("host {H3} share 4194304 over 3"));
         for (at, free) in h3_takeovers(&unlimited).iter().enumerate() {
@@ -9407,7 +9407,7 @@ fn a_role_read_that_names_no_owner_tenure_logs_no_planted_activation() {
     let outcome = Store::write(&mut fleet.store.clone(), &key, &write);
     assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
 
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -9450,7 +9450,7 @@ fn a_role_read_that_returns_the_fresh_role_logs_no_planted_activation() {
     };
     commit_shard(&fleet, &unattempted);
 
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -9485,7 +9485,7 @@ fn a_report_the_device_does_not_complete_ends_its_table_before_the_assertion_unw
     let member = fleet.cells[at].placement.owner;
     let local = fleet.cells[at].local_of(member);
     let (pair, _) = local.expect("the owner's local record");
-    let grounds = Grounds::over(storage_shared(1, fleet.share_on(member)));
+    let grounds = Grounds::shared(fleet.share_on(member));
     let reserved = || grounds.buffers.report(PoolKind::Reservation);
     let idle = reserved();
     assert_eq!(idle.free, idle.count, "{idle:?}");
@@ -9527,7 +9527,7 @@ fn a_restart_that_parks_after_a_fresh_role_read_fails_by_the_park_s_role() {
         ..read
     };
     commit_shard(&fleet, &unbumped);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -9572,7 +9572,7 @@ fn a_fresh_activation_of_a_cell_that_holds_a_park_fails_by_the_park() {
     let member = fleet.cells[3].placement.owner;
     let retire = crate::failover::retire::Target::of(&fleet.record_now(3));
     fleet.park_retired((3, member), &crate::host::Exit::Retire(retire), None);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -10214,7 +10214,7 @@ fn a_held_process_whose_rerun_finds_no_slot_keeps_its_hold_until_an_incarnation_
         .store
         .borrow_mut()
         .arm_write(member as u32, timeout);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -10275,7 +10275,7 @@ fn the_dropped_rerun_plant_marks_a_run_only_where_it_drops_a_rerun_the_fleet_wou
         let (mut fleet, draws) = hosted(&config);
         fleet.draws = Some(draws);
         let member = fleet.cells[at].placement.owner;
-        let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+        let grounds = [Grounds::shared(fleet.share_on(member))];
         let pools = [Pools::new(&grounds[0])];
         let mut slots = Slots {
             grounds: &grounds,
@@ -10660,7 +10660,7 @@ fn kept_command_holds(config: &Config) -> (bool, bool) {
     let (at, member) = (3, 3);
     fleet.hosts[member].up = hosts::Up::Running;
     fleet.cells[at].keeps.set(true);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -10778,7 +10778,7 @@ fn a_returned_host_s_held_restart_reads_as_returning_once_its_rerun_is_queued() 
         .store
         .borrow_mut()
         .arm_write(member as u32, timeout);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -11591,7 +11591,7 @@ fn a_refused_rerun_whose_role_read_fails_under_another_owners_record_runs_again_
         .store
         .borrow_mut()
         .outage(Some(member as u32), 0, 1);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -11758,7 +11758,7 @@ fn a_restart_whose_role_read_names_its_host_standby_publishes_the_standby_status
     };
     commit_shard(&fleet, &taken);
     assert_eq!(fleet.cells[at].waiting, None);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -11798,7 +11798,7 @@ fn a_stale_role_read_after_a_published_status_regresses_and_ends_the_status() {
         ..before
     };
     commit_shard(&fleet, &taken);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -11861,7 +11861,7 @@ fn a_role_read_below_the_checkpoint_its_host_adopted_reads_unread_with_the_check
     assert_eq!(seeded.owner, host);
     let adopted = seeded.checkpoint.expect("the seeded checkpoint");
     // Two slots of H3: the restart's tenure takes one and keeps it past its teardown.
-    let grounds = [0, 1].map(|_| Grounds::over(storage_shared(1, fleet.share(at))));
+    let grounds = [0, 1].map(|_| Grounds::shared(fleet.share(at)));
     let pools = [Pools::new(&grounds[0]), Pools::new(&grounds[1])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -11956,7 +11956,7 @@ fn an_incarnation_whose_role_read_names_its_host_no_standby_ends_the_standby_sta
         ..read
     };
     commit_shard(&fleet, &unnamed);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -12006,7 +12006,7 @@ fn a_returned_hosts_failed_role_read_under_another_owners_record_completes_its_r
         .store
         .borrow_mut()
         .outage(Some(member as u32), 0, 1);
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -12091,7 +12091,7 @@ fn a_rerun_exit_under_another_owners_record_queues_the_next_incarnation() {
     for arm in [Arm::Pass, Arm::StaleCurrentRead, Arm::Unavailable] {
         fleet.faults.store.borrow_mut().arm(member as u32, arm);
     }
-    let grounds = [Grounds::over(storage_shared(1, fleet.share(at)))];
+    let grounds = [Grounds::shared(fleet.share(at))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -12719,7 +12719,7 @@ fn on_one_slot<'c, R>(
     member: usize,
     then: impl for<'w> FnOnce(&mut Fleet<'c>, &mut Live<'w>, &mut Slots<'w>) -> R,
 ) -> R {
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -17533,7 +17533,7 @@ fn rise_turns(waits: (u32, u32), unwatched: (u32, u32)) -> Result<(u32, u32), St
     fleet.wait = waits.0;
     let at = 3;
     let member = fleet.cells[at].placement.owner;
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -17589,7 +17589,7 @@ fn a_bring_up_whose_authority_withdrew_with_a_flip_request_counts_one_request() 
     fleet.draws = Some(draws);
     let at = 3;
     let member = fleet.cells[at].placement.owner;
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,
@@ -17702,7 +17702,7 @@ fn a_recovery_sweep_logs_its_row_from_the_hosts_start_on_and_the_log_is_empty_be
     let at = 3;
     let (mut unstarted, mut draws) = hosted_unstarted(&config);
     let member = unstarted.cells[at].placement.owner;
-    let grounds = [Grounds::over(storage_shared(1, unstarted.share_on(member)))];
+    let grounds = [Grounds::shared(unstarted.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut live: Live<'_> = unstarted.cells.iter().map(|_| None).collect();
     let booted = unstarted.recover(&mut live, (&grounds[0], &pools[0]), (at, false), &mut draws);
@@ -17717,7 +17717,7 @@ fn a_recovery_sweep_logs_its_row_from_the_hosts_start_on_and_the_log_is_empty_be
     let (mut fleet, draws) = hosted(&config);
     fleet.draws = Some(draws);
     assert_eq!((fleet.round, fleet.host_start), (0, 0));
-    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
     let mut slots = Slots {
         grounds: &grounds,

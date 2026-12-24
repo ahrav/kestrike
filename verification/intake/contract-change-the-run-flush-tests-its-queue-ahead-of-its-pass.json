@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-the-run-flush-tests-its-queue-ahead-of-its-pass",
+  "kind": "contract-change",
+  "changed": "Volume::flush_runs of crates/kestrike/src/storage/volume/write.rs, an item that rows OSubmit and SBegin of tla/Lifecycle.tla and row Fill of tla/Recovery.tla cite in verification/models/links.json. flush_runs is the inlined test of the open_runs queue, which returns (0, false) where the queue is empty, and the pass over the queued runs is the new Volume::flush_open_runs of the same file, which flush_runs calls where a run is queued. The pass holds the statements flush_runs held behind that test, in their order. Each of the three rows cites both items with their digests, and its note names the pass.",
+  "property_action": {
+    "action": "none",
+    "reason": "The flush gives each caller the result it gave. With the queue empty it returns (0, false) and changes no state. With a run queued it seals the runs, makes the same checks ahead of each submit, and submits, refuses or keeps each run in the same order, with the same count and the same answer on a full device queue. tla/Lifecycle.tla's OSubmit and SBegin count a joined segment in dev at write_at's Ok, so the flush's accepted submit stays a stutter step and a member the flush ends unwritten stays that member's failed terminal. tla/Recovery.tla's Fill stays at the accepted submit of the command that carries the record's header. So the pairing of each row with its items stands and no model property changes. No invariant of verification/obligations.json, rule text or model changes."
+  }
+}
