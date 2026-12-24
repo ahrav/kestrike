@@ -4374,6 +4374,48 @@ fn a_plant_of_its_text_s_length_is_found_and_the_tree_reads_clean_behind_it() {
     assert_eq!(findings(tree()), [""; 0]);
 }
 
+/// `findings` treats the caller's file map as its source tree.
+#[test]
+fn a_file_taken_out_of_the_map_is_read_as_absent_and_the_tree_reads_clean_behind_it() {
+    assert_eq!(findings(tree()), [""; 0]);
+    let mut files = tree().clone();
+    let taken = files.remove(RECONCILE);
+    assert_eq!(taken.as_ref(), tree().get(RECONCILE));
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 1: crates/kestrike/src/failover/reconcile.rs holds 0 constructions of StandbyGate in StandbyGate::qualified, where the rule lists one",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs holds 0 constructions of StandbyGate in StandbyGate::lab, where the rule lists one",
+            "clause 1: crates/kestrike/src/failover/reconcile.rs holds 0 constructions of OperatorRelease in OperatorRelease::diagnosed, where the rule lists one",
+            "clause 1: the sources hold 0 declarations of StandbyGate, where the rule reads one",
+            "clause 1: the sources hold 0 declarations of OperatorRelease, where the rule reads one",
+            "clause 3: LAB_SOURCES lists crates/kestrike/src/failover/reconcile.rs, which does not name kestrike_lab",
+        ]
+    );
+    let kept = Kept::new();
+    let absent = Reading::of(&files).kept(&kept, "", RECONCILE, "", || "absent");
+    let standing = Reading::of(tree()).kept(&kept, "", RECONCILE, &tree()[RECONCILE], || "tree");
+    assert_eq!((absent, standing), ("absent", "tree"));
+    assert_eq!(findings(tree()), [""; 0]);
+}
+
+/// `findings` reads each file of the caller's map under that file's own path.
+#[test]
+fn a_file_under_another_file_s_text_is_found_at_its_own_path_and_the_tree_reads_clean_behind_it() {
+    const LAUNCHER: &str = "scripts/tool.sh";
+    assert_eq!(findings(tree()), [""; 0]);
+    let files = edited(tree().clone(), LAUNCHER, |_| tree()[LANE].clone());
+    assert_eq!(files[LAUNCHER], tree()[LANE]);
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 4: scripts/tool.sh holds kestrike_lab, and the file can set a cfg",
+            "clause 6: scripts/tool.sh holds KESTRIKE_LAB_SETTER, and the file can set a build's environment",
+        ]
+    );
+    assert_eq!(findings(tree()), [""; 0]);
+}
+
 /// Each admitted form replaces one text of one file of the tree and leaves the rule without a finding: a
 /// lab-only function whose body holds a closure is left out whole, since the `|` of its closure stands inside
 /// the body's braces; and a lab-only function, a lab-only `impl` and a test-only type, each with a `where`

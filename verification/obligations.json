@@ -721,6 +721,10 @@
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
           "violation": "crates/kestrike/src/host/gate.rs holds the lab guard under a further attribute, inside another item or as text that is no code, where the rule lists one item at the file's top level under cfg(kestrike_lab) alone"
+        },
+        {
+          "test": "gates_closed_tests::a_file_under_another_file_s_text_is_found_at_its_own_path_and_the_tree_reads_clean_behind_it",
+          "violation": "scripts/tool.sh holds KESTRIKE_LAB_SETTER, and the file can set a build's environment"
         }
       ],
       "reference": "the lane case behind the lab step of the workspace lane, which builds the owner binary under the step's environment, requires exit status 2 and the lab line as the first line of its standard error, and requires Cargo's failure status and the build's own error line, which ends with the guard's message, as the first error the build states, of three builds of the owner binary's package: with the marker unset and the cfg in RUSTFLAGS, with the marker unset and the cfg in CARGO_ENCODED_RUSTFLAGS, and with the marker empty; the tools crate's cases of the lab step hold the step's text and the lane case's and run the lane case's runner over stand-in commands, and no record cites the lane case; the cited cases read source text and compile nothing, and a pass judges names by their letters in the files the rule reads: it leaves unjudged a setter outside those files, a build script that assembles the text of a directive, and an environment that carries both the cfg and the marker, which the guard passes"
@@ -2008,6 +2012,14 @@
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
           "violation": "constructs StandbyGate in OperatorRelease::opened, which is no listed constructor"
+        },
+        {
+          "test": "gates_closed_tests::a_plant_of_its_text_s_length_is_found_and_the_tree_reads_clean_behind_it",
+          "violation": "declares StandbyGate with another field list than the rule lists"
+        },
+        {
+          "test": "gates_closed_tests::a_file_taken_out_of_the_map_is_read_as_absent_and_the_tree_reads_clean_behind_it",
+          "violation": "holds 0 constructions of StandbyGate in StandbyGate::qualified, where the rule lists one"
         }
       ],
       "reference": "the doc-test runs of the default build, cargo test --doc -p kestrike -p kestrike-reconciler, in which the four blocks fail to compile; the pinned stable toolchain's run shows the failure, and a nightly toolchain's run checks the stated codes E0423 and E0599; the cases read source text and compile nothing, and a pass leaves unjudged a gate made without the text the rule reads; the test-build arm of HostGate::lab is compiled by no command of the tree and is held by the rule's text pin and by review alone"
