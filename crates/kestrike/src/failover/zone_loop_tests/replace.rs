@@ -6890,27 +6890,32 @@ fn a_foreign_attachment_retires_a_replacement_whose_attaching_host_reads_lost() 
     let attacher = record_of(&cell, replacement).events[0].host;
     cell.lose(attacher.get());
     let mut verdicts = Vec::new();
-    for _ in 0..12 {
-        let rows = cell.fixture.world.volumes.iter_mut();
-        for row in rows.filter(|row| row.volume == replacement) {
-            if !row.attachments.iter().any(|id| id == foreign.as_str()) {
-                row.attachments.push(foreign.as_str().to_owned());
-            }
-        }
+    let lost_host = Some(Verdict::Alarm(Reason::Attacher));
+    for _ in 0..40 {
         let (_, outcomes) = cell.tick();
         verdicts.push(replace_verdict(&outcomes));
-        if record_of(&cell, replacement).state == VolumeState::Retired {
+        if verdicts.last() == Some(&lost_host) {
             break;
         }
     }
+    assert_eq!(verdicts.last(), Some(&lost_host), "{verdicts:?}");
+    assert!(
+        record_of(&cell, replacement).state < VolumeState::Retired,
+        "{verdicts:?}"
+    );
+    let rows = cell.fixture.world.volumes.iter_mut();
+    for row in rows.filter(|row| row.volume == replacement) {
+        row.attachments.push(foreign.as_str().to_owned());
+    }
+    let (_, outcomes) = cell.tick();
     assert_eq!(
-        record_of(&cell, replacement).state,
-        VolumeState::Retired,
+        replace_verdict(&outcomes),
+        Some(Verdict::Alarm(Reason::Foreign)),
         "{verdicts:?}"
     );
     assert_eq!(
-        verdicts.last(),
-        Some(&Some(Verdict::Alarm(Reason::Foreign))),
+        record_of(&cell, replacement).state,
+        VolumeState::Retired,
         "{verdicts:?}"
     );
     assert_eq!(cell.shard(1).generation, lost.generation, "{verdicts:?}");

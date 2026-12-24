@@ -547,7 +547,7 @@ fn two_attach_requests_on_every_tick_leave_a_confirming_settling_read_its_call()
     let (mut reads, mut waits) = (Vec::new(), 0);
     let mut turns = [0_usize; 2];
     for tick in 1..=settle_ticks + 6 {
-        let (_, outcomes) = cell.tick();
+        let (outcomes, listings) = listed_tick(&mut cell);
         for number in [1, 2] {
             turns[number as usize - 1] += sent(&outcomes, number);
         }
@@ -556,6 +556,14 @@ fn two_attach_requests_on_every_tick_leave_a_confirming_settling_read_its_call()
         waits += usize::from(verdict == Some(Verdict::Wait(Reason::Budget)));
         if let Some(Replaced::Settled(answer)) = step.and_then(|step| step.replaced) {
             reads.push((tick, answer));
+            let budget = Verdict::Wait(Reason::Budget);
+            let held = |outcome: &&Outcome| attaching(&&outcome.step) && outcome.verdict == budget;
+            let competed = (
+                listings,
+                sent(&outcomes, 1) + sent(&outcomes, 2),
+                outcomes.iter().filter(held).count(),
+            );
+            assert_eq!(competed, ([1, 1], 1, 1), "tick {tick}");
         }
     }
     assert_eq!(waits, 0, "{reads:?} {turns:?}");
