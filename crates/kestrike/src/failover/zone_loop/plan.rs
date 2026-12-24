@@ -1023,6 +1023,15 @@ impl<'a> Zone<'a> {
         self.shows(records, instance)
     }
 
+    fn records_next(&self, records: &ShardRecords, host: Host) -> bool {
+        let Some(row) = self.view.directory.host(host) else {
+            return true;
+        };
+        let listing = self.view.listing(records.record.active);
+        let omits = |ids: &[String]| ids.iter().all(|id| id != row.instance.as_str());
+        listing.is_some_and(omits) && !self.unlisted(records, host)
+    }
+
     fn unlisted(&self, records: &ShardRecords, host: Host) -> bool {
         let volume = &records.active;
         let reported = (self.hosts.get(&host)).is_some_and(|view| view.report.is_some());
@@ -1147,7 +1156,7 @@ impl<'a> Zone<'a> {
                 && !self.slot_failed(records, slot.host)
                 && (record.standby != Some(slot.host) || enrolling(slot.host))
                 && !self.stalled(records)
-                && !self.unlisted(records, slot.host)
+                && (volume.live(slot.host).is_some() || self.records_next(records, slot.host))
                 && !(self.hosts.get(&slot.host))
                     .is_some_and(|view| Self::unwithdrawn(view, records))
                 && !(self.hosts.get(&slot.host)).is_some_and(|view| self.undated(view, records))

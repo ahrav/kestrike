@@ -6,7 +6,7 @@ use crate::failover::standbys::Entry;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
 use crate::failover::zone_loop::plan::{Step, Survey, Unit};
-use crate::failover::zone_loop::status::{EnrollPhase, ShardState};
+use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 
 use super::actuate::{Cell, census_of, plant_volume, shard, take_over};
 use super::config::config_of;
@@ -163,6 +163,62 @@ fn a_slot_whose_host_s_instance_another_entry_binds_holds_no_unit_and_takes_no_r
     assert_eq!(recorded, []);
     assert_eq!(cell.volume(1), before);
     assert!(cell.shard(2).standby.is_some());
+}
+
+fn parked_slot_keeps_no_unit(change: impl FnOnce(&mut Cell, Host), expected: Option<Blocker>) {
+    let mut config = config_of(8);
+    config.enroll_inflight_max = 1;
+    let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+    let misnamed = cell.shard(1).owner;
+    let stray = run_stray(&mut cell);
+    name(&mut cell, misnamed, stray);
+    cell.run_until(40, |cell| slot(cell, 1).is_some());
+    let candidate = slot(&cell, 1).unwrap().host;
+    for _ in 0..2 {
+        let (survey, _) = cell.tick();
+        assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
+    }
+    let before = cell.volume(1);
+    change(&mut cell, candidate);
+    for _ in 0..30 {
+        let (survey, outcomes) = cell.tick();
+        let plan = survey.plan();
+        let row = plan
+            .shards
+            .iter()
+            .find(|row| row.shard == shard(1))
+            .unwrap();
+        let reserved = EnrollPhase::Reserved;
+        assert!(
+            matches!(row.state, ShardState::Enrolling { phase, .. } if phase == reserved),
+            "{row:?}"
+        );
+        assert_eq!((row.blocker, row.unit), (expected, Unit::Absent), "{row:?}");
+        assert!(!plan.steps.iter().any(|step| recording(step, 1)));
+        assert_eq!(records_of(&outcomes, 1), []);
+    }
+    assert_eq!(cell.volume(1), before);
+    assert!(cell.shard(2).standby.is_some());
+}
+
+#[test]
+fn a_parked_slot_takes_no_unit_while_the_survey_holds_no_listing_of_its_volume() {
+    let unreadable = |cell: &mut Cell, _| {
+        let mut rows = cell.fixture.world.volumes.iter_mut();
+        let row = rows.find(|row| row.volume == volume(1)).unwrap();
+        row.attachments.push(String::new());
+    };
+    parked_slot_keeps_no_unit(unreadable, Some(Blocker::ControlPlaneUnavailable));
+}
+
+#[test]
+fn a_parked_slot_takes_no_unit_once_the_listing_shows_its_host_s_instance() {
+    let shown = |cell: &mut Cell, candidate: Host| {
+        cell.fixture
+            .world
+            .attach(volume(1), instance(candidate.get()));
+    };
+    parked_slot_keeps_no_unit(shown, Some(Blocker::NoEligibleHost));
 }
 
 /// A refused first record preserves the cleanup boundary. With `enroll_inflight_max` 1, a restarted loop under
