@@ -226,6 +226,8 @@
 //!   tool between the wait and the signal. The PID can then name another
 //!   process at the signal (`tool`).
 
+#[cfg(test)]
+mod attachment_change_tests;
 mod authority;
 #[cfg(test)]
 mod authority_mounts_tests;
@@ -273,6 +275,8 @@ mod fault_tests;
 pub(crate) mod fixture;
 #[cfg(test)]
 mod fixture_tests;
+#[cfg(test)]
+mod function_left_tests;
 #[cfg(test)]
 mod fuse_base_tests;
 mod group;
