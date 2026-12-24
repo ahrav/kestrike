@@ -324,7 +324,7 @@ the deployment runs on AArch64.
   listing for `LISTING_HOLD_US` or longer. That bound holds while each store call ends within the
   `store_deadline_us` the owner passed, and no code compares that value with the store client's call: confirm
   that each owner's store client ends a call, its one request and the watermark-log write after a raised mark,
-  within it. A listing that returns after its deadline needs no check: the owner drops it. A view that lands `LISTING_HOLD_US` less the listing deadline, or longer, behind its listing's adoption leaves that listing unjudged. The reconcilers: one
+  within it. A listing that returns after its deadline needs no check: the owner drops it. A view whose volume read lands `LISTING_HOLD_US` or longer behind its listing's request leaves that listing unjudged. The reconcilers: one
   reconciler runs in a zone at a time, since each loop tracks only its own requests in its process memory
   (`failover/zone_loop/actuate.rs`, RECORD-SETTLED).
   No settle time covers the detach requests of a second loop that still runs. A loop that starts after another

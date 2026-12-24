@@ -346,10 +346,6 @@ impl Periods {
         periods.within(bounds).map(|()| periods)
     }
 
-    fn hold_us(&self) -> u64 {
-        LISTING_HOLD_US - self.listing_deadline_us
-    }
-
     /// Whether these periods keep POLL-WITHIN-WINDOW under `bounds`, the last check of [`Periods::new`]. Periods
     /// are validated under one [`Bounds`] and may serve a tenure whose inputs hold another, so the code that
     /// pairs the two checks the periods against the bounds that serve.
@@ -442,6 +438,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     listing_at: u64,
     /// The last listing with its adoption time and stamp.
     listed: Option<(Vec<String>, u64, u64)>,
+    listing_sent_on_serving_clock: u64,
+    listed_sent_on_serving_clock: u64,
     /// The sequence stamp, advanced at each listing adoption and each view submission.
     stamp: u64,
     /// A listing call completed.
@@ -566,6 +564,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             peers: None,
             listing_at: 0,
             listed: None,
+            listing_sent_on_serving_clock: 0,
+            listed_sent_on_serving_clock: 0,
             stamp: 0,
             listing_returned: false,
             unlisted: false,
@@ -676,7 +676,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.write(owner, now);
         }
         if now >= self.listing_at && self.plane.is_some() && !transferring {
-            self.list(now);
+            self.list(now, owner.serving_sample());
         }
         if let Some((read, pairs)) = self.reclaimed.take() {
             self.drop_pairs(owner, read, pairs);
@@ -781,7 +781,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let listed = (self.listed.as_ref())
             .filter(|(_, at, _)| now.saturating_sub(*at) <= self.periods.listing_us)
-            .cloned();
+            .map(|(listed, _, stamp)| (listed.clone(), self.listed_sent_on_serving_clock, *stamp));
         let unlisted = listed.is_none() && self.listing_returned;
         let stamp = self.stamp + 1;
         let snapshot = (owner.poll_report(), listed, stamp);
@@ -799,7 +799,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     #[inline(never)]
-    fn list(&mut self, now: u64) {
+    fn list(&mut self, now: u64, serving_sample: u64) {
         if self.viewing.is_some()
             || self.writing
             || self.paging
@@ -817,7 +817,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             sent_at: now,
         };
         match self.lane.submit(job) {
-            Ok(()) => self.listing_at = now.saturating_add(self.periods.listing_us),
+            Ok(()) => {
+                self.listing_at = now.saturating_add(self.periods.listing_us);
+                self.listing_sent_on_serving_clock = serving_sample;
+            }
             Err(job) => {
                 if let Job::Listing { plane, .. } = *job {
                     self.plane = Some(plane);
@@ -916,6 +919,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             } => {
                 self.plane = Some(plane);
                 self.listing_returned = true;
+                self.listed_sent_on_serving_clock = self.listing_sent_on_serving_clock;
                 self.stamp += 1;
                 self.listed = listed
                     .ok()
@@ -1022,15 +1026,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             // `act` applies the verdict and the cause judged here, also through an event whose own sample records a
             // later fault.
             let polled = owner.polled_since_fault(polled);
-            let hold_us = self.periods.hold_us();
             let behind_the_volume_read = owner.serving_now(now);
-            let within_hold = |adopted: u64| {
-                let age = behind_the_volume_read.checked_sub(adopted);
-                age.is_some_and(|age| age < hold_us)
+            let within_hold = |sent: u64| {
+                let age = behind_the_volume_read.checked_sub(sent);
+                age.is_some_and(|age| age < LISTING_HOLD_US)
             };
             let carried = listed.is_some();
             let listed = listed
-                .filter(|(_, adopted, _)| within_hold(*adopted))
+                .filter(|(_, sent, _)| within_hold(*sent))
                 .map(|(listed, _, stamp)| (listed, stamp));
             let aged = carried && listed.is_none();
             // A view that read its volume record judges with the peers its lookup binds, since the record's entries

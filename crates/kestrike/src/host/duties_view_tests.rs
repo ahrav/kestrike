@@ -26,7 +26,7 @@ use crate::failover::withhold::{W_US, Withhold};
 use crate::failover::zone_loop::config::DETACH_SETTLE_US;
 use crate::host::fencer_tests::fencer_of;
 use crate::host::lane::tests::bounds;
-use crate::host::lane::{Done, Lane, Plane};
+use crate::host::lane::{Lane, Plane};
 use crate::host::serve::loop_tests::{ROUND_US, Stage, staged, staged_ahead, staged_over};
 use crate::host::serve::tests::{host_over, warm_volume_certified};
 use crate::host::{Exit, HostGate, Rerun};
@@ -789,20 +789,17 @@ fn stalled_view_adopted_behind_a_pause(
                 if pause_us > 0 && adopted && sampled_ahead_of_the_pause.is_none() {
                     sampled_ahead_of_the_pause = Some(now);
                     pausing.set(true);
-                    duties.listing_at = u64::MAX;
-                    return None;
+                    duties.listing_at = now;
+                    duties.view_at = u64::MAX;
+                    duties.lane.inline_mut().hold();
+                    return duties.turn(owner, now);
                 }
-                if let Some(sampled) =
-                    sampled_ahead_of_the_pause.filter(|_| judged_at.get().is_none())
+                if let Some(sampled) = sampled_ahead_of_the_pause
+                    .filter(|_| judged_at.get().is_none() && duties.plane.is_none())
                 {
-                    let plane = duties.plane.take().expect("no listing is in flight");
-                    let listed = (duties.listed.as_ref()).map(|(listed, ..)| listed.clone());
-                    let done = Done::Listing {
-                        plane,
-                        listed: Ok(listed.expect("an adopted listing")),
-                        sent_at: sampled,
-                    };
-                    assert_eq!(duties.adopt(owner, done, sampled), None);
+                    duties.lane.inline_mut().release_all();
+                    assert_eq!(duties.turn(owner, sampled), None);
+                    assert!(duties.plane.is_some(), "the turn takes the held listing");
                 }
                 if judged_at.get().is_none()
                     && idle
@@ -871,7 +868,7 @@ fn stalled_view_adopted_behind_a_pause(
     })
 }
 
-const TEST_HOLD_US: u64 = LISTING_HOLD_US - 1_000;
+const HOLD_LESS_A_DEADLINE_US: u64 = LISTING_HOLD_US - 1_000;
 
 const STALLS: [Stall; 3] = [
     Stall::TurnsRun,
@@ -880,14 +877,14 @@ const STALLS: [Stall; 3] = [
 ];
 
 #[test]
-fn a_view_that_lands_the_hold_behind_its_listing_s_adoption_leaves_that_listing_unjudged() {
+fn a_view_that_lands_the_hold_behind_its_listing_s_request_leaves_that_listing_unjudged() {
     for (stall, mark) in STALLS.into_iter().flat_map(|stall| {
         [
             (stall, GoneMark::AtTheRead),
             (stall, GoneMark::BeforeTheRead),
         ]
     }) {
-        let inside = stalled_view(TEST_HOLD_US - 1, mark, stall, false, false);
+        let inside = stalled_view(HOLD_LESS_A_DEADLINE_US - 1, mark, stall, false, false);
         assert!(
             matches!(inside.exit, Exit::Retire(_)),
             "{stall:?} {mark:?}: {inside:?}"
@@ -897,7 +894,7 @@ fn a_view_that_lands_the_hold_behind_its_listing_s_adoption_leaves_that_listing_
             (Some(Cause::Attachment), Enumeration::Foreign),
             "{stall:?} {mark:?}: a listing one microsecond inside the hold is judged"
         );
-        for age_us in [TEST_HOLD_US, LISTING_HOLD_US, DETACH_SETTLE_US] {
+        for age_us in [LISTING_HOLD_US, DETACH_SETTLE_US] {
             let row = stalled_view(age_us, mark, stall, false, false);
             assert_eq!(
                 (row.exit, row.cause, row.stalled_views_listing),
@@ -909,27 +906,35 @@ fn a_view_that_lands_the_hold_behind_its_listing_s_adoption_leaves_that_listing_
 }
 
 #[test]
-fn a_listing_dequeued_behind_an_owner_pause_is_held_from_the_clock_sample_ahead_of_the_pause() {
+fn a_listing_dequeued_behind_an_owner_pause_ages_from_its_request() {
     let pause_us = 5 * ROUND_US;
     for mark in [GoneMark::AtTheRead, GoneMark::BeforeTheRead] {
-        let row = (TEST_HOLD_US, mark, Stall::TurnsStop);
+        let row = (HOLD_LESS_A_DEADLINE_US - 1, mark, Stall::TurnsStop);
+        let inside = stalled_view_adopted_behind_a_pause(pause_us, row, false, false);
+        assert!(
+            matches!(inside.exit, Exit::Retire(_)),
+            "{mark:?}: a listing requested less than the hold ahead of the view's read is judged: {inside:?}"
+        );
+        let row = (LISTING_HOLD_US, mark, Stall::TurnsStop);
         let row = stalled_view_adopted_behind_a_pause(pause_us, row, false, false);
         assert_eq!(
             (row.exit, row.cause, row.stalled_views_listing),
             (Exit::Stopped, None, Enumeration::Unlisted),
-            "{mark:?}: the view lands the hold behind the sample that the listing's deadline was judged at"
+            "{mark:?}: the view's read lands the hold behind the listing's request"
         );
     }
 }
 
 #[test]
 fn a_stalled_view_that_reads_an_ended_entry_retires_nothing_at_any_age() {
-    for (stall, age_us) in STALLS
-        .into_iter()
-        .flat_map(|stall| [(stall, TEST_HOLD_US - 1), (stall, DETACH_SETTLE_US)])
-    {
+    for (stall, age_us) in STALLS.into_iter().flat_map(|stall| {
+        [
+            (stall, HOLD_LESS_A_DEADLINE_US - 1),
+            (stall, DETACH_SETTLE_US),
+        ]
+    }) {
         let row = stalled_view(age_us, GoneMark::AfterTheRead, stall, false, false);
-        let listing = match age_us < TEST_HOLD_US {
+        let listing = match age_us < HOLD_LESS_A_DEADLINE_US {
             true => Enumeration::Matches,
             false => Enumeration::Unlisted,
         };
@@ -965,10 +970,12 @@ fn an_instance_that_lists_again_behind_a_stalled_view_retires_the_owner_at_the_v
 
 #[test]
 fn a_later_tenure_s_bump_inside_the_stall_ends_the_incarnation_deposed() {
-    for (stall, age_us) in STALLS
-        .into_iter()
-        .flat_map(|stall| [(stall, TEST_HOLD_US - 1), (stall, DETACH_SETTLE_US)])
-    {
+    for (stall, age_us) in STALLS.into_iter().flat_map(|stall| {
+        [
+            (stall, HOLD_LESS_A_DEADLINE_US - 1),
+            (stall, DETACH_SETTLE_US),
+        ]
+    }) {
         let row = stalled_view(age_us, GoneMark::Never, stall, false, true);
         assert_eq!(row.exit, Exit::Deposed, "{stall:?} at {age_us}");
     }
@@ -1960,7 +1967,7 @@ fn viewed_across_a_fault(planted: bool) {
                     _ => {}
                 }
                 if phase == 2 {
-                    while duties.lane.inline_mut().release() {}
+                    duties.lane.inline_mut().release_all();
                 }
                 let exit = duties.turn(owner, now);
                 if phase == 2 && duties.viewing.is_none() {
@@ -2023,7 +2030,7 @@ fn a_recorded_holder_reruns_on_a_naming_view_whose_snapshot_holds_no_report() {
                     _ => {}
                 }
                 if phase == 3 {
-                    while duties.lane.inline_mut().release() {}
+                    duties.lane.inline_mut().release_all();
                 }
                 exit
             },
