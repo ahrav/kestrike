@@ -120,7 +120,7 @@ use crate::{Kept, forget_payload};
 mod launch;
 
 use launch::paused;
-pub use launch::{Launch, Launched, signals_sent};
+pub use launch::{Launch, Launched, SETUP, signals_sent};
 
 /// The supervisor calls a `Start` with the child's finished [`Launch`]. A
 /// crate-specific `Start` holds the crate's resources across one call of

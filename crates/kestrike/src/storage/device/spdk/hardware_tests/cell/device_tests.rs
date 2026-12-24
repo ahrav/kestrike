@@ -7396,12 +7396,12 @@ fn a_walk_whose_admitted_directory_s_name_and_descriptor_take_another_directory_
  {
     use std::os::fd::AsRawFd;
     let rows = [
-        (Walked::Removal, "state/deeper/target"),
-        (Walked::Removal, "state"),
-        (Walked::Creation, "fresh/below/last"),
-        (Walked::Cleanup, ""),
+        (Walked::Removal, "state/deeper/target", Some("deeper")),
+        (Walked::Removal, "state", None),
+        (Walked::Creation, "fresh/below/last", Some("below")),
+        (Walked::Cleanup, "", None),
     ];
-    for (walked, below) in rows {
+    for (walked, below, third) in rows {
         let row = format!("{walked:?} of {below:?}");
         let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
         let (root, held) = (scratch.path().to_owned(), scratch.anchored());
@@ -7467,13 +7467,8 @@ fn a_walk_whose_admitted_directory_s_name_and_descriptor_take_another_directory_
         };
         let entered = ["beside", "deeper", "below"].into_iter().find(read);
         let entered = entered.unwrap_or_else(|| panic!("the directory of the third read, {row}"));
-        let named = match (walked, below) {
-            (Walked::Removal, "state/deeper/target") => Some("deeper"),
-            (Walked::Creation, _) => Some("below"),
-            _ => None,
-        };
-        let third = named.is_none_or(|named| named == entered);
-        assert!(third, "the third read is of {entered:?}, {row}");
+        let named = third.is_none_or(|third| third == entered);
+        assert!(named, "the third read is of {entered:?}, {row}");
         let another = "the descriptor names another directory than the one admitted";
         let traded = format!("the admitted directory {name:?}: {another}");
         let line = match walked {
@@ -7505,15 +7500,15 @@ fn a_walk_whose_admitted_directory_s_name_reads_as_a_mount_point_or_moves_behind
  {
     use std::os::fd::AsRawFd;
     let walks = [
-        (Walked::Removal, "state/deeper/target"),
-        (Walked::Removal, "state"),
-        (Walked::Creation, "fresh/below/last"),
-        (Walked::Cleanup, ""),
+        (Walked::Removal, "state/deeper/target", Some("deeper")),
+        (Walked::Removal, "state", None),
+        (Walked::Creation, "fresh/below/last", Some("below")),
+        (Walked::Cleanup, "", None),
     ];
     let rows = walks
         .into_iter()
         .flat_map(|walk| [(walk, true), (walk, false)]);
-    for ((walked, below), bound) in rows {
+    for ((walked, below, third), bound) in rows {
         let row = format!("{walked:?} of {below:?}, a mount at the name: {bound}");
         let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
         let (root, held) = (scratch.path().to_owned(), scratch.anchored());
@@ -7582,13 +7577,8 @@ fn a_walk_whose_admitted_directory_s_name_reads_as_a_mount_point_or_moves_behind
         };
         let entered = ["beside", "deeper", "below"].into_iter().find(read);
         let entered = entered.unwrap_or_else(|| panic!("the directory of the third read, {row}"));
-        let named = match (walked, below) {
-            (Walked::Removal, "state/deeper/target") => Some("deeper"),
-            (Walked::Creation, _) => Some("below"),
-            _ => None,
-        };
-        let third = named.is_none_or(|named| named == entered);
-        assert!(third, "the third read is of {entered:?}, {row}");
+        let named = third.is_none_or(|third| third == entered);
+        assert!(named, "the third read is of {entered:?}, {row}");
         let why = match bound {
             true => "a file system boundary, a mount point",
             false => "the name holds another entry than the opened directory",

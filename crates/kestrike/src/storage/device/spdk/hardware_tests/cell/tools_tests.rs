@@ -310,13 +310,33 @@ fn this_process_reaps() {
 /// After spawning a one-case child, a helper of this file waits up to `CHILD_WAIT` for it to exit.
 pub(crate) const CHILD_WAIT: Duration = Duration::from_secs(60);
 
-const LAUNCH: Duration = Duration::from_secs(60);
-const REAP: Duration = Duration::from_secs(5);
 const SLACK: Duration = Duration::from_secs(15);
 
-/// `outlasting` budgets time for a starter to spawn its child, wait up to `wait` for it to exit, and still have time to kill it, reap it, and drain its pipes.
+/// The starter's timeout exceeds the combined `crate::exact_child` bounds for launch, the `wait` for exit, forced termination and reaping, and both pipe drains by `SLACK`.
 pub(crate) fn outlasting(wait: Duration) -> Duration {
-    SLACK + LAUNCH + wait + REAP + crate::exact_child::DRAINS
+    use crate::exact_child::{DRAINS, GRACE, SETUP};
+    SLACK + SETUP + wait + GRACE + DRAINS
+}
+
+pub(super) fn waitable(
+    kind: libc::idtype_t,
+    id: libc::id_t,
+    more: libc::c_int,
+) -> (libc::c_int, Option<i32>) {
+    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT | more;
+    // SAFETY: `info` provides writable storage for one `siginfo_t`. `WNOHANG` makes `waitid` return immediately, and `WNOWAIT` leaves an exited child waitable.
+    let waited = unsafe { libc::waitid(kind, id, info.as_mut_ptr(), options) };
+    let error = io::Error::last_os_error().raw_os_error();
+    (waited, error.filter(|_| waited == -1))
+}
+
+/// The child detects the starter's exit by polling its parent process ID.
+fn stalled(starter: u32, most: Duration) {
+    let began = Instant::now();
+    while began.elapsed() < most && std::os::unix::process::parent_id() == starter {
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Runs `body` as case `id` in a one-case child of the test executable, which this process reaps.
@@ -783,14 +803,21 @@ fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status
 
 #[test]
 fn a_starter_s_limit_covers_its_child_s_launch_its_wait_the_reap_and_both_pipe_drains() {
+    use crate::exact_child::{DRAINS, GRACE, SETUP};
     for wait_s in [2, 5, 60] {
-        let bounds = Duration::from_secs(60 + wait_s + 5 + 2 * 5);
-        let limit = outlasting(Duration::from_secs(wait_s));
+        let wait = Duration::from_secs(wait_s);
+        let (bounds, limit) = (SETUP + wait + GRACE + DRAINS, outlasting(wait));
         assert!(
             limit > bounds,
             "a wait of {wait_s} s: {limit:?} against {bounds:?}"
         );
     }
+    let today = [SETUP, GRACE, DRAINS];
+    let read = [60, 5, 2 * 5].map(Duration::from_secs);
+    assert_eq!(
+        today, read,
+        "the supervisor's launch, reap and drain bounds"
+    );
 }
 
 const STALLS: &str = "KESTRIKE_CELL_CASE_STALLS";
@@ -803,8 +830,9 @@ fn a_starter_whose_one_case_child_stalls_ends_and_reaps_it_inside_a_limit_that_o
     );
     const WAIT: Duration = Duration::from_secs(5);
     if crate::exact_child::is_child(NAME) {
+        let starter = std::os::unix::process::parent_id();
         crate::exact_child::report(&crate::exact_child::entered(NAME));
-        return std::thread::sleep(4 * outlasting(WAIT));
+        return stalled(starter, 4 * outlasting(WAIT));
     }
     if std::env::var_os(STALLS).is_some() {
         this_process_reaps();
@@ -814,13 +842,8 @@ fn a_starter_whose_one_case_child_stalls_ends_and_reaps_it_inside_a_limit_that_o
             |outcome: &String| outcome.starts_with("stalled\n") && outcome.contains(&entry);
         let stalled = ended.as_ref().is_err_and(stalled);
         assert!(stalled, "the supervisor's outcome: {ended:?}");
-        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-        let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-        // SAFETY: `info` provides writable storage for one `siginfo_t`. `WNOHANG` makes `waitid` return immediately, and `WNOWAIT` leaves an exited child waitable.
-        let waited = unsafe { libc::waitid(libc::P_ALL, 0, info.as_mut_ptr(), options) };
-        let error = io::Error::last_os_error().raw_os_error();
         let none = (-1, Some(libc::ECHILD));
-        return assert_eq!((waited, error), none, "the starter's children");
+        return assert_eq!(waitable(libc::P_ALL, 0, 0), none, "the starter's children");
     }
     assert_eq!(children_awaited(), Ok(()));
     let scratch = Scratch::new();
@@ -832,6 +855,52 @@ fn a_starter_whose_one_case_child_stalls_ends_and_reaps_it_inside_a_limit_that_o
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
     let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
     assert!(passed, "{status:?}\n{printed}\n{said}");
+}
+
+#[test]
+fn a_stalled_child_ends_once_the_process_that_started_it_has_ended() {
+    use std::io::BufRead;
+    const NAME: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::",
+        "a_stalled_child_ends_once_the_process_that_started_it_has_ended",
+    );
+    const ABANDONED: &str = "KESTRIKE_CELL_CASE_ABANDONED";
+    const STALLS_UNDER: &str = "the child read its starter's process ID";
+    const ENDED: &str = "the stalled child ended behind its starter";
+    match std::env::var(ABANDONED).ok().as_deref() {
+        Some("child") => {
+            let starter = std::os::unix::process::parent_id();
+            eprintln!("{STALLS_UNDER}");
+            stalled(starter, Duration::from_secs(30));
+            return crate::exact_child::report(ENDED);
+        }
+        Some(_) => {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", NAME, "--nocapture", "--test-threads=1"]);
+            child.env(ABANDONED, "child").stdin(Stdio::null());
+            child.stderr(Stdio::piped());
+            let mut quiet = super::binding::spawn_quiet();
+            let spawned = super::binding::spawned(&mut quiet, child.stdout(Stdio::inherit()));
+            drop(quiet);
+            let erred = spawned.unwrap().stderr.take().unwrap();
+            let mut entered = String::new();
+            let read = io::BufReader::new(erred).read_line(&mut entered);
+            assert!(read.is_ok() && entered.trim_end() == STALLS_UNDER);
+            std::process::exit(0);
+        }
+        None => {}
+    }
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let said = scratch.path().join("stderr");
+    let mut starter = launcher(NAME, &said);
+    starter.arg("--nocapture").env(ABANDONED, "starter");
+    let limit = Duration::from_secs(10);
+    let ran = super::units_tests::ran_within(NAME, starter, true, limit);
+    let said = error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    let ended = status.success() && printed.contains(ENDED);
+    assert!(ended, "{status:?}\n{printed}\n{said}");
 }
 
 #[test]
@@ -1705,16 +1774,16 @@ fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
 }
 
 /// `Scripted` answers each `try_wait` from `waits` and records every call, with the bound of each pause in `pauses`. `refused` is the error number of its kill and `lost` that of its blocking wait; `None` lets the call succeed.
-struct Scripted {
+pub(super) struct Scripted {
     waits: std::collections::VecDeque<io::Result<Option<ExitStatus>>>,
     calls: Vec<&'static str>,
     pauses: Vec<Duration>,
-    refused: Option<i32>,
+    pub(super) refused: Option<i32>,
     lost: Option<i32>,
 }
 
 impl Scripted {
-    fn new(waits: impl IntoIterator<Item = io::Result<Option<ExitStatus>>>) -> Self {
+    pub(super) fn new(waits: impl IntoIterator<Item = io::Result<Option<ExitStatus>>>) -> Self {
         Self {
             waits: waits.into_iter().collect(),
             calls: Vec::new(),
@@ -1910,7 +1979,10 @@ fn a_read_that_sleeps_holds_neither_the_clock_nor_the_kill_of_its_capture() {
 }
 
 /// `Traced` writes each call on its child into a trace that the case's output and clock write into as well.
-struct Traced<'t>(Scripted, &'t std::cell::RefCell<Vec<&'static str>>);
+pub(super) struct Traced<'t>(
+    pub(super) Scripted,
+    pub(super) &'t std::cell::RefCell<Vec<&'static str>>,
+);
 
 impl Watched for Traced<'_> {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
