@@ -124,6 +124,8 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "`the version text: <error>`: standard output refused the answer to `--version` or `-V`; exit 1.",
         "`this build recorded no source revision: its build command gave no KESTRIKE_SOURCE_REVISION`: the answer to `--version` or `-V` of a build that recorded none, behind the answer's lines on standard output; exit 1.",
         "A bind run under a file size limit below its mappings record's size, with `SIGXFSZ` at its default action and unblocked on the thread that runs the bind, ends by that signal at its `mappings` step, before any driver write, and leaves no `mappings.tmp` in the state directory: the record's bytes go to a file with no name, which takes that name only once they are whole and synced; with the signal blocked or ignored, the write fails and the bind exits 1 at that step.",
+        "The act is the escalation, which RB-bind-volume step 3 states for a bind of an `ebs` volume: a bind takes the ENI only while no class holds an entry, and what keeps a network service from writing the routes and the rule again is not yet shown.",
+        "A remedy names no removal of a record by hand, of a route or of a rule, and no change of an entry another user could have written",
     ];
     let state_dir: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     for help in ["--help", "-h"] {
@@ -158,6 +160,10 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
                 assert!(prose.contains(rule), "{args:?}: {rule}");
             }
             assert!(!stdout.contains("Identity(Unverifiable"), "{args:?}");
+            assert!(
+                !prose.contains("Remove those routes and rules before binding"),
+                "{args:?}"
+            );
             assert_eq!(
                 stdout.matches("[--other-state-dir <dir>]...").count(),
                 2,
@@ -183,6 +189,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
             stderr.starts_with("kestrike-bind: unknown argument --bogus; give --wc-manifest"),
             "{help}: {stderr}"
         );
+        assert_usage_lines(&stderr);
         assert!(!state.exists(), "{help} created the state directory");
     }
     let serial = run(&[
@@ -199,6 +206,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         stderr.starts_with("kestrike-bind: choose one action; give --wc-manifest"),
         "{stderr}"
     );
+    assert_usage_lines(&stderr);
     let valued = run(&[
         state_dir[0],
         state_dir[1],
@@ -411,6 +419,10 @@ fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_r
 #[track_caller]
 fn assert_usage_lines(stderr: &str) {
     let lines: Vec<&str> = stderr.lines().collect();
+    assert!(
+        lines[0].ends_with("; --help prints the usage and requirements"),
+        "the usage line names --help: {stderr}"
+    );
     match lines[0].starts_with("kestrike-bind: choose one action; give --wc-manifest") {
         true => {
             assert_eq!(lines.len(), 3, "{stderr}");
@@ -654,6 +666,7 @@ fn a_refused_cause_or_remedy_line_keeps_the_exit_status() {
     let stderr = String::from_utf8_lossy(&taken.stderr);
     assert_eq!(taken.status.code(), Some(2), "{stderr}");
     let lines: Vec<&str> = stderr.lines().collect();
+    assert_usage_lines(&stderr);
     assert_eq!(
         lines.len(),
         3,
@@ -825,6 +838,7 @@ fn a_usage_refusal_exits_2_over_a_stream_that_refuses_every_write() {
                         ),
                         "{what}: standard error takes the usage line: {stderr}"
                     );
+                    assert_usage_lines(&stderr);
                 }
                 Refused::Errors => assert!(run.stdout.is_empty(), "{what}"),
             }
@@ -1005,11 +1019,6 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
             "{case:?}: {stderr}"
         );
         assert_usage_lines(&stderr);
-        let usage = stderr.lines().next().unwrap_or_default();
-        assert!(
-            usage.ends_with("; --help prints the usage and requirements"),
-            "{case:?}: the usage line names --help: {usage}"
-        );
         assert!(!state.exists(), "{case:?} created the state directory");
     }
     let _ = fs::remove_dir_all(&dir);
