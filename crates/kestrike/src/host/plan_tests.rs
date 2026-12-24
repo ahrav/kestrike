@@ -1,13 +1,16 @@
 //! The plan over a configuration built in place: its storage initializes on a heap platform, each refusal
 //! names the keys its constructor was handed, and the vetting step judges the records of a simulated store.
 
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use super::{DEPTH, Plan, Refused, SUFFIX};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::fresh::tests::volume_record;
-use crate::failover::records::{CoveragePage, MAX_ROOT_UNIT, MIN_SLOTS, VolumeRecord, delta_blocks};
+use crate::failover::records::{
+    CoveragePage, MAX_ROOT_UNIT, MIN_SLOTS, ShardRecord, VolumeRecord, delta_blocks,
+};
 use crate::host::HostGate;
 use crate::host::config::{Client, Config, RESERVATION_COMMANDS};
 use crate::host::duties::Periods;
@@ -256,16 +259,16 @@ fn fitting(plan: &Plan) -> VolumeRecord {
     }
 }
 
-/// The requests `store` received for the first `pages` coverage pages of the shard.
-fn page_requests(store: &Shared, pages: u16) -> u64 {
+/// The requests `store` received for each of the first `pages` coverage pages of the shard, in page order.
+fn page_requests(store: &Shared, pages: u16) -> Vec<u64> {
     let store = store.0.borrow();
     let requests = (0..pages).map(|page| store.requests(&Key::Page(shard(), page)));
-    requests.sum()
+    requests.collect()
 }
 
 /// The vetting step passes records that fit the plan and reads each coverage page of the shard once, with no
-/// write; it refuses a volume record of another layout ahead of every page read, a page the store fails as
-/// unavailable, with the store's words, and a page that reads saturated.
+/// write; it refuses a volume record of another layout ahead of every page read, a page one byte above the
+/// shard's cap, a page the store fails as unavailable, with the store's words, and a page that reads saturated.
 #[test]
 fn the_vetting_step_reads_each_page_once_and_refuses_records_that_do_not_fit() {
     let plan = planned(&configured()).unwrap();
@@ -274,8 +277,8 @@ fn the_vetting_step_reads_each_page_once_and_refuses_records_that_do_not_fit() {
     let mut owner = client(&store);
     let (before, written) = (page_requests(&store, pages), store.0.borrow().received());
     assert_eq!(plan.vet(&mut owner, &fitting(&plan), &shard_record), Ok(()));
-    let read = page_requests(&store, pages) - before;
-    assert_eq!(read, u64::from(pages), "one read a page");
+    let once: Vec<u64> = before.iter().map(|requests| requests + 1).collect();
+    assert_eq!(page_requests(&store, pages), once, "one read a page");
     assert_eq!(store.0.borrow().received(), written, "no write");
 
     let other = VolumeRecord {
@@ -290,6 +293,17 @@ fn the_vetting_step_reads_each_page_once_and_refuses_records_that_do_not_fit() {
     let words = "the volume record holds another layout than the plan's";
     assert_eq!(refused, Err(words.to_owned()));
     assert_eq!(page_requests(&store, pages), before, "no page is read");
+
+    // An empty page encodes to 19 bytes: its magic, version, fence, flag and entry length. A cap of 19 bytes
+    // holds it, and a cap of 18 refuses the first page with its length and the cap.
+    let capped = |cap| ShardRecord {
+        page_cap: NonZeroU32::new(cap).unwrap(),
+        ..shard_record
+    };
+    assert_eq!(plan.vet(&mut owner, &fitting(&plan), &capped(19)), Ok(()));
+    let refused = plan.vet(&mut owner, &fitting(&plan), &capped(18));
+    let words = "coverage page 0 holds 19 bytes of a 18-byte cap, saturated false";
+    assert_eq!(refused, Err(words.to_owned()));
 
     store.schedule(Arm::Unavailable);
     let refused = plan.vet(&mut owner, &fitting(&plan), &shard_record);
