@@ -1710,7 +1710,11 @@ guest_inputs() {
 qemu() {
   local code=0 record install executable overlay initrd envelope size bound reference refused
   rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
-    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt}
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,receipt.json,credit.json}
+  [[ -L $EVIDENCE/guest || ! -d $EVIDENCE/guest ]] || ! mountpoint -q -- "$EVIDENCE/guest" \
+    || fail "the old guest output is a mount point: $EVIDENCE/guest"
+  rm -rf --one-file-system --preserve-root=all -- "$EVIDENCE/guest" \
+    || fail "the old guest output holds an entry the lane could not remove: $EVIDENCE/guest"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
@@ -1773,8 +1777,7 @@ qemu() {
   { printf 'KESTRIKE_GUEST_INPUTS=%q ' "$KESTRIKE_GUEST_INPUTS"; printf '%q ' "${RUN[@]}"; printf '\n'; } > "$EVIDENCE/replay.txt"
   # The harness bounds its own run, so the wrapper allows it one more minute; a refused input leaves the
   # artifacts directory empty, with the harness's reason in guest.txt.
-  rm -rf "$EVIDENCE/guest"
-  mkdir -p "$EVIDENCE/guest"
+  mkdir "$EVIDENCE/guest"
   deadline "$((QEMU_RUN_MINUTES + 1))m" "${RUN[@]}" > "$EVIDENCE/guest.txt" 2>&1 || code=$?
   [ "$code" -ne 127 ] && [ "$code" -ne 126 ] || fail "the guest-binder tool did not build for the guest run; see guest.txt"
   # The harness exits 5 for an interruption and 6 for its run deadline; both are the lane's timeout.

@@ -2,6 +2,7 @@
 //! exit and the evidence of a lane that fails ahead of the lock check behind the dispatch.
 
 use std::path::Path;
+use std::process::Command;
 
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::executable;
@@ -159,4 +160,122 @@ fn a_readonly_function_named_printf_leaves_the_head_s_refusal_at_status_2() {
         !lane.path("evidence").exists(),
         "the lane made its evidence"
     );
+}
+
+const QEMU_RECORDS: [&str; 14] = [
+    "exit.txt",
+    "failure.txt",
+    "pins.txt",
+    "list.txt",
+    "ignored.txt",
+    "selection.json",
+    "qualified.json",
+    "replay.txt",
+    "run.txt",
+    "report.json",
+    "guest.json",
+    "native-archive-rows.txt",
+    "receipt.json",
+    "credit.json",
+];
+
+const EARLIER: &str = "an earlier attempt\n";
+
+fn seeded(lane: &Lane, relative: &str) {
+    let (parent, name) = lane
+        .tree()
+        .parent(Path::new(relative), true)
+        .expect("the seed's directory is made");
+    parent
+        .create(&name, EARLIER.as_bytes())
+        .expect("the seed is created");
+}
+
+fn qemu(lane: &Lane, program: &str, words: &[&str]) -> Command {
+    let mut command = lane.command(program);
+    command
+        .args(words)
+        .current_dir(top())
+        .env_remove("KESTRIKE_GUEST_INPUTS");
+    command
+}
+
+#[test]
+fn a_qemu_attempt_that_ends_at_its_inputs_holds_no_record_or_guest_output_of_an_earlier_attempt() {
+    let lane = Lane::new();
+    for name in QEMU_RECORDS {
+        seeded(&lane, &format!("evidence/{name}"));
+    }
+    seeded(&lane, "evidence/guest/run/guest.json");
+    seeded(&lane, "evidence/toolchains.txt");
+    let step = lane.run(qemu(&lane, "bash", &[SCRIPT, "qemu"]));
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "KESTRIKE_GUEST_INPUTS is unset; the platform owner provisions the guest inputs file\n"
+    );
+    let gone = QEMU_RECORDS.iter().filter(|name| **name != "failure.txt");
+    for name in gone.chain(&["guest"]) {
+        let path = lane.path(&format!("evidence/{name}"));
+        let stands = path.try_exists().expect("the entry's name is looked up");
+        assert!(!stands, "{name} of the earlier attempt stands");
+    }
+    assert_eq!(lane.read("evidence/toolchains.txt"), EARLIER);
+}
+
+#[test]
+fn a_qemu_attempt_keeps_the_entries_of_a_mount_at_or_under_its_old_guest_output() {
+    let unshared = ["--user", "--map-root-user", "--mount"];
+    let probe = Lane::new();
+    let made = probe.run(qemu(
+        &probe,
+        "unshare",
+        &[&unshared[..], &["true"]].concat(),
+    ));
+    if made.code != Some(0) {
+        eprintln!("not run: `unshare` makes no user and mount namespace here: {made:?}");
+        return;
+    }
+    let script = "mount -t tmpfs tmpfs \"$HELD\" || exit 97\n\
+                  : > \"$HELD/kept\" || exit 97\n\
+                  code=0\n\
+                  bash scripts/rust-lane.sh qemu > /dev/null || code=$?\n\
+                  [ -e \"$HELD/kept\" ] && echo \"kept $code\" || echo \"lost $code\"\n";
+    for (held, answer, refusal) in [
+        (
+            "evidence/guest",
+            None,
+            "the old guest output is a mount point: ",
+        ),
+        (
+            "evidence/guest",
+            Some("#!/usr/bin/env bash\nexit 1\n"),
+            "the old guest output holds an entry the lane could not remove: ",
+        ),
+        (
+            "evidence/guest/held",
+            None,
+            "the old guest output holds an entry the lane could not remove: ",
+        ),
+    ] {
+        let lane = Lane::new();
+        seeded(&lane, &format!("{held}/earlier"));
+        if let Some(stand_in) = answer {
+            executable(&lane.bin().join("mountpoint"), stand_in);
+        }
+        let mut command = qemu(
+            &lane,
+            "unshare",
+            &[&unshared[..], &["bash", "-c", script]].concat(),
+        );
+        command.env("HELD", lane.path(held));
+        let step = lane.run(command);
+        assert_eq!(step.stdout, "kept 1\n", "{held} {answer:?}: {step:?}");
+        let guest = lane.path("evidence/guest");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            format!("{refusal}{}\n", guest.display()),
+            "{held} {answer:?}: {step:?}"
+        );
+    }
 }
