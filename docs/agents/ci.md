@@ -1721,6 +1721,12 @@ when the step's test selection or the nightly pin changes.
   the 18 standbys reach cases of a planned transfer past a root's prefix,
   which took 187 case-seconds at four workers four at a time on that host
   under those builds,
+  the 251 standbys cases that check the model whose end writes the shard
+  record back, which took 4,869 case-seconds at eight workers, two at a time,
+  on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0, Apalache 0.62.1
+  and that host's aarch64 builds of Temurin 21.0.12.1 and Node.js v24.22.3,
+  beside the same 251 cases of the model before that write-back, which ran at
+  once with them in the same way and took 4,734, one run of each,
   the three standbys cases of the fresh contender's order, which took 22
   case-seconds one case at a time on that host under those builds with
   Node.js v24.22.3, beside other checks,
@@ -5386,7 +5392,13 @@ files of other case modules that select no row, a `mod.rs` as its directory,
 with the paths that the row's sentence above names. It fails where the two
 differ and where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
-`crate::` path does not. The library's
+`crate::` path does not. A helper that a game-day case takes from another
+case module selects no row for the game-day cases: they take their limit
+helper from `crates/kestrike-tools/tests/limit_support.rs`, their limited
+start from `crates/kestrike-tools/tests/pre_push_checks/file_size.rs`, the
+checked scratch helper from `crates/kestrike-tools/tests/paths/` and their
+scratch root from `crates/kestrike-tools/tests/scratch_support.rs`. Run the
+game-day row's command by hand for changes to these helpers. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers
 from `crates/kestrike-tools/tests/restart/` and
 `crates/kestrike-tools/tests/stand_in/` and shared token code from
@@ -6311,16 +6323,30 @@ pull request that cites a mutation report, follow
   before the next merge that touches the same Cargo package. Start the tool
   from the checkout's top: its working directory is the tree it records, and
   its record goes under `target/reproduce` of that directory unless
-  `--artifacts` names another. In the PR, cite
+  `--artifacts` names another. A start in a directory below the top ends as
+  `rejected input: DIRECTORY is not the top level of its repository, TOP`
+  and makes no directory. In the PR, cite
   the run's result line and, from its `artifact.json`, each of these members
   that the record holds: the `revision` with the `dirty` mark and whether
   `untracked` is empty, the `release:` line of `toolchain.rustc`, the
   recorded `environment`, `attempts_requested`, `lane` and the executable's
-  `sha256`. A run that ends ahead of a step leaves that step's members out,
-  as a failed build leaves out the executable's. Cite neither the record's
-  path nor a value, the result line's among them, that names the host, the
-  checkout's place or a user's directory, as `host.uname`,
-  `executable.path` and `package_root` do; a lane's own setting, such as
+  `sha256`. The tool takes that `sha256` behind its build and again behind
+  its last start of the executable, which it starts by its path for both
+  listings and each attempt. Where the second reading differs, the run ends
+  as `rejected input` and names both digests, so a verdict of the listings
+  and attempts stands beside the digest of the bytes found at that path at
+  both readings. A file that another build replaced and then restored
+  between the readings passes: start no other Cargo command on the run's
+  Cargo target directory until the run has ended. A run that ends ahead of a step leaves that step's members out,
+  as a failed build leaves out the executable's. The record names no host:
+  its `host` holds the machine's architecture, the kernel's release, the
+  count of processors online and the CPU model, and it spells
+  `package_root`, `executable.path` and the first word of each recorded
+  `command` from the tree's top where the path lies below it and by its
+  last name otherwise. Cite neither the record's own path nor a value that
+  names the checkout's place or a user's directory, as the result line does
+  where a refusal quotes a path and as a recorded `environment` value or a
+  failed probe's words can; a lane's own setting, such as
   the `SPDK_PKG_CONFIG_PATH` below, is cited as set. The result line is the
   tool's verdict: `not reproduced in N attempts` means that N attempts
   passed, and `reproduced: reproduced on attempt K` means that the case
@@ -6344,24 +6370,21 @@ pull request that cites a mutation report, follow
   build holds and that fails under the lane's variables alone, and
   `rejected input` for a case that only a lane's cfg compiles, as
   `--cfg protocol_contract` and `--cfg loom` do; neither is evidence about
-  the failure. `--target` takes `lib` or an
+  the failure. A case that failed in the workspace lane's suite,
+  `cargo test --locked --workspace`, is run with `--workspace`: the tool then
+  builds the target over every package of the workspace, so the case's
+  package has the features that the workspace's members ask of it, as the
+  suite built it. A case that failed in a step or a lane that tests one
+  package, as `cargo test -p` does, is run without the option, in the build
+  of that one package. `--target` takes `lib` or an
   integration test. A case of a binary's own unit tests, which the inventory
   lists under a target such as `campaign`, `source_anchors` or
-  `kestrike_bind`, reads `build failure: the build exited 101` there; run it
-  by `cargo test -p NAME --bin BIN -- --exact CASE`, with BIN Cargo's name of
-  the binary, as `source-anchors` or `kestrike-bind`, and with
-  `--include-ignored` behind the case for an ignored one. Such a run is an
-  attempt only where its summary counts one case passed or failed, since a
-  filter that selects no case exits 0 too; cite its command, the count of
-  runs and each run's summary line, with the revision, whether the tree was
-  clean, the `release:` line of `rustc -vV` under the run's toolchain and the
-  lane's variables that were set, under the same bar on a host's values. The
-  command is a reproduction by hand and no recipe of a quarantine row: the
-  quarantine lane runs a `reproduce-test` recipe alone, and one that names a
-  binary's target ends in that build failure, so either turns the lane red,
-  and such a case takes no `flaky-quarantine` row until the tool builds a
-  binary's target. Set the failing lane's compiler and environment ahead of
-  either command:
+  `kestrike_bind`, is run with `--bin BIN` in the place of `--target`, with
+  BIN Cargo's name of the binary, as `source-anchors` or `kestrike-bind`;
+  `--target` with such a name reads `build failure: the build exited 101`.
+  The tool's `--registry-key` names the target of a `--bin` run as the
+  registry does, BIN with each `-` as `_`. Set the failing lane's compiler
+  and environment ahead of the command:
   `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
   to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults

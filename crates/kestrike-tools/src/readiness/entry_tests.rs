@@ -2468,6 +2468,26 @@ fn a_plain_verified_entry_whose_paths_leave_out_a_step_heading_is_refused() {
     assert_eq!(stepped(plain, &[], &labels, titled, true), Ok(false));
 }
 
+#[test]
+fn a_path_names_the_step_heading_whose_anchor_an_explicit_anchor_of_the_page_repeats() {
+    let planted = planted();
+    let left = |steps: &str| {
+        Err(Refusal::refused(Text::from(format!(
+            "malformed runbook index: runbook RB-hold-device reads VERIFIED and its paths leave \
+             out the steps {steps} of docs/runbooks/failover/hold-device.md: a rehearsal that \
+             leaves a step unexercised records VERIFIED WITH LIMITATIONS"
+        ))))
+    };
+    let stepped = |more: &[&str], steps| stepped(&planted, "VERIFIED", &[], more, steps, true);
+    let repeated = "\n<a id=\"step-2-act\"></a>\n\n### Step 1: Read\n\n### Step 2: Act\n";
+    assert_eq!(stepped(&["step-1-read", "step-2-act"], repeated), Ok(false));
+    assert_eq!(stepped(&["step-1-read"], repeated), left("['step-2-act']"));
+    let alone = "\n<a id=\"step-2-act\"></a>\n\n### Step 1: Read\n\n### Step 2: Close\n";
+    let close = left("['step-2-close']");
+    assert_eq!(stepped(&["step-1-read", "step-2-act"], alone), close);
+    assert_eq!(stepped(&["step-1-read", "step-2-close"], alone), Ok(false));
+}
+
 /// `held` is the refusal of the plain `VERIFIED` entry of [`stepped`] over a page whose line
 /// `number`, counted from 1, looks like a step heading and is none; `line` is that line's text as
 /// the refusal quotes it.

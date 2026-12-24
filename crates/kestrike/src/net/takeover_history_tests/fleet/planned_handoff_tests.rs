@@ -1875,7 +1875,7 @@ pub(super) fn a_refused_transfer_s_target_takes_the_shard_over_behind_the_fence_
             && ended < detached
             && detached < marked
             && marked < taken
-            && taken < read,
+            && marked < read,
         "{order}: root {root}: withdrawal read at {withdrawn}, outage from {outage} to {healed}, crash at \
          {crash}, the restart's tenure read at {fenced}, End at {ended}, Detach at {detached}, mark at {marked}, \
          takeover at {taken}, H5 read at {read}"

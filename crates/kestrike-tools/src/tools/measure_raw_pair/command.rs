@@ -381,6 +381,7 @@ of the cap. It holds none of the counts by record size that the bound on a throu
 line that a bound withholds is named with its counts or its slot times on standard error alone. FILE is
 synced ahead of the
 lines.
+A workload file that holds the member composition is refused, also where its two shares are 0.
 A workload file is read up to 1 MiB, and one whose open part, requests_per_second times steady_s, holds more
 than 33554432 rows is refused: a part of a raw samples file holds no more. A workload whose tape holds more
 than 33554432 rows in a section is refused as well: requests_per_second times the longer of steady_s and

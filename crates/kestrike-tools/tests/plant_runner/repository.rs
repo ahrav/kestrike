@@ -351,7 +351,12 @@ impl Repository {
 
     /// `prepare` runs the checks for `call`.
     pub fn prepare(&self, call: &Call) -> Outcome {
-        prepare(&call.args, call.env.clone(), Ok(call.here.clone()))
+        prepare(
+            &self.top,
+            &call.args,
+            call.env.clone(),
+            Ok(call.here.clone()),
+        )
     }
 
     /// `refused` runs the checks for `call`, which must stop, and returns the stop as `rejected: REASON`,

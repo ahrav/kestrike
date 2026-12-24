@@ -302,3 +302,40 @@ fn a_manifest_path_that_names_a_fifo_a_directory_or_a_device_is_refused_as_file_
          reader's thread returned within ten seconds of a writer's first open of the FIFO)"
     );
 }
+
+#[test]
+fn a_manifest_replaced_behind_its_pin_is_judged_and_read_as_the_pinned_file() {
+    use super::held_directory::PINNED;
+    let fixture = Fixture::new(4096);
+    fixture.file(
+        "etc/wc/manifest",
+        "kernel=pinned\nconfig_sha256=c\npatch=p\n",
+    );
+    fixture.file("etc/wc/other", "kernel=other\nconfig_sha256=c\npatch=p\n");
+    let (file, other) = (
+        fixture.root.join("etc/wc/manifest"),
+        fixture.root.join("etc/wc/other"),
+    );
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("the test owns the file");
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o666)).expect("the test owns the file");
+    let owner = fs::metadata(&file).expect("the file exists").uid();
+    let (from, to) = (other.clone(), file.clone());
+    PINNED.set(Some(Box::new(move || {
+        fs::rename(&from, &to).expect("a rename in the fixture's tree");
+    })));
+    let read = WcManifest::read(&file).map(|manifest| manifest.kernel);
+    let renamed = PINNED.take().is_none();
+    let named = WcManifest::read(&file).map(|manifest| manifest.kernel);
+    drop(fixture);
+    let pinned = match owner {
+        0 => Ok("pinned".to_owned()),
+        _ => Err(WcError::Manifest("owner")),
+    };
+    assert_eq!(
+        (read, renamed, named),
+        (pinned, true, Err(WcError::Manifest("mode"))),
+        "(the read under which a manifest of mode 0o666 was renamed onto the path behind the pin, the rename ran, \
+         a read of the path behind it): a read that judged the path's file a second time would answer `mode`, \
+         and under root one that read it a second time would answer the other kernel"
+    );
+}

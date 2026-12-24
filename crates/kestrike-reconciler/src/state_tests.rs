@@ -291,10 +291,22 @@ fn a_thread_with_its_own_descriptor_table_creates_and_initializes_a_state_direct
     let path = scratch.path().join("state");
     let named = path.clone();
     let opener = std::thread::spawn(move || {
-        let unshare = libc::CLOSE_RANGE_UNSHARE as libc::c_int;
-        // SAFETY: On success, `CLOSE_RANGE_UNSHARE` gives the calling thread a private descriptor table. The
-        // private table retains only the descriptors that were open below 3.
-        let own = unsafe { libc::close_range(3, libc::c_uint::MAX, unshare) };
+        type Word = libc::c_long;
+        let (last, unshare) = (libc::c_uint::MAX as Word, libc::CLOSE_RANGE_UNSHARE as Word);
+        // SAFETY: the C library's `syscall` reads six long words behind the call's number, and the kernel reads
+        // the first three as integers. On success, `CLOSE_RANGE_UNSHARE` gives the calling thread a private
+        // descriptor table that retains only the descriptors open below 3.
+        let own = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                3 as Word,
+                last,
+                unshare,
+                0 as Word,
+                0 as Word,
+                0 as Word,
+            )
+        };
         assert_eq!(own, 0, "{}", std::io::Error::last_os_error());
         State::create(&named).and_then(|state| state.init())
     });
@@ -450,7 +462,7 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
     let state = State::create(&path).unwrap();
     state.init().unwrap();
     let mut log = state.log().unwrap();
-    let text = |error| crate::run::Exit::State(StateError::Io(error)).to_string();
+    let text = |error| crate::run::Exit::State(StateError::log(error)).to_string();
     let file = |met: &str| format!("the file `watermark` {met}");
     let second = scratch.path().join("second");
     fs::hard_link(path.join(WATERMARK), &second).unwrap();
@@ -470,6 +482,25 @@ fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
         file("does not decode as a watermark"),
         "control: a watermark under one name that does not decode"
     );
+    // `sha256sum` prints this digest for the 32 header bytes of an empty watermark under version 4.
+    let digest = "23e922103897cf5e4d46eebadbbbb7305370013ddb553a9828dc9d6c4c8c15d6";
+    let mut later = Watermark::default().encode().unwrap();
+    later[5] = 4;
+    for (byte, pair) in later[32..64].iter_mut().zip(digest.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    }
+    fs::write(path.join(WATERMARK), &later).unwrap();
+    assert_eq!(
+        text(log.reload().unwrap_err()),
+        "the file `watermark`: format version 4, this build reads versions 2 and 3; run the binary that wrote \
+         it; the file stands as it was written",
+        "the reload of a watermark under a header of version 4"
+    );
+    assert!(
+        fs::read(path.join(WATERMARK)).unwrap() == later,
+        "the refused reload leaves the watermark's bytes"
+    );
+    fs::write(path.join(WATERMARK), b"no watermark\n").unwrap();
     assert_eq!(
         text(log.load().unwrap_err()),
         file("does not decode as a watermark")

@@ -5,8 +5,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
-use super::ops::{Class, Request, STAGED_LIMIT, overstaged};
-use super::owner::{Overlap, Shape};
+use super::ops::{Class, Op, Request, STAGED_LIMIT, overstaged};
+use super::owner::{Composition, Overlap, Shape};
 use super::phases::Plan;
 use super::tape::Tape;
 use super::timed::Row;
@@ -131,7 +131,8 @@ a shape those checks refuse (a table_depth below 8, or above the 192 commands th
 I/O queue of 256 entries holds (Table), a write_join that is no multiple of 4096 or above the bytes one write
 command carries (WriteJoin), or a zero in a member other than read_ahead and write_join), read_ops below
 rates.concurrency, pools whose records take more than 2^28 bytes or whose backing is over 32 GiB, or a dry
-charge above the 2^28 bytes of a tenure's attach budget (Envelope). A shape has a warm guard where the bitmaps a
+charge above a tenure's attach budget (Envelope): 2^28 bytes, or composition.attach_budget_bytes where the
+workload file holds a composition. A shape has a warm guard where the bitmaps a
 warm load keeps take at most 2^26 bytes: 8 bytes for each 64 key slots, one more than the keys, and 8 for each 64
 of the payload's 4096-byte units, the payload being KESTRIKE_CELL_BYTES less its metadata prefix, each count rounded up
 to a multiple of 64; a tenure of such a shape can open warm. The dry charge is what the build's attach
@@ -140,8 +141,8 @@ where the shape has no warm guard.
 The input check refuses pool backing over 32 GiB before creating storage or the heap arena; at or below that cap,
 if the other early checks pass, it builds the heap arena before calling the product's attach checks.
 Where the shape has a warm guard the input check charges the warm attach at a checkpoint of one unit; the
-checkpoint's further units are charged at the clean stop ahead of the restart, against the attach budget of
-2^28 bytes, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
+checkpoint's further units are charged at the clean stop ahead of the restart, against that attach budget,
+before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
 with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
 A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256
 of the owner line, ahead of the owner file cell-owner. The owner line holds 128 bits drawn at that stop: a later
@@ -326,6 +327,48 @@ that ended in error or mismatched that way counts under other and cuts nothing.
 RECORD counts under payload_writes, for each of the five phases, the payload write commands the volume submitted
 in the phase's timed loop and the segments they carried, as commands and members; a phase that did not run reads
 0 for both.
+Optional member of the workload file: composition, an object of exactly retired_units (a whole number of
+4096-byte units from 1 to 4294967295), invalidate_share and replace_share (each a decimal from 0 to below 1 in
+0 to 9 digits, the two summing to at most 1) and attach_budget_bytes (a power of two from 268435456 to
+4294967296). With the member a run plans the volume's watermarks and makes a maintenance call a turn, so its
+load can fill the volume. The tape writer draws the two shares for each open row that is no miss: such a row
+is an invalidate with the first share's chance and a replace with the second's, so a tape holds about those
+shares of such rows and no exact count; the cell checks the member's form and reads the rows of its tape.
+Each tenure's plan sets the volume's watermarks: one free slot, retired_units as the retired allowance, and a
+low mark of the reserve plus rates.concurrency times the largest object's units plus retired_units, where the
+largest object holds the largest body and the largest metadata of the classes, of any weight, and its units
+count its record's header; the plan is refused where retired_units is below those units or the low mark is
+above the units an empty payload can place. Each attach takes attach_budget_bytes as its budget. The input
+check holds sizes.population_objects to the largest count whose weighted mean charge fits a tenure's payload
+less its reserve, the payload of a tenure planned for the population's keys alone: the new keys of a tape's
+open section take metadata units from the payload of the tenure that runs, and a tape's rows may charge more
+than the payload offers. The tape's open section may hold
+invalidate and replace rows of loaded keys in their class, a replace at version 2 or more and each other row at
+version 1; the owner starts a replace as a fill at its version, and the samples file states each of the two
+words acked, refused or error in steady and restart. Each turn of a timed loop ends with one call of the
+storage's maintenance between two readings of the run's clock, behind the readings of the operations that
+ended in the turn; a reading there at or past the limit or the refill's cap cuts the run, and a busy turn's
+length leaves the span between the two readings out. A phase's timed loop ends at its last reading of the
+clock, which is the phase's end_us and stands at or behind the reading behind its last call. A fill of load that ends refused is written as a row and may start again,
+as a row of its own, once the rig's next poll and that turn's maintenance call stand behind its refusal; it
+starts again until it ends otherwise or a cut ends the loop. A fill that an invalidation of its key revoked
+reads refused. RECORD states under composition
+retired_units, reserve_units, low_units and attach_budget_bytes as planned and, under phases, for each phase
+whose timed loop ran: open, the index of its open in opens; issued, the rows started by word; outcomes, the
+rows ended by word and outcome; refused, the refusals by the refusing call and its error, but for three words: revoked, for a fill whose receive
+ended Revoked or whose publication ended Superseded, which the count does not tell apart, and staged and
+admission, which name no error of the storage; history, the fills,
+replaces and invalidations refused because the tenure's history must record them, which a warm tenure of this
+cell cannot; absent, the invalidations whose call of the storage removed no mapping, counted as that call returns, so
+one that ends in error behind it or stands unended at a cut is counted as well; evicted, the
+evictions of the phase's storage; maintained, the maintenance calls by result; maintain_us, the summed spans
+of those calls, null where the phase's timed loop was cut; and elapsed_us, the phase's end_us less its
+begin_us, null where the phase did not close. A run that is refused ahead of the phases' runner, as at the bind or at
+the tape, writes no composition; one cut inside the runner ahead of its first timed loop writes the four
+planned figures and an empty phases. A file without the member makes no maintenance call and none of those
+readings, starts no fill again, and its RECORD holds no composition.
+This command alone takes the member: the io2 stand's entries and the batch refuse a workload file that holds
+it, also where its two shares are 0 and its budget is 268435456.
 Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge
 exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands.
 Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no
@@ -715,6 +758,9 @@ const VOLUME_GIB_LIMIT: u64 = 1 << 20;
 const MEASURE_ROWS_MAX: u64 = 1 << 25;
 const TAPE_ROW_BYTES: u64 = 64;
 const TAPE_HEAD_BYTES: u64 = 4096;
+const RETIRED_UNITS_MAX: u64 = u32::MAX as u64;
+const ATTACH_BUDGET_MIN: u64 = 1 << 28;
+const ATTACH_BUDGET_MAX: u64 = 1 << 32;
 
 #[derive(Debug)]
 pub(crate) struct Workload {
@@ -733,6 +779,7 @@ pub(crate) struct Workload {
     saturation_s: u64,
     restart_span_s: u64,
     refill_cap_s: u64,
+    composition: Option<Composition>,
 }
 
 fn integers(
@@ -751,6 +798,10 @@ fn integers(
 }
 
 fn share(field: &Field<'_>) -> Result<bool, String> {
+    portion(field).map(|(numerator, _)| numerator > 0)
+}
+
+fn portion(field: &Field<'_>) -> Result<(u64, u64), String> {
     let digits = match field.value() {
         Value::Integer(0) => Some(""),
         Value::Decimal(token) => token.strip_prefix("0."),
@@ -760,9 +811,46 @@ fn share(field: &Field<'_>) -> Result<bool, String> {
         digits.len() <= SHARE_DIGITS_MAX && digits.bytes().all(|byte| byte.is_ascii_digit())
     };
     match digits.filter(plain) {
-        Some(digits) => Ok(digits.bytes().any(|digit| digit != b'0')),
+        Some(digits) => {
+            let numerator = digits
+                .bytes()
+                .fold(0, |sum, digit| sum * 10 + u64::from(digit - b'0'));
+            Ok((numerator, 10u64.pow(digits.len() as u32)))
+        }
         None => Err(field.refuse("is not a decimal from 0 to below 1 in 0 to 9 digits")),
     }
+}
+
+fn composed(field: &Field<'_>) -> Result<Composition, String> {
+    let [retired, invalidate, replace, budget] = field.members([
+        "retired_units",
+        "invalidate_share",
+        "replace_share",
+        "attach_budget_bytes",
+    ])?;
+    let retired_units = retired.integer(1, RETIRED_UNITS_MAX)?;
+    let (invalidated, replaced) = (portion(&invalidate)?, portion(&replace)?);
+    let scaled = |share: (u64, u64), other: (u64, u64)| u128::from(share.0) * u128::from(other.1);
+    let whole = u128::from(invalidated.1) * u128::from(replaced.1);
+    if scaled(invalidated, replaced) + scaled(replaced, invalidated) > whole {
+        return Err(replace.refuse("sums with invalidate_share to more than 1"));
+    }
+    let admitted = |bytes: &u64| {
+        (ATTACH_BUDGET_MIN..=ATTACH_BUDGET_MAX).contains(bytes) && bytes.is_power_of_two()
+    };
+    let attach_budget = match budget.value() {
+        Value::Integer(bytes) if admitted(bytes) => usize::try_from(*bytes).ok(),
+        _ => None,
+    };
+    let attach_budget = attach_budget.ok_or_else(|| {
+        budget.refuse(&format!(
+            "is not a power of two from {ATTACH_BUDGET_MIN} to {ATTACH_BUDGET_MAX}"
+        ))
+    })?;
+    Ok(Composition {
+        retired_units,
+        attach_budget,
+    })
 }
 
 fn room(shape: &Shape) -> Result<(u64, Vec<u64>), String> {
@@ -783,14 +871,12 @@ fn room(shape: &Shape) -> Result<(u64, Vec<u64>), String> {
 impl Workload {
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let root = json::parse(bytes)?;
-        let [kind, inputs, sizes, rates, durations, seeds] = Field::root(&root).members([
-            "kind",
-            "inputs",
-            "sizes",
-            "rates",
-            "durations",
-            "seeds",
-        ])?;
+        let ([kind, inputs, sizes, rates, durations, seeds], [composition]) = Field::root(&root)
+            .members_with(
+                ["kind", "inputs", "sizes", "rates", "durations", "seeds"],
+                ["composition"],
+            )?;
+        let composition = composition.as_ref().map(composed).transpose()?;
         let named = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
         let kind_text = kind.text()?;
         if !(1..=KIND_MAX_BYTES).contains(&kind_text.len()) || !kind_text.bytes().all(named) {
@@ -893,6 +979,7 @@ impl Workload {
             saturation_s,
             restart_span_s,
             refill_cap_s,
+            composition,
         };
         read.bounded(&metadata)?;
         Ok(read)
@@ -978,6 +1065,21 @@ impl Workload {
     pub(crate) fn held(&self, shape: &Shape) -> Result<(), String> {
         let (offered, charges) = room(shape)?;
         let weighed = charges.iter().zip(&self.weights);
+        if self.composition.is_some() {
+            let weights: u128 = self.weights.iter().map(|&weight| u128::from(weight)).sum();
+            let charged: u128 = weighed
+                .map(|(&charge, &weight)| u128::from(charge) * u128::from(weight))
+                .sum();
+            let need = u128::from(self.population_objects) * charged;
+            return match need > u128::from(offered) * weights {
+                true => Err(format!(
+                    "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its {} objects charge {} units at the weighted mean of their classes, and a tenure's payload offers {offered}",
+                    self.population_objects,
+                    need.div_ceil(weights)
+                )),
+                false => Ok(()),
+            };
+        }
         let least = (weighed.filter(|&(_, &weight)| weight > 0))
             .map(|(&charge, _)| charge)
             .min()
@@ -1005,6 +1107,7 @@ impl Workload {
                 concurrency: self.concurrency,
                 record: None,
                 cpus: None,
+                composition: self.composition,
             },
             run: run.to_owned(),
             population: self.population_objects,
@@ -1050,7 +1153,13 @@ impl Workload {
         let mut keys = population;
         let mut fresh = vec![0u64; classes];
         for (at, row) in tape.open().iter().enumerate() {
-            let new = row.request.key == keys;
+            let get = row.request.op == Op::Get;
+            if !get && self.composition.is_none() {
+                return Err(format!(
+                    "the tape: open row {at} is no get, and the workload holds no composition"
+                ));
+            }
+            let new = get && row.request.key == keys;
             if new && self.misses && weighted(row.request.class) {
                 keys = keys.saturating_add(1);
                 fresh[row.request.class] += 1;
@@ -1082,7 +1191,7 @@ impl Workload {
             .map(|(&keys, &charge)| u128::from(keys) * u128::from(charge))
             .sum();
         let need = load + missed;
-        if need > u128::from(offered) {
+        if self.composition.is_none() && need > u128::from(offered) {
             return Err(format!(
                 "the tape: its load rows charge {load} units and the new keys of its open rows {missed}, and a tenure's payload offers {offered}"
             ));
