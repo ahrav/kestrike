@@ -365,3 +365,34 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
         ))
     );
 }
+
+/// The reader holds a file outside the root to the bound of one source,
+/// four mebibytes as the shared walk holds a source under the root, and to
+/// a regular file. A file of the bound's length is read whole, one a byte
+/// longer ends the read, and so does a directory at a file's key. A reader
+/// with no bound, or with a bound it does not enforce, hands the scan a
+/// source cut at that length; one that passed a directory by would leave
+/// the module map a path with no scanned source in the cause's place.
+#[test]
+fn the_reader_holds_a_file_outside_the_root_to_the_bound_and_to_a_regular_file() {
+    const BOUND: usize = 4 << 20;
+    const KEY: &str = "../../other/src/far.rs";
+    let sized = |len: usize| format!("//{}", "x".repeat(len - 2));
+    let root = workspace(&[(FAR, &sized(BOUND))]);
+    let files = read(&root);
+    let whole = files.iter().find(|(key, _)| key == KEY).unwrap().1.len();
+    fs::write(root.join(FAR), sized(BOUND + 1)).unwrap();
+    let above = refusal(&root);
+    fs::remove_file(root.join(FAR)).unwrap();
+    fs::create_dir(root.join(FAR)).unwrap();
+    let directory = refusal(&root);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(whole, BOUND);
+    assert_eq!(
+        [above, directory],
+        [
+            Some(format!("{KEY}: 4194305 bytes, above 4194304")),
+            Some(format!("{KEY}: no regular file"))
+        ]
+    );
+}
