@@ -623,3 +623,19 @@ fn a_shape_record_of_another_form_is_refused_by_its_member() {
     let repeated = shape_with("1}", "1, \"read_ops\": 8}");
     assert!(matches!(shape_refused(&repeated).1, Problem::Unreadable(_)));
 }
+
+const EBS_FULL: &str =
+    include_str!("../../../../verification/measurement/targets/workload-ebs-full.json");
+
+#[test]
+fn the_full_volume_ebs_workload_reads_its_population_and_its_composition_as_written() {
+    let workload = Workload::read(EBS_FULL.as_bytes()).expect("the full-volume workload reads");
+    assert_eq!((workload.kind(), workload.volume_gib()), ("ebs", 64));
+    assert_eq!(workload.population_objects(), 978_469);
+    let composition = workload.composition().expect("the file holds the member");
+    assert_eq!(composition.retired_units(), 531);
+    let shares = [composition.invalidate_share(), composition.replace_share()];
+    let parts = shares.map(|share| (share.numerator(), share.denominator()));
+    assert_eq!(parts, [(1, 100), (1, 100)]);
+    assert_eq!(composition.attach_budget_bytes(), 1 << 29);
+}
