@@ -4379,9 +4379,14 @@ regeneration passes it, and a change of those bytes fails it.
 `net::put_replay_tests` replays them against the owner of `net/put.rs`, its
 storage and the simulated disk and links, on one thread. The replay starts
 each trace on a fresh scene, which it takes as the trace's first state, and
-counts `init` itself; of the first state it requires `published` to be 0,
-the model's initial value, and its other checks run from the second state
-on. After every step the replay requires the replies the
+counts `init` itself. Of the first state it requires each field of `st` to
+hold the value that `init` assigns, a `#map` field in any order of its rows,
+`st` to hold no other field, `turn` to be 0, the action label to be `init`,
+and the state to hold no member beside `st`, `turn` and the writer's `#meta`,
+`mbt::actionTaken` and `mbt::nondetPicks`; it names the first field, `turn`
+or label that differs with its value and names alone a field or a member
+that `init` does not assign, and its comparisons with the owner run from
+the second state on. After every step the replay requires the replies the
 owner sent each peer to equal the step's recorded reply. It takes those
 replies from the datagrams on each peer's link: it keeps the ones that
 parse as PUT kinds and drops every other datagram. Each reply's kind,
@@ -4408,13 +4413,15 @@ READY 1 and ACK 1 to peer 0 and one write command; the model's event
 records the ACK 1. At the end of a trace whose model
 published an upload, the replay reads the key back and requires that
 upload's bytes. The model's `stage` and `succ` show through the live and
-outstanding counts, and its `credit`, `data`, `conflict`, `revoked`,
-`bytes`, `sterm`, `repeated` and `cancelled` stay inside the model.
+outstanding counts, and from the second state on its `credit`, `data`,
+`conflict`, `revoked`, `bytes`, `sterm`, `repeated` and `cancelled` stay
+inside the model.
 Together the traces reach every choice of `step`, every reply of a terminal
 (`RESULT`, `Contended`, `DeviceError` and none), `Contended` at a DATA,
 `ConflictingData` at a differing DATA, `Cancelled` at a cancel and the
 successor's `RESULT` and `DeviceError`; the test asserts that set. The
-replay refuses a trace of another model text, one whose `states` or
+replay refuses a trace in which an object names a member twice, a trace of
+another model text, one whose `states` or
 `recipe` is no array, or one that holds no state or whose state count
 differs from its recorded steps plus one, before any state replays. It
 refuses there as well a number in a form the writer does not produce: an
@@ -4448,8 +4455,12 @@ reply, a base, a
 stage, a range, a visibility or an action label altered at one state fails
 at that state, a `ws`, `stage`, `succ` or `published` outside the model's
 values fails by its field at its state, a first state whose `published` is
-other than 0 fails at that state, a repeated terminal of the upload or of
-its successor fails
+other than 0 fails at that state, a first state with another value of any
+field `init` assigns, a field `init` does not assign, a `turn` other than 0,
+a member beside the model's variables, or an action label other than `init`
+or none fails by that field, member or label at state 0, while a first state
+whose maps list their rows in reverse order replays, a repeated terminal of
+the upload or of its successor fails
 at its second state, and a last
 state's published upload altered fails at the read back. One further case
 replays `step_a` with its last state replaced by the model's `differ(1)`
@@ -5536,7 +5547,8 @@ references, which the device reference count shows as their sum, and its
 `issued` and `reissued` history stays inside the model. Together the traces
 reach `init`, every choice of `step`, the refusal `Exhausted` of `acquire`
 and of `post`, and every outcome of `ret` and `view`; the test asserts that
-set. The replay refuses a trace of another model text, one whose `states`
+set. The replay refuses a trace in which an object names a member twice, a
+trace of another model text, one whose `states`
 is no array, or one that holds no state or whose state count differs from
 its recorded steps plus one, before any state replays. It refuses there as
 well a number in a form the writer does not produce: an object that holds
@@ -6190,7 +6202,8 @@ recorded as `NotHeld` goes to the allocator, and the replay compares the
 allocator's refusal with the recorded outcome. The model's `held` set and
 `misplaced` history stay inside the model. Together the traces reach
 `init` and every outcome of both actions; the test asserts that set. The
-replay refuses a trace of another model text, one whose `states` or
+replay refuses a trace in which an object names a member twice, a trace of
+another model text, one whose `states` or
 `recipe` is no array, or one that holds no state or whose state count
 differs from its recorded steps plus one, before any state replays. It
 refuses there as well
@@ -9365,6 +9378,11 @@ The model leaves out, and so the replay of its traces does not show:
 - a new entry: no action adds one, so a host's latest entry never moves;
 - the listings of a gone mark: the mark reads the volume record twice and
   writes, and sees no listing;
+- the listing of an end: an end of an entry that binds no instance holds a
+  row for its host or none, and sees no listing. The replay hands
+  `Reconciler::end_attach_bound` that one row and an empty listing, under
+  which the listing's check of the end (BIND-LISTED in `reconcile.rs`)
+  refuses nothing, so no trace holds an end that the listing refuses;
 - a second held write: at most one write is held at a time;
 - a write that changes two entries or appends one: each write of the model
   changes one entry;

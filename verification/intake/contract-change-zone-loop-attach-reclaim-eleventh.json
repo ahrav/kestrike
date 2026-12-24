@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-eleventh",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim states the takeover fence's nomination as Zone::nominated in failover/zone_loop/plan.rs reads it, in place of an entry with no tenure whose last takeover attempt is running or ended in refusal. The loop takes the standby's report at an advance it measured no more than one report period and one tick after the advance before it; the report holds an entry of role Standby in the stamped Standby phase for the shard's active volume, waiting on its takeover at the tenure held_tenure(Target::of(record)) of the (g, owner, E) that takeover aimed at, whose last recovery attempt is a takeover in Running at a known age no older than the zone's silent window less the time the loop has held the report. The owner's End in failover/zone_loop/reclaim.rs asks that nomination again when it starts, with the time since the survey added to the entry's age, and waits Moved with the owner's attach live where it no longer holds. The end, the detach, the mark and their settle times are as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change from \"carries its nomination (Zone::nominated in failover::zone_loop::plan)\" to \"with the owner's attach live where the nomination no longer holds\". failover::zone_loop::tests::takeover_fence::an_attempt_past_the_silent_window_or_of_unknown_age_starts_no_fence asserts the age bound; ::a_nomination_at_the_owners_earlier_attempt_count_starts_no_fence_of_its_bumped_record asserts the tenure clause; ::an_end_actuated_past_the_nomination_s_remaining_budget_keeps_the_owner_live asserts that the End actuated at the remaining budget ends the owner and 1 microsecond past it waits Moved with the owner's attach live."
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-fills-write-every-extent-and-publish-only-complete-objects-held",
+  "kind": "contract-change",
+  "changed": "The invariant of record fills-write-every-extent-and-publish-only-complete-objects states that a failed write at any extent publishes nothing and leaves the incumbent current, and that once the fill ends the allocator's hold set holds the extent its failed command wrote where the hold set's caps admit it while every other unit returns, in place of every unit returning. The return paths of crates/kestrike/src/storage/reserve.rs offer ExtentAllocator::hold of crates/kestrike/src/storage/extent/allocator.rs each extent of a slot whose word holds WRITE_FAILED that shares a unit with a range the failed terminal recorded. The cited case a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent asserts that the hold set holds the last extent behind a failed command at it and nothing behind one at a full extent, which the unit cap of its volume refuses, and that the free units equal their reading before the fill less the held units.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fills-write-every-extent-and-publish-only-complete-objects"
+  }
+}

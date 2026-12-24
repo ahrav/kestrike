@@ -452,6 +452,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             | Boundary::AddSpare => &["hold-device", "volume-lost"],
             Boundary::Flip => &["hold-device", "volume-lost", "volume-unnamed"],
         },
+        DeposedCandidate => &["attach-closed", "host-silent"],
         Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {
             &["producer-missing", "shard-silent"]
         }
