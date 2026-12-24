@@ -186,7 +186,7 @@ native/hosted.rs :: const SILENCE_FLOOR_US: u64 = UPLOAD_RETRY_US; :: c_words.h 
 net/driver/mod.rs :: pub(crate) const INVALIDATED_INBOX: u32 = 64; :: c_words.h :: #define INVALIDATED_INBOX 64
 host/keys.rs :: pub const EPOCH: u32 = 1; :: c_words.h :: #define EPOCH 1
 host/config.rs :: pub const FILE_BYTES: u64 = 64 << 10; :: c_words.h :: #define FILE_BYTES (64 << 10)
-bind/local_fs.rs :: const LOCAL: [Magic; 7] = [ :: c_words.h :: static const long LOCAL[7] = {
+bind/local_fs.rs :: pub(crate) const LOCAL: [Magic; 7] = [ :: c_words.h :: static const long LOCAL[7] = {
 bind/local_fs.rs :: libc::TMPFS_MAGIC, :: c_words.h :: TMPFS_MAGIC,
 bind/local_fs.rs :: libc::EXT4_SUPER_MAGIC, :: c_words.h :: EXT4_SUPER_MAGIC,
 bind/local_fs.rs :: libc::XFS_SUPER_MAGIC, :: c_words.h :: XFS_SUPER_MAGIC,
