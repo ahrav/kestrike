@@ -3641,7 +3641,7 @@ const INSTALLED: [&str; 2] = [
     r#"  || { printf '%s, %s, %s or %s does not hold the file this block staged for it\n' "$copy" "$kept" "$pair" "$copy.units" >&2; false; }"#,
 ];
 const BOUND: &str = r#"test "$(sha256sum < /dev/fd/8)" = "$second" || { printf '%s does not hold the bytes of the copied binder\n' "$kept" >&2; false; }"#;
-const KEEP: &str = r#"test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; blank=; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }"#;
+const KEEP: &str = r#"test ! -e "$copy" || { exec 4< "$copy"; test -f /dev/fd/4; aside="$(stat -L -c %d:%i /dev/fd/4)"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; blank=; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }"#;
 const REFUSE: &str = r#"test ! -e "$copy" && test ! -L "$copy" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }"#;
 const RENAMED: &str = r#"renamed=0; env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" rename-noreplace "$staged" "$copy" || renamed=$?"#;
 const CLEARED_LATER: &str =
@@ -4085,12 +4085,12 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         r#"  whole="$(sha256sum < Cargo.lock)""#,
         r#"  listed="$(listing | tee /dev/fd/8 | sha256sum)""#,
         "  chmod 0644 /dev/fd/7 /dev/fd/8",
-        "  exec 7<&- 8<&-",
         r#"  mv -T "$closure" "$kind/closure.txt"; closure="#,
         r#"  mv -T "$seeded" "$kind/start-form.lock" || {"#,
         UNSEEDED,
         "    false; }",
         "  trap - EXIT",
+        "  exec 7<&- 8<&-",
     ];
     let mut keys = vec!["(", "set -e -o pipefail", "hash -r", "shopt -u nocasematch"];
     keys.extend(&CLEARED[..3]);
@@ -4925,6 +4925,11 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             key,
         ),
         (
+            " exec 4< \"$copy\"; test -f /dev/fd/4; aside=\"$(stat -L -c %d:%i /dev/fd/4)\";",
+            " aside=\"$(stat -c %d:%i -- \"$copy\")\";",
+            key,
+        ),
+        (
             " made= mated= aside= blank= filed= tallied=\n",
             " made= mated= blank= filed= tallied=\n",
             key,
@@ -5403,8 +5408,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "  trap - EXIT\n  env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt seed ",
-            "  trap - EXIT\n  : ",
+            "  exec 7<&- 8<&-\n  env -u CARGO_RESOLVER_LOCKFILE_PATH bash \"$root/scripts/tool.sh\" kind-receipt seed ",
+            "  exec 7<&- 8<&-\n  : ",
             key,
         ),
         (
@@ -5460,7 +5465,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             first,
             true,
             "  exec 7<&- 8<&-\n",
-            "  exec 7<&- 8<&-\n  chmod 0644 \"$seeded\"\n",
+            "  chmod 0644 \"$seeded\"\n  exec 7<&- 8<&-\n",
             "a command stands between",
         ),
         (first, true, "  fresh \"$seeded\" 7\n", "", key),
@@ -5481,8 +5486,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (
             first,
             true,
-            "  chmod 0644 /dev/fd/7 /dev/fd/8\n  exec 7<&- 8<&-\n",
-            "  exec 7<&- 8<&-\n  chmod 0644 /dev/fd/7 /dev/fd/8\n",
+            "  trap - EXIT\n  exec 7<&- 8<&-\n",
+            "  exec 7<&- 8<&-\n  trap - EXIT\n",
             key,
         ),
         (first, true, "  fresh \"$closure\" 8\n", "", key),
@@ -15592,7 +15597,7 @@ fn the_earlier_copy_s_hard_link_replaces_a_link_at_its_staging_name_and_enters_n
     let options = between(block, "set -e -o pipefail\n", "shopt -u nocasematch\n");
     let keep = block
         .lines()
-        .find(|line| line.starts_with("test ! -e \"$copy\" || { aside="))
+        .find(|line| line.starts_with("test ! -e \"$copy\" || { exec 4< "))
         .expect("the keep line");
     for (row, how, put, code) in [
         (
@@ -15757,7 +15762,7 @@ fn undo_rolls_the_measure_copy_back_between_the_two_renames_alone() {
         found.unwrap_or_else(|| panic!("the first block: {start}"))
     };
     let (keep, made, mated) = (
-        line("test ! -e \"$copy\" || { aside="),
+        line("test ! -e \"$copy\" || { exec 4< "),
         line("test ! -f /dev/fd/7 || made="),
         line("test ! -f /dev/fd/8 || mated="),
     );
@@ -16105,6 +16110,147 @@ fn a_file_put_at_a_staging_name_behind_its_rename_stands_at_the_shell_s_end() {
 }
 
 #[test]
+fn a_second_writer_s_file_at_a_recorded_name_stands_where_the_recorded_number_is_free_to_reuse() {
+    let [first, _] = blocks();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let line = |start: &str| {
+        let found = first.lines().find(|line| line.starts_with(start));
+        [found.unwrap_or_else(|| panic!("{start}")), "\n"].concat()
+    };
+    let options = between(first, "set -e -o pipefail\n", "shopt -u nocasematch\n");
+    let reusing = concat!(
+        "stat() {\n  local held\n",
+        "  if test -n \"$foreign\" && test \"${!#}\" = \"$foreign\"; then\n",
+        "    for held in /proc/$BASHPID/fd/*; do\n",
+        "      test \"$(command stat -L -c %d:%i \"$held\" 2>/dev/null)\" != \"$recorded\" \\\n",
+        "        || { command stat \"$@\"; return \"$?\"; }\n",
+        "    done\n    printf '%s\\n' \"$recorded\"; return 0\n  fi\n",
+        "  command stat \"$@\"\n}\n",
+        "second() {\n  command rm -f -- \"$1\" && printf 'foreign\\n' > \"$1\" && foreign=\"$1\" recorded=\"$2\"\n}\n",
+        "foreign= recorded=\n",
+    );
+    let refusing = |name: &str, replaced: &str, record: &str| {
+        format!(
+            "mv() {{\n  case \"${{!#}}\" in */{name}) second \"{replaced}\" \"{record}\"; return 1 ;; esac\n  \
+             command mv \"$@\"\n}}\n"
+        )
+    };
+    let following = concat!(
+        "mv() {\n  command mv \"$@\" || return 1\n",
+        "  case \"${!#}\" in */bind-t-h) second \"$earlier\" \"$aside\" ;; esac\n}\n",
+    );
+    let helpers = [function(first, "owned"), function(first, "undo"), reusing].concat();
+    let publishing = [
+        "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" kept=\"$KIND/bind-t-h\" \
+         earlier= summed= counted= made= mated= aside=\n\
+         staged=\"$KIND/measure.held\" paired=\"$KIND/bind.held\"\ntrap undo EXIT\n\
+         exec 7< \"$staged\" 8< \"$paired\"\n"
+            .to_owned(),
+        line("test ! -f /dev/fd/7 || made="),
+        line("test ! -f /dev/fd/8 || mated="),
+        line("test ! -e \"$copy\" || { "),
+        line("mv -f -T \"$staged\" "),
+        line("mv -f -T \"$paired\" "),
+    ]
+    .concat();
+    let release = line("if owned \"$earlier\" \"$aside\"; then rm ");
+    let seeding = [
+        "kind=\"$KIND\"\n  seeded= closure= sown= noted=\n".to_owned(),
+        line("  trap 'owned \"$seeded\" "),
+        "seeded=\"$KIND/start-form.held\" closure=\"$KIND/closure.held\"\n\
+         exec 7< \"$seeded\" 8< \"$closure\"\n"
+            .to_owned(),
+        line("  test ! -f /dev/fd/7 || sown="),
+        line("  test ! -f /dev/fd/8 || noted="),
+        upto(
+            first,
+            "  chmod 0644 /dev/fd/7 /dev/fd/8\n",
+            "  trap - EXIT\n",
+        )
+        .to_owned(),
+    ]
+    .concat();
+    let copies = [
+        ("measure-t-h", "standing"),
+        ("measure.held", "staged"),
+        ("bind.held", "binder"),
+    ];
+    let staged = [("start-form.held", "lock"), ("closure.held", "listing")];
+    let fresh = ("measure.XXXXXX", "foreign");
+    let rows = [
+        (
+            "the put-back, with the earlier copy's fresh name replaced at the binder's refused rename",
+            [
+                refusing("bind-t-h", "$earlier", "$aside"),
+                publishing.clone(),
+                "false\n".to_owned(),
+            ],
+            &copies[..],
+            vec![("measure-t-h", "staged"), fresh],
+        ),
+        (
+            "the removal of the fresh name, replaced behind both renames",
+            [
+                following.to_owned(),
+                publishing,
+                [release.as_str(), "false\n"].concat(),
+            ],
+            &copies[..],
+            vec![("bind-t-h", "binder"), ("measure-t-h", "staged"), fresh],
+        ),
+        (
+            "the trap's removal of the lock's staging name, replaced at the lock's refused rename",
+            [
+                refusing("start-form.lock", "$seeded", "$sown"),
+                seeding.clone(),
+                String::new(),
+            ],
+            &staged[..],
+            vec![("start-form.held", "foreign")],
+        ),
+        (
+            "the rollback of the listing's final name, replaced at the lock's refused rename",
+            [
+                refusing("start-form.lock", "$kind/closure.txt", "$noted"),
+                seeding,
+                String::new(),
+            ],
+            &staged[..],
+            vec![("closure.txt", "foreign")],
+        ),
+    ];
+    let mut moved = Vec::new();
+    for (row, (how, parts, made, left)) in rows.into_iter().enumerate() {
+        let kind = dir.join(format!("kind-{row}"));
+        std::fs::create_dir(&kind).unwrap();
+        for (name, text) in made {
+            std::fs::write(kind.join(name), format!("{text}\n")).unwrap();
+        }
+        let [stub, body, tail] = parts;
+        let script = [options, helpers.as_str(), &stub, &body, &tail].concat();
+        let (ended, output) = ran(dir, &script, &[("KIND", kind.as_os_str())]);
+        let named = |(name, text): (String, String)| {
+            let made_fresh = (name.strip_prefix("measure."))
+                .is_some_and(|rest| rest.len() == 6 && name != "measure.held");
+            match made_fresh {
+                true => ("measure.XXXXXX".to_owned(), text),
+                false => (name, text),
+            }
+        };
+        let mut held: Vec<(String, String)> = held_by(&kind).into_iter().map(named).collect();
+        held.sort();
+        let left: Vec<(String, String)> = (left.iter())
+            .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
+            .collect();
+        if (ended, &held) != (Some(1), &left) {
+            moved.push(format!("{how}: exit {ended:?} with {held:?}: {output}"));
+        }
+    }
+    assert!(moved.is_empty(), "{moved:#?}");
+}
+
+#[test]
 fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_shell_s_end() {
     let [first, _] = blocks();
     let scratch = Scratch::new();
@@ -16162,7 +16308,7 @@ fn a_file_at_a_staging_name_that_holds_no_file_the_block_recorded_stands_at_the_
     ];
     let renames = between(
         block,
-        "test ! -e \"$copy\" || { aside=",
+        "test ! -e \"$copy\" || { exec 4< ",
         "mv -f -T \"$summed\" \"$pair\"\n",
     );
     let script = [

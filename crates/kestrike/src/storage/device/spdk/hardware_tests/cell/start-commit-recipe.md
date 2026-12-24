@@ -799,12 +799,12 @@ else
   whole="$(sha256sum < Cargo.lock)"
   listed="$(listing | tee /dev/fd/8 | sha256sum)"
   chmod 0644 /dev/fd/7 /dev/fd/8
-  exec 7<&- 8<&-
   mv -T "$closure" "$kind/closure.txt"; closure=
   mv -T "$seeded" "$kind/start-form.lock" || {
     if owned "$kind/start-form.lock" "$sown"; test "$?" = 1 && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi
     false; }
   trap - EXIT
+  exec 7<&- 8<&-
   env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt seed "$kind" "$head" "${whole%% *}" "${listed%% *}"
   env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$kind"
   printf 'start-form.lock is seeded from the tracked Cargo.lock of %s\n' "$head"
@@ -885,7 +885,7 @@ printf '%s  codegen-units=1\n' "${digest%% *}" >&5
 chmod 0644 /dev/fd/5
 exec 5< /dev/fd/5
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; blank=; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
+test ! -e "$copy" || { exec 4< "$copy"; test -f /dev/fd/4; aside="$(stat -L -c %d:%i /dev/fd/4)"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; blank=; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
 mv -f -T "$staged" "$copy"; staged=
 mv -f -T "$paired" "$kept"; paired=
 if owned "$earlier" "$aside"; then rm -f -- "$earlier"; fi; earlier=
@@ -1298,7 +1298,8 @@ descriptor at the moment of that read.
 Behind both checks it has `cp` write
 the lock's copy to `/dev/fd/7` and `tee` write the listing to `/dev/fd/8`, each of which on Linux opens
 the file of that descriptor again, for writing, whatever entry the staging name then holds; and it sets
-both files' mode to 0644 through `/dev/fd/7` and `/dev/fd/8` ahead of its close of the two descriptors.
+both files' mode to 0644 through `/dev/fd/7` and `/dev/fd/8`. It holds both descriptors open across both
+renames of the seeding and closes them behind the trap's disarm, so each start of the tool finds both closed.
 The copy, the listing and both modes therefore go to the files the checks passed, and the target of a
 link put at either staging name behind its check keeps its bytes and its mode. Behind both renames of
 the seeding it has the tool `kind-receipt` write the receipt from those two digests, as
@@ -1827,7 +1828,13 @@ as no pair.
   removes `$kind/closure.txt` where that name holds the listing it staged and `$kind/start-form.lock`
   holds another entry or none, and leaves both final names where `$kind/start-form.lock` holds the lock
   file it staged, as a rename that took effect and then reported a failure leaves them, or where the read
-  of `$kind/start-form.lock` fails. A block that ends behind both renames
+  of `$kind/start-form.lock` fails. The seeding's two records are `sown`, the device and inode of the lock's
+  staged file, and `noted`, those of the listing's. The block compares a name with `sown` at the trap's read
+  of the lock's staging name and at the failed rename's read of `$kind/start-form.lock`, and with `noted` at
+  the trap's read of the listing's staging name and at the failed rename's read of `$kind/closure.txt`.
+  Descriptor 7 holds the file of `sown` and descriptor 8 the file of `noted` from each file's creation to the
+  close behind the trap's disarm, which follows each of those comparisons, so an entry that reads as either
+  record is a name of the file the block staged. A block that ends behind both renames
   removes nothing of the kind, and a later form's run on that kind ends at the receipt's check unless the
   receipt stands and the kind's two files are the ones it names, each of at most 4,194,304 bytes. The next
   run of this block then ends at `git worktree add`, since the start tree
@@ -2046,14 +2053,19 @@ as no pair.
 - Ahead of the first rename the block takes the three SHA-256 values it prints at its end, and ahead of each
   of its reads of the kind's two files it ends where `$kind/start-form.lock` or `$kind/closure.txt` is a link or no regular file,
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
-  a link or as anything but a regular file. In the first block, where an earlier measure copy stands, the block records its
-  device and inode from its final name and keeps it under a fresh name in `$kind` while it renames, by a
+  a link or as anything but a regular file. In the first block, where an earlier measure copy stands, the block opens it
+  on descriptor 4, ends where that descriptor holds no regular file, records its device and inode from that
+  descriptor, the record `aside`, and keeps it under a fresh name in `$kind` while it renames, by a
   hard link, and ends, with a message and ahead of the renames, where that fresh name does not hold the
   file whose device and inode it recorded, with the entry there left as it stands; behind both renames it removes the fresh name where that name
   holds that file. Ahead of the link it records, by the fresh name, the device and inode of the empty file
   `mktemp` creates there, so where the link is refused the trap removes that file; behind a link that
   takes effect the fresh name holds the earlier copy, and the block clears that record, since the link
-  frees the empty file's inode, which a file created behind it can carry. From the line ahead of that keep to the
+  frees the empty file's inode, which a file created behind it can carry. The block compares a name with
+  `aside` at the keep's read of the fresh name behind the link, at the removal of the fresh name behind both
+  renames, and in the trap at the put-back and ahead of the trap's removal of the fresh name. Descriptor 4
+  holds the earlier copy from the keep's open to the block's end, which follows each of those comparisons,
+  so an entry that reads as `aside` is a name of the earlier copy. From the line ahead of that keep to the
   pair file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
   `XCPU`, `XFSZ` and `PIPE`, and the commands it starts there inherit that, so an interrupt sent to the
   block's process group ends neither the block nor a rename's child there; an `INT` that reaches the shell
