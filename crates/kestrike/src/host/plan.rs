@@ -19,8 +19,9 @@
 //!   behind it is the fence's to judge.
 //!
 //! The constants are this module's: the configuration names the volume's bytes, its keys and its largest
-//! object, and every other value of the sizing stands here. No run on a device has shown that an attach
-//! admits them; the storage's own constructors and its engine budget are what a build checks.
+//! object, and every other value of the sizing stands here; the members a host gate compares are the attach
+//! shape's own ([`AttachShape::EBS`]). No run on a device has shown that an attach admits them; the storage's
+//! own constructors, its engine budget and the gate's comparison of the shape are what a build checks.
 
 use std::fmt;
 use std::net::Ipv4Addr;
@@ -40,10 +41,11 @@ use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
 
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
 use crate::storage::{
-    BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, EXTENT_PAYLOAD, EngineBudget,
-    FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask, PlacementConfig, Platform, PoolKind,
-    PoolSpec, ROOT_BYTES, RecordConfig, RecoveryLimits, SpdkConfig, Storage, StorageCharges,
-    StorageConfig, TickConfig, ValidatedConfig, VolumeConfig, block_bytes, block_order,
+    AttachShape, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, EXTENT_PAYLOAD,
+    EngineBudget, FeedContract, HostShare, HugepageSize, IO_UNIT, NodeMask, PlacementConfig,
+    Platform, PoolKind, PoolSpec, ROOT_BYTES, RecordConfig, RecoveryLimits, SpdkConfig, Storage,
+    StorageCharges, StorageConfig, TickConfig, ValidatedConfig, VolumeConfig, block_bytes,
+    block_order,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -61,9 +63,13 @@ const DELTA_UNITS: u64 = 32;
 const GUARD_LIMIT: usize = 1 << 26;
 /// The storage's engine memory limit, in bytes.
 const ENGINE_BUDGET: usize = 1 << 28;
-/// The length of a read, receive and maintenance buffer, a multiple of the record's chunk length.
+/// The attach shape a host gate holds a serving owner's volume to. The volume's read values, the length of its
+/// read-response and receive-write buffers and the command table's depth are this shape's members, so the gate's
+/// comparison of them passes for every plan.
+const SHAPE: AttachShape = AttachShape::EBS;
+/// The length of a maintenance buffer and of a packet receive buffer, a multiple of the record's chunk length.
 const BUFFER_BYTES: u32 = 16_384;
-/// Request slots of the owner's table, which the storage's read operations and fill records are sized for.
+/// Request slots of the owner's table, which the index's fill records are sized for.
 const REQUESTS: u32 = 4;
 /// Shards of the index.
 const SHARDS: usize = 1;
@@ -72,16 +78,17 @@ const SHARDS: usize = 1;
 const RECEIVE: (u32, u32) = (1024, 600);
 
 /// The command table's depth at each attach.
-pub const DEPTH: u16 = 8;
+pub const DEPTH: u16 = SHAPE.table_depth;
 /// The work of one storage poll.
 pub const TICK: TickConfig = TickConfig {
     submit_burst: 8,
     terminal_burst: 8,
     validate_bytes: 1 << 20,
 };
-/// The storage driver's queue depth and its two report thresholds.
+/// The storage driver's queue depth, a queued command for each slot of the command table, and its two report
+/// thresholds.
 pub const SPDK: SpdkConfig = SpdkConfig {
-    queue_depth: 8,
+    queue_depth: DEPTH as u32,
     timeout_io_us: 30_000_000,
     timeout_admin_us: 30_000_000,
 };
@@ -303,11 +310,11 @@ impl Plan {
                 slots,
                 record_units.min(64),
             ),
-            read_ops: REQUESTS,
-            read_commands: 4,
-            read_ahead: 0,
-            metadata_commands: 1,
-            write_join: 0,
+            read_ops: SHAPE.read_ops,
+            read_commands: SHAPE.read_commands,
+            read_ahead: SHAPE.read_ahead,
+            metadata_commands: SHAPE.metadata_commands,
+            write_join: SHAPE.write_join,
             metadata_retries: 4,
             clock: CLOCK,
             feed: FEED,
@@ -501,8 +508,9 @@ fn node_zero() -> Result<NodeMask, String> {
     NodeMask::from_nodes(&[0]).ok_or_else(|| "placement: node 0".to_owned())
 }
 
-/// The arena's pools: the volume's read, receive-write and maintenance buffers, the reservation commands'
-/// buffers, each long enough for the report `config`'s limits state, and the two packet kinds.
+/// The arena's pools: the volume's read and receive-write buffers, each of the attach shape's length, its
+/// maintenance buffer, the reservation commands' buffers, each long enough for the report `config`'s limits
+/// state, and the two packet kinds.
 fn pools(config: &Config) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
@@ -511,8 +519,8 @@ fn pools(config: &Config) -> Vec<PoolSpec> {
     };
     let report = (config.limits.report_bytes().max(4096)).next_power_of_two();
     vec![
-        pool(PoolKind::ReadResponse, 64, BUFFER_BYTES),
-        pool(PoolKind::ReceiveWrite, 8, BUFFER_BYTES),
+        pool(PoolKind::ReadResponse, 64, SHAPE.buffer_bytes),
+        pool(PoolKind::ReceiveWrite, 8, SHAPE.buffer_bytes),
         pool(PoolKind::Maintenance, 1, BUFFER_BYTES),
         pool(PoolKind::PacketReceive, RECEIVE.0, BUFFER_BYTES),
         pool(PoolKind::Reservation, config.limits.commands(), report),

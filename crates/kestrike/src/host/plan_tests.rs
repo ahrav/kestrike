@@ -3,19 +3,22 @@
 
 use std::path::PathBuf;
 
-use super::{Plan, Refused, SUFFIX};
+use super::{DEPTH, Plan, Refused, SUFFIX};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::fresh::tests::volume_record;
 use crate::failover::records::{CoveragePage, MAX_ROOT_UNIT, MIN_SLOTS, VolumeRecord};
+use crate::host::HostGate;
 use crate::host::config::{Client, Config, RESERVATION_COMMANDS};
 use crate::host::duties::Periods;
 use crate::native::SOURCE_PORTS;
+use crate::storage::device::sim::{Mode, SCRIPT, SimConfig, StatusForm};
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store::{Key, Tallied};
 use crate::storage::store_tests::{client, record, seeded, shard};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{CpuSet, IO_UNIT, PoolKind, ReservationLimits};
+use crate::storage::volume_fixture::{MEDIA, attached};
+use crate::storage::{BufferArena, CpuSet, EngineBudget, IO_UNIT, PoolKind, ReservationLimits};
 
 /// The configuration the owner binary's lab cases load, built by the constructors its loader calls.
 fn configured() -> Config {
@@ -90,6 +93,34 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(dataplane.batch, owner.batch as usize);
     // The duties open a tenure's suffix only under bounded limits and a positive step.
     assert!(SUFFIX.limits.bounded() && SUFFIX.step > 0);
+}
+
+/// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
+/// hold the attach shape every serving gate compares, over a device that grants 16 queued commands of 256 KiB.
+#[test]
+fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
+    let plan = planned(&configured()).expect("the lab configuration plans");
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes");
+    let pools = plan.dataplane().expect("node 0").arena.validate();
+    let mut unbounded = EngineBudget::new(usize::MAX);
+    let arena = BufferArena::initialize(
+        &pools.expect("the arena validates"),
+        TestPlatform::heap(4096),
+        &mut unbounded,
+    );
+    let arena = arena.expect("the arena initializes");
+    let (disk, _control) = attached(SimConfig {
+        seed: 7,
+        capacity: MEDIA,
+        queue_depth: 16,
+        max_transfer: 262_144,
+        form: StatusForm::Kernel,
+        mode: Mode::Direct,
+        script: SCRIPT,
+    });
+    let admitted = HostGate::serving().admit(&storage, &arena, &disk, DEPTH);
+    assert_eq!(admitted, Ok(()));
 }
 
 /// The refusal of `config`'s plan: its keys and its words.
