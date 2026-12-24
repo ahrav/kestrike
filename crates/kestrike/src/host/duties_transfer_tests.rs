@@ -1644,7 +1644,7 @@ fn control_a_mutation_after_the_seal_fails_the_cycles_cut_check_at_the_first_tra
     .expect_err("a mutation after the seal moved the durable end past the certified one");
     assert_eq!(
         failure,
-        "seed 1 cycle 0: the roll withdrew at durable end 36 over a record certifying 29"
+        "seed 1 cycle 0: the roll withdrew at durable end 35 over a record certifying 29"
     );
 }
 

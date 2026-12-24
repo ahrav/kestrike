@@ -553,7 +553,7 @@ pub(crate) const DECLINED: [Candidate; 45] = [
         file: "storage/failed_writes.rs",
         kind: Attempt::CompareExchange,
         outcome: "tries the next entry; `false` once every entry is taken, and \
-                  `record_failed_write` drops the range",
+                  `record_failed_write` returns both write marks for the dropped range",
         disposition: Disposition::Declined(
             "the exchange expects zero, so it fails only at an entry that holds a range; \
              the documentation permits `false` only when every entry is taken, and a fire \

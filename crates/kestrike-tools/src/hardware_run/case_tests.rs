@@ -190,7 +190,9 @@ impl Bench {
         };
         let mut execution = Execution::new(&self.args, host, prepared, &self.interrupt);
         let facts = test_run::Host {
-            uname: Text::from("uname"),
+            kernel: Text::from("kernel"),
+            architecture: Text::from("architecture"),
+            processors: Some(2),
             cpu: Text::from("cpu"),
         };
         let opened = execution.prepared.run.open(&Text::from("local-1-2"), facts);
