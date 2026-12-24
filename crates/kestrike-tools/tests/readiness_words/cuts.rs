@@ -368,7 +368,8 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
             let step = reading.slice(step_at(reading, step)?);
             one_label(&step.mask, field)?;
             let span = field_span(&step.mask, field).map_err(|opened| opened.to_string())?;
-            step.slice(span).joined()
+            let end = item_end(&step.text()[span.clone()]);
+            step.slice(span.start..span.start + end).joined()
         }
         Cut::Section(heading) => {
             let start = heading_line(reading, heading)?;
@@ -440,11 +441,66 @@ fn found(at: Option<usize>) -> Result<usize, String> {
 /// `reading.mask` preserves the text's byte offsets, and `Reading::slice` applies the range that
 /// [`step_span`] returns to the text and to the mask.
 fn step_at(reading: &Reading, step: &str) -> Result<Range<usize>, String> {
-    step_span(&reading.mask, step).map_err(|opened| opened.to_string())
+    let mask = &reading.mask;
+    let span = step_span(mask, step).map_err(|opened| opened.to_string())?;
+    let shown = |line: &str| line.chars().take(60).collect::<String>();
+    let end = line_at(mask, span.end);
+    if span.end < mask.len() && !(end.starts_with("## ") || end.starts_with("### ")) {
+        return Err(format!(
+            "it ends at the line {:?}, which opens no section and no step",
+            shown(end)
+        ));
+    }
+    match mask[span.clone()].split('\n').find(|line| stray(line)) {
+        Some(line) => Err(format!(
+            "its line {:?} opens a list item with no `- ` directly ahead of its text",
+            shown(line)
+        )),
+        None => Ok(span),
+    }
+}
+
+fn stray(line: &str) -> bool {
+    let bytes = line.strip_prefix(' ').unwrap_or(line).as_bytes();
+    let digits = bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    let marker = match bytes {
+        [b'-' | b'*' | b'+', ..] => 1,
+        _ if (1..=9).contains(&digits) && matches!(bytes.get(digits), Some(b'.' | b')')) => {
+            digits + 1
+        }
+        _ => return false,
+    };
+    let plain = line.starts_with("- ") && !line[2..].starts_with([' ', '\t']);
+    matches!(bytes.get(marker), Some(b' ' | b'\t')) && !plain
 }
 
 fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
     std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1))
+}
+
+/// `item_end` returns the exclusive byte offset where the field's list-item text ends.
+/// After a run of blank lines, indentation containing a tab or at least two spaces keeps the
+/// next text line in the item. Any other indentation ends the item at the start of the run.
+fn item_end(item: &str) -> usize {
+    let mut separator = None;
+    for start in line_starts(item).skip(1) {
+        let line = line_at(item, start);
+        let text = line.trim_start_matches([' ', '\t']);
+        if text.is_empty() {
+            separator.get_or_insert(start);
+            continue;
+        }
+        let lead = &line[..line.len() - text.len()];
+        let continues = lead.contains('\t') || lead.len() >= 2;
+        match separator.take() {
+            Some(at) if !continues => return at,
+            _ => {}
+        }
+    }
+    item.len()
 }
 
 /// `one_label` holds where exactly one line of `step` opens with the bare label of `field`,

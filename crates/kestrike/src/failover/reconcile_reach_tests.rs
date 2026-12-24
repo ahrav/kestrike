@@ -714,7 +714,8 @@ fn an_end_that_binds_refuses_a_single_reach_shard_behind_its_shard_read() {
                 active,
                 host(SPARE),
                 seq,
-                lookup,
+                &row(host(SPARE), lookup),
+                &[],
             );
             let requests = recorder.take();
             let context = format!("{reach:?} {lookup:?}");
@@ -828,7 +829,7 @@ fn reclaimed(reach: Reach, gone: bool) -> (Shared, Detachable) {
         .unwrap();
     drop_ended_pair(&store, SPARE);
     let witness = reconciler(&store)
-        .detachable(&shard_held(&store), record().active, host(SPARE))
+        .detachable(&shard_held(&store), record().active, host(SPARE), &[])
         .unwrap();
     if gone {
         detach_and_release(&store, SPARE);
@@ -858,7 +859,8 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
             let before = all_commits(&store);
 
             let recorder = Recorder::new(&store);
-            let detach = recorded(&recorder).detachable(&shard_held(&store), active, host(SPARE));
+            let detach =
+                recorded(&recorder).detachable(&shard_held(&store), active, host(SPARE), &[]);
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Err(ReconcileError::Conflict),
@@ -873,7 +875,8 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
             );
 
             let recorder = Recorder::new(&store);
-            let relist = recorded(&recorder).relisted(&shard_held(&store), active, host(SPARE));
+            let relist =
+                recorded(&recorder).relisted(&shard_held(&store), active, host(SPARE), &[]);
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Ok(()),
@@ -905,6 +908,7 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
                 &witness,
                 &listings,
                 SETTLE,
+                &[],
             );
             let requests = recorder.take();
             if single {

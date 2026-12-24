@@ -488,9 +488,18 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
 /// holder's test of that id is required by no list. The checkout case compares the two lists
 /// sorted, so the names stand here in any order, each once.
-const LISTED_BY_ANOTHER_CRATE: [&str; 22] = [
+const LISTED_BY_ANOTHER_CRATE: [&str; 31] = [
     "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
     "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step",
+    "probe_fence::a_receipt_the_tool_writes_passes_the_validator_s_check_of_its_fence",
+    "probe_fence::a_probe_that_is_not_refused_leaves_no_earlier_receipt",
+    "probe_fence::an_unknown_fence_and_a_probe_that_exits_0_each_end_with_one_line_and_no_receipt",
+    "probe_fence::a_command_that_cannot_start_and_an_identity_that_fails_each_end_with_no_receipt",
+    "probe_fence::a_refusal_is_read_from_the_output_a_receipt_keeps",
+    "probe_fence::a_fences_directory_that_is_a_link_or_absent_ends_the_tool_ahead_of_both_commands",
+    "probe_fence::a_ledger_of_another_checkout_ends_the_tool_ahead_of_both_commands",
+    "probe_fence::a_fence_id_that_stands_twice_ends_the_tool_ahead_of_both_commands",
+    "probe_fence::a_receipt_for_another_command_than_its_row_s_reads_stale",
     "tools::measure_pair::schedule::tests::each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it",
     "tools::measure_pair::schedule::tests::a_row_off_its_intended_send_prints_no_line",
     "tools::measure_pair::gate::tests::each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it",
