@@ -76,9 +76,12 @@ fn reload() -> &'static Path {
 
 /// What `program` did with `words`, started with an empty environment, so
 /// with no library path but its own run path and no notify socket: its
-/// status, its standard output and its error stream.
+/// status, its standard output and its error stream. It runs under
+/// `timeout`, which kills a program that is still up two minutes on.
 fn ran(program: &Path, words: &[String]) -> (Option<i32>, String, String) {
-    let run = Command::new(program).args(words).env_clear().output();
+    let mut run = Command::new("timeout");
+    let run = run.args(["-s", "KILL", "120"]).arg(program).args(words);
+    let run = run.env_clear().output();
     let run: Output = run.unwrap_or_else(|error| panic!("{program:?} did not start: {error}"));
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     (run.status.code(), text(&run.stdout), text(&run.stderr))
@@ -129,7 +132,7 @@ impl Scene {
     /// Leaves an `end` record of bytes of the case's own in the state
     /// directory, for a step that is to change nothing there.
     fn seeded(&self) {
-        fs::write(self.state.join("end"), "a record of the case\n").expect("a record stands");
+        fs::write(self.state.join("end"), SEED).expect("a record stands");
     }
 
     /// Holds the state directory to the entries `names` and to the seeded
@@ -137,13 +140,12 @@ impl Scene {
     fn kept(&self, names: &[&str], step: &str) {
         assert_eq!(entries(&self.state), names, "{step}");
         let end = fs::read_to_string(self.state.join("end"));
-        assert_eq!(
-            end.ok().as_deref(),
-            Some("a record of the case\n"),
-            "{step}"
-        );
+        assert_eq!(end.ok().as_deref(), Some(SEED), "{step}");
     }
 }
+
+/// The bytes of a case's own `end` record.
+const SEED: &str = "a record of the case\n";
 
 fn keyed(path: &Path, text: &str, mode: u32) {
     fs::write(path, text).expect("the key file is written");
@@ -204,6 +206,7 @@ native/hosted.rs :: bootstrap_retry_us: BOOTSTRAP_RETRY_US, :: c_words.h :: clie
 native/hosted.rs :: bootstrap_attempts: BOOTSTRAP_ATTEMPTS, :: c_words.h :: client->bootstrap_attempts = BOOTSTRAP_ATTEMPTS;
 native/hosted.rs :: batch: batch.min(self.reserve).min(INVALIDATED_INBOX), :: c_words.h :: client->batch = INVALIDATED_INBOX;
 native/hosted.rs :: key_epoch: credential.epoch, :: c_words.h :: config->key_epoch = EPOCH;
+native/hosted.rs :: endpoints: vec![0], :: c_words.h :: start->endpoint = 0;
 native/hosted.rs :: entries: words::ENTRIES.max(self.slots), :: c_words.h :: config->entries = read[SLOTS] > ENTRIES ? (uint32_t)read[SLOTS] : ENTRIES;
 native/hosted.rs :: metadata_cap: words::METADATA, :: c_words.h :: config->metadata_cap = METADATA;
 native/hosted.rs :: body_cap: words::BODY_CAP, :: c_words.h :: config->body_cap = BODY_CAP;
@@ -231,7 +234,9 @@ soak/mod.rs :: state ^= state << 17; :: c_client.c :: *state ^= *state << 17;
 /// them as cases the target must hold.
 mod program {
     use std::fs;
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -276,9 +281,14 @@ mod program {
     /// is the whole line, which reaches the start and ends at 1, with one
     /// defect: no word, a first word that names no step, alone and ahead of
     /// the line's words, a word outside the table, left out, with no value
-    /// or given twice, words behind `--`, a port above a port's range, a
-    /// page of no size, and a state directory that is no absolute path. A
-    /// `stop` is refused with no `--`, no words behind it or such a path.
+    /// or given twice, words behind `--`, a seventh pool, and one value that
+    /// its word refuses: a port above a port's range, a page of no size, a
+    /// state directory, mappings or a key file that is no absolute path,
+    /// mappings of another last name, a peer with no port, a pool with no
+    /// count, a number with a letter, a node above its range and an IOMMU
+    /// word of neither value. A `stop` is refused with no `--`, no words
+    /// behind it or such a path, and its words, which would make an entry
+    /// of the state directory, do not run.
     #[test]
     fn a_refused_line_ends_at_status_2_with_the_usage_line_and_no_effect() {
         let scene = Scene::made();
@@ -293,6 +303,9 @@ mod program {
         let unvalued = [&without[..], &["--shard".to_owned()]].concat();
         let unnamed = [&["nonsense".to_owned()], &whole[1..]].concat();
         let state = scene.state.to_str().expect("the path is text");
+        let changed = "--port 65536 --page 4K --state state --mappings bind/mappings --mappings /bind/other --key-file key --peer 10.0.2.7 --pool read-response:16384 --slots 6a --node 1024 --no-iommu maybe";
+        let changed = changed.split(' ').collect::<Vec<_>>();
+        let changed = changed.chunks(2).map(|at| valued(&whole, at[0], at[1]));
         let lines = [
             vec![],
             vec!["nonsense".to_owned()],
@@ -302,14 +315,14 @@ mod program {
             unvalued,
             with("--shard 2"),
             with("-- true"),
-            valued(&whole, "--port", "65536"),
-            valued(&whole, "--page", "4K"),
-            valued(&whole, "--state", "state"),
+            with("--pool read-response:1x16384 ".repeat(4).trim_end()),
         ];
+        let lines = lines.into_iter().chain(changed).collect::<Vec<_>>();
+        let made = format!("{state}/made");
         let stops = [
             vec!["stop", "--state", state],
             vec!["stop", "--state", state, "--"],
-            vec!["stop", "--state", "state", "--", "true"],
+            vec!["stop", "--state", "state", "--", "touch", &made],
         ];
         let stops = stops.map(|line| line.into_iter().map(str::to_owned).collect::<Vec<_>>());
         scene.seeded();
@@ -331,16 +344,19 @@ mod program {
     /// library's start, which answers with the header's number for the
     /// mappings, 109, ahead of any native step. The service says that
     /// number on the error stream, ends at 1 and leaves its lock's entry
-    /// and no record and no socket. The reload host reads the number
-    /// through both its loads and asks no stop. The line with one word's
-    /// value changed reads the header's number for that word's member, the
-    /// budget's being the last check a start makes of its record: each of
-    /// the six reaches its own member, and the whole line's record passes
-    /// every check. Where a service is up, the hosted program's by its
-    /// lock or this program's by its own, the start is refused with every
-    /// entry as it stood, and so it is with a lock's entry that is open to
-    /// others or has a second name, and with a state directory on a file
-    /// system outside the rule of owner's list, where nothing is made.
+    /// and no record and no socket: an earlier start's two records and its
+    /// socket are gone behind it, where an entry `requests` that is no
+    /// socket refuses the start and stays with them. The reload host reads
+    /// the number through both its loads and asks no stop. The line with one
+    /// word's value changed reads the header's number for that word's
+    /// member, the budget's being the last check a start makes of its
+    /// record: each of the eight reaches its own member, and the whole
+    /// line's record passes every check. Where a service is up, the hosted
+    /// program's by its lock or this program's by its own, the start is
+    /// refused with every entry as it stood, and so it is with a lock's
+    /// entry that is open to others or has a second name, with a state
+    /// directory its group can write, and with one on a file system outside
+    /// the rule of owner's list, where nothing is made.
     #[test]
     fn a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand() {
         let scene = Scene::made();
@@ -358,8 +374,18 @@ mod program {
         assert_eq!(ran(client(), &words), up);
         scene.kept(&["bind.lock", "end"], "a hosted service is up");
         drop(hosted);
+        let all = ["bind.lock", "c_client.lock", "end", "ready", "requests"];
+        fs::write(scene.state.join("ready"), "a record\n").expect("a record stands");
+        fs::write(scene.state.join("requests"), "").expect("a file stands");
+        let file = ended("the state directory's entry requests is no socket");
+        assert_eq!(ran(client(), &words), file);
+        scene.kept(&all, "an entry requests that is no socket");
+        fs::remove_file(scene.state.join("requests")).expect("the file is removed");
+        let state = fs::File::open(&scene.state).expect("the state directory");
+        let stale = format!("/proc/self/fd/{}/requests", state.as_raw_fd());
+        drop(UnixListener::bind(stale).expect("a socket stands"));
         assert_eq!(ran(client(), &words), ended("the start returned 109"));
-        assert_eq!(entries(&scene.state), ["bind.lock", "c_client.lock"]);
+        assert_eq!(entries(&scene.state), all[..2]);
         let line = "RELOAD first=109 reload=ok second=109 stop=none held=none\n";
         let reloaded = (Some(1), line.to_owned(), String::new());
         assert_eq!(ran(reload(), &words), reloaded);
@@ -372,33 +398,34 @@ mod program {
             ("--recovery-ms", "0", 103),
             ("--teardown-ms", "0", 104),
             ("--port", "65535", 105),
+            ("--batch", "0", 112),
             ("--reserve", "1024", 113),
+            ("--slots", "0", 114),
             ("--engine-bytes", "0", 123),
             ("--shard", "0", 124),
         ];
         for (word, value, number) in members {
             let run = ran(client(), &valued(&words, word, value));
-            assert_eq!(
-                run,
-                ended(&format!("the start returned {number}")),
-                "{word}"
-            );
+            let returned = format!("the start returned {number}");
+            assert_eq!(run, ended(&returned), "{word}");
         }
         scene.seeded();
         let own = held("c_client.lock");
         let closed = ended("the state directory's lock is held, or is no closed file");
         assert_eq!(ran(client(), &words), closed);
-        scene.kept(
-            &["bind.lock", "c_client.lock", "end"],
-            "this program's service is up",
-        );
+        scene.kept(&all[..3], "this program's service is up");
         drop(own);
         let entry = scene.state.join("c_client.lock");
         keyed(&entry, "", 0o644);
         assert_eq!(ran(client(), &words), closed);
+        scene.kept(&all[..3], "a lock's entry that is open to others");
         keyed(&entry, "", 0o600);
         fs::hard_link(&entry, scene.own.join("a second name")).expect("the entry's second name");
         assert_eq!(ran(client(), &words), closed);
+        fs::set_permissions(&scene.state, fs::Permissions::from_mode(0o770)).expect("its mode");
+        let wide = ended("--state: a mode of its path is open to another user");
+        assert_eq!(ran(client(), &words), wide);
+        scene.kept(&all[..3], "a state directory its group can write");
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
@@ -406,10 +433,12 @@ mod program {
     /// below ends either program at 1 with the rule's reason and no start
     /// asked, and leaves a record of the state directory to stand, where
     /// the line with the scene's own key file reaches the start. The
-    /// states: a file open to its group or to others, a directory above the
-    /// file that its group can write, a link above the file and at its own
-    /// name, a path of a proc file system and one of a file system outside
-    /// the rule's list, another principal's line, a
+    /// states: a file its group or others can read or write, a directory
+    /// above the file that its group can write, a link above the file and
+    /// at its own name, a separator behind its name, a path of a proc file
+    /// system and one of a file system outside the rule's list, a file of
+    /// one byte more than the bound, where one of the bound's bytes is read
+    /// whole and refused for its line, another principal's line, a
     /// second line, a key of 62 digits, and one of 64 with a letter that is
     /// no digit. The two owners' clauses take a second user, which no case
     /// has: another user's file, and an owner that reads as the kernel's
@@ -419,8 +448,6 @@ mod program {
         let scene = Scene::made();
         let at = |name: &str| scene.own.join(name);
         let key = format!("7={}\n", "5a".repeat(32));
-        keyed(&at("open"), &key, 0o640);
-        keyed(&at("read"), &key, 0o604);
         fs::create_dir(at("wide")).expect("the directory is made");
         keyed(&at("wide/key"), &key, 0o600);
         fs::set_permissions(at("wide"), fs::Permissions::from_mode(0o770)).expect("its mode");
@@ -436,9 +463,8 @@ mod program {
         let link = "an entry of its path does not stand, or is a link or of another kind";
         let line = "it does not hold the one line of the words' principal";
         let proc = "its path reads a proc file system";
-        let states = [
-            (at("open"), mode),
-            (at("read"), mode),
+        let size = "it cannot be read or holds more than 65,536 bytes";
+        let mut states = vec![
             (at("wide/key"), mode),
             (at("linked/key"), link),
             (at("link"), link),
@@ -450,6 +476,14 @@ mod program {
             (at("short"), line),
             (at("letter"), line),
         ];
+        for bits in [0o640, 0o604, 0o620, 0o602] {
+            keyed(&at(&format!("mode {bits:o}")), &key, bits);
+            states.push((at(&format!("mode {bits:o}")), mode));
+        }
+        for (name, bytes, reason) in [("most", 65_536, line), ("over", 65_537, size)] {
+            keyed(&at(name), &"7".repeat(bytes), 0o600);
+            states.push((at(name), reason));
+        }
         for (path, reason) in states {
             for (program, name) in [(reload(), "c_reload"), (client(), "c_client")] {
                 let said = format!("{name}: --key-file: {reason}\n");
@@ -504,7 +538,8 @@ mod program {
     /// pair given twice, a pair left out, another format, the hosted
     /// program's among them, a verdict that its own rule does
     /// not give again), one its group can write, no record, a `ready`
-    /// record cut ahead of its last line feed, and a state directory on a
+    /// record cut ahead of its last line feed, and a state directory its
+    /// group can write or on a
     /// file system outside the rule of owner's list. Where the host's count
     /// moved during the case, each failure says so first.
     #[test]
@@ -597,6 +632,9 @@ mod program {
         let words = ["stop", "--state", "/sys/kernel/mm/hugepages", "--", "true"];
         let (status, _, err) = ran(client(), &words.map(str::to_owned));
         runs.push(((status, err), failed(&format!("--state: {OTHER}"))));
+        fs::set_permissions(&scene.state, fs::Permissions::from_mode(0o770)).expect("its mode");
+        let wide = failed("--state: a mode of its path is open to another user");
+        runs.push((stop("true"), wide));
         let moved = if count(&pool) == free {
             ""
         } else {
