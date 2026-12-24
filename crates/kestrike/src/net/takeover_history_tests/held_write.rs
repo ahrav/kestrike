@@ -393,7 +393,7 @@ fn journal(
 }
 
 /// The durable prefix of `serving`'s suffix: every block below it is written.
-fn durable(serving: &Serving<'_>) -> u64 {
+pub(super) fn durable(serving: &Serving<'_>) -> u64 {
     let durable = serving.storage.with_suffix(|log| log.durable());
     durable.expect("premise: the capture mutex is free")
 }

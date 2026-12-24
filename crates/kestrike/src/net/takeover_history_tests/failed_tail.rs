@@ -1,6 +1,7 @@
 //! C's suffix blocks above its certified end contain a fill, the REMOVE for an acknowledged INVALIDATE, and a
 //! REPLACE. Those blocks fail validation when D loads.
 
+use super::held_write::durable;
 use super::readmitted::{
     FillEnd, Hits, Tenured, fill_as, filled_as, firsts, hold_to, loaded, read_sweep, relabelled,
     restart_of, rule_of, told,
@@ -66,12 +67,8 @@ struct Shown {
     late: Vec<Option<Result<(), FillEnd>>>,
     /// Whether each later tenure's reservation recorded its suffix, or the store's refusal of it as text.
     opens: Vec<Result<bool, String>>,
+    unrecorded: bool,
     judged: Result<usize, String>,
-}
-
-fn durable(serving: &Serving<'_>) -> u64 {
-    let durable = serving.storage.with_suffix(|log| log.durable());
-    durable.expect("premise: the capture mutex is free")
 }
 
 fn late_fill(world: &mut World, serving: &mut Serving<'_>, plan: Plan) -> Result<(), FillEnd> {
@@ -173,7 +170,10 @@ fn run(plan: Plan) -> Shown {
         read_sweep(world, d, &mut tenured);
         (tenured, late)
     };
+    let ahead = restart_tests::shard_now(&world.records).ancestry;
     let (d, late) = serve(&mut world, taken, Source::Named, successor);
+    let behind = restart_tests::shard_now(&world.records).ancestry;
+    let unrecorded = ahead == behind;
     let whole = match plan.reread {
         Reread::Whole => failed_lsns.clone(),
         Reread::Failing => failed_lsns.start..failed_lsns.start,
@@ -182,7 +182,9 @@ fn run(plan: Plan) -> Shown {
     for lsn in whole {
         world.flip(block_unit(lsn));
     }
-    later_starts(world, plan, (failed_lsns, d, late))
+    let mut shown = later_starts(world, plan, (failed_lsns, d, late));
+    shown.unrecorded = unrecorded;
+    shown
 }
 
 fn later_starts(
@@ -238,6 +240,7 @@ fn later_starts(
         later: starts,
         late,
         opens,
+        unrecorded: false,
         judged,
     }
 }
@@ -410,6 +413,30 @@ fn with_no_suffix_of_the_successor_recorded_a_later_start_applies_the_blocks_tha
             successor: Successor::RecordsNone,
             ..BASE
         });
+        let warm = shown.d.report.warm;
+        assert_eq!(
+            (warm.suffix_tails, warm.suffix_damage, warm.omitted),
+            (1, 0, 1),
+            "premise: D's load takes the failed blocks for the tail and omits the covered entry: {name}"
+        );
+        let offered: Vec<u64> = shown.d.ends.iter().map(|end| end.1).collect();
+        assert_eq!(
+            offered,
+            [shown.failed_lsns.start],
+            "premise: D's load offers C's end at the first failed block: {name}"
+        );
+        assert!(
+            shown.unrecorded,
+            "premise: D's tenure leaves the stored ancestry as it found it, C's certified end with it: {name}"
+        );
+        assert_eq!(
+            (&shown.d.sweeps[0].hits, &shown.d.sweeps[0].missed),
+            (
+                &firsts(&[REPLACED, 3, 4, BELOW_THE_END]),
+                &vec![IN_CHECKPOINT, FILLED]
+            ),
+            "premise: D answers C's fill missing and the replaced object by its first publication: {name}"
+        );
         let replacement = relabelled(REPLACED, REPLACEMENT_VERSION).0;
         let mut served = vec![(REPLACED, replacement)];
         served.extend(firsts(&[3, 4, BELOW_THE_END, FILLED]));
@@ -421,10 +448,18 @@ fn with_no_suffix_of_the_successor_recorded_a_later_start_applies_the_blocks_tha
                 "each later start applies C's fill, REMOVE and REPLACE: {name}"
             );
         }
+        let first = shown.later[0].report.warm;
         assert_eq!(
-            stops(&shown)[0].1,
-            0,
-            "the first later load closes no suffix: {name}"
+            (first.suffix_closed, first.omitted),
+            (0, 0),
+            "the first later load closes no suffix, and the REMOVE it applies leaves the coverage no entry to \
+             omit: {name}"
+        );
+        assert_eq!(
+            shown.judged,
+            Err("a recovery restored an entry its cut never captured".to_string()),
+            "the history joins C's fill to no captured cut, so its rules read the restore of that fill as one \
+             no cut captured: {name}"
         );
     }
 }

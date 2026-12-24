@@ -772,6 +772,7 @@ struct Tenure {
     report: crate::storage::volume::report::WarmReport,
     lost: Vec<u8>,
     missing: Vec<u8>,
+    refused: Vec<(u8, String, usize)>,
     removed: bool,
     published: bool,
 }
@@ -913,6 +914,7 @@ fn warm_tenure_on(
         report,
         lost: keys.to_vec(),
         missing: keys.to_vec(),
+        refused: Vec::new(),
         removed: false,
         published: false,
     };
@@ -928,6 +930,10 @@ fn warm_tenure_on(
         let served = match lookup(&mut reader, &key(n), 4) {
             Ok(lease) => {
                 let delivered = read_back(&mut volume, &control, &lease);
+                if delivered.status != ReadStatus::Complete {
+                    let status = format!("{:?}", delivered.status);
+                    tenure.refused.push((n, status, delivered.bytes.len()));
+                }
                 (delivered.status == ReadStatus::Complete).then_some(delivered.bytes)
             }
             Err(LookupError::Missing) => {
@@ -1480,9 +1486,6 @@ fn a_successor_that_misreads_a_suffix_block_and_fills_nothing_is_served_after_ho
     );
 }
 
-/// A successor whose load misread a removal and an insert of the predecessor's suffix removes the same key and
-/// attempts a fill at the count it restored: every judged key is served by the third tenure, whose fault-free load
-/// replays both misread blocks.
 #[test]
 fn every_fill_a_successor_acknowledges_behind_a_misread_removal_is_served_after_host_loss() {
     let cap = layout().entries as u8;
@@ -1675,8 +1678,7 @@ struct Narrowed {
 /// publishes a checkpoint of `narrow - 1` members in slots below `narrow - 1`, opens its suffix and acknowledges the
 /// fill of the tail key, which takes a slot at or past `narrow`. The second tenure misreads the suffix block that
 /// holds that fill, so its load restores `narrow - 1` entries and reports no damage, and it attempts the fill of the
-/// new key into its one free slot. That fill shares neither the slot nor the unit of the misread one, so a replay
-/// of the record keeps both once the second tenure acknowledges it. The third tenure's load meets no fault.
+/// new key into its one free slot.
 fn narrowed_successor(narrow: usize, fills: bool) -> Narrowed {
     let keys = keys(narrow);
     let (records, medium, slot) = wide_first_tenure(&keys, Tail::Suffix);
@@ -1761,10 +1763,25 @@ fn every_key_a_successor_of_fewer_slots_serves_behind_a_misread_suffix_block_is_
     let Narrowed {
         keys,
         slot,
+        published,
         judged,
-        third: Tenure { outcome, lost, .. },
-        ..
+        third:
+            Tenure {
+                outcome,
+                lost,
+                report,
+                ..
+            },
     } = narrowed_successor(cap, false);
+    assert!(!published, "premise: the second tenure publishes nothing");
+    assert_eq!(
+        (outcome, report.cause),
+        (
+            MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::StaleWrite),
+            Some(LoadCause::Limit)
+        ),
+        "premise: the third load refuses the misread block's insert of a slot past its pool"
+    );
     assert!(
         outcome == MetadataOutcome::Open && lost.is_empty(),
         "a retained entry outside every damage set was lost on host loss: under an entry cap of {cap} the first \
@@ -1773,16 +1790,6 @@ fn every_key_a_successor_of_fewer_slots_serves_behind_a_misread_suffix_block_is_
          with no fault, ended {outcome:?} and keys {lost:?} do not serve their bytes",
         keys.tail,
         judged.len()
-    );
-}
-
-#[test]
-fn a_successor_of_fewer_slots_refuses_the_wider_writers_block_that_its_predecessor_misread() {
-    let narrowed = narrowed_successor(layout().entries as usize, false);
-    assert!(!narrowed.published, "the second tenure publishes nothing");
-    assert_eq!(
-        narrowed.third.outcome,
-        MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::StaleWrite)
     );
 }
 
@@ -2512,8 +2519,9 @@ fn capacity_history(
     for &n in covered {
         super::super::sim_tests::acknowledged_invalidation(&records, key(n));
     }
+    let removed = first.removed == Some(absent);
     assert!(
-        kept.contains(&absent),
+        kept.contains(&absent) || removed,
         "premise: the first tenure acknowledged the fill of key {absent}"
     );
     let mut judged: Vec<u8> = kept.into_iter().filter(|&n| n != absent).collect();
@@ -2544,10 +2552,16 @@ fn capacity_history(
             suffix.session,
             suffix.certified,
         );
+        let names = match block.as_slice() {
+            [Record::Insert(entry)] => !removed && entry.key == key(absent),
+            [Record::Remove { identity, .. }] => removed && identity.key == key(absent),
+            _ => false,
+        };
         assert!(
-            matches!(block.as_slice(), [Record::Insert(entry)] if entry.key == key(absent)),
+            names,
             "premise: the device unit the second tenure's load misreads holds the block at the certified end of \
-             the first tenure's suffix, whose one record is the insert of key {absent}: {block:?}"
+             the first tenure's suffix, whose one record is the insert of key {absent}, or its removal where the \
+             first tenure removed it: {block:?}"
         );
     }
     let absent = stored(&storage, (&record, &medium), absent).expect(
@@ -2976,23 +2990,217 @@ fn a_record_sampled_ahead_of_the_second_publication_names_the_suffix_key_once() 
     ENTRIES.with(|entries| entries.set(UNIT_ENTRIES as u32));
 }
 
-/// The failure `case` ends in under the replay's planted `OpenTail`, with each load's recovery jobs run on the
-/// calling thread, where the plant is armed.
-fn open_tail_inline(case: fn()) -> String {
-    let was = crate::storage::INLINE_RECOVERY.with(|inline| inline.replace(true));
-    let failed = open_tail(case);
-    crate::storage::INLINE_RECOVERY.with(|inline| inline.set(was));
-    failed
+fn unit_of(storage: &Storage<TestPlatform>, n: u8) -> Option<u64> {
+    let mut reader = storage.register().expect("premise: a reader registers");
+    let lease = lookup(&mut reader, &key(n), 4).ok()?;
+    let mut facts = Vec::new();
+    storage
+        .slot_facts_into(&mut facts)
+        .expect("premise: a live pool");
+    Some(facts[lease.id().slot_index()].device_unit)
 }
 
-/// Tenures of 64, 41 and 64 slots under the replay's planted `OpenTail`: the third tenure's load reads the first
+const EVICTABLE: [u8; 6] = [1, 2, 3, 4, 5, 6];
+const REUSER: u8 = 7;
+const LATER: u8 = 8;
+
+fn evicting_first_tenure() -> (Shared, Media, u8) {
+    use crate::storage::evict::Commit;
+    use crate::storage::evict_tests::generous;
+    ENTRIES.with(|entries| entries.set(2 * UNIT_ENTRIES as u32));
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let medium = media(MEDIA);
+    let session = session_at(3, 3).get();
+    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
+    let (mut volume, control) =
+        attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
+    bootstrap(&mut volume, &control);
+    let mut dev = Device { volume, control };
+    let records = fresh_records();
+    let mut host = client(&records);
+    let read = host
+        .read::<ShardRecord>(StoreKey::Shard(shard()))
+        .expect("premise: the shard record reads");
+    let own = Own::of(read.value());
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
+    for n in EVICTABLE {
+        assert!(
+            acknowledged(&storage, &mut dev, n),
+            "premise: the fill of key {n} before the checkpoint is acknowledged"
+        );
+    }
+    let counter = start_pass(&storage);
+    let committed = publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, own, None),
+        (session, counter),
+    );
+    let (_, opened) = open_suffix(
+        &mut host,
+        &mut possible,
+        (committed, own),
+        (&storage, &[]),
+        BOUNDS,
+    )
+    .0
+    .expect("premise: the tenure's suffix is recorded");
+    assert!(opened, "premise: the tenure's suffix log opens");
+    let before: Vec<(u8, u64)> = (EVICTABLE.iter())
+        .map(|&n| {
+            (
+                n,
+                unit_of(&storage, n).expect("premise: the key is resident"),
+            )
+        })
+        .collect();
+    let evicted = (0..8).find_map(|_| {
+        let report = storage.evict_step(&mut generous(), |_, _| true);
+        report.expect("premise: an eviction step").commit
+    });
+    assert!(
+        matches!(evicted, Some(Commit::Evicted { .. })),
+        "premise: the owner evicts one object: {evicted:?}"
+    );
+    landed(&storage, &mut dev);
+    crate::storage::publication_tests::drain(&storage);
+    let gone: Vec<(u8, u64)> = (before.iter().copied())
+        .filter(|(n, _)| unit_of(&storage, *n).is_none())
+        .collect();
+    let [(evicted, unit)] = gone[..] else {
+        panic!("premise: the eviction removed one object: {gone:?}");
+    };
+    assert!(
+        acknowledged(&storage, &mut dev, REUSER),
+        "premise: the fill behind the eviction is acknowledged"
+    );
+    assert_eq!(
+        unit_of(&storage, REUSER),
+        Some(unit),
+        "premise: the fill takes the payload unit the eviction freed"
+    );
+    landed(&storage, &mut dev);
+    drop(dev);
+    (records, medium, evicted)
+}
+
+fn behind_an_eviction() -> (u8, Tenure, Tenure) {
+    let (records, medium, evicted) = evicting_first_tenure();
+    let asked: Vec<u8> = EVICTABLE.into_iter().chain([REUSER]).collect();
+    let plan = Warm {
+        misread: 2,
+        alone: Some(LATER),
+        ..Warm::default()
+    };
+    let second = warm_tenure(&records, &medium, (4, &[]), &asked, plan);
+    let third = warm_tenure(&records, &medium, (5, &[]), &asked, Warm::default());
+    (evicted, second, third)
+}
+
+#[test]
+fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_behind_the_closed_end()
+ {
+    let (evicted, second, third) = behind_an_eviction();
+    assert!(
+        second.published,
+        "premise: the second tenure recorded its suffix and acknowledged its fill"
+    );
+    let mismatch = vec![(evicted, "HeaderMismatch(Key)".to_string(), 0)];
+    for (what, tenure) in [("the second tenure", &second), ("the third tenure", &third)] {
+        assert_eq!(tenure.outcome, MetadataOutcome::Open, "{what}");
+        assert_eq!(
+            (&tenure.lost, &tenure.missing, &tenure.refused),
+            (&vec![evicted, REUSER], &vec![REUSER], &mismatch),
+            "{what}: the evicted object's read ends as a key mismatch with no byte delivered, the fill that took \
+             its unit answers missing, and every other object serves its bytes"
+        );
+    }
+    assert_eq!(
+        (second.report.suffix_tails, third.report.suffix_closed),
+        (1, 1),
+        "the second load takes the two blocks for the tail, and the third counts the closed suffix"
+    );
+}
+
+#[test]
+fn control_with_the_closed_suffix_read_the_eviction_and_the_fill_behind_it_apply() {
+    use crate::storage::recovery::delta_replay::{PLANT, Plant};
+    let (records, medium, evicted) = evicting_first_tenure();
+    let asked: Vec<u8> = EVICTABLE.into_iter().chain([REUSER]).collect();
+    let plan = Warm {
+        misread: 2,
+        alone: Some(LATER),
+        ..Warm::default()
+    };
+    let second = warm_tenure(&records, &medium, (4, &[]), &asked, plan);
+    assert!(second.published, "premise: the second tenure's fill");
+    PLANT.with(|plant| plant.set(Some(Plant::OpenTail)));
+    let third = super::super::sim_tests::inline(|| {
+        warm_tenure(&records, &medium, (5, &[]), &asked, Warm::default())
+    });
+    PLANT.with(|plant| plant.set(None));
+    assert_eq!(
+        (
+            third.outcome,
+            &third.lost,
+            &third.missing,
+            third.refused.len()
+        ),
+        (MetadataOutcome::Open, &vec![evicted], &vec![evicted], 0),
+        "read as an open tail, the eviction's REMOVE and the fill's INSERT apply (Plant::OpenTail fails here)"
+    );
+}
+
+fn removal_in_the_misread_block() -> Capacity {
+    let first = First {
+        removed: Some(1),
+        ..First::default()
+    };
+    capacity_history((49, first), (&[1], 1), 1, None)
+}
+
+#[test]
+fn a_successor_that_omitted_an_entry_whose_removal_stands_in_a_closed_block_acknowledges_a_fill_the_next_load_refuses_for_its_units()
+ {
+    let seen = removal_in_the_misread_block();
+    let second = seen.second.report;
+    assert_eq!(
+        (second.suffix_tails, second.suffix_damage, second.omitted),
+        (1, 0, 1),
+        "the second tenure's load takes the block of the INVALIDATE's REMOVE for the tail, and its conversion \
+         omits the covered entry"
+    );
+    assert_eq!(
+        seen.third.report.suffix_closed, 1,
+        "the third tenure's load stops the first tenure's suffix at its certified end, below the REMOVE"
+    );
+    judge_registered(&seen);
+}
+
+#[test]
+fn control_with_the_closed_suffix_read_the_removal_applies_and_the_next_load_opens_at_the_unit_capacity()
+ {
+    use crate::storage::recovery::delta_replay::{PLANT, Plant};
+    PLANT.with(|plant| plant.set(Some(Plant::OpenTail)));
+    let seen = super::super::sim_tests::inline(removal_in_the_misread_block);
+    PLANT.with(|plant| plant.set(None));
+    assert_eq!(
+        seen.third.report.suffix_closed, 0,
+        "read as an open tail, the first tenure's suffix is read to its end (Plant::OpenTail fails here)"
+    );
+    judge_served(&seen, (49, 0));
+}
+
+/// Tenures of 64, 41 and 64 slots under the replay's planted `OpenTail`, with each load's recovery jobs on the
+/// calling thread, where the plant is armed: the third tenure's load reads the first
 /// tenure's suffix over its recorded range, applies the insert of the misread block beside the second tenure's
 /// fill and refuses `Entries`, and the history fails its retention assertion.
 #[test]
 fn control_with_the_closed_suffix_read_the_third_load_refuses_the_entries_the_misread_block_adds() {
-    let failed = open_tail_inline(
-        every_fill_a_successor_of_fewer_slots_acknowledges_behind_a_misread_suffix_block_is_served_after_host_loss,
-    );
+    let witness = every_fill_a_successor_of_fewer_slots_acknowledges_behind_a_misread_suffix_block_is_served_after_host_loss;
+    let failed = open_tail(|| super::super::sim_tests::inline(witness));
     assert!(
         failed.contains("a retained entry outside every damage set was lost on host loss")
             && failed.contains("with no fault, ended Unloadable(Entries) and keys ["),
@@ -3005,9 +3213,8 @@ fn control_with_the_closed_suffix_read_the_third_load_refuses_the_entries_the_mi
 /// entry beside the wide fill's and refuses `Units`, and the history fails its judgment of the third load.
 #[test]
 fn control_with_the_closed_suffix_read_the_third_load_refuses_the_units_the_misread_block_adds() {
-    let failed = open_tail_inline(
-        a_fill_behind_a_misread_suffix_block_whose_unit_would_pass_the_capacity_is_served,
-    );
+    let witness = a_fill_behind_a_misread_suffix_block_whose_unit_would_pass_the_capacity_is_served;
+    let failed = open_tail(|| super::super::sim_tests::inline(witness));
     assert!(
         failed.contains(
             "the third tenure loads warm at the unit capacity and serves every judged key"

@@ -164,8 +164,9 @@ fn restarted(name: &str, shown: &Shown) -> Tenured {
     }
 }
 
-/// The histories of root `root`. Where the held block never lands, D's restart answers its fills missing. Where it
-/// lands behind D's load and first sweep, D answers as it does behind a lost block, and D's restart loads and
+/// The histories of root `root`. Where the held block never lands, D's restart installs the kept objects and
+/// answers the block's fills missing. With the landing behind D's load and first sweep and without it, D serves the
+/// kept objects and answers the block's fills missing on both sweeps, and behind the landing D's restart loads and
 /// serves what it serves behind a lost block.
 fn the_restart_applies_no_record_of_a_landed_block(root: u64) {
     let (lost, kept) = (lost_fills(root).to_vec(), firsts(&kept(root)));
@@ -180,12 +181,22 @@ fn the_restart_applies_no_record_of_a_landed_block(root: u64) {
         (&kept, &lost, &Ok(3)),
         "a block that never lands stays missing at D's restart: {name}"
     );
-    let (name, behind) = seen(root, Point::Behind);
     assert_eq!(
-        (&behind.d.sweeps[0], &behind.d.sweeps[1]),
-        (&never.d.sweeps[0], &never.d.sweeps[1]),
-        "D answers the block's fills missing before and after the landing: {name}"
+        again.report.warm.installed,
+        kept.len() as u64,
+        "D's restart installs the kept objects: {name}"
     );
+    let (name, behind) = seen(root, Point::Behind);
+    for shown in [&never, &behind] {
+        for sweep in &shown.d.sweeps[..2] {
+            assert_eq!(
+                (&sweep.hits, &sweep.missed),
+                (&kept, &lost),
+                "D serves the kept objects and answers the block's fills missing, before and after the \
+                 landing: {name}"
+            );
+        }
+    }
     let landed = restarted(&name, &behind);
     assert_eq!(
         (

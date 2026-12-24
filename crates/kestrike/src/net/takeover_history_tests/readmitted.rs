@@ -174,9 +174,16 @@ pub(super) struct Tenured {
 
 pub(super) fn loaded(serving: &mut Serving<'_>, outcome: MetadataOutcome) -> Tenured {
     Tenured {
+        ends: serving.owner.certified().unwrap_or_default(),
+        ..reported(serving, outcome)
+    }
+}
+
+fn reported(serving: &Serving<'_>, outcome: MetadataOutcome) -> Tenured {
+    Tenured {
         outcome,
         report: serving.owner.recovery_report(),
-        ends: serving.owner.certified().unwrap_or_default(),
+        ends: Vec::new(),
         sweeps: Vec::new(),
         acknowledged: None,
     }
@@ -555,15 +562,18 @@ fn successor(
     d: &mut Serving<'_>,
     outcome: MetadataOutcome,
 ) -> Tenured {
-    let mut tenured = loaded(d, outcome);
     assert_eq!(outcome, MetadataOutcome::Open, "premise: D loads warm");
     let mut duties = None;
-    if row.capture {
+    let mut tenured = if row.capture {
+        let tenured = reported(d, outcome);
         duties = Some(published(world, d, d_host()));
+        tenured
     } else {
+        let tenured = loaded(d, outcome);
         let opened = d.open_certifying(&world.records, &tenured.ends);
         assert!(opened, "premise: D's suffix opens");
-    }
+        tenured
+    };
     read_sweep(world, d, &mut tenured);
     for n in row.fills {
         assert!(d.fill(world, *n), "premise: D publishes fill {n}");
@@ -609,14 +619,17 @@ fn run(row: Row) -> Shown {
     let taken = taken.expect("premise: C's takeover");
     let owner = |world: &mut World, c: &mut Serving<'_>, outcome: MetadataOutcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
-        let mut seen = loaded(c, outcome);
         let mut own = None;
-        if row.long_lived {
+        let mut seen = if row.long_lived {
+            let seen = reported(c, outcome);
             own = Some(published(world, c, c_host()));
+            seen
         } else {
+            let seen = loaded(c, outcome);
             let opened = c.open_certifying(&world.records, &seen.ends);
             assert!(opened, "premise: C's suffix opens");
-        }
+            seen
+        };
         for n in row.before {
             assert!(c.fill(world, *n), "premise: C publishes fill {n}");
         }
@@ -995,6 +1008,18 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
         "one reserved block is left behind the block C wrote ahead of the takeover, so C's suffix refuses the \
          record of fill 10 at its publication, and the recovery reads none of C's blocks: {name}"
     );
+    let first = recovered(&name, &shown);
+    assert_eq!(
+        (
+            first.report.warm.installed,
+            &swept(&name, &shown).hits,
+            &swept(&name, &shown).missed,
+            &shown.history
+        ),
+        (5, &firsts(&[1, 2, 3, 4, 5]), &vec![9], &Ok(4)),
+        "the recovery installs the cut's four objects and C's fill ahead of the takeover, and answers the \
+         fill of the interval missing: {name}"
+    );
     let row = Row {
         before: &[],
         ..Row::of(&ACTS)
@@ -1015,6 +1040,17 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
         ),
         "both reserved blocks are left where C wrote none ahead of the takeover, so fill 10 publishes and C's \
          suffix refuses the record of fill 11 at its publication, and the recovery reads neither block: {name}"
+    );
+    let first = recovered(&name, &shown);
+    assert_eq!(
+        (
+            first.report.warm.installed,
+            &swept(&name, &shown).hits,
+            &swept(&name, &shown).missed,
+            &shown.history
+        ),
+        (4, &firsts(&[1, 2, 3, 4]), &vec![9, 10], &Ok(4)),
+        "the recovery installs the cut's four objects and answers both fills of the interval missing: {name}"
     );
 }
 
