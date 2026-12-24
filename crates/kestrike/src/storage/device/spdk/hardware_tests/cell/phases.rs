@@ -656,6 +656,20 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     fn timed<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
+        tenure: Tenure<'s, 'a, R::Disk>,
+        rows: &[Row],
+        mode: Mode,
+        span: Span,
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        match self.composition {
+            None => self.plain(rig, tenure, rows, mode, span),
+            Some(_) => self.composed(rig, tenure, rows, mode, span),
+        }
+    }
+
+    fn plain<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
         mut tenure: Tenure<'s, 'a, R::Disk>,
         rows: &[Row],
         mode: Mode,
@@ -680,34 +694,80 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ends: Ends::AtPoll,
         };
         let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
+        let ahead = processor();
+        let ran = counted(
+            &mut ops,
+            &mut self.clock,
+            (rows, &shape.classes),
+            mode,
+            bounds,
+            &mut |sample| samples.take(sample),
+        );
+        let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
+        let drained = ops.drained();
+        let written = ops.written();
+        drop(ops);
+        self.drained.push((span.phase, drained));
+        self.written.push((span.phase, written));
+        let ended = match ran {
+            Ok((end_us, turns)) => {
+                let closed = match span.phase {
+                    "saturation" => samples.end_compared(end_us, &|key| compared(tape, plan, key)),
+                    _ => samples.end(end_us),
+                };
+                if let (Ok(()), Some(spanned)) = (&closed, samples.spanned(span.phase)) {
+                    let busy = Busy {
+                        turns,
+                        span_us: spanned.end_us.saturating_sub(spanned.begin_us),
+                        cpu_ns,
+                        owner_cpu_ns,
+                    };
+                    self.busy.push((span.phase, busy));
+                }
+                closed.and_then(|()| hits_reported_at_done(span.phase, drained))
+            }
+            Err(cut) => Err(unwritten(cut, samples.rows())),
+        };
+        live(rig, tenure, ended).map(|(tenure, ())| tenure)
+    }
+
+    fn composed<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        mut tenure: Tenure<'s, 'a, R::Disk>,
+        rows: &[Row],
+        mode: Mode,
+        span: Span,
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        let shape = &self.plan.shape;
+        let seed = self.tape.header().seed;
+        let Some(mut ops) = Local::counted(rig, &mut tenure, seed, &shape.classes) else {
+            return Err(halt(rig, tenure, Cut::new("reader")));
+        };
+        let limit_us = self.plan.limit_us;
+        let (cut_us, cut) = match span.cap_us {
+            Some(cap_us) if cap_us < limit_us => (cap_us, "refill-cap"),
+            _ => (limit_us, "limit"),
+        };
+        let bounds = Bounds {
+            concurrency: self.slots,
+            cut_us,
+            cut,
+            phase: span.phase,
+            filling: span.filling,
+            ends: Ends::AtPoll,
+        };
+        let (samples, tape, plan) = (&mut self.samples, self.tape, self.plan);
         let open = self.opens.len().saturating_sub(1);
         let tape_rows = (rows, shape.classes.as_slice());
         let mut outcomes = [[0u64; Outcome::ALL.len()]; Op::ALL.len()];
-        let (ahead, ran) = match ops.composed() {
-            None => {
-                let take = &mut |sample| samples.take(sample);
-                let ahead = processor();
-                let ran = counted(&mut ops, &mut self.clock, tape_rows, mode, bounds, take);
-                (ahead, ran)
-            }
-            Some(mut composed) => {
-                let take = &mut |sample: Sample| {
-                    let count = &mut outcomes[sample.op.index()][sample.outcome.index()];
-                    *count = count.saturating_add(1);
-                    samples.take(sample)
-                };
-                let ahead = processor();
-                let ran = counted(
-                    &mut composed,
-                    &mut self.clock,
-                    tape_rows,
-                    mode,
-                    bounds,
-                    take,
-                );
-                (ahead, ran)
-            }
+        let take = &mut |sample: Sample| {
+            let count = &mut outcomes[sample.op.index()][sample.outcome.index()];
+            *count = count.saturating_add(1);
+            samples.take(sample)
         };
+        let ahead = processor();
+        let ran = counted(&mut ops, &mut self.clock, tape_rows, mode, bounds, take);
         let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
         let drained = ops.drained();
         let written = ops.written();
