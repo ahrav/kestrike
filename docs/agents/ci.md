@@ -5878,9 +5878,9 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
-  `rust-lane.sh kani`, `rust-lane.sh genmc`, `rust-lane.sh miri`,
-  `rust-lane.sh sweep`, `rust-lane.sh asan`, `rust-lane.sh qemu`,
-  `rust-lane.sh rc11` and `rust-lane.sh verus`,
+  Each lane that `rust-lane.sh summary` prints, less `rust-lane.sh tlc` and
+  `rust-lane.sh quint`, which refuse such a path by checks and lines of
+  their own,
   `rust-lane.sh toolchains`, which a job runs ahead
   of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
   word or none behind it end with exit 2 and one line on
@@ -5889,7 +5889,14 @@ pull request that cites a mutation report, follow
   `EVIDENCE` that is a symbolic link or holds a `..` step; the line names the
   path as `printf %q` quotes it, and a summary's line names the word behind
   `summary` where that word holds lowercase letters, digits and hyphens
-  alone.
+  alone. The list `SUMMARY_RECORD` of `scripts/rust-lane.sh` names those
+  lanes, each with the evidence file its summary takes its credit from:
+  `fuzz.json` for the two fuzz lanes and `report.json` for every other. A
+  run of a listed lane unlinks that file and `failure.txt` ahead of its stop
+  handler's trap, a Quint lane behind its checks, so the summary of a run
+  that was stopped prints a red heading in an `EVIDENCE` an earlier run
+  filled. A run under the guard that cannot unlink them ends with exit 1 and
+  one sentence, ahead of its lock digest.
   `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
   published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
   on a filesystem that supports hard links. Each is created at a staging name

@@ -354,3 +354,301 @@ fn a_genmc_call_with_no_profile_keeps_the_records_of_an_earlier_run() {
         );
     }
 }
+
+const SELECTED: &str = "{\"verdict\": \"credited\", \"baseline\": \"0123456789abcdef0123456789abcdef01234567\", \"targets\": {}, \"reason\": \"\"}\n";
+
+fn fuzzed() -> String {
+    let counts = "\"seeds\": 1, \"runs\": 5, \"seconds\": 1";
+    let target = format!("{{{counts}, \"nonseed_pass\": 1}}");
+    format!(
+        "{{{counts}, \"campaign\": {target}, \"parsers\": {{\"record\": {target}, \"wire\": {target}}}}}\n"
+    )
+}
+
+#[test]
+fn a_run_stopped_in_its_first_lock_digest_is_summarized_red_behind_a_run_its_summary_credited() {
+    let fuzzed = fuzzed();
+    let selected = "selection credited";
+    let rows: [(&[&str], &str, &str, &str, &str); 6] = [
+        (
+            &["workspace"],
+            "report.json",
+            SELECTED,
+            "Workspace suite",
+            selected,
+        ),
+        (
+            &["campaigns"],
+            "report.json",
+            SELECTED,
+            "Worker campaigns",
+            selected,
+        ),
+        (
+            &["miri"],
+            "report.json",
+            SELECTED,
+            "Miri ownership corpus",
+            selected,
+        ),
+        (
+            &["fuzz-smoke"],
+            "fuzz.json",
+            &fuzzed,
+            "Frame, campaign and parser fuzz smoke",
+            "passed",
+        ),
+        (
+            &["quint"],
+            "report.json",
+            EARLIER,
+            "Quint models",
+            "credited",
+        ),
+        (
+            &["quint", "join"],
+            "report.json",
+            EARLIER,
+            "Quint models",
+            "credited",
+        ),
+    ];
+    let (mut ended, mut expected) = (Vec::new(), Vec::new());
+    for (words, record, text, title, verdict) in rows {
+        let summary: &[&str] = &["summary", words[0]];
+        for refused in [false, true] {
+            let row = format!("{words:?}, an earlier refusal {refused}");
+            let lane = Lane::new();
+            let root = lane.path("root");
+            made(&root);
+            written(&root.join("Cargo.lock"), "# tracked\n");
+            let evidence = lane.path("evidence");
+            made(&evidence);
+            written(&evidence.join(record), text);
+            if words.contains(&"join") {
+                made(&evidence.join("shards"));
+            }
+            let credited = format!("### {title}: {verdict}\n");
+            let earlier = summarized(&lane, summary);
+            assert!(
+                earlier.starts_with(&credited),
+                "{row}: the earlier run: {earlier}"
+            );
+            if refused {
+                written(&evidence.join("failure.txt"), "an earlier refusal\n");
+            }
+            let command = lane.lane(&root, &checkout(SCRIPT), words);
+            let (status, ..) = stopped_in_the_lock_digest(&lane, command, &row);
+            let stopped = summarized(&lane, summary);
+            let heading = stopped.lines().next().unwrap_or_default().to_owned();
+            let left: Vec<&str> = [record, "failure.txt"]
+                .into_iter()
+                .filter(|name| exists(&evidence.join(name)))
+                .collect();
+            ended.push((
+                row.clone(),
+                status.code(),
+                std::fs::read_to_string(evidence.join("exit.txt")).ok(),
+                heading,
+                stopped.contains(verdict) || stopped.contains("an earlier refusal"),
+                left,
+            ));
+            expected.push((
+                row,
+                Some(143),
+                Some("143\n".to_owned()),
+                format!("### {title}: red"),
+                false,
+                Vec::new(),
+            ));
+        }
+    }
+    assert_eq!(ended, expected);
+}
+
+/// A directory at a record's name fails `rm -f` under every user ID.
+#[test]
+fn a_run_that_cannot_unlink_an_earlier_record_ends_with_one_sentence_ahead_of_its_lock_digest() {
+    let rows: [(&[&str], &str); 6] = [
+        (&["workspace"], "report.json"),
+        (&["loom", "a_module"], "report.json"),
+        (&["fuzz"], "fuzz.json"),
+        (&["rc11"], "credit.json"),
+        (&["genmc", "pr"], "report.json"),
+        (&["verus"], "failure.txt"),
+    ];
+    for (words, record) in rows {
+        let lane = Lane::new();
+        let root = planted(&lane);
+        let kept = lane.path("evidence").join(record).join("kept");
+        if record != "failure.txt" {
+            cleared(&lane.path("evidence").join(record));
+        }
+        made(&kept);
+        executable(
+            &lane.bin().join("sha256sum"),
+            "#!/bin/sh\n: > \"$STUB_REACHED\"\nexit 1\n",
+        );
+        let mut command = lane.lane(&root, &checkout(SCRIPT), words);
+        command.env("STUB_REACHED", lane.path("digest-reached"));
+        let step = lane.run_within(command, Duration::from_secs(120));
+        assert_eq!(step.code, Some(1), "{words:?}: {step:?}");
+        let sentence = "the lane could not unlink an earlier run's records in the evidence, \
+                        which its summary reads, and starts no run: ";
+        let said = step
+            .stdout
+            .strip_prefix("::error::")
+            .and_then(|said| said.strip_prefix(sentence))
+            .unwrap_or_else(|| panic!("{words:?}: {step:?}"));
+        assert!(
+            said.lines().count() == 1 && said.contains(record),
+            "{words:?}: {step:?}"
+        );
+        assert!(kept.is_dir(), "{words:?}: {step:?}");
+        assert!(
+            !exists(&lane.path("digest-reached")) && !exists(&lane.path("evidence/exit.txt")),
+            "{words:?}: the run went on behind the failed unlink: {step:?}"
+        );
+        if record != "failure.txt" {
+            assert_eq!(
+                lane.read("evidence/failure.txt"),
+                &step.stdout["::error::".len()..],
+                "{words:?}"
+            );
+            assert_eq!(step.stderr, "", "{words:?}");
+        }
+    }
+}
+
+#[test]
+fn a_selection_or_a_fuzz_run_ends_at_a_linked_or_stepped_evidence_path_with_its_record_kept() {
+    let rows: [&[&str]; 10] = [
+        &["workspace"],
+        &["long-run"],
+        &["campaigns"],
+        &["search"],
+        &["search-nightly"],
+        &["isa-x86-64"],
+        &["isa-aarch64"],
+        &["loom", "a_module"],
+        &["fuzz"],
+        &["fuzz-smoke"],
+    ];
+    for words in rows {
+        let lane = Lane::new();
+        let (root, archive) = (lane.path("root"), lane.path("archive"));
+        made(&root);
+        written(&root.join("Cargo.lock"), "# tracked\n");
+        made(&archive);
+        let records = ["report.json", "fuzz.json", "failure.txt"];
+        for record in records {
+            written(&archive.join(record), EARLIER);
+        }
+        let link = lane.path("linked");
+        symlink(&archive, &link).expect("the link is made");
+        for path in [link, lane.path("evidence/../archive")] {
+            let mut command = lane.lane(&root, &checkout(SCRIPT), words);
+            command.env("EVIDENCE", &path);
+            let step = lane.run_within(command, Duration::from_secs(120));
+            for record in records {
+                assert_eq!(
+                    read_file(&archive.join(record)),
+                    EARLIER,
+                    "{words:?}: {record} behind {}: {step:?}",
+                    path.display()
+                );
+            }
+            assert_eq!((step.code, step.stdout.as_str()), (Some(2), ""), "{step:?}");
+            assert_eq!(
+                step.stderr,
+                format!(
+                    "{}: the evidence path is a symbolic link or holds a `..` step: {}\n",
+                    words[0],
+                    lane.quoted(&path)
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn a_loom_call_with_no_module_keeps_the_record_of_an_earlier_run() {
+    let lane = Lane::new();
+    let root = planted(&lane);
+    let step = lane.run_within(
+        lane.lane(&root, &checkout(SCRIPT), &["loom"]),
+        Duration::from_secs(120),
+    );
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(
+        step.stderr.contains("usage: rust-lane.sh loom MODULE"),
+        "{step:?}"
+    );
+    assert_eq!(lane.read("evidence/report.json"), EARLIER, "{step:?}");
+}
+
+fn summary_records() -> Vec<(String, String)> {
+    let script = read_file(&checkout(SCRIPT));
+    let (_, behind) = script
+        .split_once("\nSUMMARY_RECORD=(\n")
+        .expect("the lane script opens the list SUMMARY_RECORD");
+    let (rows, _) = behind
+        .split_once("\n)\n")
+        .expect("the lane script closes the list SUMMARY_RECORD");
+    rows.lines()
+        .map(|row| {
+            let (lane, file) = row
+                .strip_prefix("  ")
+                .and_then(|row| row.split_once(':'))
+                .unwrap_or_else(|| panic!("the row {row:?} is no lane, colon and file"));
+            (lane.to_owned(), file.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn the_summary_prints_each_lane_of_the_record_list_and_no_other_lane() {
+    let lane = Lane::new();
+    let step = lane_run(
+        &lane,
+        top(),
+        &["summary", "tsan"],
+        &[],
+        Duration::from_secs(120),
+    );
+    assert_eq!(step.code, Some(2), "{step:?}");
+    let usage = step
+        .stderr
+        .strip_prefix("usage: rust-lane.sh summary ")
+        .and_then(|usage| usage.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("{step:?}"));
+    let mut named: Vec<&str> = usage
+        .split('|')
+        .map(|form| form.split(' ').next().unwrap_or_default())
+        .collect();
+    named.sort_unstable();
+    let rows = summary_records();
+    let mut listed: Vec<&str> = rows.iter().map(|(lane, _)| lane.as_str()).collect();
+    listed.sort_unstable();
+    assert_eq!(named, listed);
+    for (name, _) in &rows {
+        let lane = Lane::new();
+        made(&lane.path("evidence"));
+        let step = lane_run(
+            &lane,
+            top(),
+            &["summary", name, "pr"],
+            &[],
+            Duration::from_secs(120),
+        );
+        let printed = lane.read("summary.md");
+        assert!(
+            printed.starts_with("### ")
+                && printed
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.ends_with(": red")),
+            "{name}: {step:?}: {printed}"
+        );
+    }
+}

@@ -1374,12 +1374,16 @@ fn an_earlier_judgment_that_the_kani_lane_cannot_unlink_ends_the_run_at_its_refu
     made(&report.join("kept"));
     let step = fixture.run("pr", &[]);
     assert_eq!(step.code, Some(1), "{step:?}");
-    assert!(step.stderr.contains("report.json"), "{step:?}");
     let failure = fixture.lane.read("evidence/failure.txt");
     assert!(
-        failure.starts_with("rust-lane.sh failed at line ")
-            && failure.contains("rm -f -- \"$EVIDENCE/report.json\""),
+        failure.starts_with("the lane could not unlink an earlier run's records in the evidence")
+            && failure.contains("report.json"),
         "{failure}"
+    );
+    assert_eq!(
+        (step.stdout.as_str(), step.stderr.as_str()),
+        (format!("::error::{failure}").as_str(), ""),
+        "{step:?}"
     );
     assert!(report.join("kept").is_dir(), "{step:?}");
     assert_eq!(fixture.ran(), Vec::<Vec<String>>::new(), "{step:?}");
