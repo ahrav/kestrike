@@ -277,8 +277,8 @@ use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
 use crate::bind::{
-    HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OtherDirectory,
-    OwnerLock, Trusted,
+    HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, Misplaced,
+    OtherDirectory, OwnerLock, Trusted,
 };
 use crate::host::keys::PrincipalKeys;
 use crate::net::driver::INVALIDATED_INBOX;
@@ -1062,22 +1062,31 @@ impl Record {
         trusted: Trusted,
     ) -> Result<(BTreeMap<String, String>, String), Unread> {
         let unmade = |why: String| Unread::Unmade(format!("the {name} record {why}"));
-        // For `InvalidData`, `ruled` distinguishes a non-regular file (the rule never ran), an owner or mode rejection, and an admitted file whose length exceeds `RECORD_BYTES`.
         let mut ruled = None;
         let admitted = |entry: &std::fs::Metadata| {
             let admits = owned(entry, trusted);
             ruled = Some((admits, entry.len(), held_by(entry)));
             admits
         };
-        let opened = state.regular(OsStr::new(name), false);
-        let opened = opened.map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => Unread::Absent,
-            std::io::ErrorKind::InvalidData => unmade("is no regular file".to_owned()),
-            _ => unmade(format!("could not be read: {error}")),
-        })?;
-        let bytes = Mappings::read_opened(&opened, RECORD_BYTES, admitted);
-        let bytes = bytes.map_err(|error| match (error.kind(), ruled) {
-            (std::io::ErrorKind::InvalidData, None) => unmade("is no regular file".to_owned()),
+        let bytes = Mappings::read_bytes_in(state, OsStr::new(name), RECORD_BYTES, admitted);
+        let bytes = bytes.map_err(|error| Self::unread(name, &error, ruled))?;
+        let text = String::from_utf8(bytes);
+        let text = text.map_err(|_| unmade("holds bytes that are no UTF-8".to_owned()))?;
+        Self::pairs(&text).map_err(unmade)
+    }
+
+    pub(crate) fn unread(
+        name: &str,
+        error: &std::io::Error,
+        ruled: Option<(bool, u64, String)>,
+    ) -> Unread {
+        let unmade = |why: String| Unread::Unmade(format!("the {name} record {why}"));
+        match (error.kind(), ruled) {
+            (std::io::ErrorKind::NotFound, _) => Unread::Absent,
+            (std::io::ErrorKind::InvalidData, None) => match Misplaced::of(error) {
+                Some(cause) => unmade(format!("could not be read: {cause}")),
+                None => unmade("is no regular file".to_owned()),
+            },
             (std::io::ErrorKind::InvalidData, Some((false, _, held_by))) => unmade(format!(
                 "is to be a file that root or this user owns and no other user can write: {held_by}"
             )),
@@ -1090,10 +1099,7 @@ impl Record {
                 "held {len} bytes when it was opened, and the read took another count"
             )),
             _ => unmade(format!("could not be read: {error}")),
-        })?;
-        let text = String::from_utf8(bytes);
-        let text = text.map_err(|_| unmade("holds bytes that are no UTF-8".to_owned()))?;
-        Self::pairs(&text).map_err(unmade)
+        }
     }
 
     /// `pairs` returns the pairs of a record's `text` and the key of its last pair.
@@ -1731,11 +1737,14 @@ fn failed_at(refused: &StartError) -> String {
     }
 }
 
-fn file_fault(error: &MappingsError) -> String {
+pub(crate) fn file_fault(error: &MappingsError) -> String {
     match error {
         MappingsError::Io(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8"
-                .to_owned()
+            match Misplaced::of(error) {
+                Some(cause) => format!("the file cannot be read: {cause}"),
+                None => "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8"
+                    .to_owned(),
+            }
         }
         MappingsError::Io(error) => format!("the file cannot be read: {error}"),
         MappingsError::Format(field) => {

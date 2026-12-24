@@ -36,6 +36,7 @@ use crate::net::serving::Serving;
 use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
 mod judged_directory;
+mod unread_causes;
 
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =

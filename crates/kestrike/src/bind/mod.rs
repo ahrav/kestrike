@@ -422,6 +422,8 @@ pub(crate) use authority::{
     state_file_cause,
 };
 #[cfg(test)]
+pub(crate) use behind_open::STAND_IN_READ;
+#[cfg(test)]
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
