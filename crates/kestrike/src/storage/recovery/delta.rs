@@ -409,6 +409,16 @@ impl Packer {
         Some((sealed + later, u16::try_from(1 + later).ok()?))
     }
 
+    pub fn widest(write: BlockWrite) -> usize {
+        let last = |open| {
+            let planned = Self::plan(write, open, BODY_LIMIT);
+            planned
+                .expect("a body of BODY_LIMIT bytes fits u16::MAX parts")
+                .0
+        };
+        (0..=room_under(write)).map(last).fold(0, usize::max)
+    }
+
     /// Appends a record of kind `kind` as sequence `seq`, sealing full blocks as its parts fill them; `fill` appends
     /// the record's `len` body bytes.
     pub fn push(&mut self, seq: u64, (kind, len): (u8, usize), fill: impl FnOnce(&mut Vec<u8>)) {
@@ -537,7 +547,6 @@ pub fn seal(crc: Crc32c, block: Block, payload: &[u8]) -> Box<[u8; UNIT_LEN]> {
     unit
 }
 
-/// Why a unit holds no valid block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockHole {
     /// The record header failed: magic, crc, or an identity of another LSN, session or shard.
@@ -549,6 +558,7 @@ pub enum BlockHole {
     Content,
     /// The device could not read the unit, or the bytes are not a whole unit.
     Unread,
+    Closed,
 }
 
 /// A part's header: its record's kind byte and sequence, and the part's index among the record's `count` parts.
