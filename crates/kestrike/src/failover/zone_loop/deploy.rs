@@ -118,7 +118,7 @@ use crate::failover::rollout::{
 };
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::actuate::records;
+use crate::failover::zone_loop::actuate::{Budget, records};
 use crate::failover::zone_loop::config::Controller;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
@@ -184,14 +184,15 @@ impl Deploy {
         self.sent.len()
     }
 
-    fn send(&mut self, action: &Action, view: &ZoneView, sink: &mut impl RequestSink, now_us: u64) {
+    fn send(
+        &mut self,
+        action: &Action,
+        view: &ZoneView,
+        sink: &mut impl RequestSink,
+    ) -> Option<Delivery> {
         let (shard, generation, attempts) = action.shard;
-        let Some(key) = view.directory.keys().request(action.host) else {
-            return;
-        };
-        let Some(next) = self.counter.checked_add(1) else {
-            return;
-        };
+        let key = view.directory.keys().request(action.host)?;
+        let next = self.counter.checked_add(1)?;
         self.counter = next;
         let request = PlannedRequest {
             kind: match action.kind {
@@ -214,7 +215,7 @@ impl Deploy {
         {
             self.commands.push(Command::Abandon { id: action.id });
         }
-        self.sent.insert(action.id.bytes(), (now_us, delivery));
+        Some(delivery)
     }
 
     fn resend(&self, action: &Action, view: &ZoneView, now_us: u64) -> bool {
@@ -434,7 +435,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         designating(survey, loss_run(self.bounds.config().loss_ticks))
     }
 
-    pub(super) fn deploy(&mut self, survey: &Survey, now_us: u64, sink: &mut impl RequestSink) {
+    pub(super) fn deploy(
+        &mut self,
+        survey: &Survey,
+        now_us: u64,
+        budget: &mut Budget<'_>,
+        sink: &mut impl RequestSink,
+    ) {
         let Ok(view) = &survey.observation().zone else {
             return;
         };
@@ -455,7 +462,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .copied()
             .collect();
         for action in &waiting {
-            deploy.send(action, view, sink, now_us);
+            let Ok(ahead_us) = budget.in_tick() else {
+                break;
+            };
+            if let Some(delivery) = deploy.send(action, view, sink) {
+                let sent_us = budget.behind(ahead_us);
+                deploy.sent.insert(action.id.bytes(), (sent_us, delivery));
+            }
         }
         let kept: BTreeSet<[u8; 16]> = (deploy.gate.unreleased())
             .map(|action| action.id.bytes())

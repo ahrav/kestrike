@@ -487,7 +487,7 @@ impl ZoneConfig {
     /// one listing per tick; the target also has to cover attach, enrollment and designation time, which `validate`
     /// leaves to the operator.
     pub fn validate(self) -> Result<ZoneBounds, ConfigRefusal> {
-        let floor_us = DETACH_SETTLE_FLOOR_US.max(self.tick_us);
+        let floor_us = DETACH_SETTLE_FLOOR_US.saturating_add(self.tick_us);
         self.validated(floor_us, TICK_FLOOR_US)
     }
 

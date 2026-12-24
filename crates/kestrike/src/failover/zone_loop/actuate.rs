@@ -419,14 +419,15 @@ pub enum Reclaim {
     Removed,
 }
 
-/// One entry's request times: the `now_us` of the calls that sent its first and its last attach or detach request,
-/// the time of the first survey after the last request (REQUEST-RETURNED), and the count of refused attach requests
-/// since the last accepted one.
+/// `first_us` and `last_us` record the `Budget::behind` readings after the entry's first and latest attach or
+/// detach calls return.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Requested {
     shard: Shard,
     first_us: u64,
     pub(super) last_us: u64,
+    /// CALL-ROTATION ranks the entry by the `now_us` of the call that sent its last request.
+    turn_us: u64,
     pub(super) returned_us: Option<u64>,
     pub(super) refusals: u32,
 }
@@ -829,9 +830,9 @@ impl Budget<'_> {
     }
 
     /// CALL-IN-TICK: returns `Overrun` when the clock reads `ends_us` or later, or returns no reading.
-    fn in_tick(&mut self) -> Result<(), Reason> {
+    pub(super) fn in_tick(&mut self) -> Result<u64, Reason> {
         match self.clock.elapsed_us() {
-            Some(now_us) if now_us < self.ends_us => Ok(()),
+            Some(now_us) if now_us < self.ends_us => Ok(now_us),
             _ => {
                 self.late = true;
                 Err(Reason::Overrun)
@@ -839,25 +840,34 @@ impl Budget<'_> {
         }
     }
 
+    /// `behind` timestamps a request's return: the clock's reading when it is at least `ahead_us`, the reading
+    /// that admitted the request's spend, and `ends_us` otherwise.
+    pub(super) fn behind(&mut self, ahead_us: u64) -> u64 {
+        match self.clock.elapsed_us() {
+            Some(now_us) if now_us >= ahead_us => now_us,
+            _ => self.ends_us,
+        }
+    }
+
     /// Returns `Budget` when no call is left. Otherwise, spends one call after [`Budget::in_tick`] succeeds.
-    pub(super) fn spend_call(&mut self) -> Result<(), Reason> {
+    pub(super) fn spend_call(&mut self) -> Result<u64, Reason> {
         if self.calls == 0 {
             return Err(Reason::Budget);
         }
-        self.in_tick()?;
+        let ahead_us = self.in_tick()?;
         self.calls -= 1;
-        Ok(())
+        Ok(ahead_us)
     }
 
     /// Returns `Budget` once only the kept calls are left. Otherwise, spends one call for the request of an
     /// `Attach` or `Detach` step after [`Budget::in_tick`] succeeds.
-    pub(super) fn spend_shared_call(&mut self) -> Result<(), Reason> {
+    pub(super) fn spend_shared_call(&mut self) -> Result<u64, Reason> {
         if self.calls <= self.kept {
             return Err(Reason::Budget);
         }
-        self.in_tick()?;
+        let ahead_us = self.in_tick()?;
         self.calls -= 1;
-        Ok(())
+        Ok(ahead_us)
     }
 
     /// Returns `Budget` when either allowance is exhausted. Otherwise, spends one write and one call together
@@ -1015,7 +1025,22 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         });
         let order = self.order(survey, view, now_us);
         budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step, &*effects)));
-        for turn in self.yielding(survey, view, order) {
+        let ahead = std::mem::take(&mut self.deferred);
+        let marked = |step: Step| {
+            self.tried
+                .iter()
+                .any(|(tried, ..)| *tried == tried_key(step))
+        };
+        let first = |turn: &Turn| match *turn {
+            Turn::Step(at) => match steps[at] {
+                Step::Replace { shard, .. } => ahead.contains(&shard) && !marked(steps[at]),
+                _ => false,
+            },
+            Turn::Retire(..) => false,
+        };
+        let mut turns = self.yielding(survey, view, order);
+        turns.sort_by_key(|turn| !first(turn));
+        for turn in turns {
             let at = match turn {
                 Turn::Step(at) => at,
                 Turn::Retire(shard, volume) => {
@@ -1065,8 +1090,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (verdict, reply, reclaim, None)
             };
             self.count(step, verdict, reply, reclaim);
-            if matches!(step, Step::Replace { .. }) && budget.calls < calls {
-                self.called.insert(shard, now_us);
+            if matches!(step, Step::Replace { .. }) {
+                if budget.calls < calls {
+                    self.called.insert(shard, now_us);
+                    budget.kept = 0;
+                }
+                if verdict == Verdict::Wait(Reason::Overrun) && !ahead.contains(&shard) {
+                    self.deferred.insert(shard);
+                }
             }
             if ran && self.charged(view, &step) {
                 let key = tried_key(step);
@@ -1109,7 +1140,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for shard in admitted {
             self.unissued.remove(&shard);
         }
-        self.deploy(survey, now_us, effects);
+        self.deploy(survey, now_us, &mut budget, effects);
         let mut lines = Vec::new();
         for (step, reason) in survey.plan().unrun() {
             let verdict = match reason {
@@ -1384,7 +1415,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let attached = |shard: Shard, host: Host| {
             let active = &records(view, shard)?.active;
             let requested = self.requests.get(&(active.volume, active.live(host)?))?;
-            Some(requested.last_us)
+            Some(requested.turn_us)
         };
         let turn = |shard: Shard, host: Host| {
             let entry = detaching(view, shard, host)?;
@@ -1887,11 +1918,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             Step::End { shard, host } => {
                 budget.writes -= 1;
-                let (verdict, reclaim) = self.end(gate, tick, shard, host);
-                // `ZoneLoop::end` returns both verdicts ahead of its store write, so the tick keeps this write.
+                let (verdict, reclaim) = self.end(gate, tick, shard, host, budget);
+                // `ZoneLoop::end` returns these verdicts before writing to the store, so the tick can reuse the
+                // reserved write.
                 if matches!(
                     verdict,
-                    Verdict::Wait(Reason::Unlisted) | Verdict::Alarm(Reason::Binding)
+                    Verdict::Wait(Reason::Unlisted | Reason::Overrun)
+                        | Verdict::Alarm(Reason::Binding)
                 ) {
                     budget.return_write();
                 }
@@ -2083,11 +2116,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return (Verdict::Wait(Reason::Settling), None);
             }
         }
-        if let Err(reason) = budget.spend_shared_call() {
-            return (Verdict::Wait(reason), None);
-        }
+        let ahead_us = match budget.spend_shared_call() {
+            Ok(ahead_us) => ahead_us,
+            Err(reason) => return (Verdict::Wait(reason), None),
+        };
         let reply = effects.attach(volume, instance);
-        let requested = self.request(volume, seq, shard, now_us);
+        let sent_us = budget.behind(ahead_us);
+        let requested = self.request(volume, seq, shard, (now_us, sent_us));
         let verdict = match reply {
             AttachReply::Accepted | AttachReply::AlreadyListed => {
                 requested.refusals = 0;
@@ -2102,22 +2137,25 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (verdict, Some(reply))
     }
 
-    /// Stamps `now_us` as the last attach or detach request of entry `seq` of `volume`.
+    /// `sent_us` records the `Budget::behind` reading after the latest attach or detach call for entry `seq` of
+    /// `volume` returns. `turn_us` records that call's `now_us` for CALL-ROTATION.
     pub(super) fn request(
         &mut self,
         volume: VolumeId,
         seq: u32,
         shard: Shard,
-        now_us: u64,
+        (turn_us, sent_us): (u64, u64),
     ) -> &mut Requested {
         let requested = self.requests.entry((volume, seq)).or_insert(Requested {
             shard,
-            first_us: now_us,
-            last_us: now_us,
+            first_us: sent_us,
+            last_us: sent_us,
+            turn_us,
             returned_us: None,
             refusals: 0,
         });
-        (requested.last_us, requested.returned_us) = (now_us, None);
+        (requested.last_us, requested.turn_us) = (sent_us, turn_us);
+        requested.returned_us = None;
         requested
     }
 

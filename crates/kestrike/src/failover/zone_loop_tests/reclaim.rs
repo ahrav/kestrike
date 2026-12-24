@@ -1049,7 +1049,7 @@ fn reclaim_converged(cell: &Cell, lost: Host, commits: usize) -> Result<(), Stri
 #[test]
 fn a_crash_at_every_reclaim_effect_with_a_second_loop_releases_the_entry_once() {
     let mut config = config_of(8);
-    config.detach_settle_us = 130 * S;
+    config.detach_settle_us = 140 * S;
     let bounds = config.validate().unwrap();
     let prepared = |bounds: &crate::failover::zone_loop::config::ZoneBounds| {
         let mut cell = Cell::with(4, 1, true, bounds.clone());
@@ -1134,6 +1134,53 @@ fn a_detach_that_lists_late_is_requested_again_after_the_settle_time_and_release
     assert!(reclaims[3].0 - reclaims[2].0 >= settle, "{reclaims:?}");
     assert!(reclaims[4].0 - reclaims[3].0 >= 2 * settle, "{reclaims:?}");
     assert_eq!(detaches(&cell).len(), 3);
+    cell.clean();
+}
+
+#[test]
+fn a_repeat_detach_follows_the_return_of_the_last_request_by_the_settle_time() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let lost = cell.shard(1).standby.unwrap();
+    cell.fixture.world.faults.detach.extend([
+        DetachFault::Lingers,
+        DetachFault::Unknown { detached: false },
+        DetachFault::Unknown { detached: true },
+    ]);
+    cell.lose(lost.get());
+    cell.call_us = S;
+    let seen = run(&mut cell, 300, |cell| gone(cell, 1, lost));
+    let reclaims = reclaims_of(&seen, lost);
+    let expected = [
+        Reclaim::Ended,
+        Reclaim::DetachRequested,
+        Reclaim::DetachUnknown,
+        Reclaim::DetachUnknown,
+        Reclaim::Gone,
+    ];
+    assert_eq!(kinds(&reclaims), expected);
+    let settle = cell.bounds.config().detach_settle_us;
+    assert!(reclaims[2].0 - reclaims[1].0 > settle, "{reclaims:?}");
+    assert!(reclaims[3].0 - reclaims[2].0 > settle, "{reclaims:?}");
+    cell.clean();
+}
+
+#[test]
+fn a_release_s_second_listing_follows_its_first_listing_s_actuation_by_the_settle_time() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let lost = cell.shard(1).standby.unwrap();
+    cell.lose(lost.get());
+    let config = cell.bounds.config();
+    let (settle, tick) = (config.detach_settle_us, config.tick_us);
+    cell.lag_us = tick / 2;
+    let seen = run(&mut cell, 200, |cell| gone(cell, 1, lost));
+    let reclaims = reclaims_of(&seen, lost);
+    let expected = [Reclaim::Ended, Reclaim::DetachRequested, Reclaim::Gone];
+    assert_eq!(kinds(&reclaims), expected);
+    let (detached, released) = (reclaims[1].0, reclaims[2].0);
+    let first = detached + tick + settle;
+    assert!(released >= first + cell.lag_us + settle, "{reclaims:?}");
     cell.clean();
 }
 

@@ -576,6 +576,31 @@ fn two_attach_requests_on_every_tick_leave_a_confirming_settling_read_its_call()
     assert!(turns[0] >= 4 && turns[1] >= 4, "{turns:?}");
 }
 
+#[test]
+fn a_replace_step_the_clock_refused_behind_the_attach_steps_takes_the_next_tick_s_first_call() {
+    let (mut cell, before, _) = two_attaches_requesting();
+    lose_volume(&mut cell, &before);
+    cell.call_us = cell.bounds.config().tick_us / 3 + 1;
+    let (mut created, mut refused) = (None, Vec::new());
+    let mut requests = 0;
+    for tick in 1..=10 {
+        let (_, outcomes) = cell.tick();
+        requests += sent(&outcomes, 1) + sent(&outcomes, 2);
+        let step = replace_of(&outcomes, 3);
+        if step.map(|step| step.verdict) == Some(Verdict::Wait(Reason::Overrun)) {
+            refused.push(tick);
+        }
+        let made = step.and_then(|step| step.replaced) == Some(Replaced::Created(Ok(())));
+        if created.is_none() && made {
+            created = Some(tick);
+        }
+    }
+    assert_eq!(created, Some(refused[0] + 1), "{refused:?}");
+    let alternates = refused.windows(2).all(|pair| pair[1] - pair[0] >= 2);
+    assert!(alternates, "{refused:?}");
+    assert!(requests >= 5, "{requests}");
+}
+
 /// A ranked `Replace` step that cannot send a call keeps none. Shard 3 holds a released open receipt while its
 /// active volume reads in use, so its step waits `Unconfirmed` on every tick, and both attach steps of the
 /// fixture send their requests on each of six ticks.

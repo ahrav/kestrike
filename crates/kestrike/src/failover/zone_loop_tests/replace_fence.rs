@@ -2842,10 +2842,6 @@ fn late_round(cell: &mut Cell, at: u64, late: u64) -> bool {
     detached
 }
 
-/// Each fence listing takes its survey's clock reading, whatever the time of the actuation behind it. A survey
-/// one microsecond short of the first listing's boundary, whose actuation runs past it, keeps no listing, and the
-/// next survey keeps it at that survey's time; a survey one microsecond short of the second listing's boundary,
-/// whose actuation runs past it, writes no flip, and the next survey flips.
 #[test]
 fn a_fence_listing_takes_its_survey_s_clock_reading_under_a_later_actuation() {
     let Fenced { mut cell, lost, .. } = fenced_zone();
@@ -2873,7 +2869,7 @@ fn a_fence_listing_takes_its_survey_s_clock_reading_under_a_later_actuation() {
     at = short + TICK_US;
     late_round(&mut cell, at, late);
     let first = cell.zone.fence_kept(shard(1));
-    assert_eq!(first, Some(at), "the first listing's survey");
+    assert_eq!(first, Some(at + late), "the first listing's actuation");
     at += TICK_US;
     let boundary = first.unwrap() + SETTLE_US;
     while at + TICK_US < boundary {

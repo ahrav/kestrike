@@ -23,6 +23,7 @@ mod silent;
 mod single_reach;
 mod slot_host;
 mod spend;
+mod spend_clock;
 mod stalled_call;
 mod successor;
 mod survey;

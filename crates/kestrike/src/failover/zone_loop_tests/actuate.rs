@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
@@ -245,10 +245,12 @@ impl Store for HostStore {
 pub(super) struct Calls<'a> {
     world: &'a mut World,
     faults: &'a Faults,
+    taken: Taken,
 }
 
 impl ControlPlane for Calls<'_> {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        self.taken.call();
         if self.faults.borrow().dead {
             return Err(Unlisted);
         }
@@ -258,6 +260,7 @@ impl ControlPlane for Calls<'_> {
 
 impl Provider for Calls<'_> {
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
+        self.taken.call();
         if self.faults.borrow().dead {
             return Err(CreateError::Unknown);
         }
@@ -280,6 +283,7 @@ impl Provider for Calls<'_> {
     }
 
     fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        self.taken.call();
         if self.faults.borrow().dead {
             return Err(SettleError::Unread);
         }
@@ -299,12 +303,14 @@ impl Provider for Calls<'_> {
 
 impl RequestSink for Calls<'_> {
     fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery {
+        self.taken.call();
         RequestSink::deliver(self.world, host, request)
     }
 }
 
 impl Attacher for Calls<'_> {
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
+        self.taken.call();
         if self.faults.borrow().dead {
             return AttachReply::Unknown;
         }
@@ -323,6 +329,7 @@ impl Attacher for Calls<'_> {
     }
 
     fn detach(&mut self, witness: Witness<'_>) -> DetachReply {
+        self.taken.call();
         if self.faults.borrow().dead {
             return DetachReply::Unknown;
         }
@@ -343,15 +350,50 @@ impl Attacher for Calls<'_> {
 
 pub(super) type Loop = ZoneLoop<Probe, MemLog>;
 
-/// During one actuation, the cell's clock returns `entry` on the first read and `later` on subsequent reads.
+#[derive(Clone, Default)]
+pub(super) struct Taken {
+    call_us: u64,
+    spent: Rc<std::cell::Cell<u64>>,
+}
+
+impl Taken {
+    fn call(&self) {
+        self.spent
+            .set(self.spent.get().saturating_add(self.call_us));
+    }
+}
+
+/// The actuation clock reads `entry` first, then consumes `script` in order and uses `later` once the script
+/// runs out. Each reading after `entry` adds the call time `taken` holds.
 pub(super) struct Stalled {
     entry: Option<u64>,
+    script: VecDeque<Option<u64>>,
     later: Option<u64>,
+    taken: Taken,
+}
+
+impl Stalled {
+    /// The clock reads `entry` once and `later` from then on.
+    pub(super) fn new(entry: u64, later: Option<u64>) -> Self {
+        Self {
+            entry: Some(entry),
+            script: VecDeque::new(),
+            later,
+            taken: Taken::default(),
+        }
+    }
 }
 
 impl Elapsed for Stalled {
     fn elapsed_us(&mut self) -> Option<u64> {
-        self.entry.take().or(self.later)
+        if let Some(entry) = self.entry.take() {
+            return Some(entry);
+        }
+        let read = match self.script.pop_front() {
+            Some(read) => read,
+            None => self.later,
+        };
+        read.map(|read| read.saturating_add(self.taken.spent.get()))
     }
 }
 
@@ -382,9 +424,13 @@ pub(super) struct Cell {
     /// census entry displaces at the record's generation and owner and its attempt or an earlier one, with none of its
     /// enrollment steps (the planted control of SLOT-HOST). `survey` returns the plan as the planner made it.
     pub(super) slot_host: bool,
-    /// After the first read, `Some(stall_us)` makes the clock return `now_us.saturating_add(stall_us)`; `None`
-    /// makes each subsequent read fail.
+    /// `Some(stall_us)` sets the base reading after `script` to the entry reading plus `stall_us`; the clock adds
+    /// accumulated call time. `None` makes each fallback read fail.
     pub(super) stall_us: Option<u64>,
+    pub(super) lag_us: u64,
+    /// After `entry`, the clock consumes one `script` element per read. A `None` element yields a failed read.
+    pub(super) script: Vec<Option<u64>>,
+    pub(super) call_us: u64,
 }
 
 impl Cell {
@@ -430,6 +476,9 @@ impl Cell {
             withholds: true,
             slot_host: true,
             stall_us: Some(0),
+            lag_us: 0,
+            script: Vec::new(),
+            call_us: 0,
         }
     }
 
@@ -464,6 +513,7 @@ impl Cell {
         Calls {
             world: &mut self.fixture.world,
             faults: &self.faults,
+            taken: Taken::default(),
         }
     }
 
@@ -530,13 +580,23 @@ impl Cell {
         }
         let survey = &stripped;
         super::deploy::one_gate_answer(&self.zone, survey, self.now_us);
+        let taken = Taken {
+            call_us: self.call_us,
+            spent: Rc::default(),
+        };
         let mut calls = Calls {
             world: &mut self.fixture.world,
             faults: &self.faults,
+            taken: taken.clone(),
         };
+        let entry = self.now_us.saturating_add(self.lag_us);
+        let script = std::mem::take(&mut self.script);
+        let at = |past_us: u64| entry.saturating_add(past_us);
         let clock = Stalled {
-            entry: Some(self.now_us),
-            later: (self.stall_us).map(|stall_us| self.now_us.saturating_add(stall_us)),
+            entry: Some(entry),
+            script: script.into_iter().map(|read| read.map(at)).collect(),
+            later: self.stall_us.map(at),
+            taken,
         };
         let outcomes = self.zone.actuate(&gate, survey, clock, &mut calls);
         let after = self.snapshot();

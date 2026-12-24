@@ -273,7 +273,7 @@ fn stuck_row(settle_us: u64, peer: Peer, wanted: EventKind, stop_us: u64) -> u64
 
 #[test]
 fn an_attach_stopped_ahead_of_its_spend_lands_behind_no_end_or_gone_mark_of_a_stuck_entry() {
-    for settle_us in [300 * S, 130 * S] {
+    for settle_us in [300 * S, 140 * S] {
         for peer in [Peer::Older, Peer::Started] {
             for wanted in [EventKind::Ended, EventKind::Gone] {
                 exact(|stop_us| stuck_row(settle_us, peer, wanted, stop_us));
@@ -307,7 +307,7 @@ fn replaced_row(settle_us: u64, stop_us: u64) -> u64 {
 
 #[test]
 fn an_attach_stopped_ahead_of_its_spend_lands_behind_no_gone_mark_of_a_replaced_standby() {
-    for settle_us in [300 * S, 130 * S] {
+    for settle_us in [300 * S, 140 * S] {
         exact(|stop_us| replaced_row(settle_us, stop_us));
     }
 }
@@ -360,7 +360,7 @@ fn detach_row(hosts: u64, settle_us: u64, enrolls: bool, stop_us: u64) -> u64 {
 
 #[test]
 fn a_detach_stopped_ahead_of_its_spend_lands_on_no_attachment_of_its_hosts_next_entry() {
-    for settle_us in [300 * S, 130 * S] {
+    for settle_us in [300 * S, 140 * S] {
         for (hosts, enrolls) in [(3, false), (3, true), (6, true)] {
             exact(|stop_us| detach_row(hosts, settle_us, enrolls, stop_us));
         }
@@ -399,7 +399,7 @@ fn relisted_row(settle_us: u64, stop_us: u64) -> u64 {
 
 #[test]
 fn a_relisted_detach_stopped_ahead_of_its_spend_lands_on_no_next_attachment_of_its_host() {
-    for settle_us in [300 * S, 130 * S] {
+    for settle_us in [300 * S, 140 * S] {
         exact(|stop_us| relisted_row(settle_us, stop_us));
     }
 }

@@ -340,16 +340,27 @@ pub enum Replaced {
 
 /// `Sent` preserves the provider's result so `ZoneLoop` can report the call separately from the reconciler's
 /// verdict.
-struct Sent<'a, P> {
+struct Sent<'a, 'b, P> {
     provider: &'a mut P,
+    budget: &'a mut Budget<'b>,
     reply: Option<Result<(), CreateError>>,
     settled: Option<Result<Option<VolumeId>, SettleError>>,
     confirms: bool,
     /// Whether `complete_loss` admitted the step's survey (LOSS-NEEDS-EVIDENCE).
     evidenced: bool,
+    overran: bool,
+    returned_us: Option<u64>,
 }
 
-impl<P: Provider> Provider for Sent<'_, P> {
+impl<P: Provider> Sent<'_, '_, P> {
+    fn ahead(&mut self) -> Option<u64> {
+        let read = self.budget.in_tick().ok();
+        self.overran = read.is_none();
+        read
+    }
+}
+
+impl<P: Provider> Provider for Sent<'_, '_, P> {
     /// Passes the create on for a step whose survey `complete_loss` admitted. For any other step it returns
     /// `CreateError::Unknown` with no provider call and no reply kept, so a step admitted for its settling read
     /// alone sends no create (LOSS-NEEDS-EVIDENCE).
@@ -357,7 +368,11 @@ impl<P: Provider> Provider for Sent<'_, P> {
         if !self.evidenced {
             return Err(CreateError::Unknown);
         }
+        let Some(ahead_us) = self.ahead() else {
+            return Err(CreateError::Unknown);
+        };
         let created = self.provider.create(token, layout);
+        self.returned_us = Some(self.budget.behind(ahead_us));
         self.reply = Some(created.map(|_| ()));
         created
     }
@@ -367,7 +382,11 @@ impl<P: Provider> Provider for Sent<'_, P> {
     }
 
     fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        let Some(ahead_us) = self.ahead() else {
+            return Err(SettleError::Unread);
+        };
         let settled = self.provider.settle(token, layout);
+        self.returned_us = Some(self.budget.behind(ahead_us));
         self.settled = Some(settled);
         match settled {
             Ok(None) if !self.confirms => Err(SettleError::Unconfirmed),
@@ -722,19 +741,26 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let confirms = last.is_some_and(|last| last.attempt == receipt.attempt && last.empty);
         let mut sent = Sent {
             provider: effects,
+            budget: &mut *budget,
             reply: None,
             settled: None,
             confirms,
             evidenced,
+            overran: false,
+            returned_us: None,
         };
         let admitted = (receipt.request, receipt.attempt);
         let (created, wrote) = (self.reconciler).create_attempt(gate, admitted, others, &mut sent);
         let (reply, settled) = (sent.reply, sent.settled);
+        let (overran, returned_us) = (sent.overran, sent.returned_us);
         if reply.is_none() && settled.is_none() {
             budget.return_call();
             if !wrote {
                 budget.return_write();
             }
+        }
+        if overran {
+            return (Verdict::Wait(Reason::Overrun), None);
         }
         match created {
             Err(ReconcileError::Layout(refusal))
@@ -756,7 +782,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let create = Create {
                 request: receipt.request,
                 attempt: receipt.attempt,
-                last_us: now_us,
+                last_us: returned_us.unwrap_or(now_us),
                 failures,
                 counted: raised || prior,
                 empty: settled == Some(Ok(None)),
@@ -901,14 +927,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Err(verdict) = self.shard_unmoved(observed) {
             return (verdict, None);
         }
-        if let Err(reason) = budget.spend_call() {
-            return (Verdict::Wait(reason), None);
-        }
+        let ahead_us = match budget.spend_call() {
+            Ok(ahead_us) => ahead_us,
+            Err(reason) => return (Verdict::Wait(reason), None),
+        };
         let reply = effects.attach(volume, instance);
+        let sent_us = budget.behind(ahead_us);
         if let AttachReply::Accepted | AttachReply::AlreadyListed | AttachReply::Unknown = reply {
             self.survey.debts.sighted(volume);
         }
-        let requested = self.request(volume, 0, shard, now_us);
+        let requested = self.request(volume, 0, shard, (now_us, sent_us));
         let verdict = match reply {
             AttachReply::Accepted | AttachReply::AlreadyListed => {
                 requested.refusals = 0;
@@ -1073,12 +1101,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     let Some(bound) = witness.bound(instance.as_str()) else {
                         continue;
                     };
-                    if let Err(reason) = budget.spend_call() {
-                        unspent = Some(reason);
-                        break;
-                    }
+                    let ahead_us = match budget.spend_call() {
+                        Ok(ahead_us) => ahead_us,
+                        Err(reason) => {
+                            unspent = Some(reason);
+                            break;
+                        }
+                    };
                     let reply = effects.detach(Witness::Displaced(bound));
-                    self.fence_sent(&witness, instance, tick.now_us);
+                    self.fence_sent(&witness, instance, budget.behind(ahead_us));
                     if replied != Some(DetachReply::Unknown) {
                         replied = Some(reply);
                     }

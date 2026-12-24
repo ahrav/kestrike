@@ -95,6 +95,7 @@ pub struct ZoneLoop<S, L> {
     /// The loop's last create of each shard's replacement, which spaces its creates.
     creates: replace::Creates,
     called: replace::Called,
+    deferred: std::collections::BTreeSet<Shard>,
     unissued: replace::Unissued,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
@@ -172,6 +173,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             clean: reclaim::Clean::new(),
             creates: replace::Creates::new(),
             called: replace::Called::new(),
+            deferred: std::collections::BTreeSet::new(),
             unissued: replace::Unissued::new(),
             displaced: replace::Displaced::new(),
             rejected: replace::Rejected::new(),
