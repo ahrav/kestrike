@@ -2837,15 +2837,13 @@ impl Gate {
         if self.halt.is_some() || !self.seeded {
             return None;
         }
-        let (compared, reason) = match self.engaged() {
-            true => match self
-                .displaced()
-                .or_else(|| self.action_halt(observation, bounded))
-            {
+        let (compared, reason) = match (self.displaced(), self.engaged()) {
+            (Some(reason), _) => (0, Some(reason)),
+            (None, true) => match self.action_halt(observation, bounded) {
                 Some(reason) => (0, Some(reason)),
                 None => self.halt_input(observation, Some(taken)),
             },
-            false => self.returned(observation, taken),
+            (None, false) => self.returned(observation, taken),
         };
         let told = reason.is_none_or(|reason| reason == Reason::Takeover);
         let noted = told && std::mem::take(&mut self.changed);
@@ -2865,9 +2863,7 @@ impl Gate {
     }
 
     fn displaced(&self) -> Option<Reason> {
-        let owes = |admitted: &Admitted| {
-            admitted.progress == Progress::Unverified && admitted.latched.owes()
-        };
+        let owes = |admitted: &Admitted| admitted.latched.owes();
         self.actions.iter().any(owes).then_some(Reason::Takeover)
     }
 

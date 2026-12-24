@@ -732,3 +732,67 @@ fn a_covered_owner_change_read_under_a_standing_halt_moves_the_baseline_to_the_r
         );
     }
 }
+
+fn owed_under_the_store_s_halt() -> (World, Gate, Action) {
+    let (mut world, mut gate, action) = admitted();
+    world.inputs.store_alarm = true;
+    let halted = (Some(Reason::StoreRegression), 1);
+    assert_eq!(read(&mut gate, &mut world), halted);
+    let overtaken = waiting(&world, Some(kept(&action, ExitStatus::Overtaken, 0)));
+    leave(&mut world, overtaken);
+    world.unread.push(shard(1));
+    world.later(1);
+    assert_eq!(read(&mut gate, &mut world), halted);
+    world.inputs.store_alarm = false;
+    world.later(1);
+    (world, gate, action)
+}
+
+#[test]
+fn an_abandon_frees_the_slot_of_a_displaced_transfer_and_keeps_the_halt_it_owes() {
+    let (mut world, mut gate, action) = owed_under_the_store_s_halt();
+    let commands = vec![Command::Abandon { id: action.id }, Command::Resume];
+    let decided = tick(&mut gate, &mut world, commands);
+    assert_eq!(decided.decisions, [Decision::Accepted; 2]);
+    assert_eq!(
+        (gate.halt(), gate.unreleased().count()),
+        (Some(Reason::Takeover), 0)
+    );
+    world.later(1);
+    assert_eq!(read(&mut gate, &mut world), (Some(Reason::Takeover), 0));
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    for _ in 0..3 {
+        world.later(1);
+        assert_eq!(read(&mut gate, &mut world), (None, 0));
+    }
+}
+
+#[test]
+fn a_reopen_whose_log_leaves_a_displaced_transfer_out_keeps_the_halt_it_owes() {
+    let (mut world, gate, _) = owed_under_the_store_s_halt();
+    let mut reopened = Gate::succeeding(bounds(), &gate);
+    reopened
+        .rebuild([], [], gate.kept(), gate.members(), world.now_us)
+        .unwrap();
+    world.later(1);
+    let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (reopened.halt(), reopened.unreleased().count()),
+        (Some(Reason::Takeover), 0)
+    );
+    world.later(1);
+    assert_eq!(
+        read(&mut reopened, &mut world),
+        (Some(Reason::Takeover), 0)
+    );
+    world.later(1);
+    let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    for _ in 0..3 {
+        world.later(1);
+        assert_eq!(read(&mut reopened, &mut world), (None, 0));
+    }
+}
