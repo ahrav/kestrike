@@ -2677,13 +2677,15 @@ impl SlotDecode {
         if KEEP_DISPUTED.with(std::cell::Cell::get) {
             return;
         }
+        let mut differing = Vec::new();
         for place in 0..count {
             let (first, second) = (image(&first, place), image(second, place));
             if first.is_none() || first != second {
                 let disputed = first.is_some() && second.is_some();
-                replayed.report.withhold(read + place, disputed);
+                differing.push((read + place, disputed));
             }
         }
+        replayed.report.withhold(&differing);
     }
 
     /// The next job, none once a helper failed a job ([`fail`](Self::fail)) or the decode failed as
