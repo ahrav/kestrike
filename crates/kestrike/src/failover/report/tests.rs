@@ -1085,7 +1085,6 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
         "zero" => return assert_eq!(bytes, [0]),
         "zeros" => return assert!(bytes.iter().all(|&byte| byte == 0), "{field}"),
         "account" => {
-            // Bit 0 is the account, bit 1 the witness the row names, and the six bits above them the label code 0.
             let witness = row["witness"].as_str().unwrap();
             assert_eq!(bytes[0] >> 2, 0, "{field}");
             let present = bytes[0] & 1 == 1;
@@ -2514,8 +2513,6 @@ mod field_by_field {
             }
         }
     }
-    /// The ended exit: a status at or past the withdrawal, a nonzero operation, a tenure and a withdrawal label, or
-    /// 26 zero bytes.
     fn take_ended_exit(r: &mut Bytes<'_>) -> Result<Option<EndedExit>, ReportError> {
         let status = optional(r, EXITS)?;
         let operation = r.take::<16>()?;

@@ -3647,8 +3647,7 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
         (committed.owner, committed.standby, committed.attempts),
         (target, None, before.attempts + 2)
     );
-    // The target reports how it took the shard: its waiting run ended on the changed role, and its restart
-    // completed through the lineage arm at its bump.
+    // The target reports how it took the shard: by its own restart, completed through the lineage arm at its bump.
     let lineage = |owned: &mut VolumeEntry| {
         owned.recovery = Recovery {
             kind: Some(RecoveryKind::Lineage),
