@@ -87,6 +87,7 @@ pub(super) struct Failure<'a> {
     pub killed: bool,
     pub memory: bool,
     log: Option<&'a Opened>,
+    above: Option<(&'a HeldDir, Vec<String>)>,
 }
 
 fn unopened(name: &OsStr, error: io::Error) -> Error {
@@ -105,21 +106,42 @@ fn entered(dir: &HeldDir, name: &OsStr) -> Result<HeldDir, Error> {
     directory(dir, name)?.ok_or_else(|| unopened(name, io::ErrorKind::NotFound.into()))
 }
 
-/// # Errors
-///
-/// [`Error::Held`] when `parent` is absent or `name` gives another entry
-/// than `dir` or none, and for a failed open or status query.
-fn standing_under(base: &HeldDir, parent: &str, name: &str, dir: &HeldDir) -> Result<(), Error> {
-    let named = match directory(base, OsStr::new(parent))? {
-        Some(parent) => parent.holds(OsStr::new(name), dir).map_err(held)?,
-        None => false,
-    };
-    if named {
-        return Ok(());
+/// `still` returns `Ok` if the entry `name` of `dir` gives the directory
+/// `kept` at the time of the check and returns [`Error::Held`] otherwise.
+fn still(
+    dir: &HeldDir,
+    name: &OsStr,
+    kept: &HeldDir,
+    refusal: impl FnOnce() -> String,
+) -> Result<(), Error> {
+    match dir.holds(name, kept).map_err(held)? {
+        true => Ok(()),
+        false => Err(Error::Held(refusal())),
     }
-    Err(Error::Held(format!(
-        "{parent}/{name} gives another entry than the directory the run holds"
-    )))
+}
+
+pub(super) fn standing_under(base: &HeldDir, path: &[&str], dir: &HeldDir) -> Result<(), Error> {
+    let refusal = || {
+        let path = path.join("/");
+        format!("{path} gives another entry than the directory the run holds")
+    };
+    let Some((name, parents)) = path.split_last() else {
+        return Err(Error::Held(refusal()));
+    };
+    let mut parent = None;
+    for name in parents {
+        let above = parent.as_ref().unwrap_or(base);
+        let Some(next) = directory(above, OsStr::new(name))? else {
+            return Err(Error::Held(refusal()));
+        };
+        parent = Some(next);
+    }
+    still(
+        parent.as_ref().unwrap_or(base),
+        OsStr::new(name),
+        dir,
+        refusal,
+    )
 }
 
 /// When a concurrent caller creates `name` first, `made` opens that
@@ -145,7 +167,7 @@ fn created(artifacts: &HeldDir, name: &OsStr, made: &NewDir) -> Result<(), Error
     )))
 }
 
-pub(super) fn handed(beside: &HeldDir, name: &OsStr, job: &Job) -> Result<HeldDir, Error> {
+fn handed(beside: &HeldDir, name: &OsStr, job: &Job) -> Result<HeldDir, Error> {
     let artifacts = entered(beside, name)?;
     created(&artifacts, name, job.artifacts)?;
     Ok(artifacts)
@@ -167,6 +189,7 @@ impl<'a> Failure<'a> {
             killed: false,
             memory: false,
             log: None,
+            above: None,
         })
     }
 
@@ -177,18 +200,24 @@ impl<'a> Failure<'a> {
         job: &'a Job,
         ended: &Ended,
         log: &'a Opened,
-        artifacts: HeldDir,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, Error> {
+        Ok(Self {
             target,
             arguments: &job.arguments,
             beside,
             name,
-            artifacts,
+            artifacts: handed(beside, name, job)?,
             killed: ended.killed.is_some(),
             memory: ended.out_of_memory,
             log: Some(log),
-        }
+            above: None,
+        })
+    }
+
+    pub(super) fn under(mut self, root: &'a HeldDir, path: &[&str]) -> Self {
+        let path = path.iter().map(|name| (*name).to_owned()).collect();
+        self.above = Some((root, path));
+        self
     }
 
     fn tail(&self) -> Vec<u8> {
@@ -205,17 +234,14 @@ impl<'a> Failure<'a> {
     }
 
     fn standing(&self) -> Result<(), Error> {
-        if self
-            .beside
-            .holds(self.name, &self.artifacts)
-            .map_err(held)?
-        {
-            return Ok(());
+        if let Some((root, path)) = &self.above {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            standing_under(root, &path, self.beside)?;
         }
-        let name = self.name.to_string_lossy();
-        Err(Error::Held(format!(
-            "the artifact directory {name} left its name during its intake"
-        )))
+        still(self.beside, self.name, &self.artifacts, || {
+            let name = self.name.to_string_lossy();
+            format!("the artifact directory {name} left its name during its intake")
+        })
     }
 }
 
@@ -784,13 +810,11 @@ impl Aside {
 }
 
 fn vacated(dir: &HeldDir, entry: &OsStr, slot: &HeldDir) -> Result<(), Error> {
-    if dir.holds(entry, slot).map_err(held)? {
-        return dir.rmdir(entry).map_err(held);
-    }
-    let entry = entry.to_string_lossy();
-    Err(Error::Held(format!(
-        "{ASIDE}/{entry} gives another entry than the directory intake made there"
-    )))
+    still(dir, entry, slot, || {
+        let entry = entry.to_string_lossy();
+        format!("{ASIDE}/{entry} gives another entry than the directory intake made there")
+    })?;
+    dir.rmdir(entry).map_err(held)
 }
 
 const VACANT: usize = 1 << 16;
@@ -869,6 +893,15 @@ impl<'a> Hold<'a> {
         for entry in entries.iter().filter(|entry| !recorded(entry)) {
             match dir.subdirectory(entry) {
                 Ok(Some(slot)) => {
+                    for live in aside {
+                        if dir.holds(entry, &live.slot).map_err(held)? {
+                            let (entry, live) =
+                                (entry.to_string_lossy(), live.entry.to_string_lossy());
+                            return Err(Error::Held(format!(
+                                "{ASIDE}/{entry} gives the directory this run holds as {live}"
+                            )));
+                        }
+                    }
                     let text = entry.to_string_lossy();
                     let mark = text.rsplit_once('.').map(|(_, mark)| mark);
                     let filed = mark.and_then(|mark| Digest::parse(mark.strip_prefix("filed-")?));
@@ -1011,21 +1044,27 @@ fn taken(
     hold: &mut Hold<'_>,
 ) -> Result<(), Error> {
     let length = bytes.len() as u64;
-    let sized = corpus
-        .opened(name)?
-        .is_some_and(|opened| opened.len() == length);
-    if !sized {
+    let sized = corpus.opened(name)?;
+    let Some(sized) = sized.filter(|opened| opened.len() == length) else {
         return Ok(());
-    }
+    };
     if hold.discards.aside.len() >= COPIES {
         if !same(corpus, name, Some(bytes))? {
-            return Ok(());
+            let standing = corpus.opened(name)?.map(|opened| opened.identity());
+            if standing == Some(sized.identity()) {
+                return Ok(());
+            }
+            let name = name.to_string_lossy();
+            return Err(Error::Held(format!(
+                "the corpus entry {name} changed during its comparison with {COPIES} copies held"
+            )));
         }
         return Err(Error::Held(format!(
             "{ASIDE} holds {COPIES} corpus copies, the most a run holds at once; the next \
              start files what this intake left"
         )));
     }
+    drop(sized);
     let dir = hold.dir()?;
     let (mut entry, slot) = hold.slot(&dir, merged)?;
     match corpus.moved_to(name, &slot, name) {
@@ -1130,28 +1169,22 @@ fn published(
     let mut renamed = || {
         let stage = format!("{id}.tmp");
         let failures = entered(base, OsStr::new("failures"))?;
-        if !failures.holds(OsStr::new(&stage), staged).map_err(held)? {
-            return Err(Error::Held(format!(
-                "failures/{stage} gives another entry than the directory the run holds"
-            )));
-        }
+        still(&failures, OsStr::new(&stage), staged, || {
+            format!("failures/{stage} gives another entry than the directory the run holds")
+        })?;
         failures.moved(&entry(&stage), &entry(&id)).map_err(held)?;
         reached = Renamed::Moved;
-        if !failures.holds(OsStr::new(&id), staged).map_err(held)? {
-            return Err(Error::Held(format!(
-                "failures/{id} gives another entry than the directory intake staged"
-            )));
-        }
+        let named = || {
+            still(&failures, OsStr::new(&id), staged, || {
+                format!("failures/{id} gives another entry than the directory intake staged")
+            })
+        };
+        named()?;
         failures.sync().map_err(held)?;
-        if !base
-            .holds(OsStr::new("failures"), &failures)
-            .map_err(held)?
-        {
-            return Err(Error::Held(
-                "failures gives another entry than the directory the publication synced".into(),
-            ));
-        }
-        standing_under(base, "failures", &id, staged)?;
+        still(base, OsStr::new("failures"), &failures, || {
+            "failures gives another entry than the directory the publication synced".into()
+        })?;
+        named()?;
         reached = Renamed::Synced;
         Ok(())
     };
@@ -1413,6 +1446,9 @@ impl Session<'_> {
             Ok(owned) => (owned, None),
             Err(error) => (Vec::new(), Some(error)),
         };
+        for (file, matched) in owned.iter().filter(|(_, matched)| matched.is_some()) {
+            found.capture(file, *matched);
+        }
         let rooted = base.path == self.plan.root;
         let entry = |key: &str| (base.path.to_owned(), key.to_owned());
         // `reserved` is declared before the lock guard `filing`, so on
@@ -1452,10 +1488,8 @@ impl Session<'_> {
         if let Some(fault) = fault.filter(|_| !(repeat && key == OTHER)) {
             return Err(fault);
         }
-        if repeat {
-            found.standing(&failure.artifacts)?;
-            failure.standing()?;
-        }
+        found.standing(&failure.artifacts)?;
+        failure.standing()?;
         if let Some(stored) = stored.as_ref().filter(|_| key != OTHER) {
             stored.kept()?;
         }
@@ -1475,7 +1509,8 @@ impl Session<'_> {
             if let Some(reserved) = reserved.as_mut() {
                 reserved.release(&mut filing);
             }
-            let stands = synced || standing_under(base.dir, "failures", &id(&key), &staged).is_ok();
+            let stands =
+                synced || standing_under(base.dir, &["failures", &id(&key)], &staged).is_ok();
             if stands {
                 filing.refused.remove(&entry(&key));
             } else {
@@ -1507,14 +1542,11 @@ impl Session<'_> {
             if let Some(stored) = stored.filter(|_| !keys.contains_key(&key)) {
                 let failures = entered(base.dir, OsStr::new("failures"))?;
                 let name = id(&key);
-                if !failures
-                    .holds(OsStr::new(&name), &stored.dir)
-                    .map_err(held)?
-                {
-                    return Err(Error::Held(format!(
+                still(&failures, OsStr::new(&name), &stored.dir, || {
+                    format!(
                         "failures/{name} gives another entry than the directory the repeat read"
-                    )));
-                }
+                    )
+                })?;
                 failures.sync().map_err(held)?;
             }
             let count = keys.entry(key.clone()).or_insert(u64::from(repeat));
@@ -1678,7 +1710,7 @@ impl Session<'_> {
         let Some((ended, _)) = self.waited(pen, &job, slot)? else {
             return Ok("not run");
         };
-        standing_under(stage.base, "failures", stage.name, staged)?;
+        standing_under(stage.base, &["failures", stage.name], staged)?;
         let artifacts = handed(staged, OsStr::new("rerun"), &job)?;
         if ended.stopped {
             return Ok("not run");
@@ -1805,7 +1837,7 @@ impl Session<'_> {
     /// As [`standing_under`].
     pub(super) fn standing_run(&self, run: &HeldDir) -> Result<(), Error> {
         let number = self.number;
-        standing_under(self.root, "runs", &number.to_string(), run)?;
+        standing_under(self.root, &["runs", &number.to_string()], run)?;
         let made = self.run.get().map(NewDir::identity);
         if made == Some(run.identity().map_err(held)?) {
             return Ok(());

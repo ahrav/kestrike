@@ -1625,7 +1625,8 @@ impl Session<'_> {
                 return Ok(Worked::Stopped);
             };
             self.standing(&control)?;
-            let handed = intake::handed(&control, OsStr::new("w"), &job)?;
+            let failure = Failure::of("planted", &control, OsStr::new("w"), &job, &ended, &log)?
+                .under(self.root, &["control"]);
             if ended.stopped {
                 return Ok(Worked::Stopped);
             }
@@ -1635,15 +1636,6 @@ impl Session<'_> {
             if !ended.failed() {
                 return Ok(Worked::Passed);
             }
-            let failure = Failure::of(
-                "planted",
-                &control,
-                OsStr::new("w"),
-                &job,
-                &ended,
-                &log,
-                handed,
-            );
             let base = Base {
                 dir: &control,
                 path: &base,
@@ -1668,13 +1660,7 @@ impl Session<'_> {
     /// [`Error::Held`] when the name gives another entry or none, and for
     /// a failed status query.
     fn standing(&self, control: &crate::store::HeldDir) -> Result<(), Error> {
-        let named = self.root.holds(OsStr::new("control"), control);
-        if named.map_err(held)? {
-            return Ok(());
-        }
-        Err(Error::Held(
-            "control gives another entry than the directory this run made for its control".into(),
-        ))
+        intake::standing_under(self.root, &["control"], control)
     }
 
     /// Counts a control that ran to its end and stores the record:
@@ -1784,20 +1770,13 @@ impl Session<'_> {
             };
             self.standing_run(&run)
                 .map_err(|refusal| self.refusing(self.number.to_string(), refusal))?;
-            let handed = intake::handed(&run, OsStr::new(&name), &job)
-                .map_err(|refusal| self.refusing(name.clone(), refusal))?;
+            let run_number = self.number.to_string();
+            let failure = Failure::of("campaign", &run, OsStr::new(&name), &job, &one, &log)
+                .map_err(|refusal| self.refusing(name.clone(), refusal))?
+                .under(self.root, &["runs", &run_number]);
             let failed = one.failed();
             if failed {
                 let count = self.failed.fetch_add(1, Ordering::Relaxed) + 1;
-                let failure = Failure::of(
-                    "campaign",
-                    &run,
-                    OsStr::new(&name),
-                    &job,
-                    &one,
-                    &log,
-                    handed,
-                );
                 let filed =
                     self.intake(&self.base(), &self.origin(), &failure, Some((pen, slot)))?;
                 one.filed = Some(filed);
@@ -1881,17 +1860,10 @@ impl Session<'_> {
             };
             self.standing_run(&run)
                 .map_err(|refusal| self.refusing(self.number.to_string(), refusal))?;
-            let handed = intake::handed(&run, OsStr::new("merge"), &job)
-                .map_err(|refusal| self.refusing("merge".into(), refusal))?;
-            let failure = Failure::of(
-                "campaign",
-                &run,
-                OsStr::new("merge"),
-                &job,
-                &ended,
-                &log,
-                handed,
-            );
+            let number = self.number.to_string();
+            let failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended, &log)
+                .map_err(|refusal| self.refusing("merge".into(), refusal))?
+                .under(self.root, &["runs", &number]);
             ended.filed = self.drained(&self.origin(), &failure, Some((pen, slot)))?;
             Ok(Some((ended, attempts(&log))))
         })?;

@@ -5799,6 +5799,107 @@ fn an_append_past_the_list_s_bound_and_a_listing_past_the_scan_s_are_held() {
 }
 
 #[test]
+fn a_slot_this_run_holds_under_another_name_holds_the_next_discard() {
+    session!(case, plan, worker, session);
+    let (corpus, held) = (plan.root.join("corpus"), plan.root.join(ASIDE));
+    std::fs::write(corpus.join("copy"), "the input").unwrap();
+    let first = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    filed(&session, &left(&session, "w0", &first)).unwrap();
+    let slot = names(&held).remove(0);
+    std::fs::rename(held.join(slot), held.join("moved")).unwrap();
+    let next = left(&session, "w1", &[("first-failure.claim", "b claim\n")]);
+    let refused = filed(&session, &next);
+    assert!(
+        matches!(&refused, Err(Error::Held(reason)) if reason.contains("this run holds as")),
+        "{refused:?}"
+    );
+    assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
+    assert_eq!(names(&held.join("moved")), ["copy"]);
+}
+
+#[test]
+fn a_filing_holds_where_its_run_or_its_artifact_directory_left_its_name_ahead_of_any_store() {
+    session!(case, plan, worker, session);
+    recorded_at(&plan.root, "a claim");
+    let number = session.number.to_string();
+    let run = session.held_run().unwrap();
+    let first = left(&session, "w0", &[("first-failure.claim", "b claim\n")]);
+    let source = Failure::new("campaign", &[], &run, OsStr::new("w0")).unwrap();
+    std::fs::rename(&first, first.with_extension("aside")).unwrap();
+    std::fs::create_dir(&first).unwrap();
+    let held = session.intake(&session.base(), &session.origin(), &source, None);
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("w0 left its name")),
+        "{held:?}"
+    );
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(names(&plan.root.join("failures")), [id("a claim")]);
+    left(&session, "w1", &[("first-failure.claim", "a claim\n")]);
+    let repeat = Failure::new("campaign", &[], &run, OsStr::new("w1")).unwrap();
+    let repeat = repeat.under(session.root, &["runs", &number]);
+    let aside = case.root.join("aside");
+    std::fs::rename(&session.directory, &aside).unwrap();
+    std::fs::create_dir(&session.directory).unwrap();
+    let held = session.intake(&session.base(), &session.origin(), &repeat, None);
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("runs/")),
+        "{held:?}"
+    );
+    assert_eq!(count(&plan.root, "a claim"), None);
+    assert_eq!(names(&aside.join("w1")), ["first-failure.claim"]);
+}
+
+#[test]
+fn a_corpus_entry_replaced_during_its_comparison_at_the_bound_of_copies_is_held() {
+    use crate::step::Step;
+    let case = Case::new();
+    let corpus = case.root.join("corpus");
+    left_at(&corpus, &[("entry", "THE INPUT")]);
+    let (base, corpus_held) = (held_at(&case.root), Arc::new(held_at(&corpus)));
+    let copy = || Aside {
+        corpus: Arc::clone(&corpus_held),
+        name: "copy".into(),
+        kept: Arc::clone(&corpus_held),
+        entry: "slot".into(),
+        slot: held_at(&corpus),
+        length: 9,
+        digest: Digest::of(b"the input"),
+    };
+    let mut discards = Discards {
+        aside: (0..COPIES).map(|_| copy()).collect(),
+        taken: 0,
+    };
+    let mut hold = Hold::under(&base, 0, &mut discards);
+    let (entry, mut standing) = (corpus.join("entry"), true);
+    let observe = move |step| {
+        if step == Step::Read && std::mem::take(&mut standing) {
+            std::fs::remove_file(&entry).unwrap();
+            std::fs::write(&entry, "a longer entry").unwrap();
+        }
+    };
+    let compared = crate::store::fixture::observed(observe, || {
+        taken(
+            &corpus_held,
+            OsStr::new("entry"),
+            b"the input",
+            false,
+            &mut hold,
+        )
+    });
+    assert!(
+        matches!(&compared, Err(Error::Held(reason)) if reason.contains("changed during its comparison")),
+        "{compared:?}"
+    );
+    assert_eq!(
+        std::fs::read(corpus.join("entry")).unwrap(),
+        b"a longer entry"
+    );
+}
+
+#[test]
 fn an_uncounted_repeat_syncs_the_failures_directory_that_holds_the_directory_it_read() {
     use crate::step::Step;
     session!(case, plan, worker, session);
@@ -6335,6 +6436,7 @@ fn a_repeat_admitted_with_no_wait_checks_its_captures_and_its_directory_again() 
     for (name, claim, key, displaced, reason) in [
         ("w0", "a claim\n", "a claim", false, "first-failure.claim"),
         ("w1", "a claim\n", "a claim", true, "left its name"),
+        ("w4", "a claim\n", "a claim", false, "crash-1"),
         ("w2", "b claim\n", OTHER, false, "first-failure.claim"),
         ("w3", "b claim\n", OTHER, true, "left its name"),
     ] {
@@ -6343,7 +6445,15 @@ fn a_repeat_admitted_with_no_wait_checks_its_captures_and_its_directory_again() 
             let full = (0..KEYS).map(|key| (format!("key {key}"), 1));
             session.filing.lock().unwrap().record.keys.extend(full);
         }
-        let files = [("first-failure.claim", claim), ("first-failure.input", "i")];
+        let files = [
+            ("crash-1", "i"),
+            ("first-failure.claim", claim),
+            ("first-failure.input", "i"),
+        ];
+        let changed = match reason {
+            "crash-1" => ("crash-1", "jj"),
+            _ => ("first-failure.claim", "a longer claim\n"),
+        };
         let artifacts = left(&session, name, &files);
         let aside = artifacts.with_extension("aside");
         let (step, steps) = std::sync::mpsc::channel();
@@ -6367,7 +6477,7 @@ fn a_repeat_admitted_with_no_wait_checks_its_captures_and_its_directory_again() 
                         std::fs::rename(artifacts, aside).unwrap();
                         std::fs::create_dir(artifacts).unwrap();
                     } else {
-                        replaced(artifacts, &[("first-failure.claim", claim)]);
+                        replaced(artifacts, &[changed]);
                     }
                     ack.send(false).unwrap();
                     break;
