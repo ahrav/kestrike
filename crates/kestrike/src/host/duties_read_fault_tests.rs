@@ -1398,3 +1398,6 @@ mod span;
 
 #[path = "duties_unreadable_tail_tests.rs"]
 mod unreadable_tail;
+
+#[path = "duties_read_time_tests.rs"]
+mod read_time;
