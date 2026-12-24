@@ -42,6 +42,7 @@ pub(crate) mod controls;
 mod emitters;
 mod first_reading;
 mod flat;
+mod late;
 mod matched;
 mod owner_states;
 
@@ -1861,7 +1862,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 76);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 78);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -4308,7 +4309,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 19, "{covered:?}");
+    assert_eq!(covered.len(), 20, "{covered:?}");
     for signal in unread {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();
@@ -4339,9 +4340,17 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
             other => panic!("no gap for {other}"),
         }
     };
-    let table: [(&str, &[&str]); 2] = [
+    let table: [(&str, &[&str]); 3] = [
         (
             "quorum-unreachable",
+            &[
+                "zones.flags.store",
+                "zones.flags.reports",
+                "zones.flags.instances",
+            ],
+        ),
+        (
+            "standby-silent",
             &[
                 "zones.flags.store",
                 "zones.flags.reports",
