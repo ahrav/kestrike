@@ -822,11 +822,12 @@ differ from the paragraph above:
   `host/incarnation.rs`). Where neither read does, as for a name that lands behind the park's first role
   read, the park takes none and publishes nothing, and the health bit follows
   [the rule of a park that publishes nothing](RB-blocker.md#what-the-code-does).
-- The agent sets that parked status, which holds no entry, aside from its silence rule (`healthy` in
-  `host/agent.rs`). So
-  a parked process whose parked status the agent took does not turn the host's health bit false by its
-  silence. The park publishes that status while its role reads return a volume record that names another
-  shard or fail on a usable store client.
+- The agent sets that parked status, which holds no entry, aside from its silence rule only while its last
+  receipt of the status is at most `STALE_US` (3 s) old (`healthy` in `host/agent.rs`). So
+  a parked process whose parked status the agent took within the last 3 s does not turn the host's health bit
+  false by its silence, and one whose status is older reads silent on the terms of
+  [every parked process](RB-blocker.md#what-the-code-does). The park publishes that status while its role
+  reads return a volume record that names another shard or fail on a usable store client.
 - A survey of the zone loop that shows the name plans no attach step and no step of the shard's enrollment,
   and a takeover whose step 1 reads the two records so refuses (HOLD-UNDER-NAMED-SHARD in
   `failover/flip.rs`). The rule holds at a read: work that passed its last read of the volume's record ahead
@@ -859,8 +860,9 @@ itself. The end of a park starts no process and
 recovers nothing. The start of a next incarnation is its supervisor's act, and no supervisor ships on this
 tree; an operator's stop and start of an owner process reads `TBD - BLOCKS EXECUTION`. The agent keeps the
 last status it took of the volume until a later status of the volume replaces it or a sync drops the row
-(`receive` and `sync` in `host/agent.rs`). So a `Parked` row can outlast its park, and the agent reads no
-silence from the ended process while it holds that row. A park that ended ahead
+(`receive` and `sync` in `host/agent.rs`). So a `Parked` row can outlast its park. The agent sets the ended process aside
+while its last receipt of that row is at most `STALE_US` (3 s) old, and behind that it reads the process silent
+on the terms of [every parked process](RB-blocker.md#what-the-code-does). A park that ended ahead
 of the agent's first take of a parked status leaves the `Starting` row under the silence rule. A next
 incarnation reads its role anew and runs the sequence that role selects, and this branch predicts no outcome
 of it.
