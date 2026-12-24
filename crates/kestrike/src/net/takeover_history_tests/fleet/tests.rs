@@ -1418,9 +1418,27 @@ fn misread_of_a_restart() -> Vec<(String, Judgment)> {
         ..first.tenure
     };
     assert!((rebooted.recoveries.iter()).all(|r| r.tenure != unlisted));
+    let ended = crate::failover::records::EventKind::Ended;
+    let histories = restarts.evidence.volume_histories.iter();
+    let mut events =
+        histories.flat_map(|(_, versions)| versions.iter().flat_map(|(_, held)| &held.events));
+    assert!(
+        events.all(|event| event.kind != ended),
+        "no attach of the run ended"
+    );
     misread(
         &restarts,
         &[
+            (
+                "a boot recovery and its sweep left out of a row that counts one activation fewer, beside a shard row that lists the boot tenure as fenced ahead of its sweep, in a run whose volume records hold no ended entry",
+                &|report| {
+                    report.shards[0].recoveries.remove(0);
+                    report.evidence.retention[0].sweeps.remove(0);
+                    report.evidence.retention[0].activations -= 1;
+                    report.shards[0].fenced_rising.push(first.tenure);
+                },
+                unbacked(1),
+            ),
             (
                 "an unserved object listed under a restart's boot tenure beside its full sweep, above a recorded drop of its shard",
                 &|report| {

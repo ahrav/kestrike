@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks-fenced-listing-backed",
+  "kind": "contract-change",
+  "changed": "The report checks of the invariant of fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks gain one term. The retained-set verdict fails, with the shard named, where the shard row lists as fenced ahead of its sweep a tenure that the retained histories do not show fenced: a version of the one history row of its shard names the tenure, and a committed version of the volume record that version names active holds the latest entry of that version's owner ended. The judge took the list ShardReport::fenced_rising on the shard row's word before, so a report that left out a recovery and its sweep, counted one activation fewer and listed the tenure as fenced passed that verdict in a run whose volume records hold no ended entry. Every tenure that Fleet::report lists stood under such a pair of committed versions when it was listed (Cell::fenced_tenure), so no legal report fails the term. The LIMITS of the exemption state what the term leaves open: the histories show that the fence ended the tenure's attach and not whether its sweep came first, so the same report passes on the host loss, where the fence ended the boot tenure's attach behind its sweep. Every other term is as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks",
+    "reason": "The invariant states the term in the report checks, behind the term on recovery lines, and its limit under LIMITS of the exemption. net::takeover_history_tests::fleet::tests::a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_the_credit gains one arm on the restart run, whose volume histories hold no ended entry: the boot recovery and its sweep left out of a row that counts one activation fewer, beside a shard row that lists the boot tenure as fenced. It reads the backing failure of shard 1, and read a passing retained-set verdict before. The arm of the same report on the host loss stands and passes."
+  }
+}
