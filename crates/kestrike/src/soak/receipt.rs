@@ -281,11 +281,10 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             };
             format!("receipt: {}: {why}", path.display())
         })?;
-        let end = file
-            .metadata()
-            .map_err(|error| format!("receipt: {error}"))?
-            .len();
-        room(&file, end).map_err(|error| {
+        if !staged && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())? {
+            return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+        }
+        room(&file, staged).map_err(|error| {
             format!(
                 "{} has no room for a first line: {error}",
                 path.to_string_lossy()
@@ -318,10 +317,6 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
                 Err(look) => return Err(may_stand(&look)),
             }
         }
-    } else if own.is_file()
-        && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())?
-    {
-        return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
     }
     Ok(file)
 }
@@ -471,19 +466,54 @@ fn unstaged(path: &Path, error: &io::Error) -> String {
     }
 }
 
-const ROOM: usize = 4096;
+const ROOM: u64 = 4096;
 
-/// `end` must equal the regular file's length before the probe. If insufficient space, a quota, or a file size
-/// limit blocks the probe's write, `room` returns the write error.
+/// For a staged file, `room` attempts to write [`ROOM`] zero bytes at offset 0, then attempts to truncate the file
+/// to length 0, whether or not the write succeeded. For a standing file, `room` requests a reservation of
+/// [`ROOM`] bytes starting at the file's end with `FALLOC_FL_KEEP_SIZE`, which preserves the file's contents and
+/// length.
 ///
 /// # Errors
 ///
-/// `room` returns the write error if the write fails; otherwise it returns the result of `set_len`.
-fn room(file: &File, end: u64) -> io::Result<()> {
-    use std::os::unix::fs::FileExt;
-    let written = file.write_all_at(&[0; ROOM], end);
-    let reset = file.set_len(end);
-    written.and(reset)
+/// For a staged file, `room` returns the write's error, or the truncation's error when the write succeeded. For
+/// a standing file, `room` returns `EFBIG` when the file's end plus [`ROOM`] exceeds the soft file size limit,
+/// and the reservation's error except `EOPNOTSUPP`, which it reports as success.
+fn room(file: &File, staged: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    if staged {
+        use std::os::unix::fs::FileExt;
+        let written = file.write_all_at(&[0; ROOM as usize], 0);
+        let reset = file.set_len(0);
+        return written.and(reset);
+    }
+    let end = file.metadata()?.len();
+    #[cfg(test)]
+    if let Some(pause) = BEHIND_END.take() {
+        pause();
+    }
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is an initialized `rlimit` that `getrlimit` writes during the call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let past = io::Error::from_raw_os_error(libc::EFBIG);
+    if end.saturating_add(ROOM) > limit.rlim_cur {
+        return Err(past);
+    }
+    let Ok(offset) = libc::off_t::try_from(end) else {
+        return Err(past);
+    };
+    let keep = libc::FALLOC_FL_KEEP_SIZE;
+    // SAFETY: `file` keeps its descriptor open throughout the `fallocate` call.
+    let reserved = unsafe { libc::fallocate(file.as_raw_fd(), keep, offset, ROOM.cast_signed()) };
+    let error = io::Error::last_os_error();
+    match (reserved, error.raw_os_error()) {
+        (0, _) | (_, Some(libc::EOPNOTSUPP)) => Ok(()),
+        _ => Err(error),
+    }
 }
 
 const MOVED: &str = "receipt: the receipt's path names another entry than the one opened";
@@ -1056,6 +1086,7 @@ thread_local! {
     static BEHIND_STORE_LISTING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_ALIAS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_STILL_STORE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_END: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
