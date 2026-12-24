@@ -505,7 +505,10 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// The words of the first record that does not fit, or of the first page read the store failed.
+    /// The words of the first record that does not fit, or of the first page read the store failed. A volume
+    /// record of another layout is refused with both layouts, the recorded one first: a changed sizing key or a
+    /// changed constant of this module moves the plan's layout away from a seeded volume's, and the words show
+    /// what each side holds.
     pub fn vet<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -513,7 +516,10 @@ impl Plan {
         shard: &ShardRecord,
     ) -> Result<(), String> {
         if volume.layout != self.layout {
-            return Err("the volume record holds another layout than the plan's".to_owned());
+            let (recorded, planned) = (volume.layout, self.layout);
+            return Err(format!(
+                "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}"
+            ));
         }
         let cap = shard.page_cap.get() as usize;
         for page in 0..shard.pages.get() {

@@ -315,7 +315,10 @@ fn the_vetting_step_reads_each_page_once_and_refuses_records_that_do_not_fit() {
     };
     let before = page_requests(&store, pages);
     let refused = plan.vet(&mut owner, &other, &shard_record);
-    let words = "the volume record holds another layout than the plan's";
+    // The refusal names both layouts, the recorded one first: the plan's prefix of 720 units and one unit more.
+    let words = "the volume record holds another layout than the plan's: \
+        Layout { units: 721, slots: 3, slot_units: 151, entries: 6144 } against \
+        Layout { units: 720, slots: 3, slot_units: 151, entries: 6144 }";
     assert_eq!(refused, Err(words.to_owned()));
     assert_eq!(page_requests(&store, pages), before, "no page is read");
 
