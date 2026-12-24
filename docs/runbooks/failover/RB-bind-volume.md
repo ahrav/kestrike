@@ -175,9 +175,11 @@ statements, and what does not:
   ended with status 200, one volume in the reply and that the asked one, `volumeType` `io2`,
   `multiAttachEnabled` `true` and no error element. The two prints are held by their SHA-256,
   `2c2c097225e3bc61336ebbeb74eab77ff9a096e7a37fdc21077b2860a689170b` and
-  `aa74ed7f4f4f6b5ef60bc70a4ce6ae7e815eb6ab332d0ad3b5b2187abde895e7`. The second form ran 0 times against a gp3
-  volume, 0 times against an io2 volume without Multi-Attach, 0 times against a volume the provider does not
-  hold or under a role it denies, and 0 times ahead of a bind.
+  `aa74ed7f4f4f6b5ef60bc70a4ce6ae7e815eb6ab332d0ad3b5b2187abde895e7`. 0 runs recorded here show the program
+  that sent a request of the second form or the request's transport: that such a request goes over HTTPS with
+  the server's certificate and host name verified rests on step 1's words. The second form ran 0 times against
+  a gp3 volume, 0 times against an io2 volume without Multi-Attach, 0 times against a volume the provider does
+  not hold or under a role it denies, and 0 times ahead of a bind.
 - What a miss costs: a reading of the kernel's source, as that section says. 0 runs on a controller.
 - What the count costs a holder: a reading of the kernel's source, as that section says. 0 runs: the count's
   one run as root, below, was on a device attached read-only, which takes no store.
@@ -462,8 +464,10 @@ statements, and what does not:
   is `{volume_id}` without its hyphen, as the tool does (`Host::resolve` in `bind/identity.rs`), and keeps its
   name, its namespace's name and its PCI address in `ctrl`, `ns` and `bdf` for steps 2 and 3. Where the operator
   holds `{ec2_read_role}` and not that profile, the read of the volume's type and its Multi-Attach setting has a
-  second form, made in the first form's place: one `DescribeVolumes` request to the provider's query interface
-  in `{region}` for the one volume `{volume_id}`, under `{ec2_read_role}`.
+  second form, made in the first form's place: one `DescribeVolumes` request over HTTPS to the provider's query
+  interface in `{region}`, with the server's certificate and host name verified, for the one volume
+  `{volume_id}`, under `{ec2_read_role}`. The reply is read as that interface sent it: its HTTP status and its
+  XML document.
 - **Expected invariant:** the read prints one line: `io2`, a tab and `True`. The block prints one controller
   name, one namespace name, one PCI address and a driver link that ends in `/nvme`. For the second form, the
   reply meets five expectations: its HTTP status is 200; its `volumeSet` holds exactly one item, and that
@@ -490,10 +494,12 @@ statements, and what does not:
 - **Evidence:** the read's command as run with its line, and the block's printed line. The Entry
   conditions' reads of a hosted client as run, with their output and time, and the operator's
   account of the client use of the host since the boot began. For the second form, in the place of the command
-  and its line: the request as made, which is its action, the region, the volume and the role's name, with the
-  reply's HTTP status, the `volumeId` of each item of its `volumeSet`, `volumeType` and `multiAttachEnabled` as
-  the reply holds them, and whether it holds an error element, with that element's code alone; where no reply
-  came, that none came. The kept form holds no credential, signature, token, account or endpoint.
+  and its line: the request as made, which is its action, the program that sent it with that program's version,
+  that it went over HTTPS with the server's certificate and host name verified, the region, the volume and the
+  role's name, with the reply's HTTP status, the `volumeId` of each item of its `volumeSet`, `volumeType` and
+  `multiAttachEnabled` as the reply holds them, and whether it holds an error element, with that element's code
+  alone; where no reply came, that none came. The kept form holds no credential, signature, token, account or
+  endpoint.
 
 ```sh
 serial=$(printf %s '{volume_id}' | tr -d -)
