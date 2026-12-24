@@ -94,6 +94,10 @@ pub(crate) mod checkpoint_tests;
 #[cfg(test)]
 pub(crate) mod compact_unit_tests;
 #[cfg(test)]
+mod confirm_read_tests;
+#[cfg(test)]
+mod confirm_rule_tests;
+#[cfg(test)]
 mod corruption_tests;
 #[cfg(test)]
 mod damaged_slot_tests;
@@ -148,6 +152,8 @@ pub(crate) mod suffix;
 mod suffix_refusal_tests;
 #[cfg(test)]
 pub(crate) mod suffix_tests;
+#[cfg(test)]
+mod tail_confirm_tests;
 #[cfg(test)]
 pub(crate) mod unwritten_tests;
 #[cfg(test)]
