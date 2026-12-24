@@ -220,6 +220,11 @@ fn a_guard_whose_device_left_its_group_during_the_status_request_is_refused() {
     }
 }
 
+/// What a row's host shows of the fixture volume's controller: whether its
+/// IOMMU class lists a unit, whether the device's `iommu_group` link
+/// stands, and the prefixes of the group devices sysfs names.
+type Shown = (bool, bool, &'static [&'static str]);
+
 /// What [`Host::under_iommu`] reads of the fixture volume's controller on a
 /// host whose IOMMU class lists a unit where `unit` says so, with the
 /// device's `iommu_group` link standing where `linked` says so and a group
@@ -254,7 +259,7 @@ fn protection(unit: bool, linked: bool, named: &[&str]) -> Option<bool> {
 /// lists a unit for any device, and reads an unknown group the same way.
 #[test]
 fn a_function_reads_as_under_an_iommu_by_its_own_group_alone() {
-    let rows: [(&str, (bool, bool, &[&str]), Option<bool>); 6] = [
+    let rows: [(&str, Shown, Option<bool>); 6] = [
         (
             "a unit, and the function's group device named <group>",
             (true, true, &[""]),
