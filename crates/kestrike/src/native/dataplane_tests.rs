@@ -330,9 +330,9 @@ fn file_backed(host: &Host, bdf: &str) -> std::io::Result<Command> {
     Command::file_backed(&host.pci(bdf))
 }
 
-/// A claim takes the function at the inventory's own address and no other. It reads the inventory's freshness first, then the function's driver link and its PCI id, and opens the command register last, so each refusal ahead of the open opens nothing: a stale inventory, a boot ID that a mount covers, one that records no interface, a function on the kernel's driver, an address where no function stands, and an address that shows another device than an ENA on `vfio-pci`. The process's own opener is the judged one, which refuses the scratch host's ordinary file by its read of the descriptor.
+/// A claim takes the function at the inventory's own address and no other. It reads the inventory's freshness first, then the function's driver link and its PCI id, and opens the command register last, so each refusal ahead of the open opens nothing: a stale inventory, a boot ID that a mount covers, one that records no interface, a function on the kernel's driver, an address where no function stands, and an address that shows another device than an ENA on `vfio-pci`, by its device ID or by its vendor's; the ENA's second ID is claimed as its first is. The process's own opener is the judged one, which refuses the scratch host's ordinary file by its read of the descriptor.
 ///
-/// The case rejects a claim fixed to an address, one that takes the host's IDs from files a mount covers, one that skips the driver link and so takes a function another driver serves, one that opens ahead of its checks, one that goes to another function where the recorded one is absent, and one that takes whatever device stands on `vfio-pci` at the recorded address.
+/// The case rejects a claim fixed to an address, one that takes the host's IDs from files a mount covers, one that skips the driver link and so takes a function another driver serves, one that opens ahead of its checks, one that goes to another function where the recorded one is absent, one that takes whatever device stands on `vfio-pci` at the recorded address, one that reads the device's ID without its vendor's, and one that turns the ENA's second ID away.
 #[test]
 fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_record() {
     let (host, root) = two_functions(LIVE);
@@ -384,7 +384,24 @@ fn a_claim_takes_the_recorded_function_on_vfio_pci_and_refuses_every_other_recor
         0,
         "another device at the address: nothing is opened"
     );
+    // The ENA's second ID at the address is an ENA as well, and is claimed.
+    std::fs::write(&device, "0xec21\n").unwrap();
+    let second = claim(&host, &recorded, counted).map(drop);
+    assert_eq!(second, Ok(()), "the ENA's second ID");
+    assert_eq!(opened.take(), 1, "the ENA's second ID: one open");
     std::fs::write(&device, "0xec20\n").unwrap();
+    // The ENA's first ID under another vendor is another maker's device.
+    let vendor = host.pci(RECORDED).join("vendor");
+    std::fs::write(&vendor, "0x8086\n").unwrap();
+    let refused = claim(&host, &recorded, counted).map(drop);
+    let maker = DataplaneError::Inventory("device");
+    assert_eq!(refused, Err(maker), "the ENA's ID under another vendor");
+    assert_eq!(
+        opened.take(),
+        0,
+        "the ENA's ID under another vendor: nothing is opened"
+    );
+    std::fs::write(&vendor, "0x1d0f\n").unwrap();
     // A mount covers the boot ID, so the file the host shows there is not shown to be the kernel's.
     mounted(
         &host,

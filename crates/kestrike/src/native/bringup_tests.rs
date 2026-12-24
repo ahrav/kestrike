@@ -2845,8 +2845,9 @@ fn the_native_binding_s_state_directory_is_an_entry_of_the_checked_scratch_base(
 /// latch back. Once an environment's attempt spent the latch, a start over
 /// this host's own inventory is refused as a second start. No start here
 /// calls the platform, charges the budget or runs its body. Where the
-/// host's identity is unreadable, the inventory's check refuses every start,
-/// and the case ends behind its first part.
+/// host's instance or boot ID cannot be read or stands under a mount, the
+/// inventory's check refuses every start, and the case ends behind its
+/// first part.
 #[test]
 fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_acquired() {
     let id = concat!(
@@ -2897,7 +2898,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
             !Environment::latched(),
             "a stale inventory reserves nothing"
         );
-        if let Some((instance, boot)) = Host::system().instance_and_boot() {
+        if let Some((instance, boot)) = Host::system().shown_instance_and_boot() {
             let current = Mappings {
                 instance,
                 boot,
