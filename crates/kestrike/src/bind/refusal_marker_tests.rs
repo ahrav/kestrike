@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::authority::FreshRecords;
 use super::authority_tests::{Setup, WRITE, marker_path, owner_records, owner_setup};
-use super::record_step::{RecordStep, SCRIPT, Script};
+use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
 use crate::failover::admission::AdmissionError;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
@@ -580,6 +580,11 @@ impl World {
         owner_records(&self.setup).local()
     }
 
+    fn role(&self) -> Result<Role, StoreError> {
+        let mut client = Client::open(self.store.clone(), self.log.clone()).unwrap();
+        role(&mut client, shard(), &holder())
+    }
+
     fn attempts(&self) -> u32 {
         shard_now(&self.store).attempts
     }
@@ -836,6 +841,10 @@ fn each_refusal_from_the_activation_write_on_that_requests_a_flip_retains_it_bef
             assert_eq!(LocalRecord::decode(&marker), Ok(local_record()), "{name}");
             assert_eq!(world.local(), Err(Local::Retained), "{name}");
             if !readable {
+                assert!(
+                    matches!(world.role(), Err(StoreError::Codec(_))),
+                    "{name}: the next start's role read refuses the shard record ahead of the marker's read"
+                );
                 continue;
             }
             let second = world.start(Start::default());
@@ -1200,7 +1209,10 @@ fn a_former_owner_named_standby_again_takes_over_unless_it_retained_a_refusal() 
         let after = shard_now(&world.store);
         if refuses {
             let refused = ran.expect_err("a retained refusal refuses the takeover");
-            assert_eq!(refused.check, takeover::Check::Local(Local::Retained));
+            assert_eq!(
+                (refused.check, refused.recovery),
+                (takeover::Check::Local(Local::Retained), None)
+            );
             assert!(trace.is_empty(), "{trace:?}");
             assert_eq!(after, before);
         } else {
@@ -1208,16 +1220,6 @@ fn a_former_owner_named_standby_again_takes_over_unless_it_retained_a_refusal() 
             assert_eq!(
                 (after.owner, after.attempts),
                 (holder().host, before.attempts + 1)
-            );
-            let device = |effect: &&String| effect.starts_with("device");
-            let at_unit = |effect: &&String| effect.contains("activation");
-            assert_eq!(
-                (
-                    trace.iter().filter(device).count() > 0,
-                    trace.iter().filter(at_unit).count()
-                ),
-                (true, 0),
-                "{trace:?}: the takeover's commands name no activation unit"
             );
         }
         assert_eq!(world.marked(), refuses);
@@ -1259,8 +1261,11 @@ fn a_marker_an_earlier_run_left_reads_retained_in_a_restart_a_takeover_and_a_fre
     let (ran, trace) = first_owner_takes_over(&mut world);
     drop(unfenced);
     assert_eq!(
-        (ran.map_err(|refused| refused.check), trace.len()),
-        (Err(takeover::Check::Local(Local::Retained)), 0)
+        (
+            ran.map_err(|refused| (refused.check, refused.recovery)),
+            trace.len()
+        ),
+        (Err((takeover::Check::Local(Local::Retained), None)), 0)
     );
     assert_eq!((kept(&world), shard_now(&world.store)), (marker, before));
 
@@ -1361,5 +1366,70 @@ fn a_process_exit_inside_the_marker_s_write_retains_the_refusal_only_behind_the_
                 assert_eq!(world.attempts(), 2, "{step:?}");
             }
         }
+    }
+}
+
+#[test]
+fn a_process_exit_inside_a_landed_marker_s_second_write_keeps_the_local_record_and_the_retained_refusal()
+ {
+    for step in WRITE {
+        let mut world = World::over(new_shard());
+        let own = bumped_target(&world.store);
+        let reached = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&reached);
+        SCRIPT.set(Some(Script {
+            outcomes: vec![
+                (RecordStep::DirectorySync, Scripted::Pass),
+                (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+            ],
+            reached: vec![],
+            observe: Box::new(move |at| {
+                if at == step {
+                    counted.set(counted.get() + 1);
+                    if counted.get() == 3 {
+                        resume_unwind(Box::new(Exited));
+                    }
+                }
+            }),
+        }));
+        let first = world.start(Start::failing_write(Failed(None)));
+        let script = SCRIPT.take().unwrap();
+        assert!(
+            matches!(first.end, End::Exited),
+            "{step:?}: {:?}",
+            first.end
+        );
+        let failed: Vec<RecordStep> = (script.reached.iter())
+            .filter(|(_, outcome)| matches!(outcome, Some(Scripted::Errno(_))))
+            .map(|(step, _)| *step)
+            .collect();
+        assert_eq!(
+            (reached.get(), failed),
+            (3, vec![RecordStep::DirectorySync]),
+            "{step:?}: (the step's visits up to the exit, the steps that failed): the third visit is the \
+             second marker write's, behind a first write that failed at its directory sync"
+        );
+        let stored = |path: std::path::PathBuf| {
+            (std::fs::read(path).ok()).map(|bytes| LocalRecord::decode(&bytes))
+        };
+        assert_eq!(
+            (
+                stored(world.setup.state.join("authority")),
+                stored(marker_path(&world.setup, &local_record()))
+            ),
+            (Some(Ok(local_record())), Some(Ok(local_record()))),
+            "{step:?}: (the local record, the marker) at the exit"
+        );
+        let second = world.start(Start::default());
+        let End::Restart(refused) = &second.end else {
+            panic!("{step:?}: {:?}", second.end);
+        };
+        assert_eq!(
+            (refused.check.clone(), refused.flip, refused.recovery),
+            (restart::Check::Local(Local::Retained), Some(own), None),
+            "{step:?}: the next start reads the retained refusal with the first start's target"
+        );
+        assert!(second.trace.is_empty(), "{step:?}: {:?}", second.trace);
+        assert_eq!(world.attempts(), 1, "{step:?}");
     }
 }

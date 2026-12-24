@@ -1369,7 +1369,11 @@ fn a_refusal_marker_that_cannot_be_written_reports_the_retention_and_removes_the
 struct MarkerFault {
     refused: crate::failover::fresh::Refused,
     failed: Vec<RecordStep>,
-    renames: usize,
+    /// For each `RecordStep::Rename`, `renamed` identifies which paths changed inode observations: the local
+    /// record, the marker, both, or neither.
+    renamed: Vec<&'static str>,
+    /// `behind` starts after the first step that returned `Scripted::Errno`.
+    behind: Vec<RecordStep>,
     record: bool,
     marker: bool,
     restarted: Option<(
@@ -1381,6 +1385,15 @@ struct MarkerFault {
 }
 
 fn marker_fault(outcomes: Vec<(RecordStep, Scripted)>) -> MarkerFault {
+    marker_fault_acting(outcomes, |_| Box::new(|_| {}))
+}
+
+/// `marker_fault_acting` calls the closure that `acting` returns ahead of each record step of the fresh run and
+/// drops it before the restart runs.
+fn marker_fault_acting(
+    outcomes: Vec<(RecordStep, Scripted)>,
+    acting: impl FnOnce(&Setup) -> Box<dyn FnMut(RecordStep)>,
+) -> MarkerFault {
     use crate::failover::fresh::Refusals;
     use crate::failover::fresh::tests::{self, Card, Log};
     use crate::failover::restart::LocalSource;
@@ -1390,10 +1403,25 @@ fn marker_fault(outcomes: Vec<(RecordStep, Scripted)>) -> MarkerFault {
     let log = Log::default();
     let mut card = Card::new(&log);
     card.fail = Some("write");
+    let names = [
+        setup.state.join("authority"),
+        marker_path(&setup, &tests::local_record()),
+    ];
+    let look = move || {
+        names
+            .clone()
+            .map(|name| fs::symlink_metadata(name).ok().map(|meta| meta.ino()))
+    };
+    let looks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, looking) = (std::rc::Rc::clone(&looks), look.clone());
+    let mut act = acting(&setup);
     SCRIPT.set(Some(Script {
         outcomes,
         reached: vec![],
-        observe: Box::new(|_| {}),
+        observe: Box::new(move |step| {
+            seen.borrow_mut().push(looking());
+            act(step);
+        }),
     }));
     let local = &mut owner_records(&setup);
     let refused = tests::fresh_of(shard(), tests::holder())
@@ -1405,22 +1433,38 @@ fn marker_fault(outcomes: Vec<(RecordStep, Scripted)>) -> MarkerFault {
             &mut Refusals::default(),
         )
         .unwrap_err();
-    let script = SCRIPT.take().unwrap();
+    let Script { reached, .. } = SCRIPT.take().unwrap();
+    looks.borrow_mut().push(look());
+    let looks = looks.take();
     let record = local.local() != Err(crate::failover::restart::Local::Absent);
     let before = log.borrow().len();
     let restarted = crate::failover::restart::tests::restart_of(shard(), tests::holder())
         .run(&mut client(&store), local, &mut card)
         .map(drop)
         .err();
+    let errno = |outcome: &Option<Scripted>| matches!(outcome, Some(Scripted::Errno(_)));
+    let first = reached.iter().position(|(_, outcome)| errno(outcome));
     MarkerFault {
         refused,
-        failed: (script.reached.iter())
-            .filter(|(_, outcome)| matches!(outcome, Some(Scripted::Errno(_))))
+        failed: (reached.iter())
+            .filter(|(_, outcome)| errno(outcome))
             .map(|(step, _)| *step)
             .collect(),
-        renames: (script.reached.iter())
-            .filter(|(step, _)| *step == RecordStep::Rename)
-            .count(),
+        renamed: (reached.iter().enumerate())
+            .filter(|(_, (step, _))| *step == RecordStep::Rename)
+            .map(|(at, _)| {
+                let [record, marker] = [0, 1].map(|name| looks[at][name] != looks[at + 1][name]);
+                match (record, marker) {
+                    (true, false) => "the local record",
+                    (false, true) => "the marker",
+                    (false, false) => "neither",
+                    (true, true) => "both",
+                }
+            })
+            .collect(),
+        behind: first.map_or(Vec::new(), |at| {
+            reached[at + 1..].iter().map(|(step, _)| *step).collect()
+        }),
         record,
         marker: marker_path(&setup, &tests::local_record()).exists(),
         restarted: restarted.map(|refused| (refused.check, refused.flip)),
@@ -1448,9 +1492,86 @@ fn a_marker_that_landed_ahead_of_a_failed_directory_step_is_written_once_more() 
             "{step:?}"
         );
         assert_eq!(
-            (fault.failed, fault.renames, fault.record, fault.marker),
-            (vec![step], 3, true, true),
-            "{step:?}: the local record's rename, the marker's and the marker's second"
+            (fault.failed, fault.renamed, fault.behind),
+            (
+                vec![step],
+                vec!["the local record", "the marker", "the marker"],
+                WRITE.to_vec()
+            ),
+            "{step:?}: (the failed step, the name whose inode each rename changed, the steps behind the \
+             failed one)"
+        );
+        assert_eq!((fault.record, fault.marker), (true, true), "{step:?}");
+        assert_eq!(
+            (fault.restarted, fault.restart_commands, fault.attempts),
+            (
+                Some((restart::Check::Local(Local::Retained), Some(bumped))),
+                0,
+                1
+            ),
+            "{step:?}"
+        );
+    }
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_landed_marker_s_second_write_follows_the_check_that_found_it_with_no_later_read_of_the_marker()
+{
+    use super::replay_control::ahead_of;
+    use crate::failover::fresh::{Check, tests};
+    use crate::failover::restart::{self, Failed, Local};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let bumped = crate::failover::retire::Target {
+        attempts: 1,
+        ..crate::failover::retire::Target::of(&tests::shard_record(0))
+    };
+    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+        let found = Rc::new(Cell::new(false));
+        let checked = Rc::clone(&found);
+        let outcomes = vec![(step, Scripted::Pass), (step, Scripted::Errno(libc::EIO))];
+        let fault = marker_fault_acting(outcomes, move |setup| {
+            let marker = marker_path(setup, &tests::local_record());
+            let acts: Rc<RefCell<Vec<super::replay_control::Ahead>>> = Rc::default();
+            let mut visits = 0;
+            Box::new(move |at| {
+                visits += usize::from(at == step);
+                if at != step || visits != 2 {
+                    return;
+                }
+                let (later, marker, checked) =
+                    (Rc::clone(&acts), marker.clone(), Rc::clone(&checked));
+                let finding = ahead_of("directoryChecked", move || {
+                    checked.set(true);
+                    let refusing = ahead_of("directoryChecked", move || set_mode(&marker, 0o644));
+                    later.borrow_mut().push(refusing);
+                });
+                acts.borrow_mut().push(finding);
+            })
+        });
+        assert!(
+            found.get(),
+            "{step:?}: premise: a directory check ran behind the marker write's failed step"
+        );
+        assert_eq!(
+            (fault.refused.check, fault.refused.flip),
+            (Check::Write(Failed(None)), Some(bumped)),
+            "{step:?}: a marker mode its reader refuses, set for the directory check behind the one that \
+             found the marker, changes nothing the run returns"
+        );
+        assert_eq!(
+            (fault.failed, fault.renamed, fault.record, fault.marker),
+            (
+                vec![step],
+                vec!["the local record", "the marker", "the marker"],
+                true,
+                true
+            ),
+            "{step:?}"
         );
         assert_eq!(
             (fault.restarted, fault.restart_commands, fault.attempts),
@@ -1462,6 +1583,57 @@ fn a_marker_that_landed_ahead_of_a_failed_directory_step_is_written_once_more() 
             "{step:?}"
         );
     }
+}
+
+#[test]
+fn a_retention_whose_second_marker_write_fails_returns_the_first_attempt_s_error() {
+    use super::replay_control::ahead_of;
+    use crate::failover::fresh::LocalRecords;
+    let setup = owner_setup();
+    let record = crate::failover::fresh::tests::local_record();
+    let marker = marker_path(&setup, &record);
+    owner_records(&setup).retain_refusal(&record).unwrap();
+    let second = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (slot, refused, admitted) = (std::rc::Rc::clone(&second), marker.clone(), marker.clone());
+    let first = ahead_of("directoryChecked", move || {
+        set_mode(&refused, 0o640);
+        let admitting = ahead_of("directoryChecked", move || set_mode(&admitted, 0o600));
+        *slot.borrow_mut() = Some(admitting);
+    });
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Create, Scripted::Errno(libc::EIO))],
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let retained = owner_records(&setup).retain_refusal(&record);
+    let Script { reached, .. } = SCRIPT.take().unwrap();
+    drop((first, second));
+    assert_eq!(
+        retained,
+        Err(AdmissionError::RecordCodec(RecordError::Length)),
+        "the first check refuses the marker's read under mode 0640, the second admits it under 0600, and \
+         the second write fails at its create: the retention returns the first check's error"
+    );
+    assert_eq!(
+        reached,
+        [
+            (RecordStep::Create, Some(Scripted::Errno(libc::EIO))),
+            (RecordStep::Unlink, None),
+            (RecordStep::DirectoryOpen, None),
+            (RecordStep::DirectorySync, None),
+        ],
+        "the second write fails at its create, and the local record's removal follows"
+    );
+    assert_eq!(
+        (
+            fs::read(&marker)
+                .ok()
+                .map(|bytes| LocalRecord::decode(&bytes)),
+            setup.state.join("authority").exists()
+        ),
+        (Some(Ok(record)), false),
+        "(the marker, the local record)"
+    );
 }
 
 #[test]
