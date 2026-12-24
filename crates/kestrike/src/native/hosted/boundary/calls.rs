@@ -223,7 +223,7 @@ pub unsafe fn counters(
     unsafe { answer(record, read) }
 }
 
-/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map.
+/// The record of `counters`. Every field of the handle's counters and of the engine's two reports is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map. Rulings on the contract's row of the counters keep out of the record the members that the pattern names and does not map: the client port's seven and the four behind them.
 pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
     let Counters {
         fetch,
@@ -231,6 +231,8 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         entries_in_use,
         busy,
         late_results,
+        // The datagrams of no configured endpoint: the record has no member for the count.
+        strangers: _,
         // The client port's six counts and the instant of their read: the record maps none of the seven and has no member for them. A C mapping of them is a change of its own, with a test of the record's layout and of the exported symbols.
         bw_in_allowance_exceeded: _,
         bw_out_allowance_exceeded: _,
@@ -239,6 +241,11 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         linklocal_allowance_exceeded: _,
         rx_missed: _,
         port_read_us: _,
+        // The request driver's failed polls with its last failure, and the client port's recoveries begun and those that left the link up: the record maps none of the four and has no member for them, and a C mapping of them is a change of its own, as for the seven.
+        failed_polls: _,
+        last_failure: _,
+        port_resets: _,
+        port_recoveries: _,
     } = *counters;
     let FetchReport {
         get_retries,

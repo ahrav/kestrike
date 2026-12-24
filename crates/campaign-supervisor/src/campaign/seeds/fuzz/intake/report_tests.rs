@@ -1,0 +1,204 @@
+use super::super::tests::reported;
+use super::*;
+
+const OVERREAD: &str = "AddressSanitizer: heap-buffer-overflow on address 0xfc1f86414499 at pc \
+                        0xaaaae43c5624 bp 0xffffffe970d0 sp 0xffffffe970c8";
+const READ: &str = "in core::ptr::read_volatile::<u8> /rustc/library/core/src/ptr/mod.rs:2141:9";
+const PRINTED: [&str; 3] = [
+    "in __sanitizer_print_stack_trace (/worker+0x1b91100) (BuildId: dcb18639)",
+    "in fuzzer::PrintStackTrace() /cargo/libfuzzer/FuzzerUtil.cpp:210:38",
+    "in fuzzer::Fuzzer::CrashCallback() /cargo/libfuzzer/FuzzerLoop.cpp:231:18",
+];
+const DRIVER: &str = "in fuzzer::Fuzzer::ExecuteCallback(unsigned char const*, unsigned long) \
+                      /cargo/libfuzzer/FuzzerLoop.cpp:619:15";
+const STARTED: [&str; 4] = [
+    "in main (/worker+0x4f4de0c) (BuildId: dcb18639)",
+    "in __libc_start_call_main (/lib64/libc.so.6+0x30554) (BuildId: c5e64e73)",
+    "in __libc_start_main@GLIBC_2.17 (/lib64/libc.so.6+0x30638) (BuildId: c5e64e73)",
+    "in _start (/worker+0x1af7e2c) (BuildId: dcb18639)",
+];
+
+/// libFuzzer prints the test unit's path before the timeout report.
+const TIMEOUT: &str = "\
+ALARM: working on the last Unit for 11 seconds
+       and the timeout value is 10 (use -timeout=N to change)
+MS: 0 ; base unit: adc83b19
+0x50,0x4c,
+PL
+artifact_prefix='./'; Test unit written to ./timeout-dd50
+Base64: UEw=
+==160851== ERROR: libFuzzer: timeout after 11 seconds
+/usr/bin/llvm-symbolizer: error: 'linux-vdso.so.1': No such file or directory
+    #0 0xaaaaeba31100 in __sanitizer_print_stack_trace (/worker+0x1b91100) (BuildId: dcb18639)
+    #1 0xaaaaef377e40 in fuzzer::PrintStackTrace() /cargo/libfuzzer/FuzzerUtil.cpp:210:38
+    #2 0xaaaaef35d09c in fuzzer::Fuzzer::AlarmCallback() /cargo/libfuzzer/FuzzerLoop.cpp:304:20
+    #3 0xffff8cfca834 in __kernel_rt_sigreturn (linux-vdso.so.1+0x834) (BuildId: b5599a0d)
+    #4 0xaaaaebe6939c in core::hint::black_box::<u64> /rustc/library/core/src/hint.rs:492:2
+    #5 0xaaaaebe6939c in kestrike::b::hung /src/b.rs:669:21
+    #6 0xaaaaebcde114 in kestrike::sim::fuzz::one_input /src/sim/fuzz.rs:313:19
+
+SUMMARY: libFuzzer: timeout
+";
+
+fn placed(frames: &[&str]) -> Option<String> {
+    place(&reported(OVERREAD, frames))
+}
+
+#[test]
+fn a_reports_place_is_its_first_frame_outside_the_runtimes() {
+    let first = Some("kestrike::a::first".to_owned());
+    let second = Some("kestrike::b::second".to_owned());
+    let one_input = "in kestrike::sim::fuzz::one_input /src/sim/fuzz.rs:313:19";
+    let overread = [READ, "in kestrike::a::first /src/a.rs:606:22", one_input];
+    assert_eq!(placed(&overread), first);
+    let abort = [
+        PRINTED[0],
+        PRINTED[1],
+        PRINTED[2],
+        " (linux-vdso.so.1+0x834) (BuildId: b5599a0d)",
+        "in __pthread_kill_implementation (/lib64/libc.so.6+0x8d7b0) (BuildId: c5e64e73)",
+        "in gsignal (/lib64/libc.so.6+0x4439c) (BuildId: c5e64e73)",
+        "in abort (/lib64/libc.so.6+0x30260) (BuildId: c5e64e73)",
+        "in std::sys::pal::unix::abort_internal /rustc/library/std/src/sys/pal/unix/mod.rs:301:14",
+        "in std::process::abort /rustc/library/std/src/process.rs:2638:5",
+        "in kestrike::b::second /src/b.rs:655:13",
+        one_input,
+        DRIVER,
+    ];
+    assert_eq!(place(&reported("libFuzzer: deadly signal", &abort)), second);
+    assert_eq!(place(TIMEOUT).as_deref(), Some("kestrike::b::hung"));
+    let exit = [
+        PRINTED[0],
+        PRINTED[1],
+        "in fuzzer::Fuzzer::ExitCallback() /cargo/libfuzzer/FuzzerLoop.cpp:248:18",
+        "in __run_exit_handlers (/lib64/libc.so.6+0x46b54) (BuildId: c5e64e73)",
+        "in exit (/lib64/libc.so.6+0x46c40) (BuildId: c5e64e73)",
+        "in _exit (/lib64/libc.so.6+0x46c00) (BuildId: c5e64e73)",
+        "in std::sys::exit::exit /rustc/library/std/src/sys/exit.rs:98:17",
+        "in std::process::exit /rustc/library/std/src/process.rs:2572:5",
+        "in kestrike::b::left /src/b.rs:663:13",
+    ];
+    let left = place(&reported("libFuzzer: fuzz target exited", &exit));
+    assert_eq!(left.as_deref(), Some("kestrike::b::left"));
+
+    for marked in [
+        "in kestrike::c::third+0x1c (/worker+0x45a5620)",
+        "in kestrike::c::third (/worker+0x45a5620) (BuildId: dcb18639)",
+        "in kestrike::c::third::h0123456789abcdef /src/c.rs:9:5",
+        "in kestrike::c::third@VERS_1.0+0x1c (/worker+0x45a5620)",
+        "in kestrike[5f0d3e8e1e0a8a1b]::c::third /src/c.rs:9:5",
+    ] {
+        let third = placed(&[READ, marked]);
+        assert_eq!(third.as_deref(), Some("kestrike::c::third"), "{marked}");
+    }
+    for kept in [
+        "<[f32] as kestrike::c::Third>::third",
+        "<kestrike::i::Ninth as core::ops::drop::Drop>::drop",
+        "<u8 as core::convert::From<kestrike::Local>>::from",
+        "<T as U>::third",
+        "kestrike::arena::free",
+        "malloc_usable_size",
+        "kestrike::c::third::h0123",
+    ] {
+        let frame = format!("in {kept} /src/c.rs:9:5");
+        let place = placed(&[READ, &frame, "in kestrike::a::first /src/a.rs:606:22"]);
+        assert_eq!(place.as_deref(), Some(kept));
+    }
+    for runtime in [
+        "in <alloc::vec::Vec<u8> as core::ops::drop::Drop>::drop /rustc/library/alloc/src/vec/mod.rs:4222:1",
+        "in free (/worker+0x1b893ec) (BuildId: dcb18639)",
+        "in malloc (/worker+0x1b89658) (BuildId: dcb18639)",
+        "in calloc (/worker+0x1b89858)",
+        "in realloc (/worker+0x1b89a58)",
+        "in posix_memalign (/worker+0x1b89c58)",
+        "in <kestrike::instrument::CountingAlloc as core::alloc::global::GlobalAlloc>::dealloc \
+         /src/instrument.rs:240:25",
+        "in __rustc::__rust_dealloc /src/instrument.rs:182:16",
+        "in alloc::alloc::dealloc_nonnull /rustc/library/alloc/src/alloc.rs:169:14",
+        "in MemcmpInterceptorCommon(void*, int (*)(void const*, void const*, unsigned long), void \
+         const*, void const*, unsigned long) (/worker+0x1b906a4) (BuildId: dcb18639)",
+        "in bcmp (/worker+0x1b90ab0)",
+        "in memcmp (/worker+0x1b90a00)",
+        "in <u8 as core::slice::cmp::SlicePartialEq<u8>>::equal_same_length \
+         /rustc/library/core/src/slice/cmp.rs:157:13",
+        "in <[u8] as core::cmp::PartialEq>::eq /rustc/library/core/src/slice/cmp.rs:24:22",
+        "in <&[u8] as core::cmp::PartialEq>::eq /rustc/library/core/src/cmp.rs:2143:13",
+        "in __asan_memcpy (/worker+0x1b97204)",
+        "in core::ptr::copy_nonoverlapping::<u8> /rustc/library/core/src/ptr/mod.rs:554:14",
+        "in __interceptor_free (/worker+0x1b893ec)",
+        " (/worker+0x45a5620) (BuildId: dcb18639)",
+    ] {
+        let caller = placed(&[runtime, "in kestrike::a::first /src/a.rs:606:22"]);
+        assert_eq!(caller, first, "{runtime}");
+    }
+
+    let used = "AddressSanitizer: heap-use-after-free on address 0xfc1f8aa14490";
+    let both = reported(used, &overread) + &reported("libFuzzer: deadly signal", &abort);
+    assert_eq!(place(&both), second);
+
+    let runtimes: Vec<&str> = PRINTED.iter().chain(&STARTED).copied().collect();
+    assert_eq!(placed(&runtimes), None);
+    let freed = "\
+==160697==ERROR: AddressSanitizer: attempting double-free on 0xfc2f8ba078b0 in thread T0:
+    #0 0xaaaacbc793ec in free (/worker+0x1b893ec) (BuildId: dcb18639)
+    #1 0xaaaacf0c4370 in main (/worker+0x4f4de0c) (BuildId: dcb18639)
+
+0xfc2f8ba078b0 is located 0 bytes inside of 32-byte region [0xfc2f8ba078b0,0xfc2f8ba078d0)
+freed by thread T0 here:
+    #0 0xaaaacbc793ec in free (/worker+0x1b893ec) (BuildId: dcb18639)
+    #1 0xaaaace691a18 in kestrike::a::first /src/a.rs:597:9
+";
+    assert_eq!(place(freed), None);
+    let unnamed = [" (/worker+0x45a5620)", " (/lib64/libc.so.6+0x8d7b0)"];
+    assert_eq!(placed(&unnamed), None);
+    let bare = "==160639== ERROR: libFuzzer: deadly signal\nSUMMARY: libFuzzer: deadly signal\n";
+    assert_eq!(place(bare), None);
+    let unreported =
+        "INFO: Seed: 1\n    #0 0xaaaae43c5620 in kestrike::a::first /src/a.rs:606:22\n";
+    assert_eq!(place(unreported), None);
+    for (number, address, framed) in [
+        ("7", "aaaae43c5620", true),
+        ("", "aaaae43c5620", false),
+        ("7", "", false),
+    ] {
+        let line = format!("    #{number} 0x{address} in kestrike::a::first /src/a.rs:606:22");
+        let output = format!("==160639== ERROR: libFuzzer: deadly signal\n{line}\n");
+        assert_eq!(place(&output).is_some(), framed, "{line}");
+    }
+
+    for (line, named) in [
+        (OVERREAD, "AddressSanitizer: heap-buffer-overflow"),
+        (used, "AddressSanitizer: heap-use-after-free"),
+        (
+            "AddressSanitizer: SEGV on unknown address 0x00000008 (pc 0xaaaaea109470 bp \
+             0xffffc4017890 sp 0xffffc4017840 T0)",
+            "AddressSanitizer: SEGV",
+        ),
+        (
+            "AddressSanitizer: attempting double-free on 0xfc2f8ba078b0 in thread T0:",
+            "AddressSanitizer: attempting double-free",
+        ),
+        ("libFuzzer: deadly signal", "libFuzzer: deadly signal"),
+        (
+            "libFuzzer: fuzz target exited",
+            "libFuzzer: fuzz target exited",
+        ),
+        (
+            "libFuzzer: out-of-memory (malloc(2147483649))",
+            "libFuzzer: out-of-memory",
+        ),
+        ("Sanitizer: wild-jump at pc", "Sanitizer: wild-jump"),
+    ] {
+        let named = Some(named.to_owned());
+        assert_eq!(error_type(&reported(line, &overread)), named, "{line}");
+    }
+    let timeout = error_type(TIMEOUT);
+    assert_eq!(timeout.as_deref(), Some("libFuzzer: timeout"));
+    let last = error_type(&both);
+    assert_eq!(last.as_deref(), Some("libFuzzer: deadly signal"));
+    assert_eq!(error_type(unreported), None);
+    assert_eq!(
+        error_type(&reported("0xfc1f86414499 is its first word", &overread)),
+        None
+    );
+}

@@ -1962,6 +1962,71 @@ fn a_stale_report_of_the_watch_sets_the_exit_code_under_any_build_filter() {
     );
 }
 
+fn read_at(
+    observed: u64,
+    stored_record: &Value,
+    judge: fn(&mut Report<'_>, &services::Reading),
+) -> (u8, Value) {
+    let reading = services::Reading {
+        object: Object::Read(stored_record.to_string().into_bytes()),
+        observed,
+    };
+    let healthy = root(status('a', "a", &build('1'), 10, 9), "");
+    let mut report = Report::new(None, NOW);
+    report.add(&healthy);
+    judge(&mut report, &reading);
+    let hosts = vec![stored(&host('a'), &record(&host('a'), NOW), NOW)];
+    let (code, document) = report.finish(hosts);
+    let document = serde_json::to_value(&document).expect("the document serializes");
+    (code, document)
+}
+
+#[test]
+fn a_publisher_past_its_bound_at_its_own_read_is_flagged_by_that_report() {
+    let written = NOW - 240;
+    let stopped = json!({"format": 1, "written": written, "interval": 60,
+                         "head": "a".repeat(40), "outcome": "published", "reason": null});
+    let (code, document) = read_at(NOW, &stopped, |report, reading| report.publisher(reading));
+    assert_eq!(
+        (code, &document["flags"], &document["publisher"]["stale"]),
+        (0, &json!([]), &json!(false)),
+        "age 240 at the report's start is the bound, 2 * 60 + 120"
+    );
+    let (code, document) = read_at(NOW + 1, &stopped, |report, reading| {
+        report.publisher(reading)
+    });
+    assert_eq!(code, 2, "age 241 at the record's own read: {document:#}");
+    assert_eq!(
+        document["flags"],
+        json!([{"root": null, "flag": "publisher", "detail": {
+            "head": "a".repeat(40), "outcome": "published", "reason": null,
+            "stale": true, "written": written,
+        }}])
+    );
+    assert_eq!(document["publisher"]["stale"], true);
+}
+
+#[test]
+fn a_watch_past_its_bound_at_its_own_read_is_flagged_by_that_report() {
+    let written = NOW - 612;
+    let stopped = json!({"document": {"flags": []}, "interval": 300, "previous_seconds": null,
+                         "seconds": 12.75, "written": written});
+    let (code, document) = read_at(NOW, &stopped, |report, reading| report.watch(reading));
+    assert_eq!(
+        (code, &document["flags"], &document["watch"]["stale"]),
+        (0, &json!([]), &json!(false)),
+        "age 612 at the report's start is the bound, 2 * 300 + 12"
+    );
+    let (code, document) = read_at(NOW + 1, &stopped, |report, reading| report.watch(reading));
+    assert_eq!(code, 2, "age 613 at the record's own read: {document:#}");
+    assert_eq!(
+        document["flags"],
+        json!([{"root": null, "flag": "watch",
+                "detail": {"interval": 300, "seconds": 12.75, "written": written}}])
+    );
+    assert_eq!(document["watch"]["stale"], true);
+}
+
 #[test]
 fn each_host_state_sets_its_flag_and_exit_code() {
     let one = build('1');
