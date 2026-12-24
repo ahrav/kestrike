@@ -140,6 +140,8 @@ pub fn limits_as_errors() -> std::io::Result<()> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Selected<T> {
     Ran(T),
+    /// `Version` takes precedence over `Help`, `Build` and `Refused`.
+    Version,
     /// `Help` requires `words` to contain exactly `--help` or `-h` as its sole element.
     Help,
     /// `Build` requires `words` to contain exactly `build` as its sole element.
@@ -159,6 +161,10 @@ pub fn selected<T>(
     acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
 ) -> std::io::Result<Selected<T>> {
     limits_as_errors()?;
+    let words: Vec<std::ffi::OsString> = words.into_iter().collect();
+    if crate::version::asked(&words) {
+        return Ok(Selected::Version);
+    }
     let mut words = words.into_iter();
     let Some(first) = words.next() else {
         return Ok(Selected::Ran(match selector() {

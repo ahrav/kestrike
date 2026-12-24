@@ -7,26 +7,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[path = "../../kestrike/src/scratch.rs"]
-#[allow(
-    dead_code,
-    reason = "this target makes its state directories under the system temporary directory with `own_dir` alone"
-)]
 mod scratch;
 
 #[path = "../../kestrike/src/bind/local_fs.rs"]
-#[allow(
-    dead_code,
-    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
-)]
 mod local_fs;
 
 /// The refusing build's whole standard error.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store\n";
 
-/// An empty directory of this call's own under the system temporary directory, mode 0700. The call creates it
-/// under a name no other entry holds and removes nothing.
 fn state_directory() -> PathBuf {
-    scratch::own_dir(&std::env::temp_dir(), "owner-cli", 0o700)
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let owner = unsafe { libc::geteuid() };
+    scratch::own_dir(&scratch::temp_base(owner), "owner-cli", 0o700)
 }
 
 fn entries(directory: &Path) -> Vec<PathBuf> {
@@ -76,13 +68,16 @@ mod refusal {
      {
         let state = state_directory();
         let named = state.to_str().unwrap();
-        let invocations: [&[&str]; 7] = [
+        let invocations: [&[&str]; 10] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
             &["reset", "--config", named],
             &["build"],
             &["run"],
+            &["--version"],
+            &["-V"],
+            &["run", "--version"],
             &[],
         ];
         for arguments in invocations {

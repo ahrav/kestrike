@@ -18,15 +18,21 @@
 //! kestrike-client start-fail --state <dir> --mappings <bind dir>/mappings \
 //!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <identity words> <size words>
 //! kestrike-client check --state <dir>
+//! kestrike-client --version
 //! kestrike-client build
 //! ```
+//!
+//! `main` answers through `version::answer` and returns its status where `--version` or `-V` stands among
+//! the words ahead of a `--`, or the first word is `version`. The words behind a `--` are the command a
+//! `stop` runs.
 //!
 //! `build` addresses no client: it prints this program's own build, the
 //! SHA-256 of its executable and the format set it declares, as
 //! `kestrike::failover::rollout::print` states the text, and exits 0, or 1
 //! where the executable could not be read or the print could not be
 //! written. It takes no lock and reads no state directory, and a word
-//! behind it is refused with exit 2.
+//! behind it is refused with exit 2, except `--version` and `-V`, which
+//! answer the version.
 //!
 //! `<dir>`, the state directory, is an existing directory of this client's
 //! own and, like the mappings file, an absolute path: a unit runs in
@@ -575,12 +581,26 @@
 //! `--page` size across its arena's stage ends at 1, by the equality on the
 //! arena's backing pages.
 
+use std::ffi::OsString;
 use std::process::ExitCode;
 
+use kestrike::failover::rollout::Family;
+use kestrike::version::{self, Access, Format};
+
+const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
+const FORMATS: [Format; 2] = [
+    Format::Family(Family::Mappings, Access::Reads),
+    Format::Family(Family::Frame, Access::Both),
+];
+
 fn main() -> ExitCode {
+    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let own = words.iter().position(|word| word == "--");
+    let own = &words[..own.unwrap_or(words.len())];
+    if version::asked(own) || own.first().is_some_and(|word| word == "version") {
+        return ExitCode::from(version::answer("kestrike-client", REVISION, &FORMATS));
+    }
     let notify = std::env::var_os("NOTIFY_SOCKET");
-    ExitCode::from(kestrike::native::run_client(
-        std::env::args_os().skip(1),
-        notify,
-    ))
+    ExitCode::from(kestrike::native::run_client(words, notify))
 }

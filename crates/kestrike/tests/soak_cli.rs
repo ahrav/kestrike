@@ -86,10 +86,33 @@ fn soak(mappings: &Path, receipt: &Path, seconds: &str) -> Output {
     soak_command(mappings, receipt, seconds).output().unwrap()
 }
 
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
+fn formats() -> [String; 9] {
+    use kestrike::failover::rollout::Family;
+    [
+        version::both(Family::ShardRecord),
+        version::both(Family::CoveragePage),
+        version::reads(Family::HostRecord),
+        version::both(Family::RecordHeader),
+        version::both(Family::RecoveryBlock),
+        version::both(Family::Watermark),
+        version::reads(Family::Assignment),
+        version::writes(Family::ClockContract),
+        version::reads(Family::Mappings),
+    ]
+}
+
 /// `kestrike-soak build` prints the soak program's own build and exits 0 with an empty environment: it reads
-/// no variable, names no mappings file and reaches no device. A word behind `build` is refused with status 2,
-/// no print and the program's one line for a word it does not take, which quotes that word, also where the
-/// line cannot be written, on a device that takes no byte and at the process's file size limit.
+/// no variable, names no mappings file and reaches no device. A word behind `build` other than `--version` and
+/// `-V`, which answer the version, is refused with status 2, no print and the program's one line for a word it
+/// does not take, which quotes that word, also where the line cannot be written, on a device that takes no
+/// byte and at the process's file size limit.
 #[test]
 fn build_prints_the_soak_program_s_build_and_reads_no_variable() {
     build_word::printed_digest(env!("CARGO_BIN_EXE_kestrike-soak").as_ref());
@@ -1225,7 +1248,7 @@ const HELP: &str = include_str!("../help/kestrike-soak.txt");
 
 fn refused_word(quoted: &str) -> String {
     format!(
-        "kestrike-soak: the command line holds {quoted}, and it takes --help, -h or build alone; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
+        "kestrike-soak: the command line holds {quoted}, and it takes --help, -h or build alone, or --version or -V; the program reads its inputs from the environment, which kestrike-soak --help lists\n"
     )
 }
 
@@ -1258,7 +1281,8 @@ fn mode_command(mode: &str, mappings: &Path, receipt: &Path) -> Command {
 
 /// A word of the command line is answered ahead of both modes, with the variables of either mode set: `--help`
 /// and `-h` print the help text, `build` prints the build's print, and every other word and each second word
-/// is refused by the one line that quotes the first word the program refuses. No row changes the standing
+/// is refused by the one line that quotes the first word the program refuses, except `--version` and `-V`,
+/// which answer the version at any place among the words, behind `build` as well. No row changes the standing
 /// receipt, the mappings file or the state directory, which holds no owner lock behind it; with no word the
 /// same variables take that lock. The print of `build` is the text the same executable prints under an empty
 /// environment, so no variable of either mode changes what the word prints. The refused rows around the word
@@ -1286,12 +1310,12 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
         (&[b"--help"], Help),
         (&[b"-h"], Help),
         (&[b"build"], Build),
-        (&[b"--version"], Refused("\"--version\"")),
+        (&[b"version"], Refused("\"version\"")),
         (&[b"--dry-run"], Refused("\"--dry-run\"")),
         (&[b"check"], Refused("\"check\"")),
         (&[b"--frobnicate"], Refused("\"--frobnicate\"")),
         (&[b"--help", b"check"], Refused("\"check\"")),
-        (&[b"-h", b"--version"], Refused("\"--version\"")),
+        (&[b"-h", b"-v"], Refused("\"-v\"")),
         (&[b"check", b"--help"], Refused("\"check\"")),
         (&[b"a\nb"], Refused("\"a\\nb\"")),
         (&[b"\xffcheck"], Refused("\"\u{fffd}check\"")),
@@ -1341,6 +1365,33 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
                 stand.clone(),
             ));
         }
+        for asked in ["--version", "-V"] {
+            let lines: [&[&str]; 6] = [
+                &[asked],
+                &["version", asked],
+                &[asked, "--bogus"],
+                &["--help", asked],
+                &[asked, "-h"],
+                &["build", asked],
+            ];
+            for words in lines {
+                let output = mode_command(mode, &record, &receipt)
+                    .args(words)
+                    .output()
+                    .unwrap();
+                version::assert_answer("kestrike-soak", &formats(), &output, &(mode, words));
+                assert_eq!(
+                    (
+                        fs::read(&receipt).unwrap(),
+                        fs::read(&record).unwrap(),
+                        entries(&dir)
+                    ),
+                    (STANDING.to_vec(), RECORD.to_vec(), stand.clone()),
+                    "{mode} {words:?}: the standing receipt's bytes, the mappings file's bytes and the \
+                     state directory's entries"
+                );
+            }
+        }
         let wordless = mode_command(mode, &record, &receipt).output().unwrap();
         assert_eq!(
             (
@@ -1356,11 +1407,32 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
         "((the mode and the words), the exit status, standard output, standard error, (the standing receipt's \
          bytes, the mappings file's bytes), the state directory's entries)"
     );
+    let table = status_rows(HELP);
+    for (status, phrase) in [
+        (
+            0,
+            "For --version or -V, the answer of a build that recorded a revision stands on standard output.",
+        ),
+        (
+            1,
+            "For --version or -V, the build recorded no revision or standard output refused the answer.",
+        ),
+    ] {
+        let stated = &table.iter().find(|&&(row, _)| row == status).unwrap().1;
+        assert!(
+            stated.contains(phrase),
+            "the row of {status} holds {phrase:?}: {stated}"
+        );
+    }
 }
 
 #[test]
 fn the_command_line_is_read_ahead_of_a_misspelled_name_and_of_the_selector_beside_a_soak_input() {
     let word = refused_word("\"check\"");
+    for (row, mut command) in usage_rows() {
+        let answer = command.args(["--help", "-V"]).output().unwrap();
+        version::assert_answer("kestrike-soak", &formats(), &answer, &row);
+    }
     for (row, mut command) in usage_rows() {
         let help = command.arg("--help").output().unwrap();
         assert_eq!(
@@ -1467,7 +1539,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
         "the help states what a refused line of standard error leaves"
     );
     let absent = "kestrike-soak: reservation inputs: missing KESTRIKE_N_REG\n";
-    let word = refused_word("\"--version\"");
+    let word = refused_word("\"version\"");
     let behind_build = refused_word("\"check\"");
     let print = build_print();
     struct Ending<'a> {
@@ -1495,7 +1567,7 @@ fn the_help_s_exit_status_table_holds_for_an_absent_input_a_refused_word_and_a_c
         },
         Ending {
             row: "a refused word",
-            words: &["--version"],
+            words: &["version"],
             full_output: false,
             status: 2,
             printed: "",

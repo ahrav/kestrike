@@ -32,11 +32,91 @@ mod scratch;
 )]
 mod local_fs;
 
+#[path = "support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
 #[path = "support/build_word.rs"]
 mod build_word;
 
 #[path = "support/build_refusal.rs"]
 mod build_refusal;
+
+#[test]
+fn version_answers_with_the_build_s_revision_and_the_client_s_formats_ahead_of_every_step() {
+    use kestrike::failover::rollout::Family;
+    let formats = [
+        version::reads(Family::Mappings),
+        version::both(Family::Frame),
+    ];
+    for words in [
+        &["--version"][..],
+        &["-V"],
+        &["version"],
+        &["version", "--bogus"],
+        &["serve", "--state", "--version"],
+        &["check", "--state", "/nonexistent", "-V"],
+        &["bogus", "--version"],
+        &["build", "--version"],
+        &["stop", "-V", "--", "true"],
+    ] {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        version::assert_answer("kestrike-client", &formats, &client(&args), &args);
+    }
+    for words in [&["check", "version"][..], &["--Version"], &["-v"]] {
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let refused = client(&args);
+        assert_eq!(refused.status.code(), Some(2), "{words:?}");
+        assert!(refused.stdout.is_empty(), "{words:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("usage: kestrike-client serve|start-fail"),
+            "{words:?}: {stderr}"
+        );
+        assert!(
+            stderr.contains("\n       kestrike-client --version\n"),
+            "{words:?}: {stderr}"
+        );
+        assert!(
+            stderr.ends_with(
+                "; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command\n"
+            ),
+            "{words:?}: {stderr}"
+        );
+    }
+    // `stop` passes `--version` and `-V` after `--` to the child command and evaluates the records after the child exits.
+    let root = scratch("version");
+    let (dir, marker) = (root.join("state"), root.join("ran"));
+    fs::create_dir(&dir).unwrap();
+    mode(&dir, 0o700);
+    for asked in ["--version", "-V"] {
+        let stopped = client(&[
+            "stop".as_ref(),
+            "--state".as_ref(),
+            dir.as_os_str(),
+            "--".as_ref(),
+            "sh".as_ref(),
+            "-c".as_ref(),
+            "echo \"$2\" > \"$1\"".as_ref(),
+            "sh".as_ref(),
+            marker.as_os_str(),
+            asked.as_ref(),
+        ]);
+        let stderr = String::from_utf8_lossy(&stopped.stderr);
+        assert_eq!(stopped.status.code(), Some(1), "{asked}: {stderr}");
+        assert!(stopped.stdout.is_empty(), "{asked}");
+        assert!(
+            stderr.contains("no whole ready record stood ahead"),
+            "{asked}: {stderr}"
+        );
+        assert_eq!(fs::read_to_string(&marker).unwrap(), format!("{asked}\n"));
+        fs::remove_file(&marker).unwrap();
+    }
+    let _ = fs::remove_dir_all(&root);
+}
 
 /// A fresh 0700 directory under a private parent of this user's home: the
 /// program admits a state directory and a mappings' directory only where
@@ -532,9 +612,10 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
 
 /// `kestrike-client build` prints the program's own build and exits 0. The word addresses no client: the run
 /// is given no state directory and no mappings file, so it reads none and takes no lock. A word behind
-/// `build` ends 2 where the refusal's line cannot be written, on a device that takes no byte and at the
-/// process's file size limit. The runs start while no other case of the target forks a child, as each start
-/// of the program here does, so no child of theirs inherits a sibling case's lock descriptor.
+/// `build` other than `--version` and `-V`, which answer the version, ends 2 where the refusal's line cannot
+/// be written, on a device that takes no byte and at the process's file size limit. The runs start while no
+/// other case of the target forks a child, as each start of the program here does, so no child of theirs
+/// inherits a sibling case's lock descriptor.
 #[test]
 fn build_prints_the_client_s_build_and_addresses_no_client() {
     alone(|| {
@@ -1052,7 +1133,7 @@ fn foreign_mappings(path: &Path) {
     let net = NetState {
         mtu: std::num::NonZeroU32::new(9001).unwrap(),
         up: true,
-        addresses: Vec::new(),
+        addresses: vec!["10.0.1.5/24".into()],
         routes: Vec::new(),
     };
     let mappings = Mappings {

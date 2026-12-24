@@ -29,7 +29,8 @@ Run with `--help` as its only argument, each of the others prints one line or
 its usage and exits 2. `kestrike-soak` reads its command line ahead of both of
 its modes, whose inputs it reads from the environment: `--help` or `-h` as the
 one word prints that text, `build` as the one word prints the program's build,
-and every other word ends 2. The header
+and every other word ends 2, except `--version` and `-V`, which answer the
+version at any place among the words. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
 [docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a
 caller relies on.

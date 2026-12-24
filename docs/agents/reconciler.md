@@ -172,7 +172,8 @@ kestrike-reconciler build
   where it could not read its executable, which it prints as `build=unread`
   ahead of the same family lines, or could not write its print. A word
   behind `build` is a refused command line: exit 2 with the usage and no
-  print. The print is of the file the command was started from: it does not
+  print, except `--version` and `-V`, which answer the version. The print
+  is of the file the command was started from: it does not
   say which build a running service runs. `kestrike-inspect formats compare`
   and `kestrike-inspect formats compatible` read such prints from files.
 
@@ -184,6 +185,21 @@ message names. Every input file must be a regular file that belongs to root
 or to the service's user and that neither its group nor others may write.
 The checks read the opened file; protect the directories above it so that
 only root or the service's user can replace an entry.
+
+`kestrike-reconciler --version` prints the build it is. `--version` or `-V`
+at any place on the command line, and `version` as its first word, answer
+ahead of every check above and read no file. The answer is
+`kestrike-reconciler <revision>` on standard output, then one line for each
+format the binary reads or writes,
+`family=<name> reads=<low>-<high> writes=<low>-<high>`,
+with `reads=` for a format it reads and `writes=` for one it writes, each
+with the lowest and the highest version: the store records its survey
+decodes, the watermark, and its own configuration, directory,
+`status.json` and `status.sealed`. It exits
+0. A build whose command gave no `KESTRIKE_SOURCE_REVISION` prints
+`kestrike-reconciler unrecorded` in the first line's place, names the
+variable on standard error and exits 1; the help of `kestrike-bind` gives
+the build command that records the revision.
 
 ### Tick timing
 
@@ -343,8 +359,8 @@ shard.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or `build` printed the build of its executable. |
-| 1 | The store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. `build` exits 1 where it could not read its executable, and then prints `build=unread`, or could not write its print. |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, `--version` printed a recorded revision, or `build` printed the build of its executable. |
+| 1 | `--version` of a build that recorded no revision, or a version text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. `build` exits 1 where it could not read its executable, and then prints `build=unread`, or could not write its print. |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or an input file stands in the state directory (`init`, `run`). For `check`: the candidate failed a check of the directory file, the file it is compared with failed one, or the loop's succession rule refuses the candidate behind that file. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |

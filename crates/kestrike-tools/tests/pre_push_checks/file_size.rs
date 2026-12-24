@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use kestrike_tools::hook::Check;
 
-use super::push::{BINARY, Fixture, Run, Tool, finished, spawn_with_input};
+use super::push::{BINARY, Fixture, Run, Tool, finished, masked, spawn_with_input};
 use super::sent::PROJECT;
 
 const LIMIT: u64 = 1024;
@@ -466,7 +466,11 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
             (None, true) => (0, announcements, started_checks.clone()),
         };
         let shown = format!("{soft:?} {} {emptied}", &head[..12]);
-        assert_eq!(unplaced(&behind(&errors, kept)), written, "{shown}");
+        assert_eq!(
+            masked(&unplaced(&behind(&errors, kept))),
+            written,
+            "{shown}"
+        );
         assert_eq!(run.code, Some(code), "{shown}");
         assert!(run.stdout.is_empty(), "{shown}: {}", run.stdout);
         assert_eq!(fx.ran(), ran, "{shown}");

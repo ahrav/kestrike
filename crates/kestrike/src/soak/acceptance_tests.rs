@@ -4650,9 +4650,9 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
 
 /// The one word `build` is selected behind the `SIGXFSZ` disposition, with no read of the selector and no start
 /// of a mode: the words' iterator finds the signal ignored at its first read, the selector and both modes panic
-/// where they are called, and the result is [`Selected::Build`]. A word behind `build` is refused by that
-/// word, again with no selector read. A `selected` that read the selector ahead of the words, or ran a mode
-/// for the word, panics here.
+/// where they are called, and the result is [`Selected::Build`]. A word behind `build` other than `--version`
+/// and `-V`, which select the version, is refused by that word, again with no selector read. A `selected`
+/// that read the selector ahead of the words, or ran a mode for the word, panics here.
 #[test]
 fn the_word_build_is_selected_behind_the_sigxfsz_disposition_with_no_selector_read_and_no_mode() {
     child(

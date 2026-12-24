@@ -25,6 +25,13 @@ mod scratch;
 #[path = "../../kestrike/src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "../../kestrike/tests/support/version.rs"]
+#[allow(
+    dead_code,
+    reason = "this target expects the lines of its own binary's formats alone"
+)]
+mod version;
+
 #[path = "../../kestrike/tests/support/build_word.rs"]
 mod build_word;
 
@@ -570,6 +577,58 @@ mod init {
              kestrike-reconciler build\n"
         );
     }
+
+    #[test]
+    fn version_answers_with_the_build_s_revision_and_the_reconciler_s_formats_ahead_of_every_command()
+     {
+        use std::os::unix::ffi::OsStrExt;
+
+        use kestrike::failover::rollout::Family;
+        use kestrike_reconciler::{directory, status};
+        let formats = [
+            version::reads(Family::ShardRecord),
+            version::reads(Family::VolumeRecord),
+            version::reads(Family::Census),
+            version::reads(Family::Receipt),
+            version::both(Family::Watermark),
+            version::reads(Family::AttachmentEra),
+            format!("family=configuration reads={0}-{0}", config::FORMAT),
+            format!("family=directory reads={0}-{0}", directory::FORMAT),
+            format!("family=status.json writes={0}-{0}", status::FORMAT),
+            format!("family=status.sealed writes={SCHEMA}-{SCHEMA}"),
+        ];
+        let answered = |args: &[&std::ffi::OsStr]| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+            command.env_clear().args(args).output().unwrap()
+        };
+        let unreadable = std::ffi::OsStr::from_bytes(b"\xff");
+        for words in [
+            &["--version"][..],
+            &["-V"],
+            &["version"],
+            &["version", "--bogus"],
+            &["run", "--config", "--version"],
+            &["init", "-V", "--config", "/nonexistent"],
+            &["actuate", "--version"],
+            &["build", "--version"],
+        ] {
+            let mut args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
+            version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
+            args.push(unreadable);
+            version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
+        }
+        for words in [&["run", "version"][..], &["--Version"], &["-v"]] {
+            let args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
+            let refused = answered(&args);
+            assert_eq!(refused.status.code(), Some(2), "{words:?}");
+            assert!(refused.stdout.is_empty(), "{words:?}");
+            assert!(
+                stderr(&refused).contains("usage: kestrike-reconciler init --config <file>"),
+                "{words:?}: {}",
+                stderr(&refused)
+            );
+        }
+    }
 }
 
 /// `build` through the binary.
@@ -586,9 +645,9 @@ mod build {
 
     /// `build` takes no argument: with a configuration named behind it the command line is refused with exit
     /// 2, the refusal and the usage on standard error and no print, and the named file is not read, so the
-    /// refusal is the same for a file that does not exist. A word behind `build` ends 2 where the refusal
-    /// cannot be written as well, on a device that takes no byte and at the process's file size limit, where
-    /// no signal ends the run.
+    /// refusal is the same for a file that does not exist. A word behind `build` other than `--version` and
+    /// `-V`, which answer the version, ends 2 where the refusal cannot be written as well, on a device that
+    /// takes no byte and at the process's file size limit, where no signal ends the run.
     #[test]
     fn build_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_print() {
         build_refusal::ends_2_where_standard_error_takes_no_byte(
@@ -914,6 +973,17 @@ mod runs {
                 calls.iter().all(|call| !call.starts_with("PutItem")),
                 "{calls:?}"
             );
+            let listed = ["standbys", "shard", "volume", "replacement"];
+            for key in calls
+                .iter()
+                .filter_map(|call| call.strip_prefix("GetItem "))
+            {
+                let kind = key.split('#').next().unwrap();
+                assert!(
+                    listed.contains(&kind),
+                    "{name}: the run read {key}, a record kind with no line in the binary's --version answer"
+                );
+            }
             let listings = |action: &str| calls.iter().filter(|call| *call == action).count();
             assert_eq!(listings("DescribeVolumes"), PAUSED_TICK, "{calls:?}");
             assert_eq!(listings("DescribeInstanceStatus"), PAUSED_TICK, "{calls:?}");
