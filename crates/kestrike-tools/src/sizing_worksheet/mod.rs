@@ -40,6 +40,8 @@
 //!   expression of at most [`MAX_EXPRESSION`] characters over inputs (names, the literals
 //!   [`LITERALS`], `+`, `-`, `*`, `/`, parentheses and `ceil`), its assumptions and its meaning. A
 //!   limit or a size enters an expression only as a named input, so the input-kind rules reach it.
+//!   A `ratio` row whose occupancy accrues over a duration names that duration under `life`, an
+//!   owner input of unit `s` that its expression reads.
 //! - `scenarios`: each conditional scenario: its frame class, trigger, the owner's recorded quantile
 //!   (null until recorded), assumptions, dependency `steps` of time rows (optionally scaled by a
 //!   measured `ratio` input) and `capacity` occupancy rows.
@@ -58,6 +60,8 @@
 //!   unit, and an envelope input is a key of the frame's envelope;
 //! - a step row is in `s`, a step ratio is a measured input of unit `ratio` unmarked `store`, and a
 //!   capacity row is a `ratio`;
+//! - a row's `life` names an owner input of unit `s` that the row's expression reads, the row is a
+//!   `ratio`, and a recorded value of that input is above zero;
 //! - only scenarios of the named `class` read a class-bound input, and each row serves either
 //!   host-loss scenarios or the volume-loss control;
 //! - the `store-qualification` text is the frame's store column label;
@@ -188,7 +192,12 @@ mod evaluate;
 pub(crate) mod evaluate_support;
 mod expression;
 mod input;
+#[cfg(test)]
+mod journal_tests;
+mod lines;
+mod pins;
 mod receipt;
+mod spans;
 
 pub use admit::{Admitted, Context, MAX_AT_INPUTS, admit};
 pub use check::{LEVELS, PINNED, STORE, WORKSHEET, check, load};
@@ -197,6 +206,7 @@ pub use constants::{Constants, constant, declared};
 pub use evaluate::{ENVELOPE, ESTIMATE, Judges, PROVENANCE, evaluate};
 pub use expression::{Derived, Expression, LITERALS, MAX_EXPRESSION, names};
 pub use input::{COUNTS, check_input};
+pub use lines::{Lines, input_lines};
 pub use receipt::{calibration_problem, check_values, receipt_problem, receipt_shape};
 
 #[must_use = "the worksheet is refused only where the caller returns the refusal"]

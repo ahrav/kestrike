@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -28,12 +28,18 @@ loop detaches the entry once its latest entry is ended with no pair, and marks i
 without its instance, `detach_settle_us` (300 s) apart; a full record sheds a gone entry at the next standby
 attach. On a full volume that holds `MAX_ATTACHED` live attaches and reads `Closed`, the plan also ends one
 reclaimable attach outside the owner and standby roles so that a chosen candidate can attach (`Zone::crowded` in
-`failover/zone_loop/plan.rs`). Where the shard's current census entry names a host under a move outside the
+`failover/zone_loop/plan.rs`). That end passes over the attach of a host that reads live while DEPOSED-WAITS
+holds the host back, and takes the next such attach in entry order; once that host reads other than live, the
+end takes its attach as any other. Where the shard's current census entry names a host under a move outside the
 deploy gate, or the loop reads every host as under a move ([RB-wave](RB-wave.md), What the code does), the plan
 withholds that end and gives the entry to no other host: the entry host takes no step of its enrollment until
 the move ends, so the shard stays `Closed` with its attaches as they stand. The plan withholds that end as well
 where that entry host's last report holds the device-failure hold on the shard's active volume, since the
-enrollment gives a host under that hold no step. It withholds that end too while the entry's slot waits for
+enrollment gives a host under that hold no step. It withholds that end while that entry host's last accepted
+report holds an entry for the shard and its active volume whose `entries.serving` reads `pre-boundary`,
+`recovering` or `serving` (DEPOSED-WAITS in `failover/zone_loop/plan.rs`), since the enrollment gives a host
+that shows such a serving machine no step: the shard record names another owner, and the plan holds the end
+until an accepted report of that host holds no such entry. It withholds that end too while the entry's slot waits for
 an in-flight unit under `enroll_inflight_max`, since a waiting slot takes no attach record. The plan also withholds that end
 while `holds.operator` or `holds.zone_host` reads true
 in `status.json`, since either hold withholds the new attach the end serves: [RB-zone-hold](RB-zone-hold.md) for
@@ -208,7 +214,8 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       both holds (`Zone::ends`). Where it does not, the plan ends the attach only to free the slot for a
       candidate's new attach (`Zone::crowded`): it ends it only while `holds.operator` and `holds.zone_host`
       read false in `status.json` ([RB-zone-hold](RB-zone-hold.md) for the operator hold), the tick judged the
-      volume's health, and a candidate would take a new attach on the record with that attach ended. Neither
+      volume's health, and a candidate would take a new attach on the record with that attach ended, and it
+      passes over an attach whose host reads live while DEPOSED-WAITS holds that host back. Neither
       end runs while `holds.warm_up` reads true: a plan under warm-up holds no step (`plan` in
       `failover/zone_loop/plan.rs`). On this tree both ends are behind `StandbyGate`
       (`TBD - BLOCKS EXECUTION`) and no process runs them: do not wait for the end, and escalate to

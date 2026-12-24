@@ -51,6 +51,19 @@
     {
      "path": "crates/kestrike/src/failover/loss.rs",
      "symbol": "pub struct Receipt"
+    },
+    {
+     "path": "crates/kestrike/src/bin/kestrike-record.rs",
+     "symbol": "fn decoded"
+    }
+   ]
+  },
+  {
+   "anchor": "reading-the-clock-probe",
+   "sources": [
+    {
+     "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
+     "symbol": "pub(crate) fn run"
     }
    ]
   }
@@ -224,6 +237,26 @@
     {
      "path": "crates/kestrike/src/bin/kestrike-inspect.rs",
      "symbol": "pub(crate) fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn begin",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/portable/expiry.rs",
+     "symbol": "pub fn portable",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/recover.rs",
+     "symbol": "pub fn held_status",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
+     "symbol": "fn shard_records",
      "sha256": null
     }
    ],
@@ -642,7 +675,8 @@
     "owner-ended-fault",
     "owner-stalled",
     "recovery-stuck",
-    "shard-blocked"
+    "shard-blocked",
+    "shard-recovering"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -914,6 +948,11 @@
     {
      "path": "crates/kestrike/src/failover/report.rs",
      "symbol": "pub struct Exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn admit_request",
      "sha256": null
     }
    ],
@@ -2272,6 +2311,7 @@
     }
    ],
    "alarms": [
+    "capture-side-list",
     "chain-at-cap",
     "first-hit-slow",
     "load-refused",
@@ -2546,6 +2586,21 @@
     {
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "fn seal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/serve.rs",
+     "symbol": "fn queue_reply",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/client.rs",
+     "symbol": "pub fn invalidate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/driver/mod.rs",
+     "symbol": "fn acknowledge",
      "sha256": null
     }
    ],
