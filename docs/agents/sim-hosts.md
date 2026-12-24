@@ -812,14 +812,17 @@ shares the socket's name; a runner in another network namespace does
 not. The socket is close-on-exec, and the kernel frees the name when the
 runner exits, a kill included, so the lock has no file to clean up and no
 clock. Where `SIM_HOST_METADATA` is set, the name is
-`sim-host-run.<instance-id>.<address>`, with the lowest socket address
-the variable's text resolves to, so the lock belongs to the id that
-address gave: two spellings of one address, as `127.1:<port>` and
-`127.0.0.1:<port>`, name one lock, and a text that resolves to the
+`sim-host-run.<instance-id>.<address>`, with the socket address that
+gave the id: the first address the variable's text resolves to, in the
+one lookup of the start, which both metadata requests connect to. So the
+lock belongs to the id that address gave: two spellings of one address,
+as `127.1:<port>` and `127.0.0.1:<port>`, name one lock, an IPv4-mapped
+address names the lock of its IPv4 form, and a text that resolves to the
 default address names the lock of an unset variable. A text that
-resolves to no address names the lock by its own bytes. A host leaves
-the variable unset, and two runners given different addresses do not
-exclude each other.
+resolves to no address refuses the start at the id read. A host name
+whose first answer differs between two starts names two locks. A host
+leaves the variable unset, and two runners given different addresses do
+not exclude each other.
 
 The lock orders runner processes and nothing else. A put that a killed
 runner had already sent can still reach the bucket after its successor
@@ -827,7 +830,13 @@ stored a record. An abstract name has no owner or mode: any process in
 the host's network namespace that binds the name refuses the runner the
 same way. A `sim-host`
 built before the lock binds no name, so it and a newer runner do not
-exclude each other under two state directories.
+exclude each other under two state directories. A `sim-host` that names
+the lock by the text of `SIM_HOST_METADATA` and one that names it by the
+address share a name where the variable is unset, or where its text is
+the address's own form and names another address than the default, as
+`127.0.0.1:<port>`. Under any other text of the variable the two builds
+name two locks: stop every runner of the instance before a runner of the
+other build starts, on an upgrade and on a rollback alike.
 
 ## Confirmation
 
