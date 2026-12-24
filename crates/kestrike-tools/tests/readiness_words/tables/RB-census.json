@@ -73,7 +73,7 @@
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"row": "Required access"}],
    "in": ["`{directory_file}`, its modification time and its `version` for the target proof",
-          "for the running-file record that step 3 takes behind a start, the read of the executable of the unit's running process, `sha256sum /proc/PID/exe` with the unit's `MainPID` for `PID`, as root or as the service's user: where that read is refused, record the refusal's line and that the running file's digest is unread, and take no running-file record."]},
+          "for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record."]},
   {"case": "a_committed_cap_raise_proves_the_directory_file_by_its_time_its_version_and_no_refusal",
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"row": "Revision"}],
