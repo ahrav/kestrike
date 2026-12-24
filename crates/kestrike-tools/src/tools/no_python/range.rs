@@ -82,24 +82,6 @@ pub fn chain(
         {
             return Err(other());
         }
-        // Git gives no parent for a root commit and for a commit at the boundary of a shallow
-        // history, whose parents this repository leaves out. The stored commit names them in
-        // its header: a commit read by its tree alone there would pass what the comparison
-        // with its first parent refuses. A reply that holds no whole header shows neither.
-        // The header is read within a bound, and the commit's message is not held.
-        if parents.is_empty() {
-            let stored = headers(start, &[commit])?.concat();
-            let cause = match rooted(&stored) {
-                Some(true) => None,
-                Some(false) => Some("has a parent that this repository's history leaves out"),
-                None => Some("is stored with no whole header, which shows no parent and no root"),
-            };
-            if let Some(cause) = cause {
-                return Err(format!(
-                    "the commit {commit} {cause}, so the range has no verdict"
-                ));
-            }
-        }
         commits.push((
             commit.to_owned(),
             parents.first().map(|id| (*id).to_owned()),
@@ -171,6 +153,26 @@ pub fn chain(
                 "the history of the base {base} is cut in this repository, and the commit \
                  {oldest} may stand below the cut, so the range has no verdict: fetch the \
                  base's history and run again"
+            ));
+        }
+    }
+    // Git gives no parent for a root commit and for a commit at the boundary of a shallow
+    // history, whose parents this repository leaves out. The stored commit names them in
+    // its header: a commit read by its tree alone there would pass what the comparison
+    // with its first parent refuses. A reply that holds no whole header shows neither.
+    // The header is read within a bound, and the commit's message is not held. The base's
+    // side is read ahead of this: with the base's history whole, Git may list no such
+    // commit, so a range that is cut on both sides ends with the line that asks for it.
+    for (commit, _) in commits.iter().filter(|(_, parent)| parent.is_none()) {
+        let stored = headers(start, &[commit])?.concat();
+        let cause = match rooted(&stored) {
+            Some(true) => None,
+            Some(false) => Some("has a parent that this repository's history leaves out"),
+            None => Some("is stored with no whole header, which shows no parent and no root"),
+        };
+        if let Some(cause) = cause {
+            return Err(format!(
+                "the commit {commit} {cause}, so the range has no verdict"
             ));
         }
     }

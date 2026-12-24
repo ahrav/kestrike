@@ -1284,10 +1284,11 @@ fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -
 
 /// A shallow history leaves out the parents of its boundary commits, and Git then gives such a
 /// commit no parent, as it gives a root. The tip here adds a shell file against its parent:
-/// with the whole history the range draws that fault. A shallow clone of depth one holds the
-/// tip as a boundary commit and the base as a ref of its own, and there the range has no
-/// verdict in one line that names the commit, whose stored header names its parent. A range
-/// that takes such a commit for a root reads it by its tree alone and passes it.
+/// with the whole history the range draws that fault. A clone of depth one holds the tip as
+/// a boundary commit and, behind a fetch of the base with its history, the base whole. There
+/// the range has no verdict in one line that names the commit, whose stored header names its
+/// parent. A range that takes such a commit for a root reads it by its tree alone and passes
+/// it.
 #[test]
 fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
     let repo = passing("no-python-range-shallow");
@@ -1305,7 +1306,7 @@ fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
     );
     let depth = ["--depth", "1"];
     assert_eq!(
-        read(cloned(&repo, "shallow", &depth, &depth, &range)),
+        read(cloned(&repo, "shallow", &depth, &[], &range)),
         (Some(2), String::new(), refusal)
     );
 }
@@ -1421,6 +1422,42 @@ fn a_range_has_a_verdict_above_each_cut_of_its_base_and_none_below_one_of_them()
     assert_eq!(read(tool(&repo, &range, "")), judged);
     let range = ["--commit", "origin/above", "--since", "base"];
     assert_eq!(read(cloned(&repo, "above", &[], &depth, &range)), judged);
+}
+
+/// A clone may be cut on the tip's side and on the base's. The tip here is a child of the
+/// commit that the base's branch left two commits ago, and the clone holds the tip and the
+/// base at depth two each: the commit they share is cut from its parent, and the base is
+/// cut above that commit, so Git lists the shared commit in the range and gives it no
+/// parent. With the base's history whole the shared commit is no part of the range, which
+/// then has the tip's verdict, so the range ends with the line that asks for the base's
+/// history. A range that reads a listed commit with no parent ahead of the base's side ends
+/// with the line that names the shared commit for its missing parent, whose fetch leaves
+/// the base cut.
+#[test]
+fn a_range_cut_on_both_sides_asks_for_the_base_s_history() {
+    let repo = passing("no-python-range-both-cut");
+    let shared = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    repo.commit(&[("notes.txt", "b\n")]);
+    let base = repo.commit(&[("notes.txt", "c\n")]);
+    repo.git(&["checkout", "-q", "main"]);
+    let tip = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    let range = ["--commit", "HEAD", "--since", "base"];
+    let fault = lines(&tip, &["tools/helper.sh: the commit adds a shell file"]);
+    assert_eq!(
+        read(tool(&repo, &range, "")),
+        (Some(1), String::new(), fault)
+    );
+    let refusal = format!(
+        "{NAME}: the history of the base {base} is cut in this repository, and the commit \
+         {shared} may stand below the cut, so the range has no verdict: fetch the base's \
+         history and run again\n"
+    );
+    let depth = ["--depth", "2"];
+    assert_eq!(
+        read(cloned(&repo, "both", &depth, &depth, &range)),
+        (Some(2), String::new(), refusal)
+    );
 }
 
 #[test]
