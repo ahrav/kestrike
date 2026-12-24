@@ -154,7 +154,10 @@ fn the_recovery_cpus_are_the_permitted_cpus_less_the_threads_own() {
         }
         Err(words) => {
             assert_eq!(permitted.len(), 1, "{words}");
-            assert!(words.starts_with("recovery CPUs: none apart from"), "{words}");
+            assert!(
+                words.starts_with("recovery CPUs: none apart from"),
+                "{words}"
+            );
         }
     }
 }
