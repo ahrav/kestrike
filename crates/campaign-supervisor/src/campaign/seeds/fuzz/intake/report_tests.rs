@@ -156,6 +156,15 @@ freed by thread T0 here:
     let unreported =
         "INFO: Seed: 1\n    #0 0xaaaae43c5620 in kestrike::a::first /src/a.rs:606:22\n";
     assert_eq!(place(unreported), None);
+    for (number, address, framed) in [
+        ("7", "aaaae43c5620", true),
+        ("", "aaaae43c5620", false),
+        ("7", "", false),
+    ] {
+        let line = format!("    #{number} 0x{address} in kestrike::a::first /src/a.rs:606:22");
+        let output = format!("==160639== ERROR: libFuzzer: deadly signal\n{line}\n");
+        assert_eq!(place(&output).is_some(), framed, "{line}");
+    }
 
     for (line, named) in [
         (OVERREAD, "AddressSanitizer: heap-buffer-overflow"),
