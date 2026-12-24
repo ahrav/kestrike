@@ -3001,8 +3001,17 @@ impl Gate {
         // The move takes the host down as a restart of the gate does, so each owner the host stands by for passes
         // the check that restart's admission runs for it.
         let guarded = (observation.records()).filter(|record| record.standby == Some(host));
+        let held = self.bound();
+        let running = fact.report.and_then(|report| report.host.build.digest);
         for record in guarded {
             owner_ready(record, observation)?;
+            let leaves = held.is_some_and(|held| {
+                writes(Some(held), running, record)
+                    && !writes(Some(held), Some(held.target), record)
+            });
+            if leaves {
+                return Err(Reason::Incompatible);
+            }
         }
         Ok(())
     }

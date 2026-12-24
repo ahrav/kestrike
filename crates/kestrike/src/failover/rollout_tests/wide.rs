@@ -294,3 +294,41 @@ fn the_gate_holds_the_stored_format_to_both_ends_of_a_standby_build_s_write_rang
         }
     }
 }
+
+#[test]
+fn a_move_of_a_host_that_stands_by_for_a_format_6_shard_is_refused_under_a_release_whose_target_writes_2_to_4()
+ {
+    use super::host_move::ownerless;
+    let moved = Command::HostMove {
+        host: host(4),
+        id: MoveId::new([0x4D; 16]),
+    };
+    let mut world = ownerless();
+    world.hosts.get_mut(&host(2)).unwrap().placement = placed(2, B);
+    let guarded = world.records[&shard(5)];
+    assert_eq!(guarded.standby, Some(host(4)));
+    end_at(&mut world, 5, NARROW_END + 1);
+    let mut gate = gate();
+    let first = tick(
+        &mut gate,
+        &mut world,
+        vec![start(A, rollback_to_this_build(1))],
+    );
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    assert_eq!(first.admitted.len(), 0, "the owner's restart is held");
+    world.later(1);
+    let refused = tick(&mut gate, &mut world, vec![moved.clone()]);
+    assert_eq!(
+        refused.decisions,
+        [Decision::Refused(Reason::Incompatible)],
+        "the host's build writes formats 2 to 7 and the release's target 2 to 4"
+    );
+    world.hosts.get_mut(&host(4)).unwrap().digest = Some(NEW);
+    world.later(1);
+    let accepted = tick(&mut gate, &mut world, vec![moved]);
+    assert_eq!(
+        accepted.decisions,
+        [Decision::Accepted],
+        "a host whose own build writes formats 2 to 4"
+    );
+}
