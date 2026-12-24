@@ -451,6 +451,7 @@ test run needs no Quint and no cargo mutants. One case of `crates/kestrike-tools
 starts the host's `rustc` where `PATH` holds one, and prints one line and returns where it holds none. The stand-in is most often a script the case writes in a
 scratch directory, which the child finds because that directory is its whole PATH or stands ahead of the
 host's PATH, or because the case names the stand-in to the tool by its whole path.
+A case that starts a program it wrote writes it through `stand_in` (`crates/kestrike-tools/tests/stand_in/mod.rs`), since a file the test process wrote can be busy at its start.
 The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder/qemu` stand-in, which trusts the case's state directory and starts `/bin/bash`, `/usr/bin/stat`, `/usr/bin/head`, `/usr/bin/tr`, `/usr/bin/iconv` and `/usr/bin/sleep` by their whole paths. The run needs `git`, which a case starts from the host's `PATH` on a scratch tree the
 case makes; some cases also ask `git` about the checkout itself and write no tracked file there, as
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
