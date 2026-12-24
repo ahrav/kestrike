@@ -3394,19 +3394,23 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     let recorded = judge(&workload, FLUSHED.as_bytes());
     let longest = &FLUSHED[figure(FLUSHED, "write", "write", "max")];
     assert_eq!(longest, "1947285", "the longest write of the rated section");
+    let idle = &FLUSHED[figure(FLUSHED, "write", "sync", "max")];
+    assert_eq!(idle, "0", "the rated section issues no sync");
+    let unread = latency(FLUSHED, "write", "sync", "max", 9_000_000);
     for (total, side, held) in [
         (4043u128, 2022u128, true),
         (4044, 2022, false),
         (4043, 2023, false),
     ] {
-        let output = whole(FLUSHED, "write", "job_runtime", total);
+        let output = whole(&unread, "write", "job_runtime", total);
         let output = member(&output, "write", "write", "runtime", side);
         let judged = judge(&workload, output.as_bytes());
         match held {
             true => assert_eq!(
                 judged, recorded,
                 "the rated write section at {total} ms and {side} ms: two jobs of 2 s, each \
-                 with 20 ms and its longest write"
+                 with 20 ms and its longest write, and a sync maximum of 9 ms that no sync \
+                 of the section gave"
             ),
             false => assert_eq!(
                 judged,
