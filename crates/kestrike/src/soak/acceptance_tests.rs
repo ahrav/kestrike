@@ -2631,6 +2631,8 @@ fn refusing(
 /// The real-time bound of each wait of a stalled step's test.
 const SETTLED: Duration = Duration::from_secs(60);
 
+type Returned = (Result<Judged, Unjudged>, Vec<Call>, bool, bool);
+
 struct Stalled {
     deadlines: Deadlines,
     supervisor: Arc<Contained>,
@@ -2639,7 +2641,7 @@ struct Stalled {
     /// The native call log as the stalled call read it, sent from inside that call.
     entered: std::sync::mpsc::Receiver<Vec<Call>>,
     held: std::sync::mpsc::Receiver<(String, Vec<Call>, Vec<UndoStep>)>,
-    ended: std::sync::mpsc::Receiver<(Result<Judged, Unjudged>, Vec<Call>, bool, bool)>,
+    ended: std::sync::mpsc::Receiver<Returned>,
     locks: std::path::PathBuf,
 }
 
@@ -2650,6 +2652,7 @@ struct Hooks {
     deadlines: Deadlines,
     entering: std::sync::mpsc::Sender<Vec<Call>>,
     mapped: bool,
+    claimed: bool,
     undoing: (UndoStep, Box<dyn FnOnce()>),
 }
 
@@ -2677,6 +2680,7 @@ fn apart_live(
             deadlines: armed.clone(),
             entering,
             mapped: false,
+            claimed: false,
             undoing: (UndoStep::Spdk, Box::new(|| {})),
         };
         hooks(&mut installed);
@@ -2685,6 +2689,10 @@ fn apart_live(
             instance: &mappings.instance,
             boot: &mappings.boot,
         };
+        let named = Named::of(mappings.nvme.as_ref().unwrap()).unwrap();
+        let claim = installed.claimed.then(|| {
+            crate::storage::device::DeviceClaim::acquire(setup.host(), named.entry()).unwrap()
+        });
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let (registration, undone) =
             registration_tests::undoing_behind(&env, &arena, installed.mapped, installed.undoing);
@@ -2696,7 +2704,7 @@ fn apart_live(
             &setup.lock,
             registration,
             provenance,
-            (Named::of(mappings.nvme.as_ref().unwrap()).unwrap(), None),
+            (named, claim),
             limits().unwrap(),
             &mut Shared(out),
             arming(armed, containing),

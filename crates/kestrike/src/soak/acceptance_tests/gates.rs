@@ -316,8 +316,10 @@ fn an_attach_that_succeeds_behind_its_deadline_is_contained_and_ends_the_step_wi
             let bdfs = ["0000:5d:11.0", "0000:5d:11.1"];
             assert_eq!(bdfs.len(), LATENESS.len());
             for (bdf, (how, late)) in bdfs.into_iter().zip(LATENESS) {
+                let preclaimed = bdf.ends_with(".1");
                 let (pause, paused) = pause();
-                let step = apart_live(bdf, Live::Recorded, move |_| {
+                let step = apart_live(bdf, Live::Recorded, move |hooks| {
+                    hooks.claimed = preclaimed;
                     Scripted::entering(Call::RegisterTimeout, paused);
                 });
                 pause.entered();
