@@ -577,7 +577,7 @@ and the library `crates/kestrike-tools/src/verus/` is the one implementation of 
 The Kani judge's script and its self-test left the tree with the change
 that made the tool `judge-kani` the one implementation of the Kani judge.
 
-The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner selects all 45
+The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner selects all 46
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
@@ -671,9 +671,10 @@ every row of `tests/quint_tenure_replay_recorded.json` and the two tenure rows o
 `tests/quint_check_command_recorded.json`. Each states in `again.command` how the tool
 or the frozen script gave the rows. The frozen tree's `tenure_fixtures.py` is the
 frozen writer with the recipes of the 23 traces, whose lines
-`tests/tenure_fixtures_program_recorded.json` holds, and the frozen tree's `tenure_check.py` is the frozen check
-program whose case generator yields the tenure cases the tool lists at the head, field for field,
-whose lines `tests/tenure_check_program_recorded.json` holds.
+`tests/tenure_fixtures_program_recorded.json` holds;
+`the_tenure_writer_s_document_holds_the_text_of_the_blob_the_traces_recording_names` of
+`crates/kestrike-tools/src/quint_check/sweep_tests.rs` holds those lines to the blob that
+`traces_recorded.json` names.
 
 A header that holds a `note` on the loss family beside `over` was taken with that family's files
 laid over the same tree, as the note states them: `quint/loss.qnt` and the traces of
