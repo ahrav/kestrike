@@ -918,7 +918,7 @@ const RESERVATIONS: usize = 10;
 
 /// A start whose storage the allocator refuses is refused as its configuration's, naming `entries`, ahead of its polling thread and of every stage, and leaves the process's start unspent. Each of the start's ten reservations is refused in turn by the allocator's scripted refusal, armed where the start's first half takes its reservation of the process's one environment, so the calls it lets through are the storage's own: the first half returns the refusal, which fired once, and keeps nothing, by the calling thread's live bytes. With ten calls let through, the first half holds its start and no refusal fired, so the ten are every allocation the first half makes behind its reservation. A refused start then goes through both halves over a rig that counts its builds, and no polling thread built one. Behind all of them a start of the same process comes up, and its stop releases every stage. The scripted refusal stands in a test build with debug assertions alone.
 ///
-/// The case rejects a block left to an allocation that aborts where the allocator refuses, which ends the process inside the case; a block reserved behind the thread's spawn, whose turn's refusal fires in no first half; a refusal that keeps the process's reservation, behind which the last start reads `Started`; and a refusal of another kind or field.
+/// The case rejects a block left to an allocation that aborts where the allocator refuses, which ends the process inside the case; a block reserved behind the thread's spawn, whose refusal no first half returns; a refusal that keeps the process's reservation, behind which the next first half reads `Started`; and a refusal of another kind or field.
 #[cfg(debug_assertions)]
 #[cfg_attr(
     miri,
@@ -947,11 +947,11 @@ fn a_start_whose_storage_the_allocator_refuses_is_refused_unspent_ahead_of_its_t
         let held = reserved(config(), reserve(passed));
         let fired = crate::instrument::refusals() - fired;
         let refused = held.err();
+        assert_eq!(refused, unreserved, "reservation {passed}");
         assert_eq!(
             fired, 1,
             "reservation {passed}: the refusal met the start's storage"
         );
-        assert_eq!(refused, unreserved, "reservation {passed}");
         let kept = crate::instrument::live_bytes().wrapping_sub(live);
         assert_eq!(kept, 0, "reservation {passed}: nothing is kept");
     }
@@ -1017,9 +1017,9 @@ fn polling_thread_bytes(entries: u32) -> usize {
     first - read.lock().unwrap().0
 }
 
-/// What a start's polling thread asks the allocator for does not grow with the entries: from the build of its rig to its first hook between two turns, behind the bring-up's stages, the body's whole build and a first turn, the thread of a start of 260 entries asks for the bytes the thread of a start of 4 entries asks for, every other value of the two configurations being equal. Two starts of 4 entries read alike, so the count is the configuration's. Every block that grows with the entries is the calling thread's to reserve, ahead of the polling thread's spawn.
+/// What a start's polling thread asks the allocator for does not grow with the entries: from the build of its rig, the first thing that thread does, to its first hook between two turns, behind the bring-up's stages, the body's whole build and a first turn, the thread of a start of 260 entries asks for the bytes the thread of a start of 4 entries asks for, every other value of the two configurations being equal. Two starts of 4 entries read alike, so the count is the configuration's. The room of every block that grows with the entries is the calling thread's to reserve.
 ///
-/// The case rejects a block reserved behind the spawn or left behind the port's start, a body that drops the storage it is handed and allocates its own, and a body that grows a block it is handed: each has the polling thread ask for more at 260 entries than at 4. The polling side's own four blocks alone are 628 bytes an entry on a 64-bit build, 160,768 bytes over the 256 entries between the two.
+/// The case rejects a block the polling thread reserves behind its rig's build, at or behind a native stage among the places, a block left behind the port's start, a body that drops the room it is handed and allocates its own, and a body that grows a block it is handed: each has the polling thread ask for more at 260 entries than at 4. The polling side's own four blocks alone are 628 bytes an entry on a 64-bit build, 160,768 bytes over the 256 entries between the two. A reservation the polling thread makes ahead of its rig's build stands ahead of the first reading: the case of a refused reservation rejects that one.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
