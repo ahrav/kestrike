@@ -1,0 +1,295 @@
+//! The native libraries' log lines on an error stream that nobody reads.
+//!
+//! A start, a line of either library and a port's re-initialization return
+//! while descriptor 2 is a full pipe, a line that is not written is counted
+//! where it would have stood, and a start that cannot duplicate the error
+//! stream is refused ahead of its first native step.
+//!
+//! Each case runs its body in a fresh child of the test executable:
+//! descriptor 2, DPDK's ops table, the process's latch and the native log
+//! streams are the process's. A case reads return values and what a reader
+//! of descriptor 2 gets, and nothing else.
+
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use spdk_sys as sys;
+
+use super::env::{EnvConfig, EnvError, Environment};
+use super::mempool;
+
+/// The longest a case waits for the child that runs its body. A write that
+/// waits on the unread pipe never returns, so a case that meets one ends
+/// here, stalled.
+pub(super) const CHILD: Duration = Duration::from_secs(60);
+
+/// The longest a reader waits for bytes it expects.
+const ARRIVAL: Duration = Duration::from_secs(20);
+
+/// DPDK's line for a registration that its full ops table refuses, as the
+/// pinned `rte_mempool_ops.c` logs it.
+const REFUSED: &str = "MEMPOOL: Maximum number of mempool ops structs exceeded\n";
+
+/// The two lines SPDK logs for a transport ID whose key has no separator,
+/// each behind its time stamp, source file and line.
+const REFUSED_PARSE: [&str; 2] = [
+    ":parse_next_key: *ERROR*: Key without ':' or '=' separator\n",
+    ":spdk_nvme_transport_id_parse: *ERROR*: Failed to parse transport ID\n",
+];
+
+/// Lines one echo offers, more than any queue in front of the error stream
+/// holds.
+const OFFERED: usize = 5000;
+
+/// Descriptor 2 as the write end of a pipe that only this value reads.
+pub(super) struct Unread {
+    read: std::io::PipeReader,
+    /// The pipe's capacity in bytes.
+    size: usize,
+    /// The bytes the reader took so far.
+    text: Vec<u8>,
+}
+
+impl Unread {
+    /// Points descriptor 2 at a new pipe of the smallest capacity the kernel
+    /// gives, one page.
+    pub(super) fn standard_error() -> Self {
+        let (read, write) = std::io::pipe().expect("a pipe");
+        // SAFETY: plain descriptor calls on this child's own table; descriptor 2 is no `OwnedFd`'s.
+        let size = unsafe {
+            let size = libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, 1);
+            assert_eq!(libc::dup2(write.as_raw_fd(), 2), 2);
+            let flags = libc::fcntl(read.as_raw_fd(), libc::F_GETFL);
+            assert_eq!(
+                libc::fcntl(read.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK),
+                0
+            );
+            size
+        };
+        let size = usize::try_from(size).expect("premise: the pipe takes a capacity");
+        Self {
+            read,
+            size,
+            text: Vec::new(),
+        }
+    }
+
+    /// The bytes the pipe holds unread.
+    fn held(&self) -> usize {
+        let mut held: libc::c_int = 0;
+        // SAFETY: `held` is a live `c_int` the call writes.
+        assert_eq!(
+            unsafe { libc::ioctl(self.read.as_raw_fd(), libc::FIONREAD, &raw mut held) },
+            0
+        );
+        usize::try_from(held).expect("a count of bytes")
+    }
+
+    /// Waits until the pipe holds `lines` of DPDK's refusal line and
+    /// nothing else, then fills it to its last byte. From here on a write
+    /// of one byte to descriptor 2 that waits for room waits for good.
+    /// Returns the bytes the full pipe holds: the lines and the fill.
+    pub(super) fn filled_behind(&self, lines: usize) -> usize {
+        let began = Instant::now();
+        while self.held() != lines * REFUSED.len() {
+            assert!(
+                began.elapsed() < ARRIVAL,
+                "premise: the pipe holds {lines} refusal lines, not {} bytes",
+                self.held()
+            );
+            std::thread::yield_now();
+        }
+        // SAFETY: plain descriptor calls on this child's own table; the byte is a live one.
+        let fill = unsafe {
+            let flags = libc::fcntl(2, libc::F_GETFL);
+            assert_eq!(libc::fcntl(2, libc::F_SETFL, flags | libc::O_NONBLOCK), 0);
+            let mut fill = 0;
+            while libc::write(2, c"f".as_ptr().cast(), 1) == 1 {
+                fill += 1;
+            }
+            assert_eq!(libc::fcntl(2, libc::F_SETFL, flags), 0);
+            fill
+        };
+        assert_eq!(
+            fill,
+            self.size - lines * REFUSED.len(),
+            "premise: the fill takes the pipe's last byte"
+        );
+        self.size
+    }
+
+    /// Reads until `whole` says the bytes behind the first `skip` are all
+    /// the case waits for, and returns those bytes as text.
+    pub(super) fn read_behind(&mut self, skip: usize, whole: impl Fn(&str) -> bool) -> String {
+        let began = Instant::now();
+        let mut part = [0u8; 4096];
+        loop {
+            match self.read.read(&mut part) {
+                Ok(len) => self.text.extend_from_slice(&part[..len]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("the pipe's read: {error}"),
+            }
+            let behind = self.text.get(skip..).unwrap_or_default();
+            let behind = String::from_utf8_lossy(behind);
+            if whole(&behind) {
+                return behind.into_owned();
+            }
+            assert!(
+                began.elapsed() < ARRIVAL,
+                "the reader waited {ARRIVAL:?} and holds {behind:?}"
+            );
+        }
+    }
+}
+
+/// A configuration the environment's checks pass.
+fn valid() -> EnvConfig<'static> {
+    EnvConfig {
+        core: 0,
+        hugepage_dir: Path::new("/dev/hugepages"),
+        allowed: &[],
+    }
+}
+
+/// Fills DPDK's ops table and returns the code of the refused registration,
+/// whose line DPDK logged once.
+fn ops_table_filled() -> i32 {
+    (0..64)
+        .find_map(|_| mempool::register().err())
+        .expect("premise: the ops table fills")
+}
+
+/// A start as far as a process with a full ops table gets: the real native
+/// steps refuse it at the registration of the mempool ops, a pre-init hook,
+/// behind whatever the initialization sets up ahead of that hook. Two
+/// refusal lines then stand on the error stream: the fill's and the start's.
+pub(super) fn refused_start() {
+    let code = ops_table_filled();
+    assert_eq!(
+        Environment::initialize(&valid()).err(),
+        Some(EnvError::PreInit(code))
+    );
+}
+
+const STARTED: &str = "native::log_tests::a_start_with_a_full_error_stream_returns_its_refusal_and_its_line_follows_the_fill";
+
+/// The start's one native line here is DPDK's refusal of the mempool ops.
+/// With the error stream full the start still returns its refusal, and the
+/// line reaches the stream's reader behind the fill, once the reader takes
+/// it. A start that writes the line with a write that waits never returns.
+#[test]
+fn a_start_with_a_full_error_stream_returns_its_refusal_and_its_line_follows_the_fill() {
+    crate::exact_child::run(STARTED, CHILD, || {
+        let mut error = Unread::standard_error();
+        let code = ops_table_filled();
+        let full = error.filled_behind(1);
+        let refused = Environment::initialize(&valid()).err();
+        assert_eq!(refused, Some(EnvError::PreInit(code)));
+        let fill = "f".repeat(full - REFUSED.len());
+        let expected = format!("{REFUSED}{fill}{REFUSED}");
+        let read = error.read_behind(0, |text| text.len() >= expected.len());
+        assert_eq!(read, expected);
+    });
+}
+
+const UNDUPLICATED: &str = "native::log_tests::a_start_that_cannot_duplicate_the_error_stream_is_refused_ahead_of_its_first_native_step";
+
+/// With descriptor 2 closed the start is refused with the descriptor's
+/// error, and not with the full ops table's: the refusal stands ahead of
+/// the registration of the mempool ops, the start's first native step.
+#[test]
+fn a_start_that_cannot_duplicate_the_error_stream_is_refused_ahead_of_its_first_native_step() {
+    crate::exact_child::run(UNDUPLICATED, CHILD, || {
+        let code = ops_table_filled();
+        assert_ne!(code, libc::EBADF, "premise: the two refusals differ");
+        // SAFETY: plain descriptor calls on this child's own table; descriptor 2 is restored for the case's own report.
+        let refused = unsafe {
+            let saved = libc::dup(2);
+            assert!(saved >= 0 && libc::close(2) == 0);
+            let refused = Environment::initialize(&valid()).err();
+            assert_eq!(libc::dup2(saved, 2), 2);
+            refused
+        };
+        assert_eq!(refused, Some(EnvError::PreInit(libc::EBADF)));
+    });
+}
+
+const COUNTED: &str = "native::log_tests::lines_past_the_queue_s_bound_are_dropped_and_their_count_stands_in_their_place";
+
+/// One echo offers more lines than any queue in front of the unread error
+/// stream holds, so some are not written. The echo returns, and what the
+/// reader then gets accounts for every line offered: the numbered lines in
+/// their order, and for each run of missing ones a line with its count in
+/// their place. Every line received stands at the number that the lines and
+/// the counts ahead of it sum to. Lines offered behind the burst, one at a
+/// time while the reader drains, carry the last count out.
+#[test]
+fn lines_past_the_queue_s_bound_are_dropped_and_their_count_stands_in_their_place() {
+    crate::exact_child::run(COUNTED, CHILD, || {
+        let mut error = Unread::standard_error();
+        refused_start();
+        let full = error.filled_behind(2);
+        let burst: String = (0..OFFERED).map(|line| format!("line {line}\n")).collect();
+        super::env::echo(&burst);
+        let mut offered = OFFERED;
+        let text = loop {
+            let last = format!("line {offered}\n");
+            super::env::echo(&last);
+            offered += 1;
+            let began = Instant::now();
+            let quiet = Duration::from_millis(200);
+            let text = error.read_behind(full, |text| {
+                text.ends_with(&last) || began.elapsed() >= quiet
+            });
+            if text.ends_with(&last) {
+                break text;
+            }
+        };
+        let (mut at, mut dropped) = (0, 0);
+        for line in text.lines() {
+            let count = line
+                .strip_prefix("kestrike: dropped ")
+                .and_then(|rest| rest.strip_suffix(" native log lines"));
+            if let Some(count) = count {
+                let count: usize = count.parse().expect("a count of lines");
+                assert!(count > 0, "a count of no line");
+                at += count;
+                dropped += count;
+            } else {
+                assert_eq!(line, format!("line {at}"), "the line behind {at} of them");
+                at += 1;
+            }
+        }
+        assert_eq!(at, offered, "every line offered is written or counted");
+        assert!(dropped > 0, "premise: the burst passed the queue's bound");
+    });
+}
+
+const SPDK: &str =
+    "native::log_tests::an_spdk_line_with_a_full_error_stream_returns_and_follows_the_fill";
+
+/// SPDK logs two error lines for a transport ID whose key has no separator.
+/// With the error stream full the call returns, and the reader gets both
+/// lines behind the fill, in SPDK's order.
+#[test]
+fn an_spdk_line_with_a_full_error_stream_returns_and_follows_the_fill() {
+    crate::exact_child::run(SPDK, CHILD, || {
+        let mut error = Unread::standard_error();
+        refused_start();
+        let full = error.filled_behind(2);
+        let mut id = sys::spdk_nvme_transport_id::default();
+        // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
+        let parsed = unsafe { sys::spdk_nvme_transport_id_parse(&raw mut id, c"traddr".as_ptr()) };
+        assert_ne!(parsed, 0, "premise: SPDK refuses the transport ID");
+        let text = error.read_behind(full, |text| text.ends_with(REFUSED_PARSE[1]));
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        assert_eq!(lines.len(), 2, "{text:?}");
+        for (line, said) in lines.iter().zip(REFUSED_PARSE) {
+            assert!(line.starts_with('[') && line.ends_with(said), "{text:?}");
+        }
+    });
+}

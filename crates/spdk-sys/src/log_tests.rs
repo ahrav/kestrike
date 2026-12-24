@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use std::vec::Vec;
 
 use crate::{
-    rte_eth_dev_get_port_by_name, spdk_nvme_transport_id, spdk_nvme_transport_id_parse,
-    spdk_sys_log_disable_syslog, spdk_sys_log_hold, spdk_sys_log_release, spdk_sys_log_take,
+    rte_eth_dev_get_port_by_name, rte_log_get_stream, rte_openlog_stream, spdk_nvme_transport_id,
+    spdk_nvme_transport_id_parse, spdk_sys_log_disable_syslog, spdk_sys_log_hold,
+    spdk_sys_log_release, spdk_sys_log_stream, spdk_sys_log_take,
 };
 
 type Render = unsafe extern "C" fn(*mut c_void, *const c_void, *const *const c_void) -> c_int;
@@ -30,6 +31,8 @@ unsafe extern "C" {
     fn rte_log(level: u32, logtype: u32, format: *const c_char, ...) -> c_int;
     fn register_printf_specifier(spec: c_int, render: Render, arguments: Arguments) -> c_int;
     fn fputs(text: *const c_char, stream: *mut c_void) -> c_int;
+    fn open_memstream(text: *mut *mut c_char, len: *mut usize) -> *mut c_void;
+    fn fflush(stream: *mut c_void) -> c_int;
     fn dup2(from: c_int, to: c_int) -> c_int;
     fn __errno_location() -> *mut c_int;
     fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
@@ -374,6 +377,52 @@ fn dpdk_s_lines_wait_in_the_hold_and_reach_standard_error_whole_outside_it() {
     let stderr = child_stderr(DPDK_CHILD);
     let printed = format!("{REFUSED_PORT}{REFUSED_PORT}{}\n", "w".repeat(4000));
     assert_eq!(stderr, printed);
+}
+
+const GIVEN_CHILD: &str =
+    "log_tests::a_given_child_logs_outside_a_hold_with_a_stream_of_its_own_as_dpdk_s";
+
+#[test]
+fn a_given_child_logs_outside_a_hold_with_a_stream_of_its_own_as_dpdk_s() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    hold();
+    release();
+    // SAFETY: both calls read a stream pointer, and the child has one thread.
+    let (shim, dpdk) = unsafe { (spdk_sys_log_stream(), rte_log_get_stream()) };
+    assert!(
+        !shim.is_null() && dpdk == shim,
+        "premise: the hold made the shim's stream DPDK's"
+    );
+    let (mut text, mut len) = (std::ptr::null_mut::<c_char>(), 0usize);
+    // SAFETY: `text` and `len` outlive the stream, which the child leaves open.
+    let given = unsafe { open_memstream(&raw mut text, &raw mut len) };
+    assert!(!given.is_null(), "premise: the child's stream opened");
+    // SAFETY: `given` is open, and the child has one thread.
+    unsafe { rte_openlog_stream(given.cast()) };
+    said(ERROR, c"to the stream dpdk was given");
+    dpdk_said("a dpdk line behind it\n");
+    // SAFETY: the flush stores the stream's bytes and their length in `text` and `len`.
+    let held = unsafe {
+        fflush(given);
+        std::slice::from_raw_parts(text.cast::<u8>(), len)
+    };
+    let held = std::str::from_utf8(held).unwrap();
+    let both = format!("{SAID}to the stream dpdk was given\na dpdk line behind it\n");
+    assert_eq!(held.get(STAMP..), Some(&*both), "{held:?}");
+    // SAFETY: the shim's stream stays open, and the child has one thread.
+    unsafe { rte_openlog_stream(shim) };
+    said(ERROR, c"to standard error under the shim's stream");
+}
+
+/// A line outside a hold goes to the stream a caller gave DPDK's log, beside DPDK's own lines and in their order, and not to standard error. Where DPDK logs to the shim's own stream, the line reaches standard error as it does with no stream given.
+#[test]
+fn a_line_outside_a_hold_goes_to_the_stream_dpdk_was_given_or_else_to_standard_error() {
+    let stderr = child_stderr(GIVEN_CHILD);
+    let last = format!("{SAID}to standard error under the shim's stream\n");
+    assert_eq!(stderr.get(STAMP..), Some(&*last), "{stderr:?}");
 }
 
 static NESTS: AtomicBool = AtomicBool::new(false);

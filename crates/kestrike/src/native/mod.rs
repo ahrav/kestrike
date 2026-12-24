@@ -165,6 +165,8 @@ mod handoff;
 pub mod hosted;
 #[cfg(test)]
 mod hosted_tests;
+#[cfg(test)]
+mod log_tests;
 mod mempool;
 #[cfg(test)]
 mod mempool_forget_tests;
