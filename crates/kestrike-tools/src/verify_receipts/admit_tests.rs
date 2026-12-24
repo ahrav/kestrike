@@ -1185,4 +1185,12 @@ fn the_filter_copies_the_records_the_rule_admits_and_none_it_fails() {
     let lent: &Value = &lent;
     assert_eq!(lent, &listed);
     assert_eq!(asked, 0);
+
+    let sounds = format!("{sound}, ").repeat(1_000);
+    let passing =
+        json::parse(&format!(r#"{{"records": [{sounds}{sound}]}}"#)).expect("the catalog is JSON");
+    let (lent, asked) = crate::heap::asked(|| admitted(&passing, &fuzz));
+    let lent: &Value = &lent;
+    assert_eq!(lent, &passing);
+    assert_eq!(asked, 0, "a catalog whose records all pass is lent");
 }

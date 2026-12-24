@@ -128,10 +128,11 @@ pub(super) fn admitted<'a>(catalog: &'a Value, fuzz: &[Text]) -> Cow<'a, Value> 
     };
     let kept = match records {
         Some(Value::Array(records)) => {
-            let kept = records
-                .iter()
-                .filter(|record| check_shape(record, fuzz).is_none());
-            kept.cloned().collect()
+            let admits = |record: &&Value| check_shape(record, fuzz).is_none();
+            if records.iter().all(|record| admits(&record)) {
+                return Cow::Borrowed(catalog);
+            }
+            records.iter().filter(admits).cloned().collect()
         }
         Some(Value::Object(_) | Value::String(_)) => Vec::new(),
         _ => return Cow::Borrowed(catalog),
@@ -186,6 +187,7 @@ impl<'a> Checkout<'a> {
             &path(top, CATALOG),
         )
         .map_err(fault)?;
+        drop(committed.catalog);
         let Lanes {
             fuzz,
             tests: qualified,
