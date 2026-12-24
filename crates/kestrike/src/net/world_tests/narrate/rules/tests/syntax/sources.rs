@@ -34,14 +34,18 @@
 //! records, since the reader follows no include and the module map does
 //! not fail on each; at an inline module of a file under `src` whose `path`
 //! takes its children from outside `src`, where a macro can declare a file
-//! that no declaration names; and at a declaration of a file under `src`
+//! that no declaration names; at a file outside `src` that one declaration
+//! loads by a `path` and another by its name, since the module map merges
+//! the two lookups of such a file's children and takes the one file it
+//! finds where a child's path names a file under one lookup alone; and at
+//! a declaration of a file under `src`
 //! whose keys outside it differ with how that file is loaded, which the
 //! reader does not know.
 //!
 //! The corpus filter retains `*_tests.rs` harness files when their paths
 //! contain no `/tests/` segment.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -93,10 +97,9 @@ fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
     let mut pending = named_under(&parsed);
     // Each key outside `src` that a declaration names, with the file's
     // text, or `None` for a key that names no file or that is not read;
-    // and each read key with the mode its declarations were followed
-    // under.
+    // and each followed key with the mode that loads it.
     let mut texts: BTreeMap<String, Option<String>> = BTreeMap::new();
-    let mut followed = BTreeSet::new();
+    let mut followed: BTreeMap<String, bool> = BTreeMap::new();
     while let Some(declaration) = pending.pop() {
         let mut read = false;
         for key in &declaration.keys {
@@ -105,8 +108,15 @@ fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
                 .or_insert_with(|| regular(workspace, &inside, key));
             let Some(text) = text else { continue };
             read = true;
-            if !excluded(key) && followed.insert((key.clone(), declaration.by_path)) {
-                pending.extend(named(key, text, Some(declaration.by_path)));
+            if excluded(key) {
+                continue;
+            }
+            match followed.insert(key.clone(), declaration.by_path) {
+                None => pending.extend(named(key, text, Some(declaration.by_path))),
+                Some(mode) => assert!(
+                    mode == declaration.by_path,
+                    "{key}: a file outside the source root is loaded both by a `path` and by its name"
+                ),
             }
         }
         // The module map passes by a plain declaration with no file.

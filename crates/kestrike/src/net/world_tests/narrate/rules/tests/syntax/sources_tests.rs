@@ -185,6 +185,8 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// that spells the attribute with a space; an inline module of a file
 /// under the root whose `path` takes its children from outside it, where a
 /// macro beside its plain child can declare a file that no key names; a
+/// file outside the root that one declaration loads by a `path` and
+/// another, under the other side of a `cfg`, by its name; a
 /// link at a file or at a
 /// directory on the way; and a file that is no text. A reader that passed
 /// any of them by would return a corpus that the scan judges with no
@@ -212,9 +214,13 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let held =
         "#[path = \"../../benches\"]\nmod held {\n    mod kept;\n    declare! { mod hidden; }\n}\n";
     let kept_below = raises("kept");
+    let both = format!(
+        "{}#[cfg(unix)]\n#[path = \"child.rs\"]\nmod child;\n#[cfg(not(unix))]\nmod child;\n",
+        raises("entry")
+    );
     let macros =
         "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module";
-    let rows: [(&[(&str, &str)], &str); 10] = [
+    let rows: [(&[(&str, &str)], &str); 11] = [
         (
             &[(ENTRY, &ghost)],
             "../benches/tool/entry.rs:2:5: module ghost names no file outside the source root",
@@ -256,6 +262,10 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
                 ("crates/app/benches/kept.rs", &kept_below),
             ],
             "bin/tool.rs:2:5: an inline module of a file under the source root takes its children from outside it",
+        ),
+        (
+            &[(ENTRY, &both)],
+            "../benches/tool/child.rs: a file outside the source root is loaded both by a `path` and by its name",
         ),
     ];
     let ended = rows.map(|(files, _)| {
