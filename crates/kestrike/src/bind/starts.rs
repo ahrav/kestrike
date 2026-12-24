@@ -45,7 +45,7 @@ impl Series {
     /// raised, which keeps it an upper bound on a window's mean length. A reader of the report finds the line
     /// by the two numbers it prints.
     fn figures(&self, ran: Duration) -> (u128, u128) {
-        let window = (ran / WINDOWS).as_nanos().div_ceil(1_000_000);
+        let window = ran.as_nanos().div_ceil(u128::from(WINDOWS) * 1_000_000);
         (self.longest.as_millis(), window)
     }
 

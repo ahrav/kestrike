@@ -380,4 +380,8 @@ fn a_report_s_span_line_follows_from_the_two_figures_it_prints() {
     ] {
         assert_eq!(of(longest_us).span(ran), span, "{longest_us} us");
     }
+    // The window is raised from the whole time: 300 ms and one nanosecond over 300 is above one millisecond,
+    // so a span of one millisecond stands below it. A quotient cut to whole nanoseconds ahead of the raise reads
+    // one millisecond, and that span as no shorter than its window.
+    assert_eq!(of(1_000).span(Duration::new(0, 300_000_001)), Span::Below);
 }

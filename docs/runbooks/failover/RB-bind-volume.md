@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 45 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -568,12 +568,12 @@ statements, and what does not:
   `--ran 42.897 --span 5`, whose window is 142.99 ms: beside a shell loop that started a task each 145 ms it
   printed a span of 142 ms, a window of 142 ms and `span: below the window`, 2 runs of 2, and beside one each 290
   ms a span of 285 ms, that window and `span: between the window and twice the window`, 1 run. In its present
-  form, which raises the window to a whole millisecond and judges the line on the two numbers it prints, it ran 7
+  form, which raises the window to a whole millisecond and judges the line on the two numbers it prints, it ran 14
   times there. Beside the same two loops it printed 142 ms against 143 ms with `span: below the window` and 285 ms
-  against 143 ms with `span: between the window and twice the window`, 2 runs each. Alone, with `--ran 44.2` and
-  its default span, it took 1,962 readings over 20,001 to 20,003 ms in each of 3 runs, counted 87 to 277 starts
-  and printed 998 ms against 148 ms with `span: at twice the window or above`. Its cases run the series over a
-  planted `stat` with a scripted clock: an unchanged count gives a span of the series' whole length; a count that
+  against 143 ms with `span: between the window and twice the window`, 4 runs each. Alone, with `--ran 44.2` and
+  its default span, it took 1,962 readings over 20,001 to 20,005 ms in each of 6 runs, counted 82 to 277 starts
+  and printed 998 or 999 ms against 148 ms with `span: at twice the window or above`. Its cases run the series over
+  a planted `stat` with a scripted clock: an unchanged count gives a span of the series' whole length; a count that
   moves at two readings gives the starts between them and the longest span up to the reading ahead of each move;
   the time the clock shows between a count and the reading of the clock behind it is in no span; a `stat` under a
   mount, above 16 MiB or at a FIFO gives no count; and a wait that fails ends the series with the wait's own
@@ -1548,9 +1548,10 @@ What the read does not see:
     than the command's does; hold `--state-dir` to the command as run and make the read again, and where the
     directory is the command's own, the line is the read's output. Any other ending names the owner, the mode or
     the file system's type that the check read at that path, or says that the path could not be opened or
-    resolved. `record: none:`: the directory held no record at that read, and the read shows no device's state: a
-    bind refused behind its count removes its record, and a block size it set can stand behind such a refusal (What
-    the code does).
+    resolved. A `record: refused:` line with no path names a read ahead of the check that failed, of the caller's
+    user or of the kernel's overflow user ID. `record: none:`: the directory held no record at that read, and the
+    read shows no device's state: a bind refused behind its count removes its record, and a block size it set can
+    stand behind such a refusal (What the code does).
     `record: unread:` with the reader's refusal: the word reads the record through the tool's own reader, and that
     reader refused it, as it refuses an entry that is no regular file, one above the tool's bound for a record
     (`MAPPINGS_BYTES`, 3276766), one that another user than root or the caller owns or that its group or others can
