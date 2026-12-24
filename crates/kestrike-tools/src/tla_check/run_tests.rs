@@ -1055,7 +1055,8 @@ fn an_invalid_kill_outcome_or_empty_action_set_stops_before_java() {
 /// The wait for a stalled stand-in's mark. The mark follows the stand-in's install, whose writer
 /// starts through `fork`, and the steps ahead of the stalled one. Beside other cases such a start
 /// can take minutes: the `fork` copies the page tables of a test process grown to many gigabytes,
-/// and a child that another thread forked meanwhile holds its return. The wait runs far past both.
+/// and a child that another thread forked meanwhile can hold its return. The wait runs far past
+/// both.
 const STARTED: Duration = Duration::from_secs(600);
 
 /// The held clock returns its first reading until a read observes the stalled stand-in's `java.pid`
@@ -1170,7 +1171,7 @@ const RETURNED: Duration = Duration::from_secs(600);
 /// Each step's limit is that hour as well: a run that ends a stalled
 /// step only at its limit returns an hour behind that step's start, past [`RETURNED`] of a record
 /// that stands at most [`STARTED`] behind the case's start. Under the ordinary limit of
-/// `tla2sany.SANY`, which equals [`RETURNED`], such a run would return inside the bound.
+/// `tla2sany.SANY`, which equals [`RETURNED`], such a run could return inside the bound.
 #[test]
 fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
     let hour = Duration::from_secs(3600);

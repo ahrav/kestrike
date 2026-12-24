@@ -1429,8 +1429,8 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
 }
 
 /// The case holds a child of another thread ahead of its program for the reap limit of the cut.
-/// Such a child holds the start of every other case that is in flight in its process, so the
-/// case runs in a process of its own.
+/// Such a child holds each start through `fork` of its process whose child's end of the socket
+/// pair it inherited, so the case runs in a process of its own.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors() {
@@ -1626,8 +1626,8 @@ fn a_start_released_inside_the_wait_behind_its_cut_ends_at_its_permit() {
 
 /// The limit is ten minutes, which a start beside other cases returns inside. Such a start is a
 /// `fork` of the test process, which can take minutes once that process has grown to many
-/// gigabytes, and it waits for the children that other threads forked meanwhile to run their
-/// programs or end. Two channels order the start's setter and the cut's clock. The first clock
+/// gigabytes, and it can wait for a child that another thread forked meanwhile to run its
+/// program or end. Two channels order the start's setter and the cut's clock. The first clock
 /// reading sends its word and then requires the setter's word inside the limit, so the pause
 /// behind that reading ends where the start's setter runs. The setter requires the reading's word
 /// before it goes on, so the start returns behind a reading of the cut. A cut that takes its first
