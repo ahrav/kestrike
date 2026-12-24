@@ -323,7 +323,7 @@
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-hold.md",
    "region": [{"step": "1", "field": "Deviation"}],
-   "in": ["if `directory_version` is null, even with no shard rows, or a shard reads `Unobserved` with source `Succession` or `Directory`, follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it."]},
+   "equals": "if `directory_version` is null, even with no shard rows, or a shard reads `Unobserved` with source `Succession` or `Directory`, follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it."},
   {"case": "a_committed_return_reads_every_owner_entry_before_the_hold_clears",
    "document": "docs/runbooks/failover/RB-zone-hold.md",
    "region": [{"step": "2", "field": "Action"}],
