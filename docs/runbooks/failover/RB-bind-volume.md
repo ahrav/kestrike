@@ -284,8 +284,8 @@ statements, and what does not:
   conditions' rule on a host that runs a client. That a start takes the lock of its mappings'
   directory ahead of its read of the mappings, that a
   start refuses mappings that record a storage controller, that a park follows at most one attempt
-  at its line, that the second line follows an attempt at the `end` record, that a client which
-  proved its port's stop or read its network function stopped ends its process with status 1, that
+  at its line, that the second line follows an attempt at the `end` record, that a
+  `kestrike-client` start which returns with its release held ends its process with status 1, that
   the first line does not show a device that failed to prove its stop and that the second does not
   show a broken host are a reading of the program's code. 0 parks were
   read on a host. The forms of the reads ran on aarch64 hosts (Linux 6.12, systemd 252), as an
@@ -919,15 +919,18 @@ What the read does not see:
     publishes no `end` record. The second,
     `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`,
     is the line of a client that ended with no stop of its port proven and could not show its network
-    function's bus mastering off. It follows an attempt at the `end` record: where that record stands, its
-    `failed` and `held` name the stage that refused and the stage that held, and the park stands also where the
-    record's publication failed. Each line is a reason to keep custody. The first does not show that the device
+    function's bus mastering off. `kestrike-client` attempts its `end` record ahead of this park, and the park
+    stands also where the record's publication failed. In that record `failed=none` says that the start came
+    up and `held=none` that the release ran to its end; neither says that the process ended. Each line is a
+    reason to keep custody. The first does not show that the device
     failed to prove its stop: the release arms its watchdog behind the port's proven stop, so the first line can
-    follow a proven stop. The second does not show a broken host: the function's configuration space may not
-    have opened, or a read of it may have failed. A release that holds ahead of the undo behind the port's own
-    stop, where a pool refuses its release or the watchdog cannot be armed, gives neither line: that client
-    reads its function stopped and ends with status 1. Each line is written at most once and possibly not at
-    all: the parking thread skips its attempt where it cannot block `SIGXFSZ`, a line the error stream refuses
+    follow a proven stop. The second does not show a broken host: the start may not have been shown to control
+    the function, and then wrote nothing to it, or a read of the function's command register may have failed.
+    A release that holds ahead of the undo behind the port's own
+    stop, where a pool refuses its release or the watchdog cannot be armed, ends with status 1 and neither line
+    where the client's own clear of the function reads back. Where it does not, the client attempts its `end`
+    record and parks, with the second line as a best effort. Each line is written at most once and possibly not at
+    all: the parking thread skips its attempt where it cannot block `SIGXFSZ` and `SIGPIPE`, a line the error stream refuses
     is dropped, and a `start-fail` run in the foreground has no unit journal. So a journal that holds neither
     line shows nothing: silence does not show a client that is not parked. Read the unit's journal of
     the present boot,
@@ -935,8 +938,8 @@ What the read does not see:
     so that a line kept from an earlier, contained boot is not read as an unresolved hold of this one. A client
     with either line in that read wrote that it keeps custody. A line of a park, or an `end` record of the
     client's run whose `held` names a stage, has the operator leave the holder alone and run no release; a
-    `held` stage alone does not prove a park, since a client that proved its port's stop or read its network
-    function stopped ends the process with status 1 whatever stage its release held at. In each case the
+    `held` stage alone does not prove a park, since a `kestrike-client` start which returns with its release
+    held ends its process with status 1 whatever stage its release held at. In each case the
     client's stop is unresolved.
     Leave that process as it is, and stop no unit: a stop of the unit can end the process at the unit's stop
     timeout
