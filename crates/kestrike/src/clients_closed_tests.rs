@@ -49,7 +49,9 @@
 //! workspace's root or names no file the guard reads; a `mod` declaration
 //! that resolves to no file, or to two; a declaration `mod r#mod;`, whose
 //! flat file has its children under `mod/` where the walk reads a file
-//! named `mod.rs` as one that owns its directory; an `include!` call; an
+//! named `mod.rs` as one that owns its directory; an `include!` call, and
+//! an import that gives `include` another name, under which its calls
+//! are not seen; an
 //! unterminated string literal; a first line that opens with `#!` and is
 //! no inner attribute's `#![`, which the compiler drops and behind which
 //! the tokens can open a comment over the file's code; and, in a source
@@ -600,7 +602,8 @@ fn followed<'s>(
 /// `sim::chaos_guard_tests` asks this of a path that leaves its `src`, so
 /// the followed form is stated here alone. A source that holds a `path`
 /// attribute in any other form, a declaration `mod r#mod;`, an `include!`
-/// call or an unterminated string literal declares none.
+/// call, an import that renames `include` or an unterminated string
+/// literal declares none.
 pub(crate) fn follows(source: &str, name: &str, file: &str) -> bool {
     declared_modules(source, false)
         .is_ok_and(|declared| declared.contains(&(Vec::new(), name, Some(file))))
@@ -614,8 +617,8 @@ pub(crate) fn follows(source: &str, name: &str, file: &str) -> bool {
 /// # Errors
 ///
 /// A finding for a `path` attribute in any other form or place
-/// ([`UNFOLLOWED`]), a declaration `mod r#mod;`, an `include!` call or an
-/// unterminated string literal,
+/// ([`UNFOLLOWED`]), a declaration `mod r#mod;`, an `include!` call, an
+/// import that renames `include` or an unterminated string literal,
 /// each of which can bring in source text that the module walk does not
 /// resolve; and, for a source that is `outside`, a finding for a macro's
 /// definition and for a macro's call in the place of an item at module
@@ -644,8 +647,13 @@ fn declared_modules(source: &str, outside: bool) -> Result<Vec<Declared<'_>>, St
                         .map_err(|close| format!("{UNFOLLOWED}: {close}"))?,
                 );
             }
-            "include" if next == "!" => {
-                return Err("`include!`, which the guard does not follow".to_owned());
+            // An import can give the macro another name, and a call under that
+            // name reads as any other macro's.
+            "include" if matches!(next, "!" | "as") => {
+                return Err(
+                    "`include!`, or an import that renames it, which the guard does not follow"
+                        .to_owned(),
+                );
             }
             "!" if outside => {
                 let name = i.checked_sub(1).map_or("", |at| tokens[at]);
@@ -1258,7 +1266,8 @@ fn a_binary_that_names_the_volume_writer_fails_the_listed_adapters() {
 /// followed attribute of one source, read as the first is; a `path`
 /// attribute in each form and place the walk does not follow, and with a
 /// FILE of each shape it does not, a line break inside it among them, though the file it names stands in the
-/// map; a declaration `mod r#mod;`; an `include!` call; an unterminated string literal; a first line
+/// map; a declaration `mod r#mod;`; an `include!` call; an import that renames `include`, in a
+/// root under `src` and in a followed file; an unterminated string literal; a first line
 /// `#!` that opens no inner attribute; a macro's definition and a macro's
 /// call in the place of an item at module scope, in a file under no `src`; and a
 /// `[[bin]]` path outside the files the guard reads. A root manifest with
@@ -1391,7 +1400,7 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
         ),
         (
             "include!(\"actuate.rs\");".to_owned(),
-            "`include!`, which the guard does not follow".to_owned(),
+            "`include!`, or an import that renames it, which the guard does not follow".to_owned(),
         ),
         (
             "fn main() { let _ = \"open; }".to_owned(),
@@ -1449,8 +1458,8 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
     assert_eq!(adapter_findings(&raw, &[]), [format!("{MAIN}: {RAW_MOD}")]);
     // A macro of a followed file can declare a module that no token names: a
     // definition whose call writes the `mod`, at module scope or inside a
-    // function, a call inside an inline module, and `include!` called under
-    // another name. The file each brings in names the listed adapter. A walk
+    // function, a call inside an inline module, and a call of a macro that
+    // the file imports. The file each brings in names the listed adapter. A walk
     // that took the followed file's visible declarations as all of them
     // passes each tree; one that found a definition alone, a call alone or a
     // call inside no brace alone passes one of them; one that found a call
@@ -1469,7 +1478,7 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
     let defined = "macro_rules! m { ($n:ident) => { mod $n; } }";
     for (entry, found) in [
         (format!("{defined}\nm!(hidden);"), true),
-        ("use std::include as inc;\ninc!(\"hidden.rs\");".to_owned(), true),
+        ("use kestrike_aws::declare;\ndeclare!(hidden);".to_owned(), true),
         (format!("{defined}\nfn f() {{ m!(hidden); }}"), true),
         ("mod inner {\n    kestrike_aws::declare!(hidden);\n}".to_owned(), true),
         ("kestrike_aws::declare![hidden];".to_owned(), true),
@@ -1489,6 +1498,36 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
             "{entry}"
         );
     }
+    // An import that gives `include` another name is a finding of the source
+    // that holds it, under `src` as outside it: a call under the new name
+    // reads as any macro's, and in a function's body or an initializer the
+    // walk reads no macro's call. The included file names the listed adapter
+    // and no declaration names that file, so the one finding is the import's.
+    // A walk that read the rename in a source under no `src` alone, or in a
+    // `use` of one path alone, passes the first tree, whose root under `src`
+    // renames the macro inside a group; one that told the import by the new
+    // name's spelling passes the second, whose new name is a standard
+    // macro's. In the third the call under the new name stands in an item's
+    // place, and the rename ahead of it is the finding.
+    let sized = (
+        "crates/kestrike-aws/benches/tool/hidden.rs",
+        "core::mem::size_of::<kestrike_aws::VolumeActions>()",
+    );
+    let grouped = format!("use std::{{env, include as inc}};\n{enters}");
+    let called = "fn f() -> usize { super::inc!(\"hidden.rs\") }\nstatic SIZE: usize = super::inc!(\"hidden.rs\");";
+    let familiar = "use std::include as println;\nstatic SIZE: usize = println!(\"hidden.rs\");";
+    let in_place = "use std::include as inc;\ninc!(\"hidden.rs\");";
+    let renamed = "`include!`, or an import that renames it, which the guard does not follow";
+    let rows = [
+        (grouped.as_str(), called, sized, MAIN),
+        (enters, familiar, sized, ENTRY),
+        (enters, in_place, hidden, ENTRY),
+    ];
+    let found = rows.map(|(main, entry, included, _)| {
+        let tree = planted(files.clone(), &[(MAIN, main), (ENTRY, entry), included]);
+        adapter_findings(&tree, MUTATING_ADAPTERS)
+    });
+    assert_eq!(found, rows.map(|(.., at)| vec![format!("{at}: {renamed}")]));
     // A directory named `src` below a `benches` is no `src` tree of a member.
     // A walk that took a source with a `src` anywhere on its way as one
     // under such a tree passes the macro of a followed file there.
