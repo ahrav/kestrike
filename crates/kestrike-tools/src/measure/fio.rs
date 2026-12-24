@@ -307,8 +307,8 @@ fn jobs(workload: &Workload) -> Vec<Job> {
                     *value = "1".to_owned();
                 }
             }
-            let flush = flushed(&options);
-            options.extend(flush);
+            let added = flushed(&options);
+            options.extend(added);
         }
         let name = name.to_owned();
         Job { name, options }

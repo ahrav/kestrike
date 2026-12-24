@@ -600,17 +600,17 @@ fn no_job_of_a_flushed_job_file_holds_a_rate_together_with_an_option_that_issues
         let run = tool(&["fio-job", "--workload", &workload]);
         assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
         let job_file = String::from_utf8(run.stdout).expect("UTF-8");
-        let sections = sections(&job_file);
-        let both = rated_and_syncing(&sections);
+        let listed = sections(&job_file);
+        let both = rated_and_syncing(&listed);
         assert!(
             both.is_empty(),
             "{name}: {both:?} hold a rate together with a sync option"
         );
-        let rated = holding(&sections, &RATE_KEYS);
+        let rated = holding(&listed, &RATE_KEYS);
         assert_eq!(rated, paced, "{name}");
-        assert_eq!(holding(&sections, &SYNC_KEYS), ["[write-rate]"], "{name}");
+        assert_eq!(holding(&listed, &SYNC_KEYS), ["[write-rate]"], "{name}");
         let mut opened_dsync = Vec::new();
-        for (job, options) in &sections {
+        for (job, options) in &listed {
             if options.contains(&("sync", "dsync")) {
                 assert!(options.contains(&("direct", "1")), "{name}: {job}");
                 assert!(options.contains(&("iodepth", "1")), "{name}: {job}");
@@ -623,8 +623,8 @@ fn no_job_of_a_flushed_job_file_holds_a_rate_together_with_an_option_that_issues
 
 #[test]
 fn a_section_that_holds_a_rate_key_and_a_sync_key_is_read_as_rated_and_syncing_by_each_key() {
-    let golden = String::from_utf8(read(&golden("job-flush.fio"))).expect("UTF-8");
-    assert!(rated_and_syncing(&sections(&golden)).is_empty());
+    let job_file = String::from_utf8(read(&golden("job-flush.fio"))).expect("UTF-8");
+    assert!(rated_and_syncing(&sections(&job_file)).is_empty());
     let (dsync, fsync) = ("\nsync=dsync\n", "\nfsync=1\n");
     // These lists stand apart from `RATE_KEYS` and `SYNC_KEYS`, so a key dropped from a
     // constant fails here.
@@ -637,10 +637,10 @@ fn a_section_that_holds_a_rate_key_and_a_sync_key_is_read_as_rated_and_syncing_b
         "fsync_on_close",
     ];
     for (at, keys, job) in [(fsync, rates, "[write-rate]"), (dsync, syncs, "[write]")] {
-        assert_eq!(golden.matches(at).count(), 1, "{at:?}");
+        assert_eq!(job_file.matches(at).count(), 1, "{at:?}");
         for key in keys {
             for value in ["0", "1", "1k", ",500k"] {
-                let added = golden.replacen(at, &format!("\n{key}={value}{at}"), 1);
+                let added = job_file.replacen(at, &format!("\n{key}={value}{at}"), 1);
                 assert_eq!(rated_and_syncing(&sections(&added)), [job], "{key}={value}");
             }
         }

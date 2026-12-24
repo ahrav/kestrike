@@ -169,31 +169,37 @@ fn the_jobs_derive_their_rates_depths_and_times_from_the_workload() {
         assert_eq!(split.as_deref(), Some("4096/75:1048576/25"), "{name}");
     }
     assert_eq!(find(&none, "read-large", "rate_iops").as_deref(), Some("1"));
-    let flushed = admitted(&workload_with(&[(
+    let flush_jobs = admitted(&workload_with(&[(
         "\"raw_flush\": false",
         "\"raw_flush\": true",
     )]));
     for name in ["write", "write-rate"] {
-        assert_eq!(find(&flushed, name, "iodepth").as_deref(), Some("1"));
+        assert_eq!(find(&flush_jobs, name, "iodepth").as_deref(), Some("1"));
     }
     for name in ["write", large, "write-rate"] {
         assert_eq!(find(&none, name, "iodepth").as_deref(), Some("2"));
     }
-    assert_eq!(find(&flushed, "write", "rate").as_deref(), Some("1048576"));
-    assert_eq!(find(&flushed, "write", "sync").as_deref(), Some("dsync"));
-    assert_eq!(find(&flushed, "write", "fsync"), None);
-    assert_eq!(find(&flushed, "write", "end_fsync"), None);
-    assert_eq!(find(&flushed, "write-rate", "rate"), None);
-    assert_eq!(find(&flushed, "write-rate", "sync"), None);
-    assert_eq!(find(&flushed, "write-rate", "fsync").as_deref(), Some("1"));
-    let ended = find(&flushed, "write-rate", "end_fsync");
+    assert_eq!(
+        find(&flush_jobs, "write", "rate").as_deref(),
+        Some("1048576")
+    );
+    assert_eq!(find(&flush_jobs, "write", "sync").as_deref(), Some("dsync"));
+    assert_eq!(find(&flush_jobs, "write", "fsync"), None);
+    assert_eq!(find(&flush_jobs, "write", "end_fsync"), None);
+    assert_eq!(find(&flush_jobs, "write-rate", "rate"), None);
+    assert_eq!(find(&flush_jobs, "write-rate", "sync"), None);
+    assert_eq!(
+        find(&flush_jobs, "write-rate", "fsync").as_deref(),
+        Some("1")
+    );
+    let ended = find(&flush_jobs, "write-rate", "end_fsync");
     assert_eq!(ended.as_deref(), Some("1"));
     for name in ["prefill", "read", "read-large", "read-rate"] {
         for key in ["sync", "fsync", "end_fsync"] {
-            assert_eq!(find(&flushed, name, key), None, "{name} {key}");
+            assert_eq!(find(&flush_jobs, name, key), None, "{name} {key}");
         }
     }
-    assert_eq!(find(&flushed, "read", "iodepth").as_deref(), Some("2"));
+    assert_eq!(find(&flush_jobs, "read", "iodepth").as_deref(), Some("2"));
 }
 
 #[test]
@@ -912,25 +918,25 @@ fn the_large_read_rounds_its_block_up_to_a_multiple_of_4096() {
 
 #[test]
 fn a_flushed_workload_refuses_the_unflushed_output_and_one_of_its_options_with_no_sync() {
-    let flushed = workload_with(&[("\"raw_flush\": false", "\"raw_flush\": true")]);
-    let text = stamped(&flushed, OUTPUT);
+    let raw_flush = workload_with(&[("\"raw_flush\": false", "\"raw_flush\": true")]);
+    let text = stamped(&raw_flush, OUTPUT);
     assert_ne!(text, OUTPUT);
     assert_eq!(
-        judge(&flushed, text.as_bytes()),
+        judge(&raw_flush, text.as_bytes()),
         Err(Refusal::Options("write".to_owned()))
     );
-    let no_sync = output_of(&flushed);
+    let no_sync = output_of(&raw_flush);
     let dsync = ",\n        \"sync\" : \"dsync\"";
     let fsync = ",\n        \"fsync\" : \"1\",\n        \"end_fsync\" : \"1\"";
     assert_eq!(no_sync.matches(dsync).count(), 1, "the rated write job");
     let legacy = no_sync.replacen(dsync, fsync, 1);
     assert_eq!(
-        judge(&flushed, legacy.as_bytes()),
+        judge(&raw_flush, legacy.as_bytes()),
         Err(Refusal::Options("write".to_owned())),
         "a rated write job that holds fsync and end_fsync"
     );
     assert_eq!(
-        judge(&flushed, no_sync.as_bytes()),
+        judge(&raw_flush, no_sync.as_bytes()),
         Err(Refusal::Sync("write-rate".to_owned()))
     );
     assert_eq!(
@@ -3691,8 +3697,8 @@ fn a_missing_or_mistyped_member_that_the_judge_reads_is_refused_with_its_path() 
         cases.push((true, marked, path, key));
     }
     assert_eq!(cases.len(), 6 * 15 + 5 * 5 + 2 + 4);
-    for (flushed, marked, path, key) in cases {
-        let workload = match flushed {
+    for (flush, marked, path, key) in cases {
+        let workload = match flush {
             true => flushed_mixed(),
             false => made(),
         };
