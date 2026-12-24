@@ -610,6 +610,47 @@ fn a_rebuild_holds_the_handoff_receipts_to_their_bound() {
     assert_eq!(fresh.rebuild([further], [], [], None, world.now_us), Ok(()));
 }
 
+fn replaced_handoffs(world: &World, rows: usize) -> Handover {
+    let row = |n: usize| Action {
+        id: wide(n),
+        ..logged_transfer(world, 7, 1)
+    };
+    Handover {
+        replaced: (0..rows).map(row).collect(),
+        ..Handover::default()
+    }
+}
+
+#[test]
+fn a_handed_replaced_handoff_is_a_receipt_for_a_rebuild_and_for_a_handoff_command() {
+    let mut world = World::new();
+    let further = logged_transfer(&world, 9, 2);
+    let mut over = Gate::new(bounds());
+    let handed = replaced_handoffs(&world, MAX_HOSTS);
+    let refused = over.rebuild([further], [], [], handed, world.now_us);
+    assert_eq!(
+        (refused, over.rebuilt()),
+        (Err(RebuildError::Length), false),
+        "the record brings every receipt of the bound, and the log one handoff more"
+    );
+    let mut short = Gate::new(bounds());
+    let handed = replaced_handoffs(&world, MAX_HOSTS - 1);
+    let taken = short.rebuild([further], [], [], handed, world.now_us);
+    assert_eq!((taken, short.unreleased().count()), (Ok(()), 1));
+    let mut full = Gate::new(bounds());
+    let handed = replaced_handoffs(&world, MAX_HOSTS);
+    let taken = full.rebuild([], [], [], handed, world.now_us);
+    assert_eq!((taken, full.unreleased().count()), (Ok(()), 0));
+    world.later(1);
+    let command = handoff(&world, 4, 9);
+    let new = tick(&mut full, &mut world, vec![command]);
+    assert_eq!(
+        new.decisions,
+        [Decision::Refused(Reason::Receipts)],
+        "no row of the gate stands unreleased or abandoned, and its receipts are at their bound"
+    );
+}
+
 fn colored(colors: usize) -> Members {
     let member = |n: usize| Member {
         shard: shard(100 + n as u32),
