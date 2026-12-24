@@ -1004,20 +1004,31 @@ impl Write for Interrupting<'_> {
 #[test]
 fn an_interrupt_behind_the_last_verdict_publishes_no_result_file() {
     let records = rows("command_recorded.json", DOCUMENT);
-    for at in [None, Some("PASS last "), Some("encoding")] {
+    for at in [None, Some("PASS last "), Some("encoding"), Some("encoded")] {
         let scratch = Scratch::new("tlc-publication-cutoff");
         let Invocation { args, env, output } = placed(&scratch.0, &records[0].arguments);
         let interrupt = std::sync::Arc::new(process::Interrupt::new());
         let available = available();
+        let unwritten: fn(File) -> io::Result<()> = |_| panic!("an interrupted run wrote");
         let facts = Facts {
             interrupt: Some(&interrupt),
+            close: if at.is_some() {
+                unwritten
+            } else {
+                crate::fixtures::close
+            },
             ..made_facts(&available, &env)
         };
-        let encoding = at == Some("encoding");
+        let hooked = matches!(at, Some("encoding" | "encoded"));
         let behind = at == Some("PASS last ");
-        if encoding {
+        if hooked {
             let recorded = std::sync::Arc::clone(&interrupt);
-            ENCODING.with(|slot| {
+            let hook = if at == Some("encoding") {
+                &ENCODING
+            } else {
+                &ENCODED
+            };
+            hook.with(|slot| {
                 *slot.borrow_mut() = Some(Box::new(move || recorded.record(libc::SIGINT)));
             });
         }
@@ -1026,7 +1037,7 @@ fn an_interrupt_behind_the_last_verdict_publishes_no_result_file() {
         }
         let mut out = Interrupting {
             written: Vec::new(),
-            at: at.filter(|_| !encoding),
+            at: at.filter(|_| !hooked),
             interrupt: &interrupt,
         };
         let mut err = Vec::new();
@@ -1035,6 +1046,11 @@ fn an_interrupt_behind_the_last_verdict_publishes_no_result_file() {
         assert_eq!(
             pending, behind,
             "{at:?}: an interrupt behind the last verdict stops the run ahead of the encode"
+        );
+        let unread = ENCODED.with(|slot| slot.borrow_mut().take()).is_some();
+        assert!(
+            !unread,
+            "{at:?}: the run reads the record behind the encode"
         );
         for case in ["first", "later", "last"] {
             assert!(
@@ -2252,7 +2268,9 @@ fn deep(root: &Path, levels: usize) -> PathBuf {
 #[test]
 fn an_output_behind_nineteen_hundred_absent_ancestors_is_made_on_a_small_stack() {
     let scratch = Scratch::new("tlc-deep");
-    let output = deep(&scratch.0, 1900);
+    let held = File::open(&scratch.0).unwrap();
+    let root = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    let output = deep(&root, 1900);
     assert!(output.as_os_str().len() < 4096);
     let asked = output.clone();
     let made = std::thread::Builder::new()
@@ -2260,27 +2278,41 @@ fn an_output_behind_nineteen_hundred_absent_ancestors_is_made_on_a_small_stack()
         .spawn(move || created(&asked, 0o700))
         .unwrap()
         .join();
-    assert!(matches!(made, Ok(Ok(()))), "{made:?}");
-    assert!(output.is_dir());
-    let mut emptied = output.as_path();
-    while emptied != scratch.0 {
-        fs::remove_dir(emptied).unwrap();
+    let stands = output.is_dir();
+    let (mut emptied, mut cleaned) = (output.as_path(), true);
+    while emptied != root {
+        let removed = fs::remove_dir(emptied);
+        cleaned &= !removed.is_err_and(|error| error.kind() != io::ErrorKind::NotFound);
         emptied = emptied.parent().unwrap();
     }
+    assert!(matches!(made, Ok(Ok(()))), "{made:?}");
+    assert!(stands && cleaned, "made {stands}, removed {cleaned}");
 }
 
 #[test]
 fn an_output_that_steps_back_out_of_a_missing_name_is_refused_and_makes_nothing() {
     let scratch = Scratch::new("tlc-stepped");
-    for spelled in ["b/../b", "a/../b", "a/b/../../c"] {
-        let refused = created(&scratch.0.join(spelled), 0o700).unwrap_err();
-        assert!(refused.path().ends_with(".."), "{spelled}: {refused:?}");
-        assert_eq!(refused.error().kind(), io::ErrorKind::NotFound, "{spelled}");
-        assert!(names_in(&scratch.0).is_empty(), "{spelled}");
+    for (spelled, refused_at) in [
+        ("b/../b", "b/.."),
+        ("a/../b", "a/.."),
+        ("a/b/../../c", "a/b/../.."),
+        ("a/../b/c", "a/.."),
+        ("b/..", "b/.."),
+        ("a/b/..", "a/b/.."),
+    ] {
+        for mode in [0o700, 0o777] {
+            let refused = created(&scratch.0.join(spelled), mode).unwrap_err();
+            assert_eq!(refused.path(), scratch.0.join(refused_at), "{spelled}");
+            assert_eq!(refused.error().kind(), io::ErrorKind::NotFound, "{spelled}");
+            assert!(names_in(&scratch.0).is_empty(), "{spelled}");
+        }
     }
     directory(&scratch.0.join("a"));
     created(&scratch.0.join("a/../b/c"), 0o700).unwrap();
     assert!(scratch.0.join("b/c").is_dir());
+    let taken = created(&scratch.0.join("a/.."), 0o700).unwrap_err();
+    assert_eq!(taken.path(), scratch.0.join("a/.."));
+    assert_eq!(taken.error().kind(), io::ErrorKind::AlreadyExists);
 }
 
 #[test]
@@ -2320,6 +2352,17 @@ fn an_ancestor_that_stands_as_a_directory_is_accepted_and_a_failed_status_read_i
     assert_eq!(code(&looped, exists()), Some(libc::ELOOP));
     let denied = Err(io::Error::from_raw_os_error(libc::EACCES));
     assert_eq!(code(top, denied), Some(libc::EACCES));
+}
+
+thread_local! {
+    static ENCODED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn encoded() {
+    if let Some(hook) = ENCODED.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
 }
 
 thread_local! {

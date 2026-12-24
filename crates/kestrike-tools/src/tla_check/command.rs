@@ -180,18 +180,10 @@ fn unmade(untaken: Untaken) -> RunFailure {
             io::ErrorKind::AlreadyExists,
             TempDirError::Exhausted.to_string(),
         )),
-        Untaken::Refused(parents) => {
-            let parents = parents
-                .iter()
-                .map(|parent| Text::from_os(parent.as_os_str()));
-            RunFailure::Io(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!(
-                    "No usable temporary directory found in {}",
-                    python::repr(&strings(parents))
-                ),
-            ))
-        }
+        Untaken::Refused(parents) => RunFailure::Io(io::Error::new(
+            io::ErrorKind::NotFound,
+            refused_parents(&parents),
+        )),
     }
 }
 
@@ -206,7 +198,7 @@ pub(crate) fn created(path: &Path, mode: u32) -> Result<(), PathError> {
     let mut leaf = DirBuilder::new();
     leaf.mode(mode);
     let made = match leaf.create(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !path.ends_with("..") => {
             made_parents(path)?;
             leaf.create(path)
         }
@@ -275,6 +267,13 @@ pub(crate) enum Untaken {
     Refused(Vec<PathBuf>),
 }
 
+/// Both runners use the same diagnostic when every parent refuses directory creation.
+pub(crate) fn refused_parents(parents: &[PathBuf]) -> String {
+    let parents = parents.iter().map(|parent| parent.as_os_str());
+    let listed = python::repr_3_9(&strings(parents.map(Text::from_os)));
+    format!("No usable temporary directory found in {listed}")
+}
+
 /// When `--output` is absent, a runner tries these evidence-directory parents in order: each of
 /// `TMPDIR`, `TEMP` and `TMP` that `environ` sets to one byte or more, then `/tmp`, `/var/tmp`,
 /// `/usr/tmp` and the working directory.
@@ -283,7 +282,7 @@ pub(crate) enum Untaken {
 /// path to the working directory if the runner can determine that directory, then normalizes the
 /// path text: it drops empty and `.` components, and it removes each `..` with the component
 /// before it. `absent/../made` therefore names `made` whether or not `absent` exists.
-pub(crate) fn scratch_parents(environ: &Environ) -> Vec<PathBuf> {
+fn scratch_parents(environ: &Environ) -> Vec<PathBuf> {
     let working = std::env::current_dir().ok();
     let named = ["TMPDIR", "TEMP", "TMP"]
         .into_iter()
@@ -318,7 +317,7 @@ pub(crate) fn scratch_parents(environ: &Environ) -> Vec<PathBuf> {
 /// A failed draw of random bytes, or a parent whose drawn names are all taken, ends the search
 /// at that parent. [`Untaken::Refused`] holds the parents when `make` created no directory
 /// under any of them.
-pub(crate) fn first_made(
+fn first_made(
     parents: impl IntoIterator<Item = PathBuf>,
     mut make: impl FnMut(&Path) -> Result<PathBuf, TempDirError>,
 ) -> Result<PathBuf, Untaken> {
@@ -472,6 +471,8 @@ fn execute(
     summary.insert("results", Value::Array(results));
     let mut bytes = json::indented_in_order(&Value::Object(summary));
     bytes.push('\n');
+    #[cfg(test)]
+    tests::encoded();
     check_interrupt(facts.interrupt)?;
     #[cfg(test)]
     tests::checked();

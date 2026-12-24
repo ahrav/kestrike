@@ -27,7 +27,7 @@ use crate::python;
 use crate::stream::Unbuffered;
 use crate::temp_dir::TempDirError;
 use crate::text::{Text, newlines, text};
-use crate::tla_check::command::{Untaken, created, temporary};
+use crate::tla_check::command::{Untaken, created, refused_parents, temporary};
 
 #[cfg(test)]
 #[path = "command_tests.rs"]
@@ -739,14 +739,7 @@ fn unmade(untaken: Untaken) -> Stop {
         Untaken::Exhausted { parent } => {
             Stop::Failed(text!(parent, ": ", TempDirError::Exhausted.to_string()))
         }
-        Untaken::Refused(tried) => {
-            let tried = tried
-                .iter()
-                .map(|parent| Value::String(Text::from_os(parent.as_os_str())))
-                .collect();
-            let listed = python::repr_3_9(&Value::Array(tried));
-            Stop::Failed(text!("No usable temporary directory found in ", listed))
-        }
+        Untaken::Refused(tried) => Stop::Failed(Text::from(refused_parents(&tried))),
     }
 }
 
