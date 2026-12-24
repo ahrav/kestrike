@@ -247,3 +247,25 @@ fn a_member_that_stays_unreaped_at_a_refused_pause_leaves_the_launch_undrained()
         "the leader is reaped: {launched:?}"
     );
 }
+
+#[test]
+fn a_member_that_the_listing_omits_leaves_the_launch_undrained() {
+    const ID: &str =
+        "sim::launch_tests::a_member_that_the_listing_omits_leaves_the_launch_undrained";
+    let _processes = crate::store::fixture::processes();
+    if !crate::store::fixture::enters_alone(ID, ALONE) {
+        return;
+    }
+    let mut interruptions = Interruptions::block().unwrap();
+    crate::sys::tests::answered(libc::SYS_getpgid, |data| {
+        (data.args[0] != 0).then_some(-i64::from(libc::ESRCH))
+    });
+    let watchdog = Duration::from_secs(30);
+    let worker = shell(WITH_A_STOPPED_MEMBER);
+    let launched = launch(worker, Path::new("/"), watchdog, &mut interruptions);
+    assert!(matches!(launched.end, End::Escaped), "{launched:?}");
+    assert!(
+        !launched.drained && launched.closed && launched.status.is_some(),
+        "{launched:?}"
+    );
+}

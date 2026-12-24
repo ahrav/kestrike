@@ -1115,7 +1115,6 @@ pub(crate) fn kill_group(group: u32) -> io::Result<bool> {
 }
 
 /// Whether process group `group` holds a process, a zombie included.
-#[cfg(test)]
 pub(crate) fn group_alive(group: u32) -> io::Result<bool> {
     signal_group(group, 0)
 }

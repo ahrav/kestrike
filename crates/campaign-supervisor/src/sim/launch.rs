@@ -271,7 +271,10 @@ fn drain(child: &mut Child, group: u32, streams: &mut Streams) -> (io::Result<Ex
     let emptied = killed.is_ok() && emptied(child.id(), group, deadline, streams);
     let left = deadline.saturating_duration_since(Instant::now());
     match sys::reap_within(child, left, POLL) {
-        Ok(Some(status)) => (Ok(status), emptied),
+        Ok(Some(status)) => {
+            let empty = emptied && matches!(sys::group_alive(group), Ok(false));
+            (Ok(status), empty)
+        }
         Ok(None) => (Err(late()), false),
         Err(error) => (Err(error), false),
     }
