@@ -2625,6 +2625,69 @@ fn a_reservation_behind_the_owner_s_fenced_end_takes_no_slot_for_an_attach_the_m
 }
 
 #[test]
+fn a_gone_entry_that_the_owed_mark_can_shed_admits_an_attach_to_the_last_free_row() {
+    use crate::failover::attachments::InstanceId;
+    use crate::failover::records::MAX_EVENTS;
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let gone = InstanceId::new("i-0000000000000000c").unwrap();
+    let shown = [gone.as_str().to_owned()];
+    for (listing, admitted) in [
+        (None, false),
+        (Some(&shown[..]), false),
+        (Some(&[][..]), true),
+    ] {
+        let store = activated();
+        bump(&store);
+        edit_volume(&store, active, |held| {
+            let mut next = ended(held, OWNER);
+            let at = next.latest(host(OWNER)).unwrap().0;
+            let entry = next.events.iter_mut().find(|event| event.seq == at);
+            entry.unwrap().instance = Some(InstanceId::new("i-0000000000000000b").unwrap());
+            next.push(EventKind::Attach, host(78), ERA).unwrap();
+            next.events.last_mut().unwrap().instance = Some(gone);
+            next
+        });
+        for kind in [EventKind::Ended, EventKind::Gone] {
+            edit_volume(&store, active, |held| {
+                let mut next = held.clone();
+                let entry = next.events.iter_mut().rfind(|event| event.host == host(78));
+                entry.unwrap().kind = kind;
+                next
+            });
+        }
+        edit_volume(&store, active, |held| {
+            let mut next = held.clone();
+            while next.events.len() < MAX_EVENTS - 1 {
+                next.push(EventKind::Detach, host(77), ERA).unwrap();
+            }
+            next
+        });
+        let held = stored_volume(&store, active);
+        let planned = Attach::reserving(&held, host(OWNER), host(SPARE), &wide());
+        assert_eq!(planned, Attach::Open, "the plan reads the record alone");
+        let binding = crate::failover::reconcile::Binding {
+            listing,
+            ..crate::failover::sim::binding(host(SPARE))
+        };
+        let recorded = reconciler(&store).record_standby(
+            &gate,
+            sid(),
+            active,
+            host(SPARE),
+            ERA,
+            &wide(),
+            &binding,
+        );
+        let refused = (!admitted).then_some(ReconcileError::Conflict);
+        assert_eq!(recorded.err(), refused, "{listing:?}");
+        let after = stored_volume(&store, active);
+        assert_eq!(after != held, admitted, "{listing:?}");
+        assert_eq!(after.live(host(SPARE)).is_some(), admitted, "{listing:?}");
+    }
+}
+
+#[test]
 fn a_page_zero_fence_whose_low_word_is_no_activated_epoch_records_no_standby() {
     let gate = StandbyGate::qualified();
     let active = record().active;
