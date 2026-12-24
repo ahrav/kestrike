@@ -619,6 +619,12 @@ pub(crate) fn reopened(name: &OsStr, pinned: &File, write: bool) -> io::Result<F
         true => libc::O_RDWR,
         false => libc::O_RDONLY,
     };
+    reopened_for(name, pinned, access)
+}
+
+/// `reopened_for` opens the file `pinned` identifies with the access mode `access`, under the rules and errors of
+/// [`reopened`].
+pub(crate) fn reopened_for(name: &OsStr, pinned: &File, access: libc::c_int) -> io::Result<File> {
     let named = CString::new(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
         .expect("a decimal descriptor path holds no NUL byte");
     let flags = access | libc::O_NONBLOCK | libc::O_NOCTTY;

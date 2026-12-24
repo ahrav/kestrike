@@ -95,11 +95,11 @@ use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::behind_open::Opened;
-use super::held_directory::HeldDirectory;
+use super::held_directory::{HeldDirectory, reopened_for};
 use super::mappings::{
     Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
 };
@@ -313,7 +313,7 @@ impl OwnerLock {
             ));
         }
         // LOCK-FILE: the open makes no file. A file is made only where none stands, by a caller that is the directory's owner.
-        let file = match directory.entry(OsStr::new(LOCK_NAME), LOCK_FLAGS, 0) {
+        let file = match Self::standing(&directory, owner) {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound && make => {
                 Self::made(&directory, owner)?
             }
@@ -381,12 +381,39 @@ impl OwnerLock {
         }
         let name = OsStr::new(LOCK_NAME);
         let create = LOCK_FLAGS | libc::O_CREAT | libc::O_EXCL;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockMade");
         match directory.entry(name, create, LOCK_MODE) {
             Err(stands) if stands.kind() == io::ErrorKind::AlreadyExists => {
-                directory.entry(name, LOCK_FLAGS, 0)
+                Self::standing(directory, owner)
             }
             made => made,
         }
+    }
+
+    fn standing(directory: &HeldDirectory, owner: u32) -> io::Result<File> {
+        let name = OsStr::new(LOCK_NAME);
+        let pin = directory.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
+        let found = pin.metadata()?;
+        let kind = found.file_type();
+        let refused = match () {
+            () if kind.is_file() => None,
+            () if kind.is_symlink() => Some(libc::ELOOP),
+            () if kind.is_dir() => Some(libc::EISDIR),
+            () if kind.is_fifo() || kind.is_socket() => Some(libc::ENXIO),
+            () => return Err(io::ErrorKind::PermissionDenied.into()),
+        };
+        if let Some(code) = refused {
+            return Err(io::Error::from_raw_os_error(code));
+        }
+        if found.uid() != owner {
+            let refusal = LockOwnerRefusal {
+                owner: found.uid(),
+                directory: owner,
+            };
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
+        }
+        reopened_for(name, &pin, libc::O_WRONLY)
     }
 
     /// LOCK-FILE: holds a lock file to an inode of its own, from what the descriptor the caller opened reads:

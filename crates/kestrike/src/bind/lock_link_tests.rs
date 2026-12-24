@@ -160,8 +160,9 @@ fn a_regular_file_at_a_lock_path_is_locked_in_place() {
     );
 }
 
-/// A FIFO at either lock path is refused without waiting: with `ENXIO` while it has no reader, with
-/// `PermissionDenied` as a non-regular entry once it has one, and it stays a FIFO.
+/// Both locks reject a FIFO at their lock path immediately and leave it in place. The device lock opens the
+/// entry: it returns `ENXIO` while the FIFO has no reader and `PermissionDenied` once it has one. The owner lock
+/// reads the entry's type on a pin and returns `ENXIO` in both states.
 #[test]
 fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
     let fixture = Fixture::new(4096);
@@ -180,7 +181,14 @@ fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
     let without_reader = acquire().map(|result| result.map_err(|error| error.raw_os_error()));
     let readers = fifos.each_ref().map(|fifo| release(fifo));
     let readers_opened = readers.iter().all(Option::is_some);
-    let with_reader = acquire().map(|result| result.map_err(|error| error.kind()));
+    let with_reader = acquire().map(|result| {
+        result.map_err(|error| {
+            (
+                error.kind() == io::ErrorKind::PermissionDenied,
+                error.raw_os_error(),
+            )
+        })
+    });
     drop(readers);
     let still_fifos = fifos
         .each_ref()
@@ -194,9 +202,115 @@ fn a_fifo_at_a_lock_path_is_refused_with_enxio_then_permission_denied() {
         (without_reader, with_reader, still_fifos),
         (
             [Err(Some(libc::ENXIO)); 2],
-            [Err(io::ErrorKind::PermissionDenied); 2],
+            [Err((true, None)), Err((false, Some(libc::ENXIO)))],
             [true, true]
         )
+    );
+}
+
+/// `saw_a_writer` detects `POLLHUP`: the kernel signals the reader when the last writer closes the FIFO after
+/// the reader opens it.
+fn saw_a_writer(reader: &fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut poll = libc::pollfd {
+        fd: reader.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `&raw mut poll` points to one initialized, writable `pollfd` for the duration of the call.
+    let ready = unsafe { libc::poll(&raw mut poll, 1, 0) };
+    assert!(ready >= 0, "poll: {}", io::Error::last_os_error());
+    poll.revents & libc::POLLHUP != 0
+}
+
+fn write_open(fifo: &Path) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    let opened = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(fifo);
+    opened.is_ok()
+}
+
+#[test]
+fn an_owner_lock_refuses_a_fifo_at_its_lock_path_with_enxio_and_its_reader_sees_no_writer() {
+    let fixture = Fixture::new(4096);
+    let state = state_dir(&fixture);
+    let fifo = state.join("bind.lock");
+    make_fifo(&fifo);
+    let reader = release(&fifo);
+    let refused = OwnerLock::acquire(&state)
+        .map(drop)
+        .map_err(|error| error.raw_os_error());
+    let opened = reader.as_ref().map(saw_a_writer);
+    let witness = write_open(&fifo) && reader.as_ref().is_some_and(saw_a_writer);
+    drop(fixture);
+    assert!(
+        witness,
+        "premise: a write open and close of the FIFO shows at its reader"
+    );
+    assert_eq!(
+        (refused, opened),
+        (Err(Some(libc::ENXIO)), Some(false)),
+        "(the acquisition, a writer seen at the FIFO's reader behind it)"
+    );
+}
+
+/// `acquire` pins the entry its exclusive create encounters at `bind.lock`. The `ownerLockMade` hook installs
+/// the FIFO and opens its reader between the `NotFound` lookup and the create attempt.
+#[test]
+fn an_owner_lock_refuses_a_fifo_that_takes_its_lock_path_ahead_of_the_create_and_opens_none() {
+    let fixture = Fixture::new(4096);
+    let state = state_dir(&fixture);
+    let fifo = state.join("bind.lock");
+    let reader = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (held, at) = (std::rc::Rc::clone(&reader), fifo.clone());
+    let ahead = super::replay_control::ahead_of("ownerLockMade", move || {
+        make_fifo(&at);
+        *held.borrow_mut() = release(&at);
+    });
+    let refused = OwnerLock::acquire(&state)
+        .map(drop)
+        .map_err(|error| error.raw_os_error());
+    drop(ahead);
+    let opened = reader.borrow().as_ref().map(saw_a_writer);
+    let witness = write_open(&fifo) && reader.borrow().as_ref().is_some_and(saw_a_writer);
+    drop(fixture);
+    assert!(
+        witness,
+        "premise: the act made a FIFO whose reader sees a write open and close"
+    );
+    assert_eq!(
+        (refused, opened),
+        (Err(Some(libc::ENXIO)), Some(false)),
+        "(the acquisition, a writer seen at the FIFO's reader behind it)"
+    );
+}
+
+#[test]
+fn a_directory_and_a_socket_at_an_owner_lock_path_are_refused_with_eisdir_and_enxio() {
+    let fixture = Fixture::new(4096);
+    let state = state_dir(&fixture);
+    let entry = state.join("bind.lock");
+    fs::create_dir(&entry).unwrap();
+    let directory = OwnerLock::acquire(&state)
+        .map(drop)
+        .map_err(|error| error.raw_os_error());
+    fs::remove_dir(&entry).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&entry);
+    let socket = OwnerLock::acquire(&state)
+        .map(drop)
+        .map_err(|error| error.raw_os_error());
+    let still_socket = fs::symlink_metadata(&entry).is_ok_and(|meta| meta.file_type().is_socket());
+    drop(fixture);
+    assert!(
+        listener.is_ok(),
+        "premise: a socket is bound at the lock's path"
+    );
+    assert_eq!(
+        (directory, socket, still_socket),
+        (Err(Some(libc::EISDIR)), Err(Some(libc::ENXIO)), true),
+        "the pin's type gives the error a write open of that type returns"
     );
 }
 
