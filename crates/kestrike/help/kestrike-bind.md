@@ -7,6 +7,7 @@ kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--state-dir /ru
     [--other-state-dir <dir>]...
 kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>]...
 kestrike-bind --help
+kestrike-bind --version
 
 <devices> is <volume>, <eni>, or <volume> <eni>:
 <volume>  --volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]
@@ -39,6 +40,51 @@ them. Behind an option that takes a value, `--help` is that value:
 `--wc-manifest --help` names a file `--help`. Where standard output refuses
 the text, the tool exits 1, and writes `kestrike-bind: the help text:
 <error>` on standard error where standard error takes it.
+
+`--version` or `-V`, at any place on the command line, a value's place
+included, answers ahead of `--help` and of every other argument and check.
+It prints `kestrike-bind <revision>` on standard output, then one line for
+each format this build of the tool reads or writes,
+`family=<name> reads=<low>-<high> writes=<low>-<high>`, and exits 0. Every
+shipped binary but `kestrike-owner` answers in this form with its own
+lines. A line holds `reads=` for a format the binary reads and `writes=`
+for one it writes, each with the lowest and the highest version, which are
+equal for one version. `<revision>` is the commit the build recorded, with
+`-dirty` behind it where a tracked file of the built tree differed from
+that commit. A build records the revision its command gives it in
+`KESTRIKE_SOURCE_REVISION`, read from the checkout's own repository at the
+checkout's root:
+
+```sh
+revision="$(GIT_DIR=.git git rev-parse --verify HEAD 2>/dev/null)" || revision=
+if [ -n "$revision" ]; then
+    changed="$(GIT_DIR=.git git --no-replace-objects -c core.useReplaceRefs=false --no-optional-locks status --porcelain --untracked-files=no)" || exit
+    [ -z "$changed" ] || revision="$revision-dirty"
+fi
+KESTRIKE_SOURCE_REVISION="$revision" cargo build --locked --release -p kestrike --bin kestrike-bind
+```
+
+The build checks the value's form alone, and the tool prints it as given:
+the revision is the builder's statement of the source. The command reads
+the checkout once, ahead of the build, through the index, and compares it
+with the commit as the repository stores it, whatever a replacement ref
+names in that commit's place. Its status read
+passes over a file that changes while Cargo runs, an entry marked
+assume-unchanged or skip-worktree, and an edit that a clean filter maps
+back to the committed bytes. Where the builder's environment holds
+`GIT_WORK_TREE` or `GIT_INDEX_FILE`, the status read compares the work tree
+or the index that variable names, so `-dirty` speaks for that tree or index
+while Cargo builds the checkout's files. The command's first line gives
+the empty value where the read of `HEAD` fails, also in a shell that exits
+on a failed command.
+
+A build given no value or the empty one, as in a source archive with no
+`.git`, succeeds and prints `kestrike-bind unrecorded` with the same format
+lines, names `KESTRIKE_SOURCE_REVISION` on standard error and exits 1. A
+value of another form than 40 or 64 lowercase hexadecimal digits with an
+optional `-dirty` fails the build. Where standard output refuses the text,
+the tool exits 1, and writes `kestrike-bind: the version text: <error>` on
+standard error where standard error takes it.
 
 `--kind` states what the volume is, `ebs` when absent. `--serial` states
 the controller's serial. The bind finds the controller by the stated
@@ -666,6 +712,11 @@ lines:
   `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`
   or `--wc-manifest is required`.
 - `the help text: <error>`: standard output refused the help text.
+- `the version text: <error>`: standard output refused the answer to
+  `--version` or `-V`; exit 1.
+- `this build recorded no source revision: its build command gave no KESTRIKE_SOURCE_REVISION`:
+  the answer to `--version` or `-V` of a build that recorded none, behind
+  the answer's lines on standard output; exit 1.
 - `must run as root`: the effective user is another than root.
 - `must run in the host's PID namespace`, and
   `cannot identify the PID namespace: <error>` where `/proc/self/ns/pid`
