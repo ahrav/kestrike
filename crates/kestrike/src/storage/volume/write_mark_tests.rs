@@ -196,7 +196,10 @@ fn a_device_or_short_failure_marks_every_member_and_each_other_ending_marks_none
 fn a_failed_joined_command_records_the_own_span_of_each_member_of_several_extents_or_sets_the_dropped_range_bit()
  {
     use super::super::super::failed_writes::FAILED_WRITE_LIMIT;
-    for full in [false, true] {
+    for (full, order) in [false, true]
+        .into_iter()
+        .flat_map(|full| [[1, 0], [0, 1]].map(|order| (full, order)))
+    {
         let storage = joined_storage(JOIN);
         let arena = arena_with(4, 8);
         let (mut volume, control, sets) = joined_pair(&storage, &arena);
@@ -220,7 +223,7 @@ fn a_failed_joined_command_records_the_own_span_of_each_member_of_several_extent
         control.fault(token, Fault::Status(EIO));
         settle(&mut volume, &control);
         every_member_failed(&storage, &volume, &sets, &format!("premise: full {full}"));
-        let found = [1, 0].map(|index| {
+        let found = order.map(|index| {
             let member = &sets[index].0;
             let marks = pool.word(member.id().slot_index()) & WRITE_MARKS;
             (index, marks, recorded(&storage, member))
@@ -232,8 +235,8 @@ fn a_failed_joined_command_records_the_own_span_of_each_member_of_several_extent
         };
         assert_eq!(
             found,
-            [(1, marks, range), (0, marks, range)],
-            "full {full}: each member's slot word and the range on its own extent, the second member's taken first"
+            order.map(|index| (index, marks, range)),
+            "full {full}: each member's slot word and the range on its own extent, the members' ranges taken in the order {order:?}"
         );
     }
 }
