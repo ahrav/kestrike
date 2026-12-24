@@ -1464,7 +1464,8 @@ While the remedy is open, the operator does not:
   `recovery block` family, which differs in both directions between a build of root version `0x8003` and this one,
   so a rollback to such a build ends at that step (the rule "Honor a format refusal" of
   [the rules every runbook follows](README.md#rules-every-runbook-follows)). This build's format set declares
-  reads of the root versions `0x8004` and `0x8005` and writes of `0x8004` alone (the read and write ranges of
+  reads of the root versions `0x8004` and `0x8005` and writes of `0x8004` alone, and the crate's `measure` build
+  declares writes of both (the read and write ranges of
   `Family::RecoveryBlock` in `failover/rollout/formats.rs`): its sealed encoder writes `0x8005` on an area admitted
   as sealed blocks, and outside the crate's test build and its `measure` build no attach of an `nvme` or `hdd` device reaches a root read.
   A mapped kind this build attaches no device of refuses where the build of the single-reach fencer reaches its
@@ -1478,7 +1479,8 @@ While the remedy is open, the operator does not:
   alone, the comparison passes a rollback to this build from a build that reads `0x8004` to `0x8005` and writes
   within that range, and refuses one from a build that declares writes of `0x8005` to a build whose declared read
   range leaves `0x8005` out; and step 1 ends a rollback, with the current artifact in place, to an earlier
-  artifact whose declared read range leaves `0x8005` out once a build that declares writes of `0x8005` has
+  artifact whose declared read range leaves `0x8005` out once a possible writer of `0x8005`, as
+  [RB-rollback](RB-rollback.md#a-possible-writer-of-the-sealed-root) defines one, has
   attached a device of the zone. A rollback that passes to this build restarts no host that owns a shard of
   `Instance` or `Attached` reach ([RB-wave](RB-wave.md) step 1's deviation): that host keeps running the other
   build with its `nvme` or `hdd` device attached, and a host that comes to run this build with such a device
