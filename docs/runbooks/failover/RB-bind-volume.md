@@ -175,7 +175,10 @@ statements, and what does not:
   one run as root, below, was on a device attached read-only, which takes no store.
 - The notices of a kept controller (step 3): the three lines are what the wrapper that holds custody writes to
   standard error (`attach_or_hold` and `hold` in `storage/device/spdk/connect.rs`), which a case of the storage
-  tests compares with the lines this runbook quotes, over the scripted native layer. 0 runs on a controller
+  tests compares with the lines this runbook quotes: it plants each of the three kept outcomes on a
+  registration, runs the wrapper over it with no attach, and reads what standard error took. Scripted attaches
+  of the storage tests reach the first two outcomes by their own refusals; none reaches the third. 0 runs on a
+  controller
   have printed one of the three lines. 0 runs have read what the kernel shows of a function behind a detach
   that returned 0: such a detach does not show that `vfio-pci` has released the function.
 - That the check reads no mapping: the check's code, which reads descriptor tables and ring listings and no
@@ -1323,7 +1326,9 @@ What the read does not see:
     does not end by itself and keeps the controller, and a controller that an attach kept is not released.
     Leave the process and the bind as they are, run no release, start no new bind, and escalate to
     `{escalation_owner}` at once, whatever
-    step 1's read had printed, with that read as recorded and the owner's lines.
+    step 1's read had printed, with that read as recorded and the owner's lines. Every other refused attach
+    of an owner behind the bind, whatever its refusal names and whatever its process printed, is released
+    only under the Rollback's rule on a refused owner attach.
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
   `--other-state-dir {other_state_dir}` for each other owner as in the bind, returns the controller to `nvme`. A
@@ -1378,11 +1383,18 @@ What the read does not see:
   a write that the error stream took need not appear in the unit's journal, and a `start-fail` run
   in the foreground has no unit and no unit journal. So a journal that holds neither line shows
   nothing.
-  A notice of a kept controller in the output of an owner's attach behind the bind, which the Deviation
-  reads by its opening words `kestrike: the refused attach kept the controller attached`, bars every
-  release as well, the first among them: a controller that an attach kept is not
-  released. Leave that process and the bind as they are, run no release, and escalate to
-  `{escalation_owner}` with the owner's lines.
+  A refused attach of an owner behind the bind bars every release as well, the first among them and each
+  retry, whatever the refusal names. A notice of a kept controller in that owner's output, which the
+  Deviation reads by its opening words `kestrike: the refused attach kept the controller attached`, is a
+  veto that no confirmation lifts: a controller that an attach kept is not released. An output with no
+  such notice, or with a line cut inside those words, clears nothing: the notice is written at most once,
+  and a failed write drops it. Behind such an output the release is run only where the owner's operator
+  confirms both, as the Deviation's item on `ExtendedReportUnsupported` asks: that the attach refused
+  ahead of its connect or returned through a path that detached the controller, and that the owner's
+  process then ended normally, by its own exit. A process that ended by a panic or a signal confirms
+  neither, and neither does a device lock that reads free. Where a notice stands, or the two are not
+  confirmed within `{bind_wait}`, leave that process and the bind as they are, run no release, and
+  escalate to `{escalation_owner}` with the owner's lines.
   A release that prints a kept staging entry's line beside its last line stands, or
   is refused, by that last line as this field reads it: the entry goes through the Deviation's item on a
   kept staging entry, and the kept line is no reason to run the release again.

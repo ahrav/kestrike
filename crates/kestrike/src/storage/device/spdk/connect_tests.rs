@@ -1324,28 +1324,25 @@ fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_i
                 written.push(notice.to_owned());
                 std::fs::remove_dir_all(&dir).unwrap();
             }
-            written.sort();
             let runbook = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../docs/runbooks/failover/RB-bind-volume.md");
             let runbook = std::fs::read_to_string(&runbook)
                 .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
-            let quoted = |whole: bool| {
-                let mut spans: Vec<&str> = runbook
+            let quoted = |whole: bool| -> Vec<&str> {
+                runbook
                     .split('`')
                     .filter(|span| span.starts_with(OPENING) && (*span != OPENING) == whole)
-                    .collect();
-                spans.sort_unstable();
-                spans
+                    .collect()
             };
             assert_eq!(
                 quoted(true),
                 written,
-                "the runbook quotes each whole notice the park writes once, and no other"
+                "the runbook quotes each whole notice the park writes once, in the order of its readings"
             );
             assert_eq!(
                 quoted(false),
                 [OPENING; 3],
-                "the two Deviation items and the Rollback each name the notices' opening words once"
+                "the runbook names the notices' opening words three times"
             );
         },
     );
