@@ -281,8 +281,9 @@ static void queue(void)
 		stop("the registers ahead of the detach, or the detach");
 	}
 	printf("queue pair refused: %d Create I/O CQ commands, %d frees of its completion ring at the "
-	       "refusal, %d behind the detach, %d while enabled or ready\n",
-	       creates, at_refusal, queue_frees, queue_frees_enabled);
+	       "refusal, %d behind the detach, %d while enabled or ready, %d admin ring frees, %d while "
+	       "enabled or ready\n",
+	       creates, at_refusal, queue_frees, queue_frees_enabled, ring_frees, frees_enabled);
 }
 
 static void refailed(void)
@@ -521,12 +522,14 @@ fn a_queue_pair_whose_submission_queue_creation_fails_keeps_its_rings_until_the_
     assert_eq!(
         ran("queue"),
         "queue pair refused: 1 Create I/O CQ commands, 0 frees of its completion ring at the \
-         refusal, 1 behind the detach, 0 while enabled or ready\n"
+         refusal, 1 behind the detach, 0 while enabled or ready, 2 admin ring frees, 0 while \
+         enabled or ready\n"
     );
 }
 
 const UNFREED: &str = "queue pair refused: 1 Create I/O CQ commands, 0 frees of its completion ring \
-                       at the refusal, 0 behind the detach, 0 while enabled or ready\n";
+                       at the refusal, 0 behind the detach, 0 while enabled or ready, 2 admin ring \
+                       frees, 2 while enabled or ready\n";
 
 #[test]
 fn a_detach_of_an_enabled_controller_frees_no_ring_of_a_queue_pair_whose_connect_failed() {
