@@ -130,7 +130,7 @@ Pull requests and pushes to `main` run, in dependency order:
    which those lanes run in the library's target by name, and the tests of
    `host`, whose `mod.rs` hands them to that target with no module that
    defines its own; and
-   `storage_unit`, which holds the tests of `storage` but those of the 35
+   `storage_unit`, which holds the tests of `storage` but those of the 36
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs, and
    whose commands the binary `kestrike-measure` runs in each measurement once
@@ -6030,10 +6030,61 @@ pull request that cites a mutation report, follow
   list, so it admits an entry added together with a new record; the reviewer
   reports a pull request that adds an entry, a removed one restored included.
 - A test that failed once in CI is run with `bash scripts/tool.sh reproduce-test`
-  before the next merge that touches the same Cargo package. Cite the run's
-  `artifact.json` path and result line in the PR. `not reproduced` covers
-  single-test isolation only. Rebuild with the failing lane's compiler and
-  environment: `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
+  before the next merge that touches the same Cargo package. Start the tool
+  from the checkout's top: its working directory is the tree it records, and
+  its record goes under `target/reproduce` of that directory unless
+  `--artifacts` names another. In the PR, cite
+  the run's result line and, from its `artifact.json`, each of these members
+  that the record holds: the `revision` with the `dirty` mark and whether
+  `untracked` is empty, the `release:` line of `toolchain.rustc`, the
+  recorded `environment`, `attempts_requested`, `lane` and the executable's
+  `sha256`. A run that ends ahead of a step leaves that step's members out,
+  as a failed build leaves out the executable's. Cite neither the record's
+  path nor a value, the result line's among them, that names the host, the
+  checkout's place or a user's directory, as `host.uname`,
+  `executable.path` and `package_root` do; a lane's own setting, such as
+  the `SPDK_PKG_CONFIG_PATH` below, is cited as set. The result line is the
+  tool's verdict: `not reproduced in N attempts` means that N attempts
+  passed, and `reproduced: reproduced on attempt K` means that the case
+  failed on attempt K. `crash` and `watchdog expiry` name an attempt that
+  ended with no judged pass or failure or ran past its bound, and each other
+  verdict says why the tool stopped; none of these shows that the case
+  failed or that it passed.
+  `not reproduced` covers
+  single-test isolation only. A count of attempts shows how rare a failure
+  the run could still miss, and this rule sets no floor for it. Where a case
+  run alone fails one attempt in 320 and each attempt fails independently of
+  the others, the tool reads `not reproduced in 20 attempts` in 94 of 100
+  such runs and `not reproduced in 1000 attempts` in 4 of 100, since
+  (319/320) to the power 20 is 0.94 and to the power 1,000 is 0.04. A rate
+  seen in a lane or under load does not carry over to attempts run alone:
+  the commit `197704152f` of this tree reports one failure in 320 runs of a
+  case under load and none in 9,600 runs of that case alone.
+  `--lane` names the run and sets nothing, so the
+  caller puts the lane's variables listed below into the run's environment.
+  A run with the plain profile reads `not reproduced` for a case that its
+  build holds and that fails under the lane's variables alone, and
+  `rejected input` for a case that only a lane's cfg compiles, as
+  `--cfg protocol_contract` and `--cfg loom` do; neither is evidence about
+  the failure. `--target` takes `lib` or an
+  integration test. A case of a binary's own unit tests, which the inventory
+  lists under a target such as `campaign`, `source_anchors` or
+  `kestrike_bind`, reads `build failure: the build exited 101` there; run it
+  by `cargo test -p NAME --bin BIN -- --exact CASE`, with BIN Cargo's name of
+  the binary, as `source-anchors` or `kestrike-bind`, and with
+  `--include-ignored` behind the case for an ignored one. Such a run is an
+  attempt only where its summary counts one case passed or failed, since a
+  filter that selects no case exits 0 too; cite its command, the count of
+  runs and each run's summary line, with the revision, whether the tree was
+  clean, the `release:` line of `rustc -vV` under the run's toolchain and the
+  lane's variables that were set, under the same bar on a host's values. The
+  command is a reproduction by hand and no recipe of a quarantine row: the
+  quarantine lane runs a `reproduce-test` recipe alone, and one that names a
+  binary's target ends in that build failure, so either turns the lane red,
+  and such a case takes no `flaky-quarantine` row until the tool builds a
+  binary's target. Set the failing lane's compiler and environment ahead of
+  either command:
+  `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
   to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults
   to `/usr/local/lib/pkgconfig`; for the workspace lane,
@@ -6088,7 +6139,22 @@ pull request that cites a mutation report, follow
   `bash scripts/tool.sh select-tests check` checks the match and the registry's
   `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
-  first-failure reference. The row's `ticket` member names the work that owns
+  first-failure reference. Its row has the class `flaky-quarantine` and
+  the five members `ticket`, `date`, `expiry`, `recipe` and `first_failure`,
+  each a nonempty string, with `date` and `expiry` written `YYYY-MM-DD` and
+  the expiry at most 90 days after the date. Its cause starts with the bytes
+  `flaky` and repeats in the source attribute, as every row's cause does. The
+  rule on the cause is a byte prefix: `flakyish` passes and `Flaky` fails. The
+  selector refuses a cause outside the rule, in `check` and in each command
+  that loads the registry, with
+  `registry row <id> is flaky-quarantine but its cause states no flakiness`,
+  which means that the cause does not start with `flaky`. A
+  case of the target `kestrike` with an `ordinary` row takes
+  a second row of the cfg `miri` with the same class and cause, since the
+  Miri build keeps the plain ignore. The second row is a quarantine row of
+  its own: it holds the five members too, and each of the two rows has its
+  gaps judged apart. The row's `ticket` member names the
+  work that owns
   the flaky test by what it delivers, in lowercase words joined by hyphens,
   and holds no tracker number or link; the pull request names the ticket.
   Review holds the row to that form and the pull request to that citation;
@@ -6100,9 +6166,16 @@ pull request that cites a mutation report, follow
   a reviewed registry edit whose pull request cites the
   still-open ticket. The validator reports a row lacking these, or expired, as
   a `policy gap`, and checks of the recipe only that its text is nonempty;
-  report a gap without blocking the pull request. The quarantine lane checks
+  report a gap without blocking the pull request.
+  [The test selector](tools.md#the-test-selector) states the gap lines that
+  `select-tests check` and a lane's `listing` or `run` write, and their
+  exits. The quarantine lane checks
   the recipe's opening words, its target and its id, and a recipe it cannot
-  use turns the lane red. The nightly
+  use turns the lane red. The lane runs a case through its `ordinary` row
+  alone. For a quarantine row of another cfg whose target and id an `ordinary`
+  quarantine row holds, as the `miri` row above, its summary line
+  `` - `<id>` (<cfg>): reproduced through its ordinary row `` means that the
+  lane starts no run for that row, and is no verdict of a run. The nightly
   quarantine job over that registry is the one repeat path for an ignored
   test.
 - The selection judge asks a host of either architecture for the same rows:

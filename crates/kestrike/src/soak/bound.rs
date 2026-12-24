@@ -8,7 +8,8 @@ use super::output::said;
 use super::store::{Hold, Locked, Opened};
 use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
+    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
+    private_canonical_outside_proc, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -444,15 +445,8 @@ fn pooled<P: Platform>(
     }
     .validate()
     .map_err(|error| format!("arena config: {error:?}"))?;
-    BufferArena::initialize(&validated, platform, budget).map_err(|failure| {
-        match failure.retained {
-            Some(mapping) => format!(
-                "arena: {:?}; arena rollback retained {mapping:?}",
-                failure.error
-            ),
-            None => format!("arena: {:?}", failure.error),
-        }
-    })
+    BufferArena::initialize(&validated, platform, budget)
+        .map_err(|failure| format!("arena: {}", failure.refusal(&validated)))
 }
 
 pub(super) fn storage(
@@ -666,23 +660,23 @@ pub fn soak_bound<W: Write>(
     // with both live, and in no-IOMMU mode that proves nothing about DMA.
     let _serving = Serving::start(bound.run);
     let mut registration = ArenaRegistration::register(&env, &arena, policy)
-        .map_err(|error| format!("registration: {error:?}"))?;
-    let metadata =
-        crate::bind::Imds::connect(60).map_err(|error| format!("instance metadata: {error}"))?;
+        .map_err(|error| format!("registration: {}", error.refusal()))?;
+    let metadata = crate::bind::Imds::connect(60).map_err(|error| unconnected(&error))?;
     // A refusal after the connect detaches the controller; one whose
     // detach SPDK refused leaves it attached with the arena registered
     // and no handle to stop it, so the process keeps custody.
-    let disk = connect::attach_or_hold(&mut registration, |registration| {
-        SpdkDisk::<crate::storage::device::Spdk>::attach_mapped(
-            &Host::system(),
-            &lock,
-            &metadata,
-            registration,
-            SPDK,
-            (limits, &nvme, Some(claim)),
-        )
-    })
-    .map_err(|error| format!("attach: {error}"))?;
+    let disk = asked(&metadata, |metadata| {
+        connect::attach_or_hold(&mut registration, |registration| {
+            SpdkDisk::<crate::storage::device::Spdk>::attach_mapped(
+                &Host::system(),
+                &lock,
+                metadata,
+                registration,
+                SPDK,
+                (limits, &nvme, Some(claim)),
+            )
+        })
+    })?;
     let (outcome, watchdog) = drive_under(
         &mut storage,
         &arena,
@@ -695,6 +689,96 @@ pub fn soak_bound<W: Write>(
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
     conclude(outcome, finished).map(|failure| failure.map(|failure| (failure, reach)))
+}
+
+const METADATA_OPTIONS: &str = "the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) and a response hop limit that reaches this process (HttpPutResponseHopLimit)";
+
+fn unconnected(error: &std::io::Error) -> String {
+    format!("instance metadata: {error}; {METADATA_OPTIONS}")
+}
+
+pub(super) struct Asked<'m> {
+    metadata: &'m dyn crate::bind::Metadata,
+    failed: std::sync::OnceLock<Unanswered>,
+}
+
+pub(super) struct Unanswered {
+    path: String,
+    status: Option<u16>,
+    unusable: bool,
+    text: String,
+}
+
+impl<'m> Asked<'m> {
+    pub(super) fn over(metadata: &'m dyn crate::bind::Metadata) -> Self {
+        Self {
+            metadata,
+            failed: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub(super) fn failed(self) -> Option<Unanswered> {
+        self.failed.into_inner()
+    }
+}
+
+impl crate::bind::Metadata for Asked<'_> {
+    fn get(&self, path: &str) -> std::io::Result<String> {
+        let got = self.metadata.get(path);
+        if let Err(error) = &got {
+            use std::io::ErrorKind::{FileTooLarge, InvalidData};
+            self.failed.get_or_init(|| Unanswered {
+                path: path.to_owned(),
+                status: crate::bind::Answered::of(error),
+                unusable: matches!(error.kind(), InvalidData | FileTooLarge),
+                text: error.to_string(),
+            });
+        }
+        got
+    }
+}
+
+/// `asked` runs `attach` over an [`Asked`] of `metadata`. When `attach` refuses, [`attach_refusal`] formats the
+/// refusal with the first metadata read that failed under `attach`.
+pub(super) fn asked<T>(
+    metadata: &dyn crate::bind::Metadata,
+    attach: impl FnOnce(&Asked<'_>) -> Result<T, crate::storage::SpdkAttachError>,
+) -> Result<T, String> {
+    let metadata = Asked::over(metadata);
+    attach(&metadata).map_err(|error| attach_refusal(&error, metadata.failed()))
+}
+
+pub(super) fn attach_refusal(
+    error: &crate::storage::SpdkAttachError,
+    failed: Option<Unanswered>,
+) -> String {
+    use crate::failover::admission::AdmissionError;
+    let line = format!("attach: {error}");
+    let crate::storage::SpdkAttachError::Authority(admission) = *error else {
+        return line;
+    };
+    let cause = match (admission, failed) {
+        (AdmissionError::Instance | AdmissionError::Az, Some(failed)) => match failed.status {
+            Some(401) => format!(
+                "the instance metadata service refused this run's session token for {} ({}), as it does for an expired session; run again, and {METADATA_OPTIONS}",
+                failed.path, failed.text
+            ),
+            Some(_) => format!(
+                "the instance metadata service answered the read of {} with an error ({}); {METADATA_OPTIONS}",
+                failed.path, failed.text
+            ),
+            None if failed.unusable => format!(
+                "the instance metadata service's answer for {} is one the soak cannot read ({}); {METADATA_OPTIONS}",
+                failed.path, failed.text
+            ),
+            None => format!(
+                "no answer from the instance metadata service for {} ({}); {METADATA_OPTIONS}",
+                failed.path, failed.text
+            ),
+        },
+        (admission, _) => crate::bind::state_file_cause(admission),
+    };
+    format!("{line}\nkestrike-soak: attach: {cause}")
 }
 
 /// Maps a [`soak_bound`] outcome to an exit status and optional diagnostic: 0 for a pass, 1 for a failure, and 2
@@ -781,7 +865,7 @@ pub(super) fn receipted<W>(
     }
     let receipt = receipt(&locked)?;
     let held = locked.into_store();
-    let Recorded { nvme, .. } = current(host, read?)?;
+    let Recorded { nvme, .. } = current(host, lock.state_dir(), read?)?;
     Ok((receipt, held_store(host, lock, held, nvme)?))
 }
 
@@ -874,7 +958,8 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     let refused = |error: &dyn std::fmt::Debug| match unread(named) {
         Err(unread) => format!("state directory: {}: {unread}", named.display()),
         Ok(()) => format!(
-            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs: {error:?}"
+            "state directory: {}: {error:?}",
+            crate::bind::STATE_DIRECTORY_RULE
         ),
     };
     let owner = std::fs::metadata("/proc/self")
@@ -950,7 +1035,7 @@ pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String
     let recorded = lock
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"))?;
-    current(host, recorded)
+    current(host, lock.state_dir(), recorded)
 }
 
 /// `current` returns a `Recorded` containing the NVMe binding only when the recorded instance and boot match the
@@ -962,11 +1047,35 @@ pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String
 /// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's mount
 /// table cannot be read or checked. Otherwise the instance or boot differs from the recorded value, or the
 /// mappings lack an NVMe binding.
-fn current(host: &Host, recorded: Mappings) -> Result<Recorded, String> {
+/// For a record from another boot, the error's second line names the release of `state_dir`.
+fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded, String> {
     let (instance, boot) = host.shown_instance_and_boot().ok_or("instance and boot")?;
     recorded
         .check_current(&instance, &boot)
-        .map_err(|error| format!("mappings: {error:?}"))?;
+        .map_err(|error| match error {
+            MappingsError::Boot => {
+                let release = match shell_word(state_dir) {
+                    Some(dir) => format!("kestrike-bind --release --state-dir {dir}"),
+                    None => "kestrike-bind --release with --state-dir naming the directory of \
+                             KESTRIKE_MAPPINGS"
+                        .to_owned(),
+                };
+                format!(
+                    "mappings: Boot\nkestrike-soak: remedy: the record is of an earlier boot of \
+                     this instance; a release clears such a record where each device it names is \
+                     on its kernel driver, and restores the devices of a record of this boot \
+                     instead, so keep every other bind, release and client start off the \
+                     directory from this line until the release has returned; where a bind or a \
+                     release has run there since this line, or that hold cannot be kept, release \
+                     nothing and escalate with this output to the owner of the host's bindings; \
+                     where the release prints cleared the record of the earlier boot, run the \
+                     bind again and then the soak, and where it prints anything else, run no \
+                     bind and escalate with its output; the release, to which each other owner's \
+                     state directory on this host is added as --other-state-dir: {release}"
+                )
+            }
+            error => format!("mappings: {error:?}"),
+        })?;
     let nvme = recorded.nvme.ok_or("the mappings record no volume")?;
     Ok(Recorded {
         instance: recorded.instance,
@@ -1124,7 +1233,23 @@ pub(super) fn shape_admitted<P: Platform, D: Disk>(
 ) -> Result<(), String> {
     SHAPE
         .admit(storage, arena, disk, SHAPE.table_depth)
-        .map_err(|refusal| format!("attach shape: {refusal:?} of {SHAPE:?}"))
+        .map_err(shape_refusal)
+}
+
+const SHAPE_ACT: &str = "no input of the soak changes the shape, so stop soaking this volume, since each run spends an attempt of its soak store, keep this line and escalate";
+
+pub(super) fn shape_refusal(refusal: crate::storage::device::ShapeRefusal) -> String {
+    use crate::storage::device::{ShapeRefusal, TableError};
+    let words = match refusal {
+        ShapeRefusal::Table(TableError::DepthExceedsDevice { depth, queue_depth }) => format!(
+            "the driver's effective queue takes {queue_depth} commands, fewer than the shape's {depth}; "
+        ),
+        ShapeRefusal::Transfer { granted, buffer } => format!(
+            "the driver's largest usable transfer of {granted} bytes is below the shape's buffer of {buffer} bytes; "
+        ),
+        ShapeRefusal::Departs { .. } | ShapeRefusal::Table(_) => String::new(),
+    };
+    format!("attach shape: {words}{refusal:?} of {SHAPE:?}; {SHAPE_ACT}")
 }
 
 /// `Volume::attach` receives the same `SHAPE.table_depth` that [`shape_admitted`] checks.
@@ -1424,5 +1549,260 @@ mod operator_input_tests {
                 "{name}={value}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod attach_refusal_tests {
+    use std::io;
+
+    use super::{Asked, METADATA_OPTIONS, asked, attach_refusal, unconnected};
+    use crate::bind::{Answered, Metadata};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::assignment::AssignmentError;
+    use crate::storage::SpdkAttachError;
+
+    struct Service(fn() -> io::Result<String>);
+
+    impl Metadata for Service {
+        fn get(&self, _: &str) -> io::Result<String> {
+            (self.0)()
+        }
+    }
+
+    fn refused(admission: AdmissionError, service: &Service) -> String {
+        asked(service, |metadata| {
+            let _ = metadata.get("instance-id");
+            Err::<(), _>(SpdkAttachError::Authority(admission))
+        })
+        .unwrap_err()
+    }
+
+    struct By<'e>(&'e (dyn Fn() -> io::Error + Sync));
+
+    impl Metadata for By<'_> {
+        fn get(&self, _: &str) -> io::Result<String> {
+            Err((self.0)())
+        }
+    }
+
+    struct ByPath;
+
+    impl Metadata for ByPath {
+        fn get(&self, path: &str) -> io::Result<String> {
+            match path {
+                "instance-id" => Err(io::ErrorKind::TimedOut.into()),
+                "placement/availability-zone" => {
+                    Err(io::Error::new(io::ErrorKind::InvalidData, Answered(401)))
+                }
+                _ => Ok("answered".to_owned()),
+            }
+        }
+    }
+
+    #[test]
+    fn the_attach_line_stands_and_a_cause_line_names_the_state_file_at_fault() {
+        use crate::failover::record::RecordError;
+        let answered = Service(|| Ok("i-0123456789abcdef0".to_owned()));
+        let silent = Service(|| Err(io::ErrorKind::TimedOut.into()));
+        for (admission, cause) in [
+            (
+                AdmissionError::HostKey,
+                "host.key, the key that verifies the assignment, is absent or is no private 32-byte file of this user",
+            ),
+            (
+                AdmissionError::Assignment(AssignmentError::Length),
+                "assignment, signed by host.key for this instance, volume and attachment, is absent, unreadable, of another length than an assignment's, or no private file of this user",
+            ),
+            (
+                AdmissionError::Assignment(AssignmentError::Version),
+                "assignment holds a version this binary does not read",
+            ),
+            (
+                AdmissionError::Assignment(AssignmentError::Tag),
+                "assignment's tag does not verify under host.key: the two files are not of one signing, or one of them changed",
+            ),
+            (
+                AdmissionError::Assignment(AssignmentError::Field),
+                "assignment holds a field this binary refuses",
+            ),
+            (
+                AdmissionError::Record,
+                "authority, this attachment's local record, is absent from the state directory",
+            ),
+            (
+                AdmissionError::Key,
+                "authority holds another key incarnation than the assignment names for this attachment",
+            ),
+            (
+                AdmissionError::RecordCodec(RecordError::Torn),
+                "authority, this attachment's local record, or an authority-refused record beside it, is no private file of this user, cannot be read or does not decode",
+            ),
+            (
+                AdmissionError::Binding,
+                "authority, an authority-refused record beside it, or mappings names another instance, volume, attachment, boot or device entry than the assignment, this host and the connect's own read",
+            ),
+            (
+                AdmissionError::Volume,
+                "mappings cannot be read, holds no NVMe mapping, or names another volume than the assignment",
+            ),
+            (
+                AdmissionError::Unattached,
+                "mappings records a device whose kind, identity, namespace or geometry the driver does not attach",
+            ),
+            (
+                AdmissionError::Retained,
+                "an authority-refused record of this attachment and key incarnation stands in the state directory",
+            ),
+            (
+                AdmissionError::AttemptConsumed,
+                "the shard record counts an attempt of this attachment (E above 0), so the fresh path writes no authority",
+            ),
+            (
+                AdmissionError::DurableWrite,
+                "authority could not be written and synced in the state directory",
+            ),
+            (
+                AdmissionError::StateDirectory,
+                "the state directory was not shown to meet its rule: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs",
+            ),
+            (
+                AdmissionError::OverflowUser,
+                "the kernel's overflow user ID (/proc/sys/kernel/overflowuid) could not be read, so no owner of the state directory can be judged",
+            ),
+            (
+                AdmissionError::Instance,
+                "the host's own instance and boot IDs could not be read, or the host, the instance metadata service and the assignment name different instances",
+            ),
+            (
+                AdmissionError::Az,
+                "the instance metadata service's availability zone is no zone name, or is another zone than the assignment names",
+            ),
+            (
+                AdmissionError::DeleteOnTermination,
+                "assignment's delete-on-termination setting disagrees with the attachment's reach",
+            ),
+            (
+                AdmissionError::Entropy,
+                "no host ID could be drawn for authority",
+            ),
+        ] {
+            let error = SpdkAttachError::Authority(admission);
+            let line = format!("attach: {error}\nkestrike-soak: attach: {cause}");
+            assert_eq!(refused(admission, &answered), line, "{admission:?}");
+            if !matches!(admission, AdmissionError::Instance | AdmissionError::Az) {
+                assert_eq!(
+                    refused(admission, &silent),
+                    line,
+                    "{admission:?} behind a metadata read with no answer"
+                );
+            }
+        }
+        let other = SpdkAttachError::Mappings;
+        assert_eq!(attach_refusal(&other, None), format!("attach: {other}"));
+    }
+
+    #[test]
+    fn an_unanswered_metadata_read_an_expired_session_and_another_instance_each_name_their_cause() {
+        assert_eq!(
+            METADATA_OPTIONS,
+            "the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) \
+             and a response hop limit that reaches this process (HttpPutResponseHopLimit)"
+        );
+        let error = SpdkAttachError::Authority(AdmissionError::Instance);
+        let silent = Service(|| Err(io::ErrorKind::TimedOut.into()));
+        assert_eq!(
+            refused(AdmissionError::Instance, &silent),
+            format!(
+                "attach: {error}\nkestrike-soak: attach: no answer from the instance metadata service for instance-id ({}); {METADATA_OPTIONS}",
+                io::Error::from(io::ErrorKind::TimedOut)
+            )
+        );
+        let expired = Service(|| Err(io::Error::new(io::ErrorKind::InvalidData, Answered(401))));
+        assert_eq!(
+            refused(AdmissionError::Instance, &expired),
+            format!(
+                "attach: {error}\nkestrike-soak: attach: the instance metadata service refused this run's session token for instance-id (the instance metadata service answered status 401), as it does for an expired session; run again, and {METADATA_OPTIONS}"
+            )
+        );
+        let another = Service(|| Ok("i-0fedcba9876543210".to_owned()));
+        assert_eq!(
+            refused(AdmissionError::Instance, &another),
+            format!(
+                "attach: {error}\nkestrike-soak: attach: the host's own instance and boot IDs could not be read, or the host, the instance metadata service and the assignment name different instances"
+            )
+        );
+        let az = SpdkAttachError::Authority(AdmissionError::Az);
+        assert_eq!(
+            refused(AdmissionError::Az, &silent),
+            format!(
+                "attach: {az}\nkestrike-soak: attach: no answer from the instance metadata service for instance-id ({}); {METADATA_OPTIONS}",
+                io::Error::from(io::ErrorKind::TimedOut)
+            )
+        );
+        let failing = Service(|| Err(io::Error::new(io::ErrorKind::InvalidData, Answered(500))));
+        assert_eq!(
+            refused(AdmissionError::Instance, &failing),
+            format!(
+                "attach: {error}\nkestrike-soak: attach: the instance metadata service answered the read of instance-id with an error (the instance metadata service answered status 500); {METADATA_OPTIONS}"
+            )
+        );
+        for (kind, answered, words) in [
+            (
+                io::ErrorKind::NotFound,
+                Some(404),
+                "the instance metadata service answered the read of instance-id with an error",
+            ),
+            (
+                io::ErrorKind::InvalidData,
+                None,
+                "the instance metadata service's answer for instance-id is one the soak cannot read",
+            ),
+            (
+                io::ErrorKind::FileTooLarge,
+                None,
+                "the instance metadata service's answer for instance-id is one the soak cannot read",
+            ),
+            (
+                io::ErrorKind::ConnectionRefused,
+                None,
+                "no answer from the instance metadata service for instance-id",
+            ),
+        ] {
+            let error = || match answered {
+                Some(status) => io::Error::new(kind, Answered(status)),
+                None => io::Error::from(kind),
+            };
+            let refused = asked(&By(&error), |metadata| {
+                let _ = metadata.get("instance-id");
+                Err::<(), _>(SpdkAttachError::Authority(AdmissionError::Instance))
+            });
+            let line = format!("{words} ({}); {METADATA_OPTIONS}", error());
+            assert!(refused.unwrap_err().ends_with(&line), "{line}");
+            assert_eq!(
+                unconnected(&error()),
+                format!("instance metadata: {}; {METADATA_OPTIONS}", error())
+            );
+        }
+        let first = Asked::over(&ByPath);
+        let replies = ["instance-id", "placement/availability-zone", "mac"]
+            .map(|path| first.get(path).map_err(|error| error.kind()));
+        assert_eq!(
+            replies,
+            [
+                Err(io::ErrorKind::TimedOut),
+                Err(io::ErrorKind::InvalidData),
+                Ok("answered".to_owned())
+            ],
+            "two reads fail, then one answers, each reply as the service gave it"
+        );
+        assert_eq!(
+            attach_refusal(&az, first.failed()),
+            format!(
+                "attach: {az}\nkestrike-soak: attach: no answer from the instance metadata service for instance-id ({}); {METADATA_OPTIONS}",
+                io::Error::from(io::ErrorKind::TimedOut)
+            ),
+            "the cause names the first read that failed"
+        );
     }
 }
