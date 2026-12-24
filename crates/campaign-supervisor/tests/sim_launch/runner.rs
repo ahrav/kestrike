@@ -214,6 +214,10 @@ const CASES: &[(&str, fn())] = &[
         capabilities_list_the_verified_worker_contract,
     ),
     (
+        "capabilities_refuse_the_first_profile_a_sweep_cannot_freeze",
+        capabilities_refuse_the_first_profile_a_sweep_cannot_freeze,
+    ),
+    (
         "fresh_replay_preserves_the_frozen_failure",
         fresh_replay_preserves_the_frozen_failure,
     ),

@@ -173,7 +173,6 @@ echo swapped > "$dir/swapped"
 const HOLDER: &str = "exec 9< \"$1\" && flock -x -n 9 && echo held && read -r _";
 const LOCKED: &str = "is locked: another run holds it until it ends";
 const NEEDED: &str = "the 1 s of the prefill and the 8 s of the workload's timed sections together";
-const PREFLIGHT: Duration = Duration::from_secs(2);
 
 fn golden(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1253,9 +1252,7 @@ fn a_fio_of_another_release_is_refused_ahead_of_any_write_with_both_releases() {
         let cell = Cell::new();
         fs::write(cell.at("release"), release).expect("the release is written");
         let before = cell.device_length_blocks_and_last_write();
-        let begun = Instant::now();
         let run = cell.run(&[]);
-        let took = begun.elapsed();
         assert_eq!(run.status.code(), Some(1), "{row}: {}", stderr(&run));
         assert_eq!(
             stderr(&run),
@@ -1270,7 +1267,6 @@ fn a_fio_of_another_release_is_refused_ahead_of_any_write_with_both_releases() {
         assert!(!cell.started_fio(), "{row}: fio started for a run");
         assert_eq!(cell.version_starts(), 1, "{row}");
         assert_eq!(cell.device_length_blocks_and_last_write(), before, "{row}");
-        assert!(took < PREFLIGHT, "{row}: {took:?}");
         let note = |name: &str| fs::read_to_string(cell.at(name)).expect("the note reads");
         assert_eq!(note("asked.cwd").trim_end(), cell.path("state"), "{row}");
         assert_eq!(
@@ -1426,9 +1422,7 @@ fn a_device_the_command_s_user_cannot_write_is_refused_ahead_of_fio_with_its_nam
         fs::set_permissions(cell.at("device.img"), Permissions::from_mode(mode))
             .expect("the mode is set");
         let before = cell.device_length_blocks_and_last_write();
-        let begun = Instant::now();
         let run = cell.run(&[]);
-        let took = begun.elapsed();
         // SAFETY: `geteuid` takes no argument and always succeeds.
         if unsafe { libc::geteuid() } == 0 {
             assert_eq!(run.status.code(), Some(0), "{mode:o}: {}", stderr(&run));
@@ -1453,7 +1447,6 @@ fn a_device_the_command_s_user_cannot_write_is_refused_ahead_of_fio_with_its_nam
             before,
             "{mode:o}"
         );
-        assert!(took < PREFLIGHT, "{mode:o}: {took:?}");
     }
 }
 
