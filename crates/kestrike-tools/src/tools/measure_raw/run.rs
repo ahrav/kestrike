@@ -5,7 +5,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -58,6 +58,9 @@ const ASKED: Patience = Patience {
 const SHOWN_MAX_BYTES: usize = 64;
 /// The admission counts one second of prefill for each `PREFILL_GIB_PER_S` GiB of the span.
 pub(super) const PREFILL_GIB_PER_S: u64 = 4;
+const SYS: &str = "/sys";
+pub(super) const THROUGH: &str = "write through";
+const REPORT_MAX_BYTES: u64 = 64;
 
 pub(super) const USAGE: &str = "usage: measure-raw
 One raw-mode measure of a cell: the steps of measure-judge fio-run, then the judgement of
@@ -126,7 +129,13 @@ run meets as a refusal ahead of the device's open and of every start of fio, and
 empty; opens the device for reading and writing,
 the access fio's prefill takes, with no byte written, requires the opened file to be a block
 device or a regular file, closes it, and refuses a device that does not open so, with the
-device's name, that access and the error of the open; starts the
+device's name, that access and the error of the open; where the workload's rates.raw_flush is
+false and the opened file is a block device, reads the device's write-cache report,
+queue/write_cache below /sys/dev/block/<major>:<minor>, the whole disk's for a partition, and
+refuses a report that is anything but the one line write through, with the report's path and
+what it holds or the error of its read: such a run flushes no write, so it times durable
+writes only on a device with no volatile write cache. A regular file is asked for no report;
+starts the
 fio program with the one word --version, the null device as standard input and the state
 directory it holds as the working directory, waits up to 10
 seconds for its exit 0, and refuses a program whose standard output is anything but the one
@@ -673,7 +682,7 @@ fn standing(inputs: &Inputs) -> Result<(), String> {
     }
 }
 
-fn writable(device: &str) -> Result<(), String> {
+fn writable(device: &str, flushed: bool, sys: &Path) -> Result<(), String> {
     let opened = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -685,13 +694,60 @@ fn writable(device: &str) -> Result<(), String> {
              fio's prefill takes: {error}"
         )
     })?;
-    let kind = held
+    let status = held
         .metadata()
-        .map_err(|error| format!("KESTRIKE_CELL_DEVICE {device:?}: {error}"))?
-        .file_type();
-    match kind.is_file() || kind.is_block_device() {
+        .map_err(|error| format!("KESTRIKE_CELL_DEVICE {device:?}: {error}"))?;
+    let kind = status.file_type();
+    match (kind.is_file(), kind.is_block_device()) {
+        (true, _) => Ok(()),
+        (_, true) if flushed => Ok(()),
+        (_, true) => unflushed(sys, device, status.rdev()),
+        _ => Err(unfit(device)),
+    }
+}
+
+/// When `rates.raw_flush` is false, admission accepts a block device for durable-write timing
+/// only if its write-cache report contains exactly `write through\n`. The report is
+/// `queue/write_cache` of the device's directory below `sys`, or of the whole disk's directory
+/// for a partition.
+///
+/// # Errors
+///
+/// Errors name `device` and the path checked. A failed partition check or report read includes
+/// the I/O error; a cache-mode mismatch includes the text read from the report.
+pub(super) fn unflushed(sys: &Path, device: &str, rdev: u64) -> Result<(), String> {
+    let node = sys.join(format!(
+        "dev/block/{}:{}",
+        libc::major(rdev),
+        libc::minor(rdev)
+    ));
+    let needs = format!(
+        "rates.raw_flush of the workload is false, and a run that flushes no write times \
+         durable writes only where that report reads {THROUGH:?}"
+    );
+    let unread = |path: &Path, error: io::Error| {
+        format!(
+            "KESTRIKE_CELL_DEVICE {device:?}: its write-cache report {path:?} does not read: \
+             {error}; {needs}"
+        )
+    };
+    let part = node.join("partition");
+    let disk = match part.try_exists() {
+        Ok(true) => node.join(".."),
+        Ok(false) => node,
+        Err(error) => return Err(unread(&part, error)),
+    };
+    let report = disk.join("queue/write_cache");
+    let mut held = String::new();
+    File::open(&report)
+        .and_then(|file| file.take(REPORT_MAX_BYTES).read_to_string(&mut held))
+        .map_err(|error| unread(&report, error))?;
+    match held.strip_suffix('\n') == Some(THROUGH) {
         true => Ok(()),
-        false => Err(unfit(device)),
+        false => Err(format!(
+            "KESTRIKE_CELL_DEVICE {device:?}: its write-cache report {report:?} holds {held:?}; \
+             {needs}"
+        )),
     }
 }
 
@@ -921,7 +977,7 @@ fn surveyed(
         None => (None, fio::MEASURES.to_vec()),
     };
     let locked = Locked::of(Path::new(inputs.state()))?;
-    writable(inputs.device())?;
+    writable(inputs.device(), read.raw_flush(), Path::new(SYS))?;
     released(inputs.fio(), &locked.home(), watch, asking)?;
     let top = std::path::absolute(top)
         .map_err(|error| format!("the top {top:?} gives no absolute path: {error}"))?;

@@ -3664,6 +3664,25 @@ the change's own branch is such a commit once it holds the cited files' change, 
 `main`'s history where the change lands as a merge commit, as the decision under "Landing" in
 `docs/DECISIONS.md` has it.
 
+## The tool workload-inputs
+
+```sh
+bash scripts/tool.sh workload-inputs verification/measurement/targets/workload-<kind>.json
+```
+
+The tool checks each row of a workload file's `inputs` against the checkout it is started for: the
+SHA-256 of the file at the row's `path` against the row's `sha256`. It prints nothing and exits 0
+where every row holds, prints one line for each row whose file holds another digest or is absent
+and exits 1, and exits 2 with one line on standard error for a usage fault, a workload file or a
+row it refuses and a file whose read fails. Its usage text, which it prints for any count of
+arguments but one, states the form of a row, the two lines and the bounds.
+
+A seal takes its rows at the commit it is made from, so the check belongs to that commit: start the
+tool in a checkout of it. Between two seals a change to a file that a row names leaves that row off
+its file until the rows are stated again, and no lane and no hook row starts the tool. The cases
+of `tools::workload_inputs::tests` and of `workload_inputs` in the test target `tools` run it over
+trees they make, and none runs it over the checkout's own workload files.
+
 ## The tool cargo-config
 
 ```sh
