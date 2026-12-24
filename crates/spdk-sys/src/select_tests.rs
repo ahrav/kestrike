@@ -914,7 +914,8 @@ fn within<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
 /// then exchanged for a link to the foreign tree's, and the open beneath the held directory gives
 /// no file, where an open of the resolved path by its name reads the foreign record. With `share`
 /// back the open gives the prefix's record. The record's own name exchanged for a link to the
-/// foreign record, for a FIFO and for a directory gives no file, the FIFO without a wait, and a
+/// foreign record, for a FIFO and for a directory gives no file, the FIFO without a wait, and
+/// with no byte taken of a text that a keeper holds in it; a
 /// place that holds `..` or opens at the root gives none. The prefix itself then moves to another
 /// name and a link to the foreign tree takes its name: the open beneath the held directory still
 /// gives the prefix's record, where an open by name reads the foreign one, the record resolved
@@ -974,6 +975,24 @@ fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_r
     let opened =
         within(move || Held::open(&root).is_some_and(|held| held.beneath(&place).is_some()));
     assert!(!opened, "a FIFO at the name");
+    // A keeper then holds the FIFO open for reading and writing with a record's text in it: the
+    // open beneath the held directory finds a writer and bytes to read, refuses the FIFO by its
+    // type and takes no byte, so the keeper reads the whole text back.
+    let payload = std::format!("Patches: {FOREIGN}\n");
+    let mut keeper = std::fs::File::options();
+    keeper.read(true).write(true);
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut keeper, 0o4000);
+    let mut keeper = keeper.open(&record).unwrap();
+    std::io::Write::write_all(&mut keeper, payload.as_bytes()).unwrap();
+    let (root, place) = (prefix.clone(), below.clone());
+    let opened =
+        within(move || Held::open(&root).is_some_and(|held| held.beneath(&place).is_some()));
+    assert!(!opened, "a FIFO that holds a record's text");
+    let mut unread = std::vec![0; payload.len() + 1];
+    let stands = std::io::Read::read(&mut keeper, &mut unread).ok();
+    assert_eq!(stands, Some(payload.len()), "the FIFO's text stays unread");
+    assert_eq!(&unread[..payload.len()], payload.as_bytes());
+    drop(keeper);
     std::fs::remove_file(&record).unwrap();
     std::fs::create_dir(&record).unwrap();
     assert!(held.beneath(&below).is_none(), "a directory at the name");
