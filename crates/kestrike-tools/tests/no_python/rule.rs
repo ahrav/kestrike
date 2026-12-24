@@ -1624,6 +1624,24 @@ fn started(constant: &str, values: [&str; 2], text: &str, name: &str) -> (String
     started_under("$($use:ident),*", constant, values, text, name)
 }
 
+/// A macro's parameter ahead of `as` brings no name behind the start of the first
+/// repetition of its `use`, and ahead of that start it brings its word, as in a `use` with
+/// no repetition. The two imports hold the same members in either order, beside a constant
+/// of the parameter's name that names the interpreter. The one whose rename stands ahead of
+/// the repetition draws the line of its start, written by hand: a reader that takes no such
+/// rename of a `use` that holds a repetition passes it. The other draws none.
+#[test]
+fn a_parameter_ahead_of_as_brings_its_word_ahead_of_the_first_repetition_of_its_use() {
+    let matcher = "$PROGRAM:ident, $($extra:ident),*";
+    let values = ["python3", "git"];
+    let ahead = "use crate::bins::{$PROGRAM as TOOL, $($extra),*};";
+    let (source, start) = started_under(matcher, "PROGRAM", values, ahead, "TOOL");
+    assert_eq!(launched(&source), [start]);
+    let behind = "use crate::bins::{$($extra),*, $PROGRAM as TOOL};";
+    let (source, _) = started_under(matcher, "PROGRAM", values, behind, "TOOL");
+    assert_eq!(launched(&source), [] as [&str; 0]);
+}
+
 /// A `*` in the path of a `use` brings every name of a module and spells none, so inside a
 /// repetition it leaves no word to end the path, as it leaves none outside one. In the
 /// first import the repetition holds the `*` alone and stands once or more, so the import

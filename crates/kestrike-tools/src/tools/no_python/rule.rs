@@ -656,7 +656,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   with `as` counts as the name it was brought from, also where the path of the `use` holds
 ///   a repetition of a macro's text, `$(..)` with a separator of one piece that is no
 ///   bracket, of `::` or none, and its mark: a rename inside it or behind it counts where the
-///   source spells the name it brings, and a macro's parameter ahead of `as` brings none.
+///   source spells the name it brings, and a macro's parameter ahead of `as` brings none
+///   behind the start of the first repetition of its `use`. Ahead of that start it brings
+///   its word, as in a `use` with no repetition.
 ///   Behind a repetition's mark, and as the first piece of a repetition, `as` renames each
 ///   word that may end the path there as the source spells it. The first piece of a
 ///   repetition reads the words that may end the path ahead of the repetition; a word, `::`,
@@ -850,8 +852,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                         // parameter `$use` are pieces of this import as any other name and
                         // parameter.
                         (Piece::Word(b"use"), ..) if keyword(read) => break,
-                        // In a `use` with a repetition, a parameter ahead of `as` names no
-                        // name that the source brings.
+                        // Behind the start of the first repetition of its `use`, a parameter
+                        // ahead of `as` names no name that the source brings.
                         (Piece::Word(b"as"), Some(Piece::Word(from)), Some(Piece::Word(to))) => {
                             if !(repeated && mark(read - 2, b'$')) {
                                 kept(&mut renamed, (from, to), &mut room)?;
