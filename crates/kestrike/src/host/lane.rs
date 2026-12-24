@@ -124,8 +124,8 @@ pub enum Job {
     /// ENDED-GRANTS-NOTHING: the job reads the volume record of `read`'s active volume after the shard read whose
     /// version the write conditions on, and issues the write only when that record enrolls a pair for `target`'s live
     /// attach. A target whose entry reads ended, gone or unenrolled refuses `Stale(Target)`, and a failed read returns
-    /// its error, each with no write. The volume read and the shard write are two requests: an attach end that commits
-    /// between them is the outcome the target's own restart checks read.
+    /// its error. Each error ends the job before the shard write. An attach end can commit between the volume read and
+    /// the shard write.
     ///
     /// HOLD-UNDER-NAMED-SHARD (`failover::flip`): a shard's step acts on no volume that another shard's record
     /// owns, so the job judges the volume record that read returned under `read` by [`volume_state`] and refuses
@@ -386,9 +386,11 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 true => Ok(()),
                 false => (client.read::<VolumeRecord>(Key::Volume(read.value().active))).and_then(
                     |volume| {
-                        let foreign = volume_state(read.value(), volume.value())
-                            == Err(VolumeMismatch::ForeignShard);
-                        (!foreign && volume.value().enrolled(target).is_some())
+                        let (held, owner) = (volume.value(), read.value().owner);
+                        let foreign =
+                            volume_state(read.value(), held) == Err(VolumeMismatch::ForeignShard);
+                        let deposing = held.ended(owner) && held.deposed(owner).is_none();
+                        (!foreign && held.enrolled(target).is_some() && !deposing)
                             .then_some(())
                             .ok_or(StoreError::Stale(Stale::Target))
                     },
