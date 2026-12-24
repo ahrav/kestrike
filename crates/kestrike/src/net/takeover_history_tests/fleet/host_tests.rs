@@ -16016,39 +16016,6 @@ fn a_background_get_that_drops_behind_an_admitted_start_joins_the_history_at_its
 }
 
 #[test]
-fn a_sweep_get_its_owner_answers_missing_counts_a_miss_behind_a_refused_frame_of_its_client() {
-    use super::super::{Answer, Event};
-    use crate::net::fetch::Decider;
-    let (at, n) = (1, 6);
-    let config = Config::lost_alone(10);
-    let mut met = false;
-    let ran = settled_fleet(&config, |fleet, live, _| {
-        let serving = live[at].as_mut().expect("the boot tenure");
-        let flight = flight_to(fleet, serving, (at, n), Purpose::Sweep);
-        serving.unrouted += 1;
-        let (missed, swept) = (fleet.swept_missing, fleet.swept);
-        land_by_hand(fleet, flight, (Fetched::Missing, Decider::Owner));
-        assert_eq!((fleet.swept_missing, fleet.swept), (missed + 1, swept));
-        let miss = matches!(
-            fleet.cells[at].world.events.last(),
-            Some(Event::Read {
-                high_water,
-                answer: Answer::Missing,
-                ..
-            }) if *high_water == Some(serving.tenure)
-        );
-        assert!(
-            miss,
-            "the owner's miss joins accepted under the tenure's route"
-        );
-        met = true;
-        Ok(())
-    });
-    ran.expect("a run inside the limits");
-    assert!(met, "the GET settled");
-}
-
-#[test]
 fn a_background_get_whose_client_holds_its_outcome_at_the_drop_settles_by_that_outcome() {
     use super::super::{Answer, Event, content, first};
     use super::oracles::{Admission, Admitted};
@@ -16342,6 +16309,225 @@ fn a_get_in_flight_is_read_through_each_round_of_a_driver_that_steps_its_cell() 
     });
     ran.expect("a run inside the limits");
     assert!(met, "the GET settled");
+}
+
+#[test]
+fn a_sweep_get_its_owner_answers_missing_counts_a_miss_behind_another_gets_refused_reply() {
+    use super::super::{Answer, Event, hold_replies};
+    use crate::net::client::NO_ROUTE_CHECK;
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let (other, n) = (6, 1);
+    let mut met = false;
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        assert!(
+            fleet.cells[AT].invalidated.contains(&n),
+            "premise: an acknowledged INVALIDATE covers the object"
+        );
+        let later = fleet.cells[AT].world.outrank();
+        fleet.turn(live);
+        let check_routes = |checked: bool| NO_ROUTE_CHECK.with(|plant| plant.set(!checked));
+        check_routes(false);
+        for asked in [other, n] {
+            fleet.send(live, AT, asked, Purpose::Sweep);
+        }
+        let serving = live[AT].as_mut().expect("the boot tenure");
+        serving.step();
+        let world = &mut fleet.cells[AT].world;
+        for flight in &mut fleet.flights {
+            assert_eq!(serving.observe(world, &mut flight.get), None);
+        }
+        for _ in 0..8 {
+            serving.step_without_client();
+        }
+        let wire = serving.client.get_wire(fleet.flights[1].get.id);
+        let (queued, miss) = hold_replies(serving, |_, request| Some(request) == wire);
+        let refusable = queued.len() - miss.len();
+        assert!(
+            miss.len() == 1 && refusable > 0,
+            "premise: each GET's reply waits on the link: {queued:?}"
+        );
+        let refused = serving.unrouted;
+        check_routes(true);
+        serving.poll_client();
+        check_routes(false);
+        assert_eq!(
+            (serving.unrouted - refused) as usize,
+            refusable,
+            "premise: the route refused each frame of the first GET's reply"
+        );
+        for flight in &mut fleet.flights {
+            let ended = serving.observe(world, &mut flight.get);
+            assert_eq!(ended, None, "premise: the refusal ended neither GET");
+        }
+        serving.client.cancel(fleet.flights[0].get.id);
+        serving.net.borrow_mut().inject(0, &miss[0]);
+        let (missed, swept) = (fleet.swept_missing, fleet.swept);
+        fleet.turn(live);
+        check_routes(true);
+        assert!(fleet.flights.is_empty(), "the turn settled both GETs");
+        assert_eq!((fleet.swept_missing, fleet.swept), (missed + 1, swept));
+        let mut joined = fleet.cells[AT].world.events.iter().rev();
+        let answered = joined.find_map(|event| match event {
+            Event::Read {
+                n: of,
+                high_water,
+                answer,
+                ..
+            } if *of == n => Some((*high_water, matches!(answer, Answer::Missing))),
+            _ => None,
+        });
+        assert_eq!(
+            answered,
+            Some((Some(later), true)),
+            "the owner's miss joins under the route its client took it"
+        );
+        met = true;
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    assert!(met, "both GETs settled");
+    let below = "a client accepted a response tagged below its high-water";
+    assert_eq!(
+        report.evidence.retention[AT].judged,
+        Judged::Violated(below)
+    );
+}
+
+#[test]
+fn a_get_whose_client_holds_a_cut_at_the_drop_settles_by_it_with_the_page_counts_of_its_send() {
+    use super::super::{Answer, Event, content, first};
+    use super::oracles::{Admission, Admitted};
+    use crate::failover::serving::{Cause, Event as Authority};
+    use crate::net::frame::Status;
+    const AT: usize = 1;
+    let config = Config::large(1);
+    let n = 6;
+    let whole = content(n, first(n));
+    let mut met = false;
+    let ran = settled_fleet(&config, |fleet, live, _| {
+        fleet.admissions.clear();
+        let pages = fleet.page_counts(AT);
+        fleet.send(live, AT, n, Purpose::Background);
+        let [flight] = fleet.flights.as_mut_slice() else {
+            panic!("premise: the one GET in flight");
+        };
+        let world = &mut fleet.cells[AT].world;
+        let serving = live[AT].as_mut().expect("the boot tenure");
+        let tenure = serving.tenure;
+        for _ in 0..2 {
+            serving.step();
+            assert_eq!(serving.observe(world, &mut flight.get), None);
+        }
+        let now = serving.turn * ROUND_US;
+        (serving.owner).authority_event(Authority::Withdraw(Cause::RecordedHolder), now);
+        let mut outcome = None;
+        for _ in 0..WAIT_ROUNDS {
+            serving.step();
+            outcome = serving.client.outcome(flight.get.id);
+            if outcome.is_some() {
+                break;
+            }
+            assert_eq!(serving.observe(world, &mut flight.get), None);
+        }
+        assert_eq!(
+            (outcome, &flight.get.bytes, flight.get.ended),
+            (
+                Some(Fetched::Incomplete(Status::OwnerUnavailable)),
+                &whole,
+                None
+            ),
+            "premise: the client holds the cut of the object's whole bytes, which no turn read"
+        );
+        let row = flight.get.surfaced.expect("the row of the admitted frames");
+        let page = fleet.cells[AT].page_key(n);
+        let stored = fleet.store.0.borrow().current(&page).cloned();
+        let stored = stored.expect("a stored coverage page");
+        let again = Write::Exact {
+            expect: stored.version,
+            value: stored.value,
+        };
+        let committed = Store::write(&mut fleet.store.clone(), &page, &again);
+        assert!(matches!(
+            committed,
+            crate::storage::store::Outcome::Committed(_)
+        ));
+        assert_ne!(
+            fleet.page_counts(AT),
+            pages,
+            "premise: a page commit lies between the send and the settle"
+        );
+        let work = &fleet.cycles.work;
+        let counted = (work.served, work.interrupted);
+        let member = fleet.cells[AT].holder;
+        fleet.drop_window(live, member);
+        assert!(fleet.flights.is_empty(), "the drop settled the GET");
+        let work = &fleet.cycles.work;
+        assert_eq!(
+            (work.served, work.interrupted),
+            counted,
+            "a GET its client ended counts neither served nor interrupted"
+        );
+        let cut = matches!(
+            &fleet.cells[AT].world.events[row.place],
+            Event::Read { tenure: of, high_water, answer: Answer::Cut(label, bytes), .. }
+                if *of == tenure
+                    && *high_water == Some(tenure)
+                    && *label == first(n)
+                    && *bytes == whole
+        );
+        assert!(cut, "the cut read stands in the row of its admission");
+        let hit = Admission {
+            shard: fleet.cells[AT].placement.shard,
+            tenure,
+            admitted: Admitted::Hit,
+            pages,
+        };
+        assert_eq!(fleet.admissions, [hit]);
+        met = true;
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    assert!(met, "the GET settled");
+}
+
+#[test]
+fn a_sweep_get_cut_behind_its_whole_bytes_is_unserved_and_a_stale_hit_of_a_covered_object() {
+    use super::super::{Answer, Event, content, first};
+    const CUT_WAIT_US: u64 = 3 * ROUND_US;
+    const AT: usize = 1;
+    let config = Config::lost_alone(10);
+    let n = 6;
+    let mut met = 0;
+    for covered in [false, true] {
+        let ran = settled_fleet(&config, |fleet, live, _| {
+            let tenure = live[AT].as_ref().expect("the boot tenure").tenure;
+            if covered {
+                fleet.cells[AT].invalidated.insert(n);
+            }
+            let events = fleet.cells[AT].world.events.len();
+            let (hits, unserved) = (fleet.log.stale_hits, fleet.cells[AT].unserved.len());
+            fleet.cut_sweeps = vec![(n, CUT_WAIT_US)];
+            fleet.recovered(live, AT, tenure, 0, (false, false))?;
+            let whole = content(n, first(n));
+            let cuts = fleet.cells[AT].world.events[events..].iter();
+            let cuts = cuts.filter(|event| {
+                matches!(event, Event::Read { n: of, answer: Answer::Cut(_, bytes), .. }
+                    if *of == n && *bytes == whole)
+            });
+            assert_eq!(cuts.count(), 1, "premise: the sweep's GET was cut whole");
+            assert_eq!(fleet.log.stale_hits, hits + u32::from(covered));
+            let left: &[(Tenure, u8)] = if covered { &[] } else { &[(tenure, n)] };
+            assert_eq!(&fleet.cells[AT].unserved[unserved..], left);
+            let swept = fleet.cells[AT].recoveries.last().and_then(|of| of.sweep);
+            let (eligible, served) = swept.expect("the sweep's account");
+            assert_eq!(eligible - served, u32::from(!covered));
+            met += 1;
+            Ok(())
+        });
+        ran.expect("a run inside the limits");
+    }
+    assert_eq!(met, 2, "each sweep ended");
 }
 
 /// A drawn link delay counts only when it held its own rounds and the run sent a message under a delay: one count of

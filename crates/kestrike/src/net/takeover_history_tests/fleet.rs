@@ -4085,6 +4085,7 @@ struct Fleet<'c> {
     drops: Vec<Dropped>,
     attempts: Vec<Attempt>,
     refuse_sweep: Option<u8>,
+    cut_sweeps: Vec<(u8, u64)>,
     /// A script selects the cell whose shard [`Fleet::fall_back`] passes to [`clear_behind_hold`].
     clock_clear: Option<usize>,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
@@ -4374,6 +4375,7 @@ impl<'c> Fleet<'c> {
             drops: Vec::new(),
             attempts: Vec::new(),
             refuse_sweep: None,
+            cut_sweeps: Vec::new(),
             clock_clear: None,
             refused: std::collections::BTreeMap::new(),
             retakes: std::collections::BTreeMap::new(),
@@ -5261,10 +5263,13 @@ impl<'c> Fleet<'c> {
         if self.refuse_sweep == Some(n) && matches!(purpose, Purpose::Sweep) {
             return self.settle(at, (purpose, self.watching), Got::default());
         }
+        let cut = (self.cut_sweeps.iter())
+            .position(|&(of, _)| of == n && matches!(purpose, Purpose::Sweep));
+        let wait_us = cut.map_or(30_000_000, |cut| self.cut_sweeps.remove(cut).1);
         let pages = self.page_counts(at);
         let serving = live[at].as_mut().expect("a request's shard serves");
         let now = serving.turn * ROUND_US;
-        match (serving.client).get(object_key(n), 1 << 16, 1 << 20, now, 30_000_000) {
+        match (serving.client).get(object_key(n), 1 << 16, 1 << 20, now, wait_us) {
             Ok(id) => self.flights.push(Flight {
                 at,
                 purpose,
