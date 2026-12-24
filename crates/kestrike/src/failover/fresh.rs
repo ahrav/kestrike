@@ -82,7 +82,8 @@ use crate::failover::identity::{Exhid, Key as ReservationKey};
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, Enrollment, Layout, Lineage, Reach, ShardRecord, VolumeId, VolumeRecord,
+    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, ShardRecord, VolumeId,
+    VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::restart::{Failed, Local, bump_target, exhausted, parse};
@@ -155,6 +156,7 @@ pub enum Check {
     /// The step-1 shard record names this reach, which the single-reach fresh sequence serves; the refusal requests no
     /// flip and comes before any write.
     Reach(Reach),
+    PastLimit(PastLimit),
     Volume(Trigger),
     Origin,
     Exhausted(SessionRefusal),
@@ -247,6 +249,7 @@ impl Check {
             | Check::Deposed
             | Check::Restart
             | Check::Reach(_)
+            | Check::PastLimit(_)
             | Check::Volume(_)
             | Check::Origin
             | Check::Exhausted(_)
@@ -346,15 +349,25 @@ impl Activated {
 
     /// The session, the fencing-boundary value, the fencing, the recorded pairs with those of ended attaches, and
     /// the volume record's layout.
-    pub(crate) fn into_parts(self) -> (Session, Fenced, Fencing, (Vec<Pair>, Vec<Pair>), Layout) {
-        (
-            self.session,
-            self.fenced,
-            self.fencing,
-            (self.recorded, self.ended),
-            self.layout,
-        )
+    pub(crate) fn into_parts(self) -> Parts {
+        Parts {
+            session: self.session,
+            fenced: self.fenced,
+            fencing: self.fencing,
+            recorded: self.recorded,
+            ended: self.ended,
+            layout: self.layout,
+        }
     }
+}
+
+pub(crate) struct Parts {
+    pub(crate) session: Session,
+    pub(crate) fenced: Fenced,
+    pub(crate) fencing: Fencing,
+    pub(crate) recorded: Vec<Pair>,
+    pub(crate) ended: Vec<Pair>,
+    pub(crate) layout: Layout,
 }
 
 /// `Refusals` tracks fresh-activation refusals by the refusing check's phase, refusals that requested a flip, and
@@ -613,6 +626,9 @@ impl Fresh {
         }
         if record.active != self.holder.volume || record.owner != self.holder.host {
             return Err(quiet(Check::Deposed));
+        }
+        if let Err(past) = record.within_limit() {
+            return Err(quiet(Check::PastLimit(past)));
         }
         let listed = plane.attachments(&self.holder.volume).ok();
         let reads = Reads {
