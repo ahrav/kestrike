@@ -217,8 +217,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   (`Gate::start_head`). The rebuild takes the restored canary as the first row it adds: the checks between two
   logged rows hold between the canary and each logged row, a logged row under the canary's identity is the same
   action only under the admission time the canary was logged with, and a logged action or a canary whose tenure
-  names more than 2,147,483,646 attempts (`ATTEMPTS_MAX`) refuses the rebuild `Malformed` (`Gate::staged`). An admission time
-  of the canary above the rebuild's clock reads as that clock, as a logged row's does, and a canary beside a
+  names more than 2,147,483,646 attempts (`ATTEMPTS_MAX`) refuses the rebuild `Malformed` (`Gate::staged`). The rebuild sets the admission time of the canary and of each logged row it adds to its own clock's reading, so the
+  observation window, the progress bound and the spacing of each such row run from the rebuild on the new gate's clock
+  (`Gate::staged`), and a canary beside a
   logged restart of its release under another digest refuses the rebuild `Release`. A
   gate that holds neither a wave nor a restored record hands on the canary it verified from its log
   (`Gate::standing`). A gate that has rebuilt keeps the owner it recorded for the shard of a row a later rebuild

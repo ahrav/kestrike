@@ -5,9 +5,11 @@
 use super::complete::{
     DONE, HELD, MOVED, TAKEOVER, apart, gone, membership, owed, read, removal, run, take_over,
 };
-use super::rules::{handoff, logged};
+use super::handed::checkpoint_shard_1;
+use super::rules::{gate_with, handoff, logged, logged_transfer};
 use super::*;
-use crate::failover::rollout::{Canary, MAX_KEPT};
+use crate::failover::rollout::{Canary, MAX_KEPT, Member, Members};
+use crate::failover::zone_loop::directory::MAX_HOSTS;
 
 pub(super) fn successor(earlier: &Gate, world: &World) -> Gate {
     let mut gate = Gate::new(bounds());
@@ -383,6 +385,43 @@ fn a_successor_on_a_clock_below_its_canary_s_admission_grades_the_canary_from_th
     let passed = tick(&mut taken, &mut world, Vec::new());
     assert_eq!(read(&passed), DONE, "10 us after the rebuild");
     assert_eq!(taken.members(), None);
+}
+
+#[test]
+fn a_successor_on_a_clock_ahead_of_a_handed_admission_grades_the_row_over_a_window_of_its_own() {
+    let (earlier, mut world, canary) = canary_on_basic();
+    world.now_us = canary.admitted_us + 50_000;
+    let mut taken = successor(&earlier, &world);
+    checkpoint_shard_1(&mut world);
+    world.later(5);
+    let installed = tick(&mut taken, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    assert_eq!(
+        read(&installed),
+        (State::Verifying, None),
+        "the canary, 5 us after the rebuild, inside the window of 10"
+    );
+    world.later(5);
+    let passed = tick(&mut taken, &mut world, Vec::new());
+    assert_eq!(read(&passed), DONE, "the canary, 10 us after the rebuild");
+
+    let mut world = solo();
+    let mut earlier = gate();
+    let first = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]);
+    let logged = first.admitted[0];
+    world.now_us += 50_000;
+    let mut taken = successor(&earlier, &world);
+    world.complete(&logged);
+    world.later(5);
+    tick(&mut taken, &mut world, Vec::new());
+    assert_eq!(
+        taken.unreleased().count(),
+        1,
+        "a logged row, 5 us after the rebuild, inside the window of 10"
+    );
+    world.later(5);
+    tick(&mut taken, &mut world, Vec::new());
+    assert_eq!(taken.unreleased().count(), 0, "10 us after the rebuild");
 }
 
 #[test]

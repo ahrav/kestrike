@@ -411,8 +411,8 @@ pub enum Detail {
     Unreleased { host: Host, id: ExitOperation },
     /// The decision answers a `Handoff` from its receipt ([`Gate::replayed`]): its action is the row the gate
     /// holds under the command's id, with the time and the target of its admission, and the answer adds nothing
-    /// to the tick's admissions. A row that a rebuild restored holds the logged time, or the rebuild's clock where
-    /// that is earlier. An admission of the tick itself stands with `None` beside it.
+    /// to the tick's admissions. The rebuild sets each restored row's `action.admitted_us` to `now_us` and
+    /// preserves the logged admission time in `logged_us`. The tick pairs each new admission with `None`.
     Receipt,
 }
 
@@ -1004,9 +1004,8 @@ impl Progress {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Admitted {
     action: Action,
-    /// The admission time the controller's log holds for the action: `action.admitted_us` for an action this gate
-    /// admitted, and for a restored row the time it was logged with, which stands above `action.admitted_us` where
-    /// the rebuild read a later time as its own clock's.
+    /// `logged_us` preserves the controller's logged admission time. It matches `action.admitted_us` for actions
+    /// the gate admits. For restored rows, `action.admitted_us` records the restoring rebuild's `now_us`.
     logged_us: u64,
     progress: Progress,
     resumed_us: Option<u64>,
@@ -1522,10 +1521,8 @@ impl Gate {
     /// holds is restored as replaced by that retry, as the retry's admission left it, so the pair holds one slot and
     /// the retry stands in the row's place as its release's canary; the replaced row sets no baseline. A logged row
     /// repeats an accounted row of its identity when every other field is equal and its logged admission time is
-    /// the one the accounted row was logged with, in one log and across calls; under another time it conflicts. An
-    /// admission time above `now_us`, which an earlier process's clock can give, reads as `now_us`, so the
-    /// observation window, the progress bound and the spacing restart on this gate's clock; across repeated restarts
-    /// on clocks that read ahead, the progress halt can come later than one bound after the first admission.
+    /// the accounted row's `logged_us`. A different `logged_us` for the same identity conflicts both within a log
+    /// and across rebuild calls. The rebuild sets each restored row's `action.admitted_us` to `now_us`.
     ///
     /// The row's tenure becomes the baseline at a gate's first rebuild. At a later rebuild, a gate that holds a
     /// recorded owner for the row's shard keeps that owner as the baseline and marks it kept.
@@ -1744,7 +1741,7 @@ impl Gate {
         if let Some(canary) = canary {
             let logged_us = canary.action.admitted_us;
             let action = Action {
-                admitted_us: logged_us.min(now_us),
+                admitted_us: now_us,
                 ..canary.action
             };
             if index.contains_key(&action.id.bytes()) {
@@ -1774,7 +1771,7 @@ impl Gate {
                 return Err(RebuildError::Malformed(action.id));
             }
             let logged_us = action.admitted_us;
-            action.admitted_us = logged_us.min(now_us);
+            action.admitted_us = now_us;
             let place = match index.get(&action.id.bytes()).copied() {
                 Some(at) if !repeats(&actions[at], &action, logged_us) => {
                     return Err(RebuildError::Conflict(action.id));

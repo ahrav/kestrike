@@ -244,7 +244,11 @@ fn admissions_a_retry_and_a_rebuild_of_the_gate_s_own_log_leave_one_unreleased_r
         .unwrap();
     assert_eq!(restarts(&rebuilt), one_each);
     let restored: Vec<Action> = rebuilt.unreleased().copied().collect();
-    assert_eq!(restored, [other, retry]);
+    let at_rebuild = [other, retry].map(|row| Action {
+        admitted_us: world.now_us,
+        ..row
+    });
+    assert_eq!(restored, at_rebuild);
 }
 
 /// A log that holds two unreleased restarts of one host restores both, and each exempts the host for the other's

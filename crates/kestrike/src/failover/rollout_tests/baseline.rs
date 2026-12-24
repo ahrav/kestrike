@@ -1422,7 +1422,7 @@ fn a_log_replayed_behind_the_install_of_another_release_id_restores_its_verified
         (Ok(()), vec![row.id], true),
         "the install of release 2 dropped the row, so the same log restores it unreleased"
     );
-    world.later(1);
+    world.later(20);
     let behind = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(unreleased_ids(&gate), [], "{behind:?}");
 }

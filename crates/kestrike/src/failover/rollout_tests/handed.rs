@@ -601,7 +601,11 @@ fn a_logged_row_that_repeats_an_abandoned_handed_canary_leaves_it_abandoned() {
     let mut gate = Gate::new(bounds());
     let rebuilt = gate.rebuild([parent], [], [], Some(verified), world.now_us);
     assert_eq!(rebuilt, Ok(()));
-    assert_eq!(gate.unreleased().copied().collect::<Vec<_>>(), [parent]);
+    let restored = Action {
+        admitted_us: world.now_us,
+        ..parent
+    };
+    assert_eq!(gate.unreleased().copied().collect::<Vec<_>>(), [restored]);
 }
 
 /// A gate that has rebuilt holds the handed canary verified short of full evidence, or abandoned. A later
