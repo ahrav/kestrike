@@ -987,7 +987,12 @@ impl<P: Platform> Stages<P> for Native {
 /// or held. It is no example for an unwind out of this call: its reading
 /// does not stand on that path, where it keeps the lock of the mappings'
 /// directory and clears nothing. A caller that such an unwind can reach
-/// reads the function's stop on that path itself.
+/// reads the function's stop on that path itself. The rule holds for each
+/// function the start attached: a device that the caller's stage attached
+/// beside the port needs that stage's stop proven as well, which the
+/// caller reads from the release where this call returns and asks of the
+/// stage itself where it unwinds, and where it is not proven the caller
+/// keeps its process the same way.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one of the caller's own resources, which the stages borrow for the call"
