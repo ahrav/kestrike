@@ -486,8 +486,9 @@ fn a_record_with_room_for_one_mark_ends_neither_of_two_displaced_hosts() {
         let third = free_host(&cell, &[]);
         attach(&mut cell, third);
         fill_to(&cell, free_host(&cell, &[third]), MAX_EVENTS - free);
-        let seen = run(&mut cell, Some(standby), TICKS, |cell| {
-            !room || (cell.volume(1).fenced(owner) && cell.volume(1).fenced(third))
+        let ticks = if room { TICKS } else { 20 };
+        let seen = run(&mut cell, Some(standby), ticks, |cell| {
+            room && cell.volume(1).fenced(owner) && cell.volume(1).fenced(third)
         });
         let held = cell.volume(1);
         for host in [owner, third] {
@@ -513,12 +514,17 @@ fn an_unenrolled_displaced_host_ends_under_the_fence_and_is_released_to_gone() {
         let held = cell.volume(1);
         held.latest(third).map(|(_, entry)| entry.kind) == Some(EventKind::Gone)
     };
+    let (start, tick) = (cell.now_us, cell.bounds.config().tick_us);
     let seen = run(&mut cell, Some(standby), TICKS, gone);
     assert!(gone(&cell), "no release within {TICKS} ticks");
     let held = cell.volume(1);
     assert_eq!(held.latest(third).map(|(at, _)| at), Some(seq), "no mark");
     assert!(!held.records_pair_of(third));
     let end = first_at(&seen, advanced_end(third)).expect("the End");
+    assert!(
+        end < start + 2 * tick,
+        "the End at {end} follows the nomination at {start} by more than two ticks"
+    );
     let detach = first_at(&seen, requested(third)).expect("the detach");
     let settle = cell.bounds.config().detach_settle_us;
     assert!(end < detach && cell.now_us >= detach + 2 * settle);
