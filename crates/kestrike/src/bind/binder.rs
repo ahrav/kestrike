@@ -1516,7 +1516,7 @@ impl<K: Kernel> Binder<K> {
     /// no lock under this one. The lock waits for its holder. An
     /// acquisition that fails, as on a lock directory that no longer passes
     /// its checks, fails the step behind the addresses and ahead of the
-    /// route read.
+    /// route read, with an error that names the lock and its directory.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| BindError::Step {
             step: "network",
@@ -1594,7 +1594,11 @@ impl<K: Kernel> Binder<K> {
         // until this replay returns or its process ends, and then reads the routes this replay wrote. Its
         // addresses stand by then: the address batch above runs ahead of the lock.
         let locks = self.host.under_root(Path::new(DEVICE_LOCKS));
-        let _route_step = RouteStepLock::acquire(&locks).map_err(failed)?;
+        let _route_step = RouteStepLock::acquire(&locks).map_err(|error| {
+            // The step's line names what refused: a bare kind, as of a directory open to its group, names none.
+            let named = format!("the route-step lock in {}: {error}", locks.display());
+            failed(io::Error::new(error.kind(), named))
+        })?;
         // The read prints every link line beside the routes, so its run captures up to twice one run's bound.
         let shown = self
             .kernel
