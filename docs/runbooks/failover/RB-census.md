@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -398,8 +398,29 @@
   `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the baseline, the counts and
   the last document. Where a document
   two or more above the baseline reads another `directory_version` than the file's `version`, the
-  next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
-  value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
+  next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: read
+  the program's line ahead of that exit in the journal, which stands behind the path of `{config}`, and make
+  no read of `status.json` or of any other name in `{state_dir}` behind that exit, as
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) rules. An exit
+  2 is the refusal of any check of the load, so restore the previous `{config}` and start only where the
+  line names a check that this edit failed: `zone configuration refused: Zero(PopulationCap)`, a cap of 0 or
+  a removed `population_cap` over a directory file that lists no shard;
+  `zone configuration refused: PopulationCap`, a cap above 4096; a `configuration file: ...` line that names
+  a line and a column, a syntax or field error of the edited file; or
+  `configuration file: it belongs to a user other than root and this process's user` or
+  `configuration file: its group or others may write it`, where the edit's write changed the file's owner or
+  mode. Record a `configuration file: ...` line that names a line and a column by the exit status and its
+  opening words alone, and copy no word of it, as
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules: a line that an
+  earlier build wrote can quote a value of the file. Every other line names a check that this edit did not
+  fail, as a `directory file: ...` line, a line on another field and a line on an input that stands in the
+  state directory do. For such a line, where no line can be read, and where the restored file's start exits 2
+  as well, restore nothing more and start nothing: keep the unit stopped and go to RB-control-plane step 3
+  with the exit status. Keep `{directory_lock}` held in this shell through that step, whose repair of the
+  directory file runs as a caller that holds the lock, and keep the deploy dispatch stopped, since a stopped
+  unit decides no command. Release the lock and resume the dispatch from the stop this step set behind the
+  first document of the run that step starts. Where that step ends with the unit stopped, release the lock,
+  leave the dispatch stopped and hand both to `{escalation_owner}` with this step's record. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
   opens no procedure: a shard with no held restart, no hold on its owner's entry and no standby that suspects
   itself has none (`Zone::host_side`). A row that carries one of the blockers below shows that blocker's reading,
