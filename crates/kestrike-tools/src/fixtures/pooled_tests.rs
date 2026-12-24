@@ -1433,38 +1433,26 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
 #[test]
 fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors() {
     use super::super::quint::{Cause, Failure};
+    use crate::restart::{Holder, case_id, rerun, started_alone};
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
 
-    let scratch = Scratch::new("pool-late-start-beside-a-child");
-    let quint = scratch.0.join("quint");
+    const NAME: &str =
+        "a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors";
+    const START: &str = "KESTRIKE_POOL_LATE_START_BESIDE_A_HOLDER";
+    let Some(directory) = started_alone(START, &case_id(module_path!(), NAME)) else {
+        let command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        return rerun(command, module_path!(), NAME, START);
+    };
+    let quint = directory.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
-    let (gate, opened) = piped();
-    let (reached, arrived) = piped();
-    let (blocks, arrives) = (gate.as_raw_fd(), arrived.as_raw_fd());
-    let mut beside = std::process::Command::new("true");
-    beside.stdin(Stdio::null()).stdout(Stdio::null());
-    // SAFETY: the hook runs in the forked child ahead of `execve` and calls `write` and `poll`
-    // alone, both async-signal-safe, on descriptors the case holds open through the fork. It
-    // allocates nothing, and `poll` uses a 60-second timeout.
-    unsafe {
-        beside.pre_exec(move || {
-            let byte = 0_u8;
-            libc::write(arrives, (&raw const byte).cast(), 1);
-            let mut gate = libc::pollfd {
-                fd: blocks,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            libc::poll(&raw mut gate, 1, 60_000);
-            Ok(())
-        });
-    }
+    let ran = directory.join("ran");
     let (release, held) = mpsc::channel::<()>();
     let (resumed, ended) = mpsc::channel::<()>();
     let (searched, searches) = piped();
-    let (directory, marks) = (scratch.0.clone(), searches.as_raw_fd());
+    let marks = searches.as_raw_fd();
     let set = move |command: &mut std::process::Command| {
         let _ = held.recv();
         command.current_dir(&directory).stdout(Stdio::null());
@@ -1480,34 +1468,19 @@ fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_de
         }
         let _ = resumed.send(());
     };
-    let (fork, forks) = mpsc::channel::<()>();
-    let standing = thread::spawn(move || {
-        forks.recv().ok()?;
-        beside.spawn().ok()
-    });
-    let (asked, stands) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    let holder = std::cell::RefCell::new(None);
     let recorded = || {
-        if !asked.replace(true) {
-            let _ = fork.send(());
-        }
-        if !stands.get() && readable(&reached, Duration::ZERO) {
-            stands.set(true);
-        }
-        stands.get().then_some(libc::SIGHUP)
+        holder.borrow_mut().get_or_insert_with(Holder::forked);
+        Some(libc::SIGHUP)
     };
     let outcome = super::limited(quint.as_os_str(), set, Duration::from_secs(60), &recorded);
     release.send(()).expect("the start's thread waits");
     let resumed = ended.recv_timeout(Duration::from_secs(30));
     let left = ended.recv_timeout(Duration::from_secs(30));
     let searched = readable(&searched, Duration::ZERO);
-    let ran = scratch.0.join("ran").exists();
-    let byte = 0_u8;
-    // SAFETY: `byte` remains valid for the one-byte read, and the case keeps the destination
-    // descriptor open during `write`.
-    unsafe { libc::write(opened.as_raw_fd(), (&raw const byte).cast(), 1) };
-    if let Some(mut child) = standing.join().expect("the second child's thread ends") {
-        let _ = child.wait();
-    }
+    let ran = ran.exists();
+    let holder = holder.into_inner();
+    holder.expect("the cut read the writer's record").released();
     let Err(Failure::Group {
         cause,
         end: Err(error),
