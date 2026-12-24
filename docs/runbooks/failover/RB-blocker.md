@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 94 |
+| Revision | 95 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -63,7 +63,18 @@ status), in either case built from the same process's recovery status for this v
   state and each row this step reads outside the list: no second read supplies them, since a second read can meet
   the next tick's document. A row's `class` is the class its tick
   counted for the shard, so the list names every shard that tick counted as blocked, not only the one an entry
-  point named. Where the document's `observed_at_us` is after the alarm's time, label the list as later: a shard
+  point named. Hold the document's time and the alarm's time as counts of whole seconds since the Unix epoch,
+  which read the same in every time zone, and record each count with its time in UTC. `observed_at_us` counts
+  microseconds since that epoch, and `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'`, on that one
+  read of the document, prints the document's `tick`, its whole seconds and its time in UTC, a line each. The
+  alarm's time is the time its alarm record names, the evaluator's receive time for what it fired on, read on
+  the evaluator's receive clock: the reference firing (`Fired` of the reference evaluator in
+  `failover/report/alarm_tests/mod.rs`) holds it as `at_us`, a count of microseconds. What a deployed pager
+  shows for that time, and from which epoch its evaluator counts, is unconfirmed: bring the time the page
+  prints to whole seconds since the Unix epoch first, with the time zone it was printed in, and where the page
+  prints no time or none that can be brought to that count, record that the alarm's time is unread and label
+  nothing. Where the document's whole seconds read above the alarm's, label
+  the list as later: a shard
   can have left the class or joined it since the firing. The two times are read on two clocks, the reconciler
   host's wall clock and the evaluator's receive clock, so the comparison orders the list against the firing in
   neither direction: a list with no label is not shown to be the firing tick's, and a labelled list is not shown
@@ -202,8 +213,9 @@ status), in either case built from the same process's recovery status for this v
 - **Rollback or roll-forward:** none.
 - **Evidence:** the alarm's series and time where an alarm fired; the list of rows of class `Blocked`, or below
   format 4 of the three states of that class, with its
-  document's `format`, `zone`, `tick` and `observed_at_us`, marked later where that `observed_at_us` is after the
-  alarm's time, a mark that compares two clocks as the Action states; each row read outside the list with its own
+  document's `format`, `zone`, `tick` and `observed_at_us`, marked later where that document's whole seconds
+  read above the alarm's, with both counts and their times in UTC and the source the alarm's time was read
+  from, a mark that compares two clocks as the Action states; each row read outside the list with its own
   document's `tick` and `observed_at_us`; for a named shard with no row, the shard, what named it and the
   document's `format`, `zone`, `tick` and `observed_at_us`; for a shard that a step or a section of another guide
   sent on an owner entry, that step or section and the entry as it was read there and, where the Action has the
@@ -2327,7 +2339,16 @@ unread. A restart over the owner lock alone derives the name from that record un
 also holds the assignment file, verified with the host's key, and the restart does not read it.
 
 The sequences alone remove the file: never remove, rename or edit an `authority-unconfirmed-*` file, and never
-clear a record's checkpoint by hand to pass it. A device with no such name needs no act: its next start opens
+clear a record's checkpoint by hand to pass it. One name under that pattern is no hold and is the exception:
+the staging name `authority-unconfirmed-<digest>.tmp`, spelled exactly so with `<digest>` as 64 lowercase
+hexadecimal digits, at which a write of a hold stages its bytes. Where a line that ends
+`owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3`, which
+`kestrike-bind`, `kestrike-soak` and `kestrike-client` each print behind their own name, names such an
+entry, an operator moves it aside as the item on a kept staging entry of
+[RB-bind-volume step 3](RB-bind-volume.md#step-3-bind)'s Deviation states, under that item's reads, its guard
+and its sync, and by no other act; a kept line that ends at its cause and names no step moves nothing and is
+that item's escalation. The hold itself, the name with no `.tmp` behind its digest, stays the sequences'
+alone. A device with no such name needs no act: its next start opens
 cold where the record names nothing and warm on a name a served tenure published. A `named` park that
 recurs on every restart of one attachment while the file stands is a held name, and nothing on this tree ends
 it: escalate to `{escalation_owner}` with the entry, the shard record, the volume record's layout and a
