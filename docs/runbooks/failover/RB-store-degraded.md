@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 20 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table while a process that opened it runs. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section, with a shell on that host for step R1's `sync`, which takes no further right; for the running-file record that step R1's rollback takes behind a start, the read of the executable of the unit's running process, `sha256sum /proc/PID/exe` with the unit's `MainPID` for `PID`, as root or as the service's user: where that read is refused, record the refusal's line and that the running file's digest is unread, and take no running-file record; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
 | Decision authority | `{oncall}` for the outage; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
@@ -305,8 +305,17 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Action:** on each of them, first record the unit's state, `systemctl is-active kestrike-reconciler`, with
   its read time, and whether a boot starts it, `systemctl is-enabled kestrike-reconciler`. A unit that reads
   `disabled` while step R1's evidence, read as the Rollback reads it, shows a record of another run that still
-  holds the unit was disabled by that run: record that run's reading as this run's own. Then, for a unit that read
-  `enabled`, `sudo systemctl disable kestrike-reconciler`, and behind it
+  holds the unit was disabled by that run: record that run's reading as this run's own. A unit that reads
+  `disabled` while step R1's evidence cannot be read, or does not show whether a record of another run still
+  holds the unit: record that the unit's boot setting ahead of the holds is unknown, and never `disabled`, with
+  each record of step R1 that was read, and escalate to `{escalation_store}`; the stop below goes on. Then, on
+  a unit that read `enabled` and on no other, `sudo systemctl disable kestrike-reconciler`. The `disable`
+  removes the unit's link under `multi-user.target.wants`, prints `Removed` with the link's path and syncs
+  nothing: a power cut ahead of the file system's own write of the removal can leave the link in place, and
+  the boot behind it starts the unit. Write the removal out, `sync -f /etc/systemd/system`, which syncs the
+  file system of the directory that holds the link's directory, and read
+  `systemctl is-enabled kestrike-reconciler` once more, which prints `disabled`. Behind that, on every unit of
+  the target, whatever `is-enabled` read,
   `sudo systemctl stop kestrike-reconciler`. The stop alone holds a unit until the next boot of its host,
   which starts an enabled unit (`WantedBy=multi-user.target` in the unit file); the disable takes the unit out
   of the boot ahead of the stop, and a unit that this step leaves enabled, or whose `is-enabled` cannot be read,
@@ -338,12 +347,18 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Deviation:** a unit already exited 3: leave it stopped. A reconciler whose configuration names the table
   cannot be shown stopped: the fleet is not shown closed (step R3). A unit that stays enabled behind this
   step's stop, or whose `is-enabled` reading failed, starts at a boot of its host: where a boot of that host
-  ahead of the reopen step cannot be ruled out, the fleet is not shown closed (step R3).
+  ahead of the reopen step cannot be ruled out, the fleet is not shown closed (step R3). The same holds for a
+  unit whose `disable` is not shown written out: its `sync` failed, or the read behind it did not print
+  `disabled`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** before a planned restore, while `describe-table` still shows the `TableId` this
   step recorded, `sudo systemctl start kestrike-reconciler` returns it, on each unit whose recorded state read
   `active`, `activating` or `reloading` before this step's stop: the stop ended a run, or a start the unit had
-  pending (`Restart=always` leaves the unit `activating` between two runs). The rollback starts such a unit only
+  pending (`Restart=always` leaves the unit `activating` between two runs). The rollback first writes the end
+  of its own run's hold to step R1's evidence, its time and the words that this run's hold ends, and makes each
+  read of that evidence behind that write. Of two rollbacks that overlap, the one that reads later then finds
+  the other's hold ended, so one of the two enables the unit; a start still goes by each rollback's own record,
+  as the next sentences state. The rollback starts such a unit only
   where step R1's evidence, read as [step 1](#step-1-confirm-the-outage) reads it and immediately ahead of the
   start as in RB-control-plane step 3, shows that no record of another run of step R1 still holds it; that read
   does not see a record that is written between it and the start. A unit that the read shows still held by
@@ -362,7 +377,9 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   `sudo systemctl enable kestrike-reconciler`, under the same read of step R1's evidence as a start: a unit
   that the read shows still held by another run, or does not show free of such a hold, stays disabled, and the
   rollback's record names it. A run carries a reading it took from another run as its own, so the last hold to
-  clear enables a unit that the first run read `enabled`.
+  clear enables a unit that the first run read `enabled`. A unit whose record reads the boot setting unknown
+  stays as it is: the rollback enables nothing on it, names it in its record and escalates to
+  `{escalation_store}`.
   The rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk and waits for no
   reader check: the status reader entry of
   [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
@@ -373,7 +390,7 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   sealed status.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
   run the journal shows admitted on `{store_table}`, and the three fields with their read time. Whether each
-  unit read `enabled`, with the record of another run where this run took that run's reading, its running-file record where one was taken, and each disable. Each unit's
+  unit read `enabled`, with the record of another run where this run took that run's reading, or the words that the unit's boot setting ahead of the holds is unknown with each record of step R1 that was read and the escalation, its running-file record where one was taken, and each disable with its `Removed` line, the exit of its `sync` and the read behind it. Each unit's
   state at the Action's later read with its read time and, for each unit found started at that read, the time
   of its second stop. Where this
   step's rollback ran: its time, and each unit it started or left as it was, with the time of the rollback's
@@ -381,7 +398,9 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   record that holds the unit or, where its disposition is unknown, the words that say so with each record of
   step R1 that was read and the escalation. That record ends the hold of this run of step R1, which
   [step 1](#step-1-confirm-the-outage) and RB-control-plane step 3 read for these units, and the hold of no
-  other run of step R1: a unit that a record of another run of step R1 still holds stays held.
+  other run of step R1: a unit that a record of another run of step R1 still holds stays held. The rollback
+  writes its time and the end of this run's hold ahead of its first read of step R1's evidence, and adds what it
+  did with each unit as it acts.
 
 ### Step R2: Stop every owner and standby process that opened the table name
 

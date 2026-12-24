@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -331,6 +331,10 @@
   [RB-control-plane](RB-control-plane.md) step 3 reads it ahead of its own. Where a record of step R1 holds the
   unit, or the read does not show the unit free of such a hold, restore the previous file where one is owed,
   restart nothing and start nothing, and escalate a unit whose disposition is unknown to `{escalation_owner}`.
+  No restart is made there, so no first document follows one: behind the restore of the previous file, or at
+  once where none is owed, `{oncall}` releases `{directory_lock}` and resumes the deploy dispatch from the stop
+  that this step set, as each stop of this step ahead of the restart does (the Deviation), and records both
+  with their times.
   Behind each start, read the run's `status_schema=` line and take the entry's running-file record where no
   record covers the file.
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
@@ -436,7 +440,11 @@
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap
   admitted stays listed under the lower cap until `Census::released` frees it by its own rule. While a record of
   [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1 holds the
-  unit, read as that step's Rollback reads it, this undo restores the file and starts nothing. A restart resets
+  unit, read as that step's Rollback reads it, this undo restores the file and starts nothing. It makes no
+  restart, so no first document follows one: where the undo holds `{directory_lock}` or a stop of the deploy
+  dispatch that this step set, `{oncall}` releases the lock and resumes the dispatch behind the restore of the
+  file, and records both with their times. The restored value takes effect at the unit's next start, which
+  waits for the end of step R1's hold. A restart resets
   the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
 - **Evidence:** both configuration values.
 

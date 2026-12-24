@@ -9,7 +9,7 @@
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file or of `{state_dir}` outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
-| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2. |
+| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the read of the executable of the unit's running process, `sha256sum /proc/PID/exe` with the unit's `MainPID` for `PID`, as root or as `{reconciler_user}`: where that read is refused, record the refusal's line and that the running file's digest is unread, and take no running-file record. |
 | Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
@@ -38,9 +38,12 @@
   `Main process exited, code=exited, status=2/INVALIDARGUMENT`, `status=3/NOTIMPLEMENTED` or
   `status=4/NOPERMISSION`. The words are its names for the numbers 2, 3 and 4 and carry no cause of their own; the
   cause is the program's own line ahead of it, `kestrike-reconciler: ...`. `systemctl status` and
-  `systemctl show` hold an ended run's exit status and `InvocationID` only on an enabled unit or on one that ended
-  `failed`, as exit 2, 3 or 4 leaves it. A unit that is installed, not enabled and stopped reads
-  `inactive (dead)` with neither, and its last run's end stands in that journal line alone.
+  `systemctl show` hold an ended run's exit status and `InvocationID` while the service manager keeps the unit
+  loaded: on a unit that ended `failed`, as exit 2, 3 or 4 leaves it, and on a stopped unit that another
+  loaded unit refers to, as `multi-user.target` does to an enabled unit. A stopped unit that no loaded unit
+  refers to reads `inactive (dead)` with neither, and its last run's end stands in the journal alone. The
+  reply of `systemctl show` tells the two apart, by an `InvocationID` that it prints or leaves empty, and the
+  unit's enablement does not: a unit that is not enabled keeps its last run while another unit wants it.
 - A running service names on standard error, one line a source and tick, the first store read or zone listing
   that failed in the tick: `tick <n>: store: GetItem of <key> returned <fault>`, `tick <n>: instances: <failure>`
   or `tick <n>: volumes: <failure>` ([the reconciler guide](../../agents/reconciler.md#failed-reads)). No decision
@@ -117,11 +120,13 @@
   `InvocationID` and the state to hold it to. The document counts only while the unit reads
   `active` and its `InvocationID` equals the one recorded ahead of the document. An `InvocationID` that
   differs reads as a restart; a unit in any other state than `active` is stopping, stopped or waiting for its
-  restart, and a stopped unit keeps the `InvocationID` and the start of its last run only where it is enabled
-  or ended `failed`. In both cases no
+  restart, and a stopped unit keeps the `InvocationID` and the start of its last run only while the service
+  manager keeps the unit loaded: where it ended `failed`, or where another loaded unit refers to it, as
+  `multi-user.target` does to an enabled unit. In both cases no
   document counts and this branch is not taken: read the unit again by this step's Action and classify it by
-  what it then shows (a stopped unit by its exit status, step 3) before any repair. A unit that is not enabled
-  and reads `inactive (dead)` holds neither: its reply prints both values empty beside `ActiveState=inactive`,
+  what it then shows (a stopped unit by its exit status, step 3) before any repair. A stopped unit is classed
+  by what the reply still holds, and not by its enablement: a reply that prints both values empty beside
+  `ActiveState=inactive` holds neither,
   which is a whole reading of a stopped unit, and its last run's end stands in the journal alone. Step 3 reads
   it behind the unit's last `Started` line: by the line `Main process exited, code=exited, status=<n>/<NAME>`
   for a run that ended by an exit status above 0, and with no such line for a run that a stop ended, which
@@ -153,8 +158,11 @@
   shows the unit running: take `ActiveState`, `InvocationID` and the start in one reply,
   `systemctl show -p ActiveState -p InvocationID -p ActiveEnterTimestamp --timestamp=unix kestrike-reconciler`,
   and where it reads `ActiveState=active`
-  make the match on the `InvocationID` it prints, written in the place of `ID`:
-  `journalctl '_SYSTEMD_INVOCATION_ID=ID' | grep status_schema=; echo "${PIPESTATUS[*]}"`; then take the reply
+  make the match in Bash, whose `PIPESTATUS` the line's last command prints, on the `InvocationID` the reply
+  prints, written in the place of `ID`:
+  `journalctl -o cat '_SYSTEMD_INVOCATION_ID=ID' | grep -x 'status_schema=[0-9][0-9]*'; echo "${PIPESTATUS[*]}"`;
+  `-o cat` prints each entry's message alone and `grep -x` takes a line that is the schema line whole, so a
+  line that holds the words inside another text does not match. Then take the reply
   once more. The last line prints the exit statuses of `journalctl` and of `grep`: `0 0` beside the line, `0 1`
   where the journal read whole and holds no such line, and a first status above 0 where `journalctl` failed,
   which is no read of the journal. The
@@ -163,7 +171,7 @@
   of the unit is one
   invocation, so
   the match leaves out a line that an earlier run printed, a run of another build among them. The replies keep
-  the read to a running unit: a unit that was stopped while it is enabled, one that ended `failed` and one that
+  the read to a running unit: a stopped unit that the service manager keeps loaded, one that ended `failed` and one that
   waits for its restart each keep the `InvocationID` of their last run, whose line the match alone would print.
   Where a reply reads another state than `active` or the two print different `InvocationID`s or starts, neither
   the line nor the start is a read of a running service: record the schema as unread and classify the unit anew
@@ -576,8 +584,12 @@
   step 1 found a unit that runs again after a run ended. For that unit the Action reads the ended run's exit
   status and journal lines and issues no start, since the unit runs, and its rule for two runs in a row counts
   the ended run as the first.
-- **Target proof:** the exit status from step 1; for a unit that is not enabled and reads `inactive (dead)`
-  with no status, the journal's `Main process exited` line of its last run.
+- **Target proof:** for a unit whose run ended, the exit status from step 1; for a stopped unit whose reply
+  of `systemctl show` prints an empty `InvocationID`, the journal's lines behind its last `Started` line, the
+  `Main process exited` line of a run that ended by a status above 0 or `Deactivated successfully.` for a run
+  that a stop ended; for a unit that runs, one whose loop refuses the directory file and one that prints no
+  line, the reply of `systemctl show` that step 1 took, which reads `active` under one `InvocationID`: such a
+  unit has no exit to show.
 - **Action:** first read whether
   [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) recorded this
   unit and still holds it. Its target is every unit whose configuration names the store table of a restore: a
@@ -619,15 +631,18 @@
       starts nothing. Confirm the host is `{reconciler_host}`; the unit is installed and enabled as
       [the reconciler guide](../../agents/reconciler.md#deployment) states before this procedure applies.
       Escalate to `{escalation_owner}`.
-    - `inactive (dead)` with no `Main PID` line, on a unit that reads `disabled`: the service manager kept
-      nothing of the last run. Read that run's end in the journal (`journalctl -u kestrike-reconciler -n 50`):
+    - `inactive (dead)` with no `Main PID` line, and an empty `InvocationID` in the reply of
+      `systemctl show -p ActiveState -p InvocationID kestrike-reconciler`: the service manager kept
+      nothing of the last run. The reply classes the unit, and its enablement does not: a stopped unit that no
+      loaded unit refers to reads so, as a unit that is not enabled does unless another unit wants it. Read
+      that run's end in the journal (`journalctl -u kestrike-reconciler -n 50`):
       the line `Main process exited, code=exited, status=<n>/<NAME>` gives the exit status and the program's
       line ahead of it the cause. A clean stop logs no such line at the journal's default level: it shows
       `Deactivated successfully.` behind the run's `Started` line. Read the line of the run behind the last
       `Started` line alone, and where the journal holds neither ending, record the exit as unread, start and
       repair nothing, and escalate to `{escalation_owner}`.
     - `failed`, behind exit 2, 3 or 4, which the unit does not restart (`RestartPreventExitStatus=2 3 4`), or
-      `inactive (dead)` on an enabled unit, behind a stop: the `Main PID` line names the exit, as
+      `inactive (dead)` with an `InvocationID` in that reply, behind a stop: the `Main PID` line names the exit, as
       `status=2/INVALIDARGUMENT`, `status=3/NOTIMPLEMENTED`, `status=4/NOPERMISSION` or `status=0/SUCCESS`.
       Those words name the number and no cause: read the cause from the program's line, as each branch below
       does.
