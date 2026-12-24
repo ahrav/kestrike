@@ -1115,7 +1115,6 @@ fn a_limit_that_passes_cuts_the_run() {
     assert!(ran.sessions.is_empty() && ran.draws.is_empty(), "no driver");
 
     let limit = Some(Cut::new("limit"));
-    let words = |ran: &Ran| -> Vec<Opened> { ran.opens.iter().map(|open| open.open).collect() };
     let batch_alone = |ran: &Ran, text: &str| {
         ran.lines.len() == 1 && text.starts_with("\nBATCH ") && !text.contains("WORK")
     };
@@ -1984,7 +1983,10 @@ fn a_hit_stretch_s_warm_load_that_outlasts_the_rig_s_patience_inside_the_limit_o
     assert_eq!((short.attached_at.len(), short.loading[1]), (2, WARM_POLLS));
     assert_eq!(short.ran.lines, ample.ran.lines);
     assert_eq!(short.ran.lines.len(), 2, "{}", short.text);
-    assert_eq!(short.calls, ample.calls, "one reading a turn");
+    assert_eq!(
+        short.calls, ample.calls,
+        "both runs read the clock as often"
+    );
     assert!(!short.attached, "the run left a driver standing");
 }
 
