@@ -391,7 +391,7 @@ fn a_stop_that_stays_unproven_parks_the_run_when_standard_error_cannot_be_writte
     );
 }
 
-const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines";
+const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
 
 #[test]
 fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_the_park_s_act_ahead_of_the_park_s_notice()
@@ -2606,7 +2606,8 @@ const EARLIER_RECEIPT: &[u8] = b"an earlier run's receipt\n";
 const REMEDY: &str = "kestrike-soak: remedy: the record is of an earlier boot of this instance; a release clears \
     such a record where each device it names is on its kernel driver, and restores the devices of a record of this \
     boot instead, so keep every other bind, release and client start off the directory from this line until the \
-    release has returned; where a bind or a release has run there since this line, or that hold cannot be kept, \
+    release has returned; where a hosted client ran on this boot, as the entry conditions of RB-bind-volume state, \
+    where a bind or a release has run there since this line, or where that hold cannot be kept, \
     release nothing and escalate with this output to the owner of the host's bindings; where the release prints \
     cleared the record of the earlier boot, run the bind again and then the soak, and where it prints anything \
     else, run no bind and escalate with its output; the release, to which each other owner's state directory on \
@@ -3267,8 +3268,8 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             Some(
                 "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: None }\n\
                  kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28)\n\
-                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again\n\
-                 kestrike-soak: the receipt receipts/soak lacks lines of this run, and where this run could not empty the file it still holds an earlier run's"
+                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write\n\
+                 kestrike-soak: the receipt receipts/soak can lack lines of this run, and where this run could not empty the file it still holds an earlier run's"
                     .to_owned()
             )
         )
@@ -3328,6 +3329,7 @@ fn the_run_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_s
         &nvme,
         reach,
         session,
+        &AttachShape::EBS,
     );
     for member in [
         "\"seed\": 1, \"seconds\": 60,".to_owned(),
@@ -3337,7 +3339,7 @@ fn the_run_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_s
         "\"reach\": \"Shared\"".to_owned(),
         format!("\"instance\": \"{instance}\""),
         format!("\"boot\": \"{boot}\""),
-        format!("\"tenure_session\": {session}}}}}"),
+        format!("\"tenure_session\": {session}, \"attach\": "),
     ] {
         assert!(line.contains(&member), "{member}: {line}");
     }
@@ -3910,22 +3912,94 @@ fn attached_over(
 
 fn attached_from(
     steps: &mut Steps,
-    (storage, arena): (Storage<TestPlatform>, BufferArena<TestPlatform>),
+    first: (Storage<TestPlatform>, BufferArena<TestPlatform>),
 ) -> Result<Result<Option<SoakFailure>, String>, String> {
+    receipted_from(steps, first).0
+}
+
+struct Kept(Rc<std::cell::RefCell<Vec<u8>>>);
+
+impl std::io::Write for Kept {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+const LINED: SoakConfig = SoakConfig {
+    seed: 1,
+    keys: std::num::NonZeroU8::new(32).unwrap(),
+    body_cap: 200_000,
+    capacity: 12,
+    pressure: 4,
+    cut_every: 64,
+    patience: Duration::from_secs(30),
+};
+
+const AHEAD_OF_THE_ATTACH: &str = "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"run\": {\"seed\": 1, \"seconds\": 60, \"keys\": 32, \"body_cap\": 200000, \"capacity\": 12, \"pressure\": 4, \"cut_every\": 64, \"patience_ms\": 30000}, \"device\": {\"kind\": \"ebs\", \"volume\": \"vol-0123456789abcdef0\", \"serial\": \"vol0123456789abcdef0\", \"pci_address\": \"0000:00:1f.0\", \"reach\": \"Shared\"}, \"host\": {\"instance\": \"i-0123456789abcdef0\", \"boot\": \"8d3c1b2a-0000-4000-8000-000000000001\"}, \"tenure_session\": 9";
+
+/// Returns the [`attached_from`] outcome and the receipt text. The run line records the serving attach's
+/// `AttachShape`.
+fn receipted_from(
+    steps: &mut Steps,
+    (storage, arena): (Storage<TestPlatform>, BufferArena<TestPlatform>),
+) -> (Result<Result<Option<SoakFailure>, String>, String>, String) {
+    use super::run_lines::{RecordedHost, run_line};
     let env = Environment::detached();
-    attach_and_drive(
+    let host = RecordedHost {
+        instance: "i-0123456789abcdef0".to_owned(),
+        boot: "8d3c1b2a-0000-4000-8000-000000000001".to_owned(),
+    };
+    let nvme = NvmeBinding {
+        volume: "vol-0123456789abcdef0".to_owned(),
+        bdf: "0000:00:1f.0".to_owned(),
+        nsid: 1,
+        sector_size: 4096,
+        capacity: 1 << 30,
+        original_driver: "nvme".to_owned(),
+        original_override: None,
+        kind: DeviceKind::Ebs,
+        serial: "vol0123456789abcdef0".to_owned(),
+        pci: (0x1d0f, 0x8061),
+    };
+    let line = |shape: &AttachShape| {
+        let shared = crate::failover::records::Reach::Shared;
+        run_line(
+            &LINED,
+            Duration::from_secs(60),
+            &host,
+            &nvme,
+            shared,
+            9,
+            shape,
+        )
+    };
+    let written = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let outcome = attach_and_drive(
         &env,
         (storage, arena),
         steps,
         PATIENT,
         (serving(), crate::storage::next_session(), None),
         &SMOKE_BOUND,
-        (super::bound::DRIVEN, Vec::new()),
+        (&line, Kept(Rc::clone(&written))),
     )
     .map(|(outcome, _watchdog, arena)| {
         assert_eq!(release(arena), Ok(()));
         outcome
-    })
+    });
+    let text = String::from_utf8(written.take()).expect("a receipt of UTF-8");
+    (outcome, text)
+}
+
+fn run_lines(receipt: &str) -> Vec<&str> {
+    (receipt.lines())
+        .filter(|line| line.contains("\"run\": "))
+        .collect()
 }
 
 /// The soak's first storage over a logged platform, and the steps of a run over `grants` that read its log.
@@ -3964,14 +4038,26 @@ fn a_run_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains() {
             drop(armed);
             let grant = (QUEUE_ENTRIES, 131_072);
             let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
-            let outcome = attached_over(&mut steps, storage)
-                .expect("the controller stopped, so the run hands its outcome back");
+            let (outcome, receipt) = receipted_from(&mut steps, (storage, serving_arena()));
+            let outcome =
+                outcome.expect("the controller stopped, so the run hands its outcome back");
             assert_eq!(
                 outcome,
                 Ok(Some(SoakFailure::NeverServing)),
                 "the soak ran its workload over the silent driver and closed its volume, as at 262,144"
             );
             assert_eq!(steps.requests, [16, 24]);
+            assert_eq!(
+                run_lines(&receipt),
+                [format!(
+                    "{AHEAD_OF_THE_ATTACH}, \"attach\": {{\"buffer_bytes\": 131072, \"table_depth\": 24, \"read_ahead\": 1}}}}}}"
+                )],
+                "two attaches write one run line, under the shape of the second: {receipt}"
+            );
+            assert!(
+                receipt.starts_with(AHEAD_OF_THE_ATTACH),
+                "the run line is the receipt's first line: {receipt}"
+            );
             assert_first_drained_before_the_second_attach(&steps);
             assert_eq!(
                 steps.watchdogs_at_second,
@@ -3997,10 +4083,18 @@ fn a_run_over_a_262_144_grant_attaches_once_at_16() {
         || {
             const ADDRESS: &str = "scripted:soak-one-attach";
             let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
-            let outcome = attached_over(&mut steps, storage)
-                .expect("the controller stopped, so the run hands its outcome back");
+            let (outcome, receipt) = receipted_from(&mut steps, (storage, serving_arena()));
+            let outcome =
+                outcome.expect("the controller stopped, so the run hands its outcome back");
             assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)));
             assert_eq!(steps.requests, [16]);
+            assert_eq!(
+                run_lines(&receipt),
+                [format!(
+                    "{AHEAD_OF_THE_ATTACH}, \"attach\": {{\"buffer_bytes\": 262144, \"table_depth\": 16, \"read_ahead\": 0}}}}}}"
+                )],
+                "one attach writes one run line, under its own shape: {receipt}"
+            );
             assert!(steps.builds.is_empty(), "no rebuild");
             assert_unmapped_in_reverse(&steps.first);
             assert!(!scripted_attached(ADDRESS));
@@ -4013,8 +4107,12 @@ fn a_second_attach_whose_queue_grants_fewer_than_24_commands_ends_the_run_with_t
 {
     const ADDRESS: &str = "scripted:soak-second-table";
     let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 131_072), (16, 131_072)]);
-    let outcome = attached_over(&mut steps, storage)
-        .expect("the controller stopped, so the run hands its outcome back");
+    let (outcome, receipt) = receipted_from(&mut steps, (storage, serving_arena()));
+    let outcome = outcome.expect("the controller stopped, so the run hands its outcome back");
+    assert_eq!(
+        receipt, "",
+        "a refusal between the attaches writes no run line and no other line"
+    );
     let shape = selected(131_072);
     assert_eq!(
         outcome,

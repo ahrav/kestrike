@@ -80,7 +80,7 @@ impl fmt::Display for SoakFailure {
             ),
             Self::Stalled { id, deadline, .. } => write!(
                 f,
-                "read {id} was still live at its deadline, {deadline} microseconds after the run began, so the volume gave it no verdict within the soak's patience"
+                "read {id} was still live at its deadline, {deadline} microseconds after the run began, so the volume gave it no verdict by that deadline"
             ),
             Self::Missing { key, generation } => write!(
                 f,
@@ -185,7 +185,33 @@ impl fmt::Display for SoakFailure {
 
 const KEEP: &str = "keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces the receipt at its first write";
 
-const RECEIPT: &str = "this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again";
+macro_rules! rerun {
+    ($what:expr) => {
+        concat!(
+            $what,
+            " once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write"
+        )
+    };
+}
+
+macro_rules! proves_nothing {
+    ($what:literal) => {
+        rerun!(concat!("this run proves nothing about the volume", $what))
+    };
+}
+
+const RECEIPT: &str = rerun!(
+    "this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again"
+);
+
+const SLOT_UNREADABLE: &str = concat!(
+    rerun!(
+        "this run proves nothing about the volume past the read of a root slot that failed: run the soak again"
+    ),
+    ". Where a second run ends SlotUnreadable as well, take the volume out of use: keep both receipts and the volume as they stand, start no further run, release, bind or zeroing on this volume, and escalate with both runs' lines and receipts"
+);
+
+const BLANK_DEVICE: &str = "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it and as one misread of both root slots does. Run the soak once more, once this process has exited and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write. Where that run ends BlankDevice as well, the label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
 
 const STALE_SESSION: &str = "a valid root slot of the volume holds a session at or above the one this run took from the soak store in the state directory's soak-store directory, so that store is not the one that last attached the volume. Do not repeat the run under this store: each run raises its session, so a repeat passes once the count is above the volume's, and the volume then holds the sessions of two stores. Restore the soak-store of the state directory that last attached the volume, or bind a replacement volume into a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
 
@@ -198,28 +224,18 @@ macro_rules! format_mismatch {
     };
 }
 
-macro_rules! rerun {
-    ($what:literal) => {
-        concat!(
-            "this run proves nothing about the volume",
-            $what,
-            " once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write"
-        )
-    };
-}
-
 impl SoakFailure {
     pub fn remedy(&self, reach: Reach) -> &'static str {
         let single = reach != Reach::Shared;
         match self {
             Self::Inconclusive => {
-                rerun!(" past the step at which it stopped: run the soak again")
+                proves_nothing!(" past the step at which it stopped: run the soak again")
             }
             Self::Interrupted => {
-                rerun!(" past its SIGTERM: run the soak again for its whole duration")
+                proves_nothing!(" past its SIGTERM: run the soak again for its whole duration")
             }
             Self::NeverServing => {
-                rerun!(", which admitted no fill and no read: run the soak again")
+                proves_nothing!(", which admitted no fill and no read: run the soak again")
             }
             Self::Receipt {
                 withdrawn: None, ..
@@ -229,14 +245,12 @@ impl SoakFailure {
                     ". On a single-reach device whose soak store holds a committed label, the zeroed volume then ends BlankDevice, whose step follows that refusal"
                 ),
                 MetadataOutcome::FormatMismatch => format_mismatch!(),
-                MetadataOutcome::BlankDevice if single => {
-                    "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it. The label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again"
-                }
+                MetadataOutcome::BlankDevice if single => BLANK_DEVICE,
                 MetadataOutcome::StaleSession => STALE_SESSION,
+                MetadataOutcome::SlotUnreadable { .. } => SLOT_UNREADABLE,
                 MetadataOutcome::Bootstrapping
                 | MetadataOutcome::Unformatted
                 | MetadataOutcome::Open
-                | MetadataOutcome::SlotUnreadable { .. }
                 | MetadataOutcome::Unsupported { .. }
                 | MetadataOutcome::TiedRoots
                 | MetadataOutcome::Unfenced(_)

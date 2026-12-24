@@ -1107,16 +1107,119 @@ fn a_bare_mappings_name_locks_the_working_directory_in_both_runs() {
 fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
     let dir = scratch("missing-state");
     let mappings = dir.join("absent/mappings");
-    let expected = "kestrike-soak: owner lock: No such file or directory (os error 2)\n";
+    let expected = "kestrike-soak: owner lock: No such file or directory (os error 2)";
+    for output in [
+        soak(&mappings, &dir.join("receipt"), "1"),
+        acceptance("1", Some(&mappings)),
+    ] {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.lines().next(), Some(expected), "{stderr}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+    assert!(entries(&dir).is_empty(), "a refused run created a file");
+}
+
+const BIND_FIRST: &str = "kestrike-soak: remedy: give KESTRIKE_MAPPINGS the mappings path of the state directory that the bind of this volume was made with, the bind's --state-dir; where no bind was made with it, make the bind first: see RB-bind-volume step 1\n";
+
+#[test]
+fn a_missing_state_directory_names_the_directory_and_the_bind_s_state_directory_as_the_act() {
+    let dir = scratch("missing-state-cause");
+    let absent = dir.join("absent");
+    let mappings = absent.join("mappings");
+    let expected = format!(
+        "kestrike-soak: owner lock: No such file or directory (os error 2)\n\
+         kestrike-soak: cause: no directory stands at {}, the state directory that KESTRIKE_MAPPINGS names\n\
+         {BIND_FIRST}",
+        absent.display()
+    );
     for output in [
         soak(&mappings, &dir.join("receipt"), "1"),
         acceptance("1", Some(&mappings)),
     ] {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
-        assert!(output.stdout.is_empty(), "{output:?}");
     }
     assert!(entries(&dir).is_empty(), "a refused run created a file");
+}
+
+#[test]
+fn a_state_directory_with_no_record_names_the_directory_and_the_bind_s_state_directory_as_the_act()
+{
+    let dir = scratch("no-record-cause");
+    let state = fs::canonicalize(&*dir).unwrap();
+    let mappings = dir.join("mappings");
+    let expected = format!(
+        "kestrike-soak: mappings: Io(Os {{ code: 2, kind: NotFound, message: \"No such file or directory\" }})\n\
+         kestrike-soak: cause: the state directory {} holds no record named mappings\n\
+         {BIND_FIRST}",
+        state.display()
+    );
+    let run = soak(&mappings, &dir.join("receipt"), "1");
+    assert_eq!(run.status.code(), Some(2), "{run:?}");
+    assert_eq!(
+        after_inputs(&String::from_utf8_lossy(&run.stderr)),
+        expected
+    );
+    let accepted = acceptance("1", Some(&mappings));
+    assert_eq!(accepted.status.code(), Some(2), "{accepted:?}");
+    assert_eq!(String::from_utf8_lossy(&accepted.stderr), expected);
+    assert_eq!(
+        entries(&dir),
+        ["bind.lock", "receipt"],
+        "a refused run made the lock file and the receipt its open created"
+    );
+    assert_eq!(fs::read(dir.join("receipt")).unwrap(), b"");
+}
+
+#[test]
+fn a_record_of_another_format_names_its_format_this_build_s_and_the_build_that_wrote_it() {
+    for (name, first, stated) in [
+        ("below", "format=3\n", Some(3)),
+        ("above", "format=5\n", Some(5)),
+        ("unstated", "", None),
+        ("zero", "format=0\n", None),
+        ("second-line", "boot=b\nformat=3\n", None),
+    ] {
+        let dir = scratch(&format!("other-format-{name}"));
+        let state = fs::canonicalize(&*dir).unwrap();
+        let mappings = dir.join("mappings");
+        let text = format!("{first}instance=i-0\n");
+        fs::write(&mappings, &text).unwrap();
+        let expected = match stated {
+            Some(format) => format!(
+                "kestrike-soak: mappings: Version\n\
+                 kestrike-soak: remedy: the first line of the record {}/mappings states format {format}, and this build reads format 4; the build that wrote it is the kestrike-bind whose --version prints family=Mappings with writes={format}-{format}; leave the record in place: a binding that another kestrike-bind build made is released with that build, once its dataplane has stopped and where no hosted client ran on this boot, as the entry conditions of RB-bind-volume state, and this build's bind and soak follow that release; where what wrote the record or its dataplane's stop cannot be confirmed, release nothing and escalate with this output to the owner of the host's bindings\n",
+                state.display()
+            ),
+            None => "kestrike-soak: mappings: Version\n".to_owned(),
+        };
+        let run = soak(&mappings, &dir.join("receipt"), "1");
+        assert_eq!(run.status.code(), Some(2), "{name}: {run:?}");
+        assert_eq!(
+            after_inputs(&String::from_utf8_lossy(&run.stderr)),
+            expected,
+            "{name}"
+        );
+        let accepted = acceptance("1", Some(&mappings));
+        assert_eq!(accepted.status.code(), Some(2), "{name}: {accepted:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&accepted.stderr),
+            expected,
+            "{name}"
+        );
+        assert_eq!(fs::read_to_string(&mappings).unwrap(), text, "{name}");
+    }
+    let own = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .arg("--version")
+        .output()
+        .unwrap();
+    let own = String::from_utf8_lossy(&own.stdout);
+    assert!(
+        own.lines().any(|line| line == "family=Mappings reads=4-4"),
+        "this build's own answer names the format the remedy states: {own}"
+    );
 }
 
 #[test]
@@ -1191,6 +1294,11 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
             let hold = "keep every other bind, release and client start off the directory from this \
                         line until the release has returned";
             assert!(printed[1].contains(hold), "{stderr}");
+            let barred = "where a hosted client ran on this boot, as the entry conditions of \
+                          RB-bind-volume state, where a bind or a release has run there since this \
+                          line, or where that hold cannot be kept, release nothing and escalate \
+                          with this output to the owner of the host's bindings";
+            assert!(printed[1].contains(barred), "{stderr}");
             let release = format!(": kestrike-bind --release --state-dir {state}");
             assert!(printed[1].ends_with(&release), "{stderr}");
         } else {

@@ -39,6 +39,10 @@ The soak run:
       [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] \
       kestrike-soak
 
+Beside the receipt, write two things on the order of each run: the UTC time
+at which the run started and its exit status. The receipt holds neither, and
+a receipt that ends `passed` is a pass only beside exit status 0.
+
 The soak run requires eight counts and times:
 
   KESTRIKE_N_REG             a count of registrants from 1 to 32,766, so the
@@ -98,7 +102,13 @@ buffer is below the record chunk, `Departs { .. }`, then
 selected shape's table. After a proven controller stop, `kestrike-soak`
 reports the refusal on a line that starts `kestrike-soak: attach shape: `
 and exits 2. A stop error takes precedence; an unproven stop parks the
-process.
+process. A run attaches once where the driver's largest usable transfer is
+262,144 bytes or more. Under a smaller transfer whose buffer holds the
+record chunk it stops its first controller, attaches a second time under
+the selected shape, and serves under that attach. A line that starts
+`kestrike-soak: identity: ` says that the second attach did not name the
+serial and the namespace that the first named: the run served nothing and
+exits 2. Start no further run, keep the line and escalate.
 
 The state directory must be a 0700 directory of the running user under
 ancestors only root or that user can write, outside `/run` and `/var/run`.
@@ -131,7 +141,8 @@ run, bind or owner at work on the state directory.
 
 SIGTERM asks a run to stop in order once the run has printed `owner serving
 until`; ahead of that line it can end the process where it stands. That
-order holds until the write of the receipt's `concluded` line has returned,
+order holds until the write of the receipt's `concluded` line has returned
+or that line's bound of 30 seconds has passed,
 and the run's last lines on standard error follow it under the signal's
 inherited action. A drained
 stop exits 1 with `Interrupted` behind a teardown that succeeds, and the
@@ -163,11 +174,16 @@ outlasts its bound keeps the owner lock until it ends or the process exits,
 so a run started in that time is refused at the lock.
 
 The receipt's lines, in their order. The line of the inputs comes first.
-The run line follows in the same write, behind the volume's attach and
+The run line follows in the same write, behind the attach that serves and
 ahead of the first step: it is the first line of section `soak` and names
 the seed, the seconds, the workload's six constants, the device (kind,
 volume, serial, PCI address, reach), the instance and the boot of the
-mappings record, and the session the run took from the soak store. It holds
+mappings record, the session the run took from the soak store, and the
+shape of the attach that serves, as `attach` with `buffer_bytes`,
+`table_depth` and `read_ahead`. A run that attaches twice writes one run
+line, behind its second attach, and a refusal between the two attaches
+writes none. A receipt of a build that wrote no `attach` member holds the
+other members alone. The line holds
 no time of day. One cut line follows for each window, which ends at 64
 settled operations or 4,096 steps, and then the lifecycle line. The last
 line, written behind the teardown under the owner lock, reads
@@ -206,9 +222,12 @@ earlier run on the volume. The read-back and the drain share one patience
 from the read-back's first submit attempt: a read-back read still live at
 its end fails the run `Stalled`, whether or not another record is still
 unread, and where no read-back read is live there and a record is still
-unread, the run fails `Inconclusive`. A read whose completion stands at
-the one poll behind the patience counts as whole, since its bytes are
-checked: the patience ends the wait for a read that does not come, and the
+unread, the run fails `Inconclusive`. A run whose record window closed
+ahead of the read-back's end fails `Unrenewed`. A read whose completion
+stands at the one poll behind the patience counts as whole where one
+command serves it, since its bytes are checked; a record that takes two
+commands can end `Stalled` there. The patience ends the wait for a read
+that does not come, and the
 read-back submits no read behind it. A withdrawal of the run's authority
 that the close learns of, up to the end of the volume's close, fails a run
 that served and recorded no other failure `Withdrawn`. Beside a failed
@@ -292,7 +311,7 @@ Exit status, each with what stands behind it:
      as they stand until someone has read them. A receipt that refuses the
      run's last line turns a run with no failure into this status. The
      receipt holds the lines the run wrote, and a
-     failed receipt write leaves it short of them. Where the first write
+     failed receipt write can leave it short of them. Where the first write
      cannot empty a regular receipt that stood, the receipt keeps the
      earlier run's bytes and none of this run's lines, and a further line
      on standard error names that receipt. In the device
@@ -317,7 +336,13 @@ Exit status, each with what stands behind it:
      store, the device claim, the controller attach and each step up to
      the volume attach, with a stop error behind one of them. An error
      behind that write leaves the lines the run wrote, and the receipt
-     ends `"concluded": "error"`. In the device
+     ends `"concluded": "error"`. A stop that is refused behind a failure
+     the run recorded prints one line, the stop's error with `ahead of
+     this stop the run recorded the failure` and that failure behind it,
+     and no cause line and no act: start no run, release, bind or zeroing
+     on the volume, and escalate with the line and the receipt. A stop that
+     is refused behind an error of the run prints the stop's error alone.
+     In the device
      acceptance mode the status is a usage or composition error, or a stop
      or teardown error behind a printed record or refusal; the mode opens
      no receipt, and what standard output holds is used only under status

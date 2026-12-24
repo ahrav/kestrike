@@ -520,6 +520,46 @@ fn a_report_answered_in_the_turn_of_the_device_s_stop_that_shows_another_holder_
     assert_eq!(ended.failure, withdrawn_by_another_holder(), "{line}");
 }
 
+#[test]
+fn a_report_answered_behind_a_first_quiesce_that_reads_pending_and_shows_another_holder_fails_the_close_withdrawn()
+ {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (storage, _) = fixture();
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, _control, registry) = serving(&storage, &arena, CONFIG, Vec::new());
+    leave_a_report_out(&mut soak, &registry);
+    another_host_holds(&registry);
+    let turns = Rc::new(Cell::new(0_u32));
+    let out_at_first = Rc::new(Cell::new(false));
+    let (seen, out, answers) = (
+        Rc::clone(&turns),
+        Rc::clone(&out_at_first),
+        Rc::clone(&registry),
+    );
+    crate::soak::AT_QUIESCE.set(Some(Box::new(move || {
+        match seen.get() {
+            0 => out.set(answers.borrow().budget == Some(0)),
+            _ => answers.borrow_mut().budget = None,
+        }
+        seen.set(seen.get() + 1);
+    })));
+    let ended = soak.close();
+    crate::soak::AT_QUIESCE.take();
+    assert!(
+        out_at_first.get(),
+        "premise: the driver held the Report's answer through the first quiesce"
+    );
+    assert!(
+        turns.get() > 1,
+        "premise: the first quiesce read Pending, so the close took a second turn: {}",
+        turns.get()
+    );
+    let line = lifecycle(&ended);
+    assert_eq!(ended.failure, withdrawn_by_another_holder(), "{line}");
+    assert!(matches!(ended.closed, Closed::Drained(_)), "{line}");
+}
+
 const BRIEF: SoakConfig = SoakConfig {
     patience: Duration::from_millis(300),
     ..CONFIG
@@ -542,7 +582,7 @@ pub(crate) fn printed(failure: Option<SoakFailure>) -> String {
 const UNWRITTEN_BESIDE_ANOTHER_HOLDER: &str = "kestrike-soak: Receipt { error: timed out, withdrawn: Some(Report(ReportTrigger(ForeignHolder))) }\n\
      kestrike-soak: cause: a line of the receipt did not reach its file: timed out, and the volume's serving authority withdrew with cause Report(ReportTrigger(ForeignHolder))\n\
      kestrike-soak: remedy: keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces the receipt at its first write\n\
-     kestrike-soak: the receipt receipts/soak lacks lines of this run, and where this run could not empty the file it still holds an earlier run's";
+     kestrike-soak: the receipt receipts/soak can lack lines of this run, and where this run could not empty the file it still holds an earlier run's";
 
 #[test]
 fn a_receipt_line_that_fails_behind_a_withdrawal_in_its_wait_names_the_withdrawal_and_keeps_the_volume()
@@ -616,7 +656,7 @@ fn a_withdrawal_the_close_reads_behind_a_failed_receipt_line_joins_it_and_keeps_
         "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: Some(Report(ReportTrigger(ForeignHolder))) }\n\
          kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28), and the volume's serving authority withdrew with cause Report(ReportTrigger(ForeignHolder))\n\
          kestrike-soak: remedy: keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces the receipt at its first write\n\
-         kestrike-soak: the receipt receipts/soak lacks lines of this run, and where this run could not empty the file it still holds an earlier run's"
+         kestrike-soak: the receipt receipts/soak can lack lines of this run, and where this run could not empty the file it still holds an earlier run's"
     );
 }
 
@@ -2013,7 +2053,29 @@ fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
     );
 }
 
+#[test]
+fn a_stalled_read_s_cause_states_no_verdict_by_its_own_deadline() {
+    let op = crate::storage::ReadOp {
+        slot: 3,
+        generation: 2,
+    };
+    let stalled = SoakFailure::Stalled {
+        run: 1,
+        id: 7,
+        op,
+        deadline: 1_500_000,
+    };
+    assert_eq!(
+        stalled.to_string(),
+        "read 7 was still live at its deadline, 1500000 microseconds after the run began, so the volume gave it no verdict by that deadline"
+    );
+}
+
 const KEEP: &str = "keep the receipt and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and the receipt. A next run at the same receipt path replaces the receipt at its first write";
+
+const SLOT_UNREADABLE: &str = "this run proves nothing about the volume past the read of a root slot that failed: run the soak again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write. Where a second run ends SlotUnreadable as well, take the volume out of use: keep both receipts and the volume as they stand, start no further run, release, bind or zeroing on this volume, and escalate with both runs' lines and receipts";
+
+const BLANK_DEVICE: &str = "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it and as one misread of both root slots does. Run the soak once more, once this process has exited and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write. Where that run ends BlankDevice as well, the label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
 
 #[test]
 fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_adds_its_own() {
@@ -2030,7 +2092,14 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
         (MetadataOutcome::Bootstrapping, KEEP),
         (MetadataOutcome::Unformatted, KEEP),
         (MetadataOutcome::Open, KEEP),
-        (MetadataOutcome::SlotUnreadable { slot: Slot::A }, KEEP),
+        (
+            MetadataOutcome::SlotUnreadable { slot: Slot::A },
+            SLOT_UNREADABLE,
+        ),
+        (
+            MetadataOutcome::SlotUnreadable { slot: Slot::B },
+            SLOT_UNREADABLE,
+        ),
         (MetadataOutcome::TiedRoots, KEEP),
         (MetadataOutcome::EntropyUnavailable, KEEP),
         (MetadataOutcome::MetadataFailed, KEEP),
@@ -2049,9 +2118,11 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
             "{reach:?}: {mismatch}"
         );
         let blank = remedy(MetadataOutcome::BlankDevice);
-        assert!(
-            blank.contains("restore the volume the store last attached, or replace the volume"),
-            "{reach:?}: {blank}"
+        assert_eq!(blank, BLANK_DEVICE, "{reach:?}");
+        assert_eq!(
+            remedy(MetadataOutcome::SlotUnreadable { slot: Slot::A }),
+            SLOT_UNREADABLE,
+            "{reach:?}"
         );
         assert_eq!(
             remedy(MetadataOutcome::StaleSession),
@@ -2226,7 +2297,9 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
                 error: ReceiptError::of(&full),
                 withdrawn: None,
             },
-            Act::Step("Give the receipt's file system room, or make it writable, and run again"),
+            Act::Step(
+                "Give the receipt's file system room, or make it writable, and run again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write",
+            ),
         ),
         (
             SoakFailure::Receipt {
@@ -2273,9 +2346,10 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
                 "{printed}"
             );
             assert_eq!(
-                lines.get(3).is_some_and(
-                    |last| last.contains("the receipt receipts/soak lacks lines of this run")
-                ),
+                lines
+                    .get(3)
+                    .is_some_and(|last| last
+                        .contains("the receipt receipts/soak can lack lines of this run")),
                 named,
                 "a failed receipt line alone adds the line that names the receipt: {printed}"
             );

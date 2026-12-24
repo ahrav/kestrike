@@ -439,7 +439,7 @@ pub struct Witnesses {
     pub near_capacity: bool,
     /// A fill and its exact read after a pressure's leases released.
     pub healed: bool,
-    /// The serving authority reached `Serving` at some poll.
+    /// A poll ahead of the close observed the serving authority in `Serving`.
     pub served: bool,
 }
 

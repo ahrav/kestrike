@@ -565,8 +565,9 @@ fn a_receipt_whose_emptying_fails_for_good_keeps_the_earlier_run_s_bytes_and_the
                  kestrike-soak: cause: a line of the receipt did not reach its file: {refused}\n\
                  kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the \
                  file, and the run ended at that line. Give the receipt's file system room, or make it writable, and \
-                 run again\n\
-                 kestrike-soak: the receipt {} lacks lines of this run, and where this run could \
+                 run again once this process has exited, and with a receipt path of its own, since a run at the same \
+                 receipt path replaces this receipt at its first write\n\
+                 kestrike-soak: the receipt {} can lack lines of this run, and where this run could \
                  not empty the file it still holds an earlier run's",
                 slow.receipt.display()
             ))

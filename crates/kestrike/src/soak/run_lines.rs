@@ -4,6 +4,7 @@ use std::time::Duration;
 use super::{SoakConfig, SoakFailure};
 use crate::bind::NvmeBinding;
 use crate::failover::records::Reach;
+use crate::storage::AttachShape;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RecordedHost {
@@ -37,9 +38,10 @@ pub(super) fn run_line(
     nvme: &NvmeBinding,
     reach: Reach,
     session: u64,
+    shape: &AttachShape,
 ) -> String {
     format!(
-        "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"run\": {{\"seed\": {}, \"seconds\": {}, \"keys\": {}, \"body_cap\": {}, \"capacity\": {}, \"pressure\": {}, \"cut_every\": {}, \"patience_ms\": {}}}, \"device\": {{\"kind\": {}, \"volume\": {}, \"serial\": {}, \"pci_address\": {}, \"reach\": \"{reach:?}\"}}, \"host\": {{\"instance\": {}, \"boot\": {}}}, \"tenure_session\": {session}}}}}",
+        "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"run\": {{\"seed\": {}, \"seconds\": {}, \"keys\": {}, \"body_cap\": {}, \"capacity\": {}, \"pressure\": {}, \"cut_every\": {}, \"patience_ms\": {}}}, \"device\": {{\"kind\": {}, \"volume\": {}, \"serial\": {}, \"pci_address\": {}, \"reach\": \"{reach:?}\"}}, \"host\": {{\"instance\": {}, \"boot\": {}}}, \"tenure_session\": {session}, \"attach\": {{\"buffer_bytes\": {}, \"table_depth\": {}, \"read_ahead\": {}}}}}}}",
         config.seed,
         run.as_secs(),
         config.keys,
@@ -54,6 +56,9 @@ pub(super) fn run_line(
         json_string(&nvme.bdf),
         json_string(&host.instance),
         json_string(&host.boot),
+        shape.buffer_bytes,
+        shape.table_depth,
+        shape.read_ahead,
     )
 }
 
