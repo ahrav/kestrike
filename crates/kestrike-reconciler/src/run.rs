@@ -369,6 +369,7 @@ where
             ));
         }
         let number = tick.survey.status().tick;
+        drop((tick, document, sealed));
         let mut done_us = loop_us(&mut clock, origin);
         if let Ok(printed_us) = done_us
             && printed_us.saturating_sub(ended_us) > tick_us
