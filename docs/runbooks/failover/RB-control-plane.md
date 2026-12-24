@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -390,13 +390,14 @@
   time zone: `%Z` prints a change so, and `--timestamp=unix` prints the start as
   `ExecMainStartTimestamp=@<seconds>`. The
   run can have read another configuration than
-  the unit's, or the documents can be of two runs of the unit, in each of six cases: the later change is at
+  the unit's, or the documents can be of two runs of the unit, in each of seven cases: the later change is at
   or after the start, which prints in whole seconds, so that a change inside the start's second counts as
   after it, and on counts that is a later change that reads at or above the start's
   seconds; the two readings of the start differ; a reading fails; a step of the wall clock between the
   times cannot be ruled out, since each of these times is that clock's; a document this comparison uses
-  is older than the start; or at either reading the unit does not read `active`, or its `InvocationID` at the
-  second differs from the first reading's. Two equal readings of the start, with one `InvocationID` and the
+  is older than the start; at either reading the unit does not read `active`, or its `InvocationID` at the
+  second differs from the first reading's; or the resolution of the path of `{config}` is not shown
+  unchanged since the start, by the rule above. Two equal readings of the start, with one `InvocationID` and the
   state `active` at both readings, show that one invocation of the unit ran from the first reading to the
   second,
   and not that the running process published the first document: a document counts as that process's only
@@ -411,7 +412,8 @@
   of one clock, the wall clock of `{reconciler_host}`, where `{config}` stands on a file system of that host:
   a change that a file server stamped is no such reading and shows no order. Record
   each count with its time in UTC, which `date -u -d @<seconds>` prints for a change and for the start. In
-  each of the first four cases escalate on the unit's documents and record the run apart. In the
+  each of the first four cases escalate on the unit's documents and record the run apart. The seventh takes
+  the same route. In the
   fifth, for the closing document, wait inside this step's timeout for the unit's next document and compare
   with that one, or escalate
   on the unit's documents and record the run apart; take step 1's directory branch on no document older
@@ -502,13 +504,18 @@
   last, behind the value and the file's metadata, with the two `stat` commands of the comparison with the
   start, and take no earlier reading of them for this check: a change of `{config}` between an earlier
   reading and the value would pass it. Where `{config}` changed after the run, by
-  those change times, or the value or the `stat` is not to be had, record the file's metadata as
+  those change times or by the resolution of its path, or the value or the `stat` is not to be had, record
+  the file's metadata as
   not read and route by the line alone; every report the line itself owes stays owed. `{config}` is held to
   have changed after the run where the later of those changes reads at or above the second before a reading
   of `date -u +%s`
   taken on `{reconciler_host}` ahead of that run, that is at or above the reading less 1, where no such
   reading was taken, and where a step of the
-  wall clock between that reading and the `stat` cannot be ruled out. The second of room covers the kernel,
+  wall clock between that reading and the `stat` cannot be ruled out. It is held so as well where the
+  resolution of its path is not shown unchanged since that reading, by the rule of the comparison with the
+  start with the reading less 1 in the start's place: `sudo namei -l -- {config}` lists a symbolic link in
+  a component, a parent directory's change reads at or above the reading less 1, a mount over a component
+  is not ruled out, or one of those readings fails. The second of room covers the kernel,
   which stamps a file's change from a coarser clock than `date` reads: a change just behind the reading can
   print the second before it. A file that its group
   or others could read was open to them: the report that step 3's case of a readable key file owes goes to
