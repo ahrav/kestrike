@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::chaos_harness::tests::{occupied, occupied_in, up, uptime, vacated, wait_gone};
+use crate::chaos_harness::tests::{
+    childless, occupied, occupied_in, up, uptime, vacated, wait_gone,
+};
 use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 
@@ -65,10 +67,6 @@ const STRAYS: &str = r#"trap '' TERM
 while :; do /usr/bin/sleep 0.05; done"#;
 
 const STAMPED: &str = r#"trap 'read -r at rest < /proc/uptime; echo "$at" >> "$PWD/term-ups"' TERM
-(trap 'echo term >> "$PWD/group-terms"' TERM; : > "$PWD/member"
- while :; do /usr/bin/sleep 0.05; done) &
-echo "$!" > "$PWD/sleeper"
-while [ ! -f "$PWD/member" ]; do /usr/bin/sleep 0.02; done
 read -r up idle < /proc/uptime; echo "$up" > "$PWD/ready"
 while :; do /usr/bin/sleep 0.05; done"#;
 
@@ -96,6 +94,7 @@ fn a_stop_leaves_no_process_in_the_benchs_directory() {
         bench.run(&mut stopper, "sweep")
     });
     assert_eq!(exit, Ok(Some(-9)));
+    assert!(childless(), "the stopper left the command unreaped");
     assert_eq!(stopper.signal(), Some(libc::SIGTERM));
     assert!(
         vacated(&bench.0.0),
@@ -104,84 +103,118 @@ fn a_stop_leaves_no_process_in_the_benchs_directory() {
 }
 
 #[test]
-fn the_deadlines_sigterm_comes_no_sooner_than_the_deadline_and_behind_the_stand_ins_readiness() {
-    let name = "the_deadlines_sigterm_comes_no_sooner_than_the_deadline_and_behind_the_stand_ins_readiness";
-    if !crate::chaos_harness::tests::alone(module_path!(), name) {
-        return;
-    }
+fn the_deadlines_sigterm_comes_no_sooner_than_the_deadline_to_a_stand_in_whose_trap_stands() {
     let bench = Bench::new(STAMPED);
+    let mut command = Command::new(bench.path("campaign"));
+    command.current_dir(&bench.0.0).stdin(Stdio::null());
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut command = started(command, &Vec::new(), true).expect("the start");
+    let stood = bench.ready();
+    let wait = Duration::from_secs(1);
     let interrupt = Interrupt::new();
-    let mut stopper = Stopper::within(&interrupt, &seconds(1), Duration::from_millis(400));
-    let started = up();
-    assert_eq!(bench.run(&mut stopper, "sweep"), Ok(Some(-9)));
+    let mut stopper = Stopper::within(&interrupt, &seconds(1), wait);
+    let armed = up();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    stopper.deadline = Some(deadline);
+    let exit = stopper.followed(&mut command);
+    if exit.is_err() {
+        ended(&command, Reach::Group).expect("the command is killed and reaped");
+    }
+    assert!(stood, "the stand-in's trap stands");
+    assert_eq!(exit.map_err(|error| error.to_string()), Ok(-9));
+    assert!(childless(), "the stopper left the command unreaped");
     assert!(stopper.deadline_fired() && stopper.signal().is_none());
-    let stamps = |name: &str| -> Vec<Duration> {
+    let stamp = |name: &str| {
         let file = bench.file(name);
-        let lines = file.strip_suffix('\n').map(|lines| lines.split('\n'));
-        let stamps = lines.and_then(|lines| lines.map(uptime).collect());
-        stamps.unwrap_or_else(|| panic!("{name} holds {file:?}, which is no list of uptimes"))
+        let stamp = file.strip_suffix('\n').and_then(uptime);
+        stamp.unwrap_or_else(|| panic!("{name} holds {file:?}, which is no one uptime"))
     };
-    let (ready, terms) = (stamps("ready"), stamps("term-ups"));
-    let ([ready], [term]) = (&ready[..], &terms[..]) else {
-        panic!("one readiness and one SIGTERM of the deadline: {ready:?} and {terms:?}");
-    };
+    let (ready, term) = (stamp("ready"), stamp("term-ups"));
     assert!(
         ready < term,
-        "both traps stood {ready:?} into the kernel's uptime, and SIGTERM came at {term:?}"
+        "the trap stood {ready:?} into the kernel's uptime, and SIGTERM came at {term:?}"
     );
-    let waited = term.checked_sub(started);
+    let sent = stopper
+        .kill_at
+        .and_then(|kill_at| kill_at.checked_sub(wait));
+    assert!(
+        sent.is_some_and(|sent| sent >= deadline),
+        "the first SIGTERM was due ahead of the deadline"
+    );
+    let waited = term.checked_sub(armed);
     assert!(
         waited.is_some_and(|waited| waited >= Duration::from_secs(1)),
-        "SIGTERM came {waited:?} of the kernel's uptime behind the run's start, under a deadline \
-         of 1 s"
+        "SIGTERM came {waited:?} of the kernel's uptime behind the deadline's start, under a \
+         deadline of 1 s"
     );
 }
 
 #[test]
-fn the_scan_finds_a_command_by_its_working_directory_and_passes_over_a_path_too_long_to_read() {
-    let bench = Bench::new("exit 0");
-    assert!(!occupied(&bench.0.0), "a new bench holds no process");
-    let mut command = Command::new("/usr/bin/sleep");
-    command.arg("30").current_dir(&bench.0.0);
-    command.stdin(Stdio::null());
-    let command = started(command, &Vec::new(), true).expect("the start");
-    let found = occupied(&bench.0.0);
+fn childless_reads_a_running_command_and_an_unreaped_one_as_a_child() {
+    let command = sleeping("30");
+    let running = childless();
+    let sent = signalled(&command, libc::SIGKILL, Reach::Child);
+    let unreaped = wait_gone(&command.child.id().to_string()).then(childless);
     ended(&command, Reach::Group).expect("the command is killed and reaped");
-    assert!(found, "the scan finds the command in the bench's directory");
-    assert!(
-        vacated(&bench.0.0),
-        "the scan finds no process behind the reap"
+    assert_eq!(sent.ok(), Some(true));
+    assert!(!running, "a running command reads as no child");
+    assert_eq!(
+        unreaped,
+        Some(false),
+        "an ended command that stands unreaped reads as no child"
     );
+    assert!(childless(), "a reaped command reads as a child");
+}
+
+#[test]
+fn the_scan_finds_a_command_by_its_working_directory_and_passes_over_a_path_too_long_to_read() {
+    let place = Scratch::new("chaos-harness-scan");
+    assert!(!occupied(&place.0), "a new directory holds no process");
     let deep = Bench::new(DEEP);
-    let mut command = Command::new(deep.path("campaign"));
-    command.arg(deep.path("ready")).current_dir(&deep.0.0);
-    command.stdin(Stdio::null());
-    let command = started(command, &Vec::new(), true).expect("the start");
+    let mut below = Command::new(deep.path("campaign"));
+    below.arg(deep.path("ready")).current_dir(&deep.0.0);
+    below.stdin(Stdio::null());
+    let below = started(below, &Vec::new(), true).expect("the start");
     let stood = deep.ready();
-    let link = format!("/proc/{}/cwd", command.child.id());
+    let link = format!("/proc/{}/cwd", below.child.id());
     let unread = fs::read_link(link).map_err(|error| error.raw_os_error());
-    let found = stood.then(|| occupied(&bench.0.0));
-    ended(&command, Reach::Group).expect("the command is killed and reaped");
+    let passed = stood.then(|| occupied(&place.0));
+    let mut inside = Command::new("/usr/bin/sleep");
+    inside.arg("30").current_dir(&place.0);
+    inside.stdin(Stdio::null());
+    let inside = started(inside, &Vec::new(), true).expect("the start");
+    let found = occupied(&place.0);
+    ended(&inside, Reach::Group).expect("the command is killed and reaped");
+    let left = occupied(&place.0);
+    ended(&below, Reach::Group).expect("the command is killed and reaped");
     assert!(stood, "the command stands below its nested directories");
     assert_eq!(
         unread,
         Err(Some(libc::ENAMETOOLONG)),
         "the kernel refuses the text of the command's working directory"
     );
-    assert_eq!(found, Some(false), "the scan passes over that command");
+    assert_eq!(passed, Some(false), "the scan passes over that command");
+    assert!(
+        found,
+        "the scan finds the command in the directory, beside the one it passes over"
+    );
+    assert!(!left, "the scan finds no process behind the reap");
 }
 
 #[test]
-fn the_scan_follows_a_link_only_where_its_text_names_the_benchs_directory() {
+fn the_scan_follows_a_link_only_where_its_text_names_the_directory() {
     use std::os::unix::fs::symlink;
-    let bench = Bench::new("exit 0");
+    let place = Scratch::new("chaos-harness-scan");
     let table = Scratch::new("chaos-harness-table");
     let entry = |id: &str, target: &Path| {
         fs::create_dir(table.0.join(id)).expect("the entry's directory");
         symlink(target, table.0.join(id).join("cwd")).expect("the entry's link");
     };
+    let alias = table.0.join("alias");
+    symlink(&place.0, &alias).expect("a second name of the directory");
+    entry("6", &alias);
     entry("7", Path::new("cwd"));
-    entry("self", &bench.0.0);
+    entry("self", &place.0);
     let looped = fs::metadata(table.0.join("7").join("cwd")).map_err(|error| error.raw_os_error());
     assert_eq!(
         looped.map(drop),
@@ -189,16 +222,16 @@ fn the_scan_follows_a_link_only_where_its_text_names_the_benchs_directory() {
         "a link that names itself cannot be followed"
     );
     assert!(
-        !occupied_in(&table.0, &bench.0.0),
-        "the scan follows a link whose text names another place, or reads an entry with no number"
+        !occupied_in(&table.0, &place.0),
+        "the scan counts a link whose text is another name, or reads an entry with no number"
     );
     entry(
         "8",
-        &fs::canonicalize(&bench.0.0).expect("the bench's path"),
+        &fs::canonicalize(&place.0).expect("the directory's path"),
     );
     assert!(
-        occupied_in(&table.0, &bench.0.0),
-        "the scan finds the link whose text names the bench's directory"
+        occupied_in(&table.0, &place.0),
+        "the scan finds the link whose text names the directory"
     );
 }
 
