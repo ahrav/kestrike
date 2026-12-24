@@ -315,6 +315,20 @@ fn the_store_runbook_case_reads_the_fifth_cell_of_a_row_behind_an_escaped_pipe()
 }
 
 #[test]
+fn the_store_runbook_case_reads_a_link_outside_a_code_span_by_its_resolved_path() {
+    let sent = |cell: &str| {
+        let line = format!("| `a` | page | x | first | {cell} |\n");
+        sent_to(&line, "RB-store.md", "docs/guide.md")
+    };
+    let alarm = Ok(BTreeSet::from(["a".to_owned()]));
+    assert_eq!(sent("[RB-store](./RB-store.md)"), alarm);
+    assert_eq!(sent("[RB-store](RB-store.md#step-1)"), alarm);
+    assert_eq!(sent("`[RB-store](RB-store.md)`"), Ok(BTreeSet::new()));
+    assert_eq!(sent("[RB-store](other/RB-store.md)"), Ok(BTreeSet::new()));
+    assert_eq!(sent("[RB-store](`x`RB-store.md)"), Ok(BTreeSet::new()));
+}
+
+#[test]
 fn a_case_over_the_tree_fails_and_names_the_path_it_cannot_read() {
     let index = index_path();
     let states = [

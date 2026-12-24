@@ -125,6 +125,7 @@ fn unspanned(text: &str) -> String {
     let (mut kept, mut at) = (String::with_capacity(text.len()), 0);
     for span in readiness::spans(text) {
         kept.push_str(&text[at..span.start]);
+        kept.push(' ');
         at = span.end;
     }
     kept.push_str(&text[at..]);

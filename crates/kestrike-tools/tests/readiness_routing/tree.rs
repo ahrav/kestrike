@@ -12,11 +12,11 @@ use kestrike_tools::text::Text;
 
 use super::scans::{
     Found, PART_WORDS, Read, STORE_ALARM, WARM_UP_FLAG, cells_of, equals, guides, journal_unread,
-    linked_files, member, names_guide, part_unnamed, read_or_refuse, still_counts, unheld,
-    unrouted, warm_up_guarded, word,
+    linked_files, linked_path, member, names_guide, part_unnamed, read_or_refuse, still_counts,
+    unheld, unrouted, warm_up_guarded, word,
 };
 use crate::readiness_words::{
-    Region, Table, cut, document, hand, hand_rows, links, table, table_lines, top,
+    Region, Table, cut, document, hand, hand_rows, table, table_lines, top,
 };
 
 pub(super) const ALARMS: &str = "crates/kestrike/src/failover/report/alarms.json";
@@ -335,13 +335,14 @@ pub(super) fn route_guides(names: Vec<OsString>) -> Result<Vec<String>, String> 
 }
 
 pub(super) fn sent_to(text: &str, runbook: &str, path: &str) -> Result<BTreeSet<String>, String> {
+    let target = linked_path(runbook, path);
     let mut sent = BTreeSet::new();
     for (alarm, line) in table_lines(text) {
         let cells = cells_of(line);
         let procedure = cells
             .get(4)
             .ok_or_else(|| format!("{path}: the line of {alarm} holds no fifth cell"))?;
-        if links(procedure).iter().any(|(file, _)| file == runbook) {
+        if linked_files(procedure, path).contains(&target) {
             sent.insert(alarm);
         }
     }
