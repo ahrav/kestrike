@@ -1800,6 +1800,7 @@ fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
                 "{case}: retry"
             );
             assert!(log.is_open(), "{case}: retry");
+            assert_eq!(log.recorded(), at_floor, "{case}: retry");
             assert_eq!(
                 (log.head(), log.durable(), log.append(0, &insert(0, 0))),
                 (floor, floor, Ok(position(floor, 0))),

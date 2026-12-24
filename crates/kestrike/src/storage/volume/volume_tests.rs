@@ -3,9 +3,9 @@ use super::super::device::sim::{
     Event, Fault, Mode, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm, Unwind,
 };
 use super::super::device::{
-    Admission, BufferArena, BufferConfig, Classification, CommandToken, Completion, DeviceStatus,
-    IO_UNIT, Operation, PoolKind, PoolSpec, QuiesceProgress, Quiesced, Refusal, RefusalReason,
-    Released, SECTOR, SubmitRefusal, TableError,
+    BufferArena, BufferConfig, Classification, CommandToken, Completion, DeviceStatus, IO_UNIT,
+    Operation, PoolKind, PoolSpec, QuiesceProgress, Quiesced, Refusal, RefusalReason, Released,
+    SECTOR, SubmitRefusal, TableError,
 };
 use std::sync::atomic::AtomicU64;
 
@@ -2438,7 +2438,7 @@ pub(super) fn settle(
             assert!(!require_ready, "{at}: a clean write ended failed");
             let delivery_failure = delivered.is_some_and(|class| class != Classification::Success);
             let explained = match delivered {
-                None => control.events().contains(&Event::Stopped),
+                None => control.stopped() && (write.token.is_some() || volume.quiesced),
                 Some(_) => {
                     delivery_failure
                         || (!stored.device_failed

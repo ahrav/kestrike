@@ -661,6 +661,7 @@ struct Core {
     capture_bound: usize,
     /// The count of captured events at the device's first loss latch since the capture was last emptied.
     lost_at: Option<usize>,
+    stopped: bool,
     /// Events the ring dropped to make room, over the device's life.
     evicted: u64,
     /// Calls the disk half received: submits, picks, services and quiesces.
@@ -962,6 +963,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
             accepted: 0,
         },
         lost_at: None,
+        stopped: false,
         capture_bound: CAPTURE_BOUND,
         evicted: 0,
         calls: 0,
@@ -1610,6 +1612,7 @@ impl Core {
             self.log(Event::WrittenBack(token));
         }
         self.log(Event::Stopped);
+        self.stopped = true;
     }
 
     fn covers(&self, posted: &Posted) -> bool {
@@ -2172,6 +2175,11 @@ impl SimControl {
         self.0.borrow().lost_at
     }
 
+    /// `stopped` returns whether a reset of the device completed since its last rebase.
+    pub(crate) fn stopped(&self) -> bool {
+        self.0.borrow().stopped
+    }
+
     /// Lowers the capture's bound, the most events it holds before flagging overflow, to at most its reserved room.
     pub(crate) fn set_capture_bound(&self, bound: usize) {
         self.0.borrow_mut().capture_bound = bound.min(CAPTURE_BOUND);
@@ -2205,6 +2213,7 @@ impl SimControl {
         core.capture.events.clear();
         core.capture.overflow = false;
         core.lost_at = None;
+        core.stopped = false;
         core.evicted = 0;
         core.calls = 0;
         core.loss_queries = 0;

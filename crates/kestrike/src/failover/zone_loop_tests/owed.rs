@@ -629,17 +629,17 @@ fn witnessed_beside(
         create(key, stored.encoded(&key).unwrap());
         let target = Target::of(&planted);
         let request = Retirement::new(volume, Role::Spare, target, Trigger::VolumeState).unwrap();
-        requests.push((own, request));
+        requests.push((own, request, 1 + number % 2));
     }
     let mut minter = Reconciler::new(reconciler_client(&scratch));
     let mut beside = Vec::new();
-    for (own, request) in &requests {
+    for (own, request, attempt) in &requests {
         let mut entry = || Owing {
             request: Request {
                 shard: *own,
                 ..held.request
             },
-            attempt: 1,
+            attempt: *attempt,
             volume: request.volume,
             retired: Some(minter.retire_spare(*own, request).unwrap()),
         };
@@ -651,7 +651,7 @@ fn witnessed_beside(
         shards.extend(
             requests
                 .iter()
-                .map(|&(shard, _)| ShardEntry { shard, ..listed }),
+                .map(|&(shard, ..)| ShardEntry { shard, ..listed }),
         );
     });
     beside
@@ -659,8 +659,13 @@ fn witnessed_beside(
 
 fn witnessed(cell: &Cell, beside: &[(Shard, Owing)]) -> usize {
     fn fields(owing: &Owing) -> (Request, u32, VolumeId, Option<&Retired>) {
-        let retired = owing.retired.as_ref();
-        (owing.request, owing.attempt, owing.volume, retired)
+        let Owing {
+            request,
+            attempt,
+            volume,
+            retired,
+        } = owing;
+        (*request, *attempt, *volume, retired.as_ref())
     }
     let holds = |(shard, kept): &&(Shard, Owing)| {
         let owing = cell.zone.owed.get(shard);

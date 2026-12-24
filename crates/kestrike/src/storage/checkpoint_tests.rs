@@ -6923,8 +6923,9 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
                     "premise: {case}: a block sealed and unwritten"
                 );
             }
-            let cursors = || attached.with_suffix(|log| (log.head(), log.durable()));
-            assert_eq!(cursors(), Ok((head, durable)), "premise: {case}");
+            let queued = (usize::from(head > durable), 0);
+            let cursors = || attached.with_suffix(|log| (log.head(), log.durable(), log.queued()));
+            assert_eq!(cursors(), Ok((head, durable, queued)), "premise: {case}");
             let before = record_state(&store, shard());
             let again = open_suffix(
                 &mut host,
@@ -6936,8 +6937,8 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
             .0;
             assert_eq!(
                 cursors(),
-                Ok((head, durable)),
-                "{case}: reopen preserves both cursors"
+                Ok((head, durable, queued)),
+                "{case}: reopen preserves both cursors and the queued block"
             );
             assert_eq!(again.map(|(_, opened)| opened), Ok(false), "{case}");
             let after = (record_state(&store, shard()), log_state(&attached));
@@ -7016,9 +7017,10 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
             "premise: {case}: the Publish at the reserved end drops the tenure's suffix"
         );
         let before = (record_state(&store, shard()), log_state(&attached));
-        let cursors = || attached.with_suffix(|log| (log.head(), log.durable()));
+        let queued = (usize::from(unwritten), 0);
+        let cursors = || attached.with_suffix(|log| (log.head(), log.durable(), log.queued()));
         let durable = end - u64::from(unwritten);
-        assert_eq!(cursors(), Ok((end, durable)), "premise: {case}");
+        assert_eq!(cursors(), Ok((end, durable, queued)), "premise: {case}");
         let again = open_suffix(
             &mut host,
             &mut possible,
@@ -7029,8 +7031,8 @@ fn a_second_opening_after_a_publish_at_the_reserved_end_reserves_nothing_and_the
         .0;
         assert_eq!(
             cursors(),
-            Ok((end, durable)),
-            "{case}: reopen preserves both cursors"
+            Ok((end, durable, queued)),
+            "{case}: reopen preserves both cursors and the queued block"
         );
         let second = again.map(|(read, opened)| (*read.value(), opened));
         let after = (record_state(&store, shard()), log_state(&attached));

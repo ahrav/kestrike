@@ -102,6 +102,7 @@ pub enum StoreError {
 
 impl StoreError {
     /// A `true` result means the write may already have committed or may still commit after the call returns.
+    /// Callers must establish that the error came from a write before interpreting `may_commit`.
     pub(crate) fn may_commit(&self) -> bool {
         match self {
             Self::Unknown | Self::Log | Self::Regression(_) => true,
