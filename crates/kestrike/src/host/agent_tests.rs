@@ -5915,11 +5915,16 @@ fn an_unheld_parked_status_reads_silent_once_its_receipt_is_older_than_the_resta
         ("the report's replacement-restarting shape", restarting),
         ("a closing status with the no-holder entry", closing),
     ];
-    let silent: Vec<&str> = (rows.iter())
-        .filter(|(_, parked)| !health(&named, &[*parked], 10 * grace))
+    let stale: Vec<&str> = (rows.iter())
+        .filter(|(_, parked)| !health(&named, &[*parked], STALE_US))
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(silent, [""; 0], "each row is exempt at ten graces");
+    assert_eq!(stale, [""; 0], "each row reads healthy at 3 s");
+    let exempt: Vec<&str> = (rows.iter())
+        .filter(|(_, parked)| health(&named, &[*parked], 10 * grace))
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(exempt, [""; 0], "each row reads unhealthy at ten graces");
     let mut agent = synced(&named, &[unheld]);
     let mut now = 0;
     while now <= 2 * grace {

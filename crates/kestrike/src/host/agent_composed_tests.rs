@@ -543,7 +543,9 @@ fn the_control_that_reads_a_declared_hold_as_a_stall_nominates_no_held_owner() {
     assert_eq!(nominations, 0, "the control nominates no held owner");
 }
 
-const SCALED_GRACE: u64 = 50 * H;
+/// The unheld-park test uses a restart grace of 3,500 detector windows. A parked row stands aside from the silence
+/// rule while its receipt is at most [`STALE_US`] old, so this grace exceeds that bound.
+const SCALED_GRACE: u64 = 3_500 * H;
 
 fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
     let store = warm_volume_certified(0).0.clone();
@@ -565,7 +567,7 @@ fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
         ..parked
     };
     let mut bits = Vec::new();
-    for n in 1..=100 {
+    for n in 1..=3_600 {
         let now = n * H;
         let published = [parked];
         let statuses: &[Status] = if standing || n == 1 { &published } else { &[] };
@@ -584,6 +586,10 @@ fn unheld_park_turns(standing: bool) -> (usize, Vec<bool>) {
 
 #[test]
 fn a_stopped_unheld_park_reads_silent_past_the_grace_and_its_standby_is_nominated() {
+    assert!(
+        SCALED_GRACE > STALE_US,
+        "a parked row stands aside while its receipt is at most STALE_US old, so the case scales its grace above it"
+    );
     let (nominations, bits) = unheld_park_turns(false);
     let received = H;
     let silent_from = ((received + SCALED_GRACE) / H) as usize;
