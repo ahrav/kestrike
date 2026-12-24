@@ -5,6 +5,7 @@ use super::{
     Agent, HostSample, Inputs, Keys, Outputs, RESTART_GRACE_US, ReportSink, STALE_US, Synced,
 };
 use crate::failover::arbiter::Partition;
+use crate::failover::attachments::InstanceId;
 use crate::failover::detect::Liveness;
 use crate::failover::detect::beat::{self, BeatError, Header};
 use crate::failover::detect::host::{ProbeRequest, Reading, WatchBounds, WatchRefusal};
@@ -215,10 +216,13 @@ pub(crate) const BUILD: BuildIdentity = BuildIdentity {
 };
 
 /// A report writer of `own` sealing at most once per `period_us`, with the fixture build.
-pub(crate) fn reporting(own: Host, period_us: u64) -> (Writer, BuildIdentity) {
+pub(crate) fn reporting(own: Host, period_us: u64) -> (Writer, BuildIdentity, Option<InstanceId>) {
     let period = NonZeroU64::new(period_us).unwrap();
-    (Writer::new(own, &host_key(own), period).unwrap(), BUILD)
+    let writer = Writer::new(own, &host_key(own), period).unwrap();
+    (writer, BUILD, InstanceId::new(STATED))
 }
+
+const STATED: &str = "i-0123456789abcdef0";
 
 pub(crate) const REPORT_US: u64 = 3 * H;
 
@@ -1724,7 +1728,6 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
             ..HostSample::UNAVAILABLE.headroom
         },
         recovery_io: Gauge::known(5, 9),
-        instance: crate::failover::attachments::InstanceId::new("i-0123456789abcdef0"),
     };
     let withdrawn = Status {
         phase: Phase::Withdrawn,
@@ -1782,12 +1785,31 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
         "each entry carries its status's volume, shard, phase and exit"
     );
     assert_eq!(report.host.build, BUILD);
-    assert!(sample.instance.is_some());
+    let stated = InstanceId::new(STATED);
+    assert!(stated.is_some());
     assert_eq!(
         (early.host.instance, report.host.instance),
-        (None, sample.instance),
-        "a report states the instance of its sample, and none where the sample holds none"
+        (stated, stated),
+        "each report states the agent's instance, with a host sample and with none"
     );
+    let (writer, build, _) = reporting(host(OWN), REPORT_US);
+    let own = (host(OWN), BOOT, 500);
+    let unread = (writer, build, None);
+    let built = Agent::new(
+        &HostGate::qualified(),
+        own,
+        bounds(),
+        keys(host(OWN), &[]),
+        unread,
+    );
+    let first = Inputs {
+        clock: clock(0),
+        wall_us: 1_000,
+        ..Inputs::NONE
+    };
+    let out = built.unwrap().turn(0, first);
+    let sealed = Reader::default().accept(out.report.as_ref().unwrap(), reader_key);
+    assert_eq!(sealed.unwrap().host.instance, None);
     assert_eq!(
         (
             report.host.headroom,

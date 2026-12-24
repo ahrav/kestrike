@@ -153,7 +153,6 @@ impl Keys {
 pub struct HostSample {
     pub headroom: Headroom,
     pub recovery_io: Gauge,
-    pub instance: Option<InstanceId>,
 }
 
 impl HostSample {
@@ -168,7 +167,6 @@ impl HostSample {
             recovery: Gauge::Unavailable,
         },
         recovery_io: Gauge::Unavailable,
-        instance: None,
     };
 }
 
@@ -349,6 +347,7 @@ pub struct Agent {
     suspecting: bool,
     writer: Writer,
     build: BuildIdentity,
+    instance: Option<InstanceId>,
     /// The final statuses of incarnations whose restart held after a bump whose reply is unknown, one per volume,
     /// under HELD-RESTART-LATCH.
     latched: Vec<Status>,
@@ -378,7 +377,7 @@ impl Agent {
         (own, boot, booted_at_us): (Host, [u8; 16], u64),
         watch: WatchBounds,
         mut keys: Keys,
-        (writer, build): (Writer, BuildIdentity),
+        (writer, build, instance): (Writer, BuildIdentity, Option<InstanceId>),
     ) -> Result<Self, WatchRefusal> {
         keys.peers.sort_unstable_by_key(|(host, _)| *host);
         keys.probers.sort_unstable_by_key(|(host, _)| *host);
@@ -427,6 +426,7 @@ impl Agent {
             suspecting: false,
             writer,
             build,
+            instance,
             latched: Vec::new(),
             newest: Vec::new(),
             synced: None,
@@ -711,7 +711,7 @@ impl Agent {
             detector: Detector::of(&self.watch.census()),
             producer_missing: produced.unwrap_or(Members::Unavailable),
             recovery_io: inputs.host.recovery_io,
-            instance: inputs.host.instance,
+            instance: self.instance,
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => out.report = Some(report),
