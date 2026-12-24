@@ -411,10 +411,7 @@ impl Runner {
             outcome = self.stint();
         }
         let code = match outcome {
-            Ok(()) => {
-                self.reason = None;
-                0
-            }
+            Ok(()) => 0,
             Err(error) => {
                 eprintln!("sim-host run: {error}");
                 self.reason = Some(error);
@@ -422,7 +419,7 @@ impl Runner {
             }
         };
         signal::request_stop();
-        self.stop();
+        self.stop(code == 0);
         code
     }
 
@@ -454,9 +451,7 @@ impl Runner {
     fn read_stint(&self) -> Duration {
         self.latest
             .as_ref()
-            .map_or(self.stint_length(), |(document, _)| {
-                Duration::from_secs(document.stint)
-            })
+            .map_or(IDLE, |(document, _)| Duration::from_secs(document.stint))
     }
 
     fn stint_seconds(&self) -> Option<u64> {
@@ -1773,7 +1768,7 @@ impl Runner {
         self.record_uploads(&output);
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self, planned: bool) {
         if let Some(mut confirming) = self.confirm.take() {
             confirming.child.terminate();
             if let Some(code) = confirming.child.stop()
@@ -1800,6 +1795,9 @@ impl Runner {
         let (snapshots, until) = stop_deadlines(Instant::now());
         self.final_upload(snapshots);
         self.phase = Phase::Stopped;
+        if planned {
+            self.reason = None;
+        }
         self.record_error = None;
         if !self.write_health() {
             return;
