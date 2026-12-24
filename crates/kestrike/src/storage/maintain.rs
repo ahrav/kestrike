@@ -175,6 +175,8 @@ const CERTIFY_SIGHTING: usize = 3;
 /// reads the shard's entry in the root image.
 const ABSENT_TABLE: usize = 1;
 
+const SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE: u64 = 2;
+
 /// The stage the cursor stands in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(usize)]
@@ -1134,6 +1136,15 @@ impl<P: Platform> Storage<P> {
                 report.headroom.done = false;
                 return;
             }
+            match self.queue_admits_repeat() {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(_) => {
+                    report.contended += 1;
+                    report.headroom.done = false;
+                    return;
+                }
+            }
             if budget.remaining() < minimum {
                 // When `budget.remaining() < minimum`, `report.headroom.done`
                 // stays false because the last domain read preceded the eviction.
@@ -1144,6 +1155,16 @@ impl<P: Platform> Storage<P> {
             }
             first = false;
         }
+    }
+
+    fn queue_admits_repeat(&self) -> Result<bool, GateError> {
+        let queue = match self.pool.capture_lock() {
+            Ok(capture) => capture.suffix.backlog(|| None),
+            Err(GateError::Poisoned) => None,
+            Err(GateError::Contended) => return Err(GateError::Contended),
+        };
+        Ok(queue
+            .is_none_or(|queue| queue.blocks < queue.limit / SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE))
     }
 
     /// The domain's exact state under the caller's hold on the pool gate.

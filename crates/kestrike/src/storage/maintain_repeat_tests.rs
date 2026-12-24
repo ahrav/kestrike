@@ -8,16 +8,24 @@ use std::thread::JoinHandle;
 use super::allocation::AllocationId;
 use super::attempt_tests::invalidate;
 use super::budget::{BudgetDimension, WorkBudget};
+use super::checkpoint::SuffixLimits;
+use super::config::StorageConfig;
 use super::evict::{Commit, OBSERVE_COMMIT, SELECT_MIN};
 use super::lookup_tests::{key, lookup, publish};
 use super::maintain::{MaintainReport, MaintainStage, RemovedMember};
 use super::maintain_tests::{fill_big, ready, storage_arena, storage_with};
 use super::owner::Storage;
-use super::publish_tests::RETRIES;
+use super::publication::FillPublishError;
+use super::publication_tests::{DEADLINE, filled};
+use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
+use super::record::Crc32c;
+use super::remove::InvalidateError;
 use super::test_platform::TestPlatform;
 use super::volume::VolumeWatermarks;
+use super::volume_fixture::{Device, arena_with};
 use super::{LookupError, Maintained};
-use crate::index::HASH_CHARGE;
+use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix, slot_units};
+use crate::index::{HASH_CHARGE, IndexConfig, KeyHasher, ShardIndex};
 
 /// The unit watermark of [`ready`]'s 16-unit volume: fifteen one-unit members leave one unit free, five units below `LOW`.
 const LOW: u64 = 6;
@@ -149,11 +157,11 @@ fn ended_by(act: Act) -> (Leaked, MaintainReport) {
     (storage, report)
 }
 
-fn hold_pool_gate(storage: &'static Storage<TestPlatform>) {
+fn held_by_a_thread<G>(take: impl FnOnce() -> G + Send + 'static) {
     let (held, wait) = channel();
     let (release, released) = channel::<()>();
     let holder = std::thread::spawn(move || {
-        let guard = storage.live_pool().unwrap().lock().unwrap();
+        let guard = take();
         held.send(()).unwrap();
         let _ = released.recv();
         drop(guard);
@@ -162,12 +170,24 @@ fn hold_pool_gate(storage: &'static Storage<TestPlatform>) {
     HOLDER.with(|cell| *cell.borrow_mut() = Some((release, holder)));
 }
 
-#[test]
-fn a_busy_pool_gate_behind_the_second_victim_ends_the_stage_unfinished() {
-    let (storage, report) = ended_by(hold_pool_gate);
+fn hold_pool_gate(storage: &'static Storage<TestPlatform>) {
+    held_by_a_thread(move || storage.live_pool().unwrap().lock().unwrap());
+}
+
+fn hold_capture_mutex(storage: &'static Storage<TestPlatform>) {
+    held_by_a_thread(move || storage.live_pool().unwrap().capture_lock().unwrap());
+}
+
+fn release_holder() {
     let (release, holder) = HOLDER.with(|cell| cell.borrow_mut().take()).unwrap();
     release.send(()).unwrap();
     holder.join().unwrap();
+}
+
+#[test]
+fn a_busy_pool_gate_behind_the_second_victim_ends_the_stage_unfinished() {
+    let (storage, report) = ended_by(hold_pool_gate);
+    release_holder();
     assert_eq!(
         (
             report.evicted,
@@ -176,6 +196,24 @@ fn a_busy_pool_gate_behind_the_second_victim_ends_the_stage_unfinished() {
             report.more_work
         ),
         (2, 1, false, true),
+        "{report:?}"
+    );
+    assert_eq!(open(storage, &mut generous()).evicted, 3);
+}
+
+#[test]
+fn a_busy_capture_mutex_behind_the_second_victim_ends_the_stage_with_no_third_selection() {
+    let (storage, report) = ended_by(hold_capture_mutex);
+    release_holder();
+    assert_eq!(
+        (
+            report.evicted,
+            report.contended,
+            report.headroom.visited,
+            report.headroom.done,
+            report.more_work
+        ),
+        (2, 1, 2, false, true),
         "{report:?}"
     );
     assert_eq!(open(storage, &mut generous()).evicted, 3);
@@ -468,5 +506,141 @@ fn a_parked_retirement_ends_the_stage_behind_its_victim() {
         ),
         (1, 0, true, true),
         "a repeat behind the parked victim would meet the held gate: {report:?}"
+    );
+}
+
+const POOL: usize = 640;
+
+const QUEUE: usize = 8;
+
+fn wide() -> Layout {
+    let per_slot = slot_units(POOL as u64) as u32;
+    Layout {
+        units: FIRST_SLOT_UNIT + 3 * u64::from(per_slot) + 16,
+        slots: 3,
+        slot_units: per_slot,
+        entries: POOL as u32,
+    }
+}
+
+fn recording(layout: &Layout, marks: VolumeWatermarks) -> Storage<TestPlatform> {
+    let fills = [8usize];
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&[POOL], (1, 1), 1)
+    };
+    let mut volume =
+        crate::storage::test_volume_with(600 * crate::storage::IO_UNIT, layout.units, POOL);
+    volume.maintenance = Some(marks);
+    let config = StorageConfig {
+        lease_limit: 64,
+        volume,
+        ..storage_config(POOL)
+    };
+    let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    storage.install_hasher(KeyHasher::with_key_pair(0x5eed_0695, 0x5eed_4096));
+    storage.platform.ticks(&[Some(1)]);
+    storage
+}
+
+fn named(n: u32) -> [u8; 32] {
+    let mut name = [0u8; 32];
+    name[..4].copy_from_slice(&n.to_le_bytes());
+    name
+}
+
+#[test]
+fn a_batch_behind_a_large_shortage_leaves_half_the_suffix_queue_to_finished_fills_and_an_invalidation()
+ {
+    const FINISHED: u32 = 4;
+    let layout = wide();
+    let storage = recording(
+        &layout,
+        VolumeWatermarks {
+            low_units: 590,
+            min_free_slots: 1,
+            retired_units: u64::MAX,
+        },
+    );
+    let buffers = arena_with(4, 9);
+    let mut dev = Device::laid_out(&storage, &buffers, layout);
+    let free_units =
+        || storage.pool_report().unwrap().ledger.unwrap().raw.free / crate::storage::IO_UNIT;
+    let mut members = 0u32;
+    while free_units() > 1 + FINISHED as usize {
+        members += 1;
+        let fill = filled(&storage, &mut dev, &named(members), &[7; 40]);
+        drop(
+            fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut generous())
+                .unwrap(),
+        );
+        storage
+            .service_fills(ShardIndex(0), TRIES, &mut generous())
+            .unwrap();
+    }
+    assert_eq!(
+        members, 595,
+        "premise: one-unit members fill the volume beside its reserve and the four uploads"
+    );
+    let finished: Vec<_> = (1..=FINISHED)
+        .map(|n| filled(&storage, &mut dev, &named(1 << 20 | n), &[9; 40]))
+        .collect();
+    let (shard, session) = dev.pair();
+    let limits = SuffixLimits {
+        flush_ns: 0,
+        queue_blocks: QUEUE,
+        oldest_ns: 1 << 40,
+        uncertified: 16,
+    };
+    let own = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let opened =
+        storage.with_suffix(|log| log.open((Crc32c::detect(), shard), (limits, &layout), own, 0));
+    assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");
+    let mut reports = Vec::new();
+    let mut published = Vec::new();
+    for fill in finished {
+        reports.push(open(&storage, &mut generous()));
+        let outcome = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut generous());
+        published.push(outcome.map(drop));
+    }
+    let calls: Vec<_> = (reports.iter())
+        .map(|report| (report.evicted, report.suffix_refused))
+        .collect();
+    let invalidated = invalidate(&storage, &named(members)).map(|ended| ended.removed.is_some());
+    let none: Result<(), FillPublishError> = Ok(());
+    let admitted: Result<bool, InvalidateError> = Ok(true);
+    assert_eq!(
+        (published, invalidated),
+        (vec![none; FINISHED as usize], admitted),
+        "no block became durable, and each finished fill and the invalidation still found room for its record: {calls:?}"
+    );
+    let backlog = storage.suffix_backlog().expect("the log is open");
+    assert_eq!(
+        (backlog.blocks, backlog.limit),
+        (QUEUE as u64 / 2, QUEUE as u64),
+        "the removal records stop at half of the queue: {calls:?}"
+    );
+    assert!(
+        calls[0].0 > 1 && calls[1..].iter().all(|call| call.0 == 1),
+        "the first call repeats up to the queue's half, and each later call takes its first step's victim: {calls:?}"
+    );
+    assert!(
+        calls.iter().all(|call| call.1 == 0),
+        "no removal record is refused: {calls:?}"
+    );
+    let first = &reports[0];
+    let (credited, low) = settled(first);
+    assert!(
+        credited < low && !first.budget_exhausted,
+        "premise: the first call ends short of its watermark with budget left: {first:?}"
+    );
+    assert!(
+        first.headroom.done && first.more_work,
+        "a stage the queue ends is done with work left, as a call's one eviction is: {first:?}"
     );
 }
