@@ -11,8 +11,10 @@
 //! `test` or not. It follows no `include!`, reads no file that no
 //! declaration names, and exempts no name, directory or path of its own.
 //! The corpus filter, the scan's rule for test files, omits a file by its
-//! name, outside `src` as under it; the reader reads such a file and does
-//! not follow its declarations.
+//! name, outside `src` as under it; the reader reads such a file outside
+//! `src` and does not follow its declarations, and it parses such a file
+//! under `src` only to end the read where a declaration of it names a key
+//! outside `src`.
 //!
 //! A key outside `src` is the file's place against `src`: one or more `..`
 //! and then names. The reader reads a file only under that one key. A key
@@ -47,6 +49,11 @@
 //! declaration outside every `test` gate whose key outside `src` the
 //! corpus filter omits, since a build without `test` compiles that file
 //! and the module map says nothing of a plain declaration; at a
+//! declaration whose key stands outside `src` in a file under `src` that
+//! the corpus filter omits, gated on `test` or not: the scan passes such
+//! a file unread with what it declares, so the file that the key names
+//! would stand in no corpus, and the reader does not judge which builds
+//! compile it; at a
 //! declaration whose key stands outside `src` and that writes a `..`
 //! behind a name, in its own `path` or behind the name or `path` of an
 //! inline module around it: the module map resolves such a path by its
@@ -91,7 +98,9 @@ pub(in super::super) fn read() -> Vec<(String, String)> {
 ///
 /// A source of `src` is parsed for its declarations where its text holds
 /// the letters `path`: a declaration's key leaves `src` only through a
-/// `path` attribute of its file.
+/// `path` attribute of its file. A source that the corpus filter omits is
+/// parsed with the rest, and a declaration of it that names a key outside
+/// `src` ends the read.
 ///
 /// # Panics
 ///
@@ -124,7 +133,7 @@ fn read_from(workspace: &Path, src: &Path) -> Vec<(String, String)> {
     let mut files = read_within(src);
     let parsed: Vec<&(String, String)> = files
         .iter()
-        .filter(|(path, text)| !excluded(path) && text.contains("path"))
+        .filter(|(_, text)| text.contains("path"))
         .collect();
     let mut pending = named_under(&parsed);
     // Each key outside `src` that a declaration names, with the file's
@@ -233,8 +242,9 @@ fn named_under(sources: &[&(String, String)]) -> Vec<Named> {
 /// file the build includes. For a file under `src`, where an inline module
 /// takes its children from outside `src`, since the reader would follow the
 /// plain declarations below it and not a module that a macro there
-/// declares; and where a declaration's keys outside `src` differ between
-/// the two lookup modes. For either, where a declaration whose keys stand
+/// declares; where a declaration's keys outside `src` differ between
+/// the two lookup modes; and, where the corpus filter omits the file,
+/// where a declaration names a key outside `src`. For either, where a declaration whose keys stand
 /// outside `src` writes a `..` behind a name.
 fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
     let parsed = index::parse(source, text);
@@ -269,6 +279,10 @@ fn named(source: &str, text: &str, by_path: Option<bool>) -> Vec<Named> {
     let leaving = |declaration: &modules::Declaration| {
         let keys = outside(source, declaration, by_path.unwrap_or(true));
         let site = format!("{source}:{}", declaration.place);
+        assert!(
+            by_path.is_some() || keys.is_empty() || !excluded(source),
+            "{site}: a file that the corpus filter omits names a module outside the source root"
+        );
         assert!(
             by_path.is_some() || keys == outside(source, declaration, false),
             "{site}: a module path out of the source root depends on how its file is loaded"

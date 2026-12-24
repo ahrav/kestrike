@@ -193,7 +193,9 @@ fn a_key_the_reader_does_not_read_and_a_child_of_two_layouts_fail_the_scan() {
 /// around it; a declaration `mod r#mod;` of a followed file, whose flat
 /// file has its child under `mod/` where the module map would take the
 /// file beside it; a plain declaration outside every `test` gate whose
-/// file the corpus filter omits by its name; a link at a file or at a
+/// file the corpus filter omits by its name; a declaration whose key
+/// stands outside the root in a file under the root that the filter
+/// omits, which the scan would pass unread with the file it names; a link at a file or at a
 /// directory on the way, and at the package's directory, which a key that
 /// leaves the package does not name; and a file that is no text. A reader
 /// that passed any of them by would return a corpus. The scan judges that
@@ -232,6 +234,10 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     let rooted = "#[path = \"/benches\"]\nmod held {\n    declare! { mod hidden; }\n}\n";
     let ungated = format!("{}mod tests;\n", raises("entry"));
     let omitted = raises("tests");
+    // A file under the root that the corpus filter omits, and that no gate
+    // holds out of a build, takes a file outside the root.
+    let leaving = "#[path = \"../../benches/x.rs\"]\nmod x;\n";
+    let taken = raises("x");
     let raw = format!("{}mod r#mod;\n", raises("entry"));
     let flat = format!("{}mod leaf;\n", raises("flat"));
     let leaf = raises("leaf");
@@ -245,7 +251,7 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
     );
     let macros =
         "../benches/tool/entry.rs: a macro of a file outside the source root can declare a module";
-    let rows: [(&[(&str, &str)], &str); 16] = [
+    let rows: [(&[(&str, &str)], &str); 17] = [
         (
             &[(ENTRY, &ghost)],
             "../benches/tool/entry.rs:2:5: module ghost names no file outside the source root",
@@ -319,6 +325,14 @@ fn the_reader_ends_at_what_it_cannot_hold_to_the_build() {
                 ("crates/app/benches/tool/tests.rs", &omitted),
             ],
             "../benches/tool/entry.rs:2:5: module tests names ../benches/tool/tests.rs, which the corpus filter omits, outside a `test` gate",
+        ),
+        (
+            &[
+                ("crates/app/src/a.rs", "mod tests;\n"),
+                ("crates/app/src/a/tests.rs", leaving),
+                ("crates/app/benches/x.rs", &taken),
+            ],
+            "a/tests.rs:2:5: a file that the corpus filter omits names a module outside the source root",
         ),
     ];
     let ended = rows.map(|(files, _)| {
