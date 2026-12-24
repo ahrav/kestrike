@@ -305,6 +305,7 @@ fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) -> us
         return 0;
     }
     let mut table = shared.lock();
+    let had = table.waiting();
     let end_us = shared.timer.now_us();
     let mut refused = 0;
     for report in reports.drain(..) {
@@ -319,6 +320,7 @@ fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) -> us
             Report::Retired { started } => refused += usize::from(!table.retired(started)),
         }
     }
+    shared.note_removed(&table, had);
     refused
 }
 
@@ -326,11 +328,13 @@ fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) -> us
 fn wait_without_deadline(shared: &Shared<Clock>, ticket: Ticket) -> Taken {
     let mut table = shared.lock();
     loop {
+        let had = table.waiting();
         match table.take(ticket, shared.timer.now_us()) {
             Taken::Pending { .. } => {
                 table = shared.park(table, ticket.entry, u64::MAX);
             }
             taken => {
+                shared.note_removed(&table, had);
                 let done = matches!(taken, Taken::Done(_));
                 let parked = done && shared.entry_parked(&table, ticket.entry);
                 drop(table);
@@ -344,12 +348,14 @@ fn wait_without_deadline(shared: &Shared<Clock>, ticket: Ticket) -> Taken {
 fn wait_uncounted(shared: &Shared<Clock>, ticket: Ticket) -> Taken {
     let mut table = shared.lock();
     loop {
+        let had = table.waiting();
         match table.take(ticket, shared.timer.now_us()) {
             Taken::Pending { deadline_us } => {
                 let waiter = &shared.waiters[ticket.entry as usize];
                 table = shared.timer.wait(table, waiter, deadline_us);
             }
             taken => {
+                shared.note_removed(&table, had);
                 let done = matches!(taken, Taken::Done(_));
                 let parked = done && shared.entry_parked(&table, ticket.entry);
                 drop(table);
