@@ -749,3 +749,61 @@ fn the_head_pins_the_commit_the_interpreter_and_the_machine() {
         "scripts/select-tests.py at commit 22aaade067bbcf7b955e3dad1133f0b2f34500f3, Python 3.9.25 on aarch64"
     );
 }
+
+#[cfg(target_os = "linux")]
+const STARTED: &str = "KESTRIKE_SUMMARIES_STARTED";
+#[cfg(target_os = "linux")]
+const ROLE: &str = "KESTRIKE_SUMMARIES_ROLE";
+
+/// The role parses a summary between two million empty lines while the allocator refuses each
+/// request of more than 1 MiB, and writes what it parsed into the directory `ROLE` names. A
+/// table of the run's lines grows past 1 MiB at its 43,691st line.
+#[cfg(target_os = "linux")]
+#[test]
+fn role_of_a_parse_under_a_limit_on_each_request() {
+    if crate::restart::started_again(STARTED).is_none() {
+        return;
+    }
+    let directory = std::env::var_os(ROLE).expect("the role is given a directory");
+    let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
+                   finished in 0.01s";
+    let blank = "\n".repeat(1_000_000);
+    let run = Text::from(format!("{blank}{summary}{blank}"));
+    let parsed = crate::heap::limited(1 << 20, || parse_summaries(&run));
+    let written = written(&parsed);
+    let path = std::path::Path::new(&directory).join("parsed");
+    std::fs::write(path, json::line(&written)).expect("the role writes what it parsed");
+}
+
+/// The parser holds no table of a run's lines: the role's parse ends with the run's one summary
+/// under a limit that refuses a table of its two million lines.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_is_parsed_line_by_line_with_no_table_of_its_lines() {
+    let scratch = crate::paths::tests::Scratch::new("summaries-role");
+    let executable = std::env::current_exe().expect("the test executable is named");
+    let mut command = std::process::Command::new(executable);
+    command
+        .args([
+            "--exact",
+            "selector::summaries::tests::role_of_a_parse_under_a_limit_on_each_request",
+            "--test-threads=1",
+        ])
+        .env(ROLE, &scratch.0);
+    let start = crate::restart::Start::of(&mut command, STARTED);
+    let output = crate::restart::bounded(command, std::time::Duration::from_secs(120));
+    assert!(
+        output.status.success(),
+        "{}\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    start.expect_taken();
+    let parsed = std::fs::read_to_string(scratch.0.join("parsed")).expect("the role parsed");
+    let summary = r#"{"lines": 1, "passed": 1, "failed": 0, "ignored": 0, "filtered": 0, "ok": [], "FAILED": [], "ignored_names": []}"#;
+    assert_eq!(
+        parsed,
+        format!(r#"{{"targets": [["<listing>", {summary}]]}}"#)
+    );
+}

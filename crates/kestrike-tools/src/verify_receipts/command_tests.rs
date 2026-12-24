@@ -1,19 +1,28 @@
 //! The second judgment starts a judge after every catalog record passes the shape rule, and
 //! `receipt` and `credit` take the last of two modules.
 
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use rustix::fs::inotify;
 
 use super::{Checkout, Rejudges, bounds, request};
 use crate::args::Parsed;
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
+use crate::python;
+use crate::restart::{Start, started_again};
 use crate::verify_receipts::arguments::parse;
+use crate::verify_receipts::children::{JUDGE, READ};
 use crate::verify_receipts::credit::Refused;
 use crate::verify_receipts::quint_cases::Runner;
 use crate::verify_receipts::quint_declaration::QuintDeclaration;
-use crate::verify_receipts::rejudge::{Expectation, recredit};
+use crate::verify_receipts::rejudge::{Expectation, LaneJudges, recredit};
 use crate::verify_receipts::shared::READ_LIMIT;
 use crate::verify_receipts::starts::Starts;
 use crate::verify_receipts::test_support::{fifo_at, unwaited};
@@ -34,7 +43,8 @@ fn again(records: &str) -> Vec<Refused> {
     let evidence = Scratch::new("verify-receipts-rejudges");
     let inventory = json::parse(r#"{"qualified": {"fuzz": {"rows": []}}}"#).unwrap();
     let judges = Rejudges {
-        checkout: Ok(Checkout {
+        top: &top,
+        checkout: OnceCell::from(Ok(Checkout {
             top: &top,
             quint: Runner::new(Starts::own(&top)),
             declaration: QuintDeclaration::new(&top),
@@ -42,7 +52,7 @@ fn again(records: &str) -> Vec<Refused> {
             inventory: inventory.clone(),
             fuzz: vec![Text::from("fuzz")],
             qualified: Vec::new(),
-        }),
+        })),
         starts: Starts::own(&top),
     };
     let [revision, run, attempt] = ["r1", "77", "2"].map(Text::from);
@@ -217,6 +227,174 @@ fn receipt_and_credit_take_the_last_of_two_modules_and_admit_a_line_with_two() {
         assert_eq!(module, Some(Text::from("b_model")), "{command}");
     }
     read(&[&["admit", "--job", "loom"], &twice[..]].concat());
+}
+
+/// A record whose `id` passes 256 characters fails the shape rule, so the second judgment names
+/// it once, by its first 256 characters, and no refusal of credit carries the `id`. A record at
+/// the bound is credited, and credit's refusal names it whole.
+#[test]
+fn the_second_judgment_refuses_a_record_whose_id_passes_256_characters_ahead_of_credit() {
+    let cited = |id: &str| format!("[{}]", record(id, "fuzz", r#"["a::one"]"#));
+    let at = "\u{e9}".repeat(256);
+    let credited = second(&cited(&at));
+    let missing = format!(
+        "missing-result {}",
+        json::line(&Value::String(at.as_str().into()))
+    );
+    assert!(credited.contains(&missing), "{credited:?}");
+
+    let refusals = again(&cited(&"\u{e9}".repeat(12_000_000)));
+    let reply: usize = refusals
+        .iter()
+        .map(|refused| json::line(&refused.row()).len())
+        .sum();
+    assert!(reply < 4096, "a reply of {reply} bytes");
+    let named: Vec<(&str, &Value, &Value)> = refusals
+        .iter()
+        .map(|refused| (refused.code, &refused.record, &refused.reason))
+        .collect();
+    let text = |words: String| Value::String(Text::from(words));
+    let reason = "id must hold at most 256 characters; the record is named by the first 256 \
+                  characters of its id, which holds 11999744 more";
+    assert_eq!(
+        named,
+        [("malformed-record", &text(at), &text(reason.to_owned()))]
+    );
+}
+
+/// The judges read the checkout at their first judgment and keep that read: a checkout that
+/// reads answers from its catalog, and a top that holds no checkout answers each judgment with
+/// the fault of its one read.
+#[test]
+fn the_judges_read_the_checkout_at_their_first_judgment_and_keep_that_read() {
+    let top = checkout();
+    let judges = Rejudges::new(&top);
+    assert!(judges.checkout.get().is_none());
+    assert_eq!(judges.malformed_records(), Ok(Vec::new()));
+    assert!(matches!(judges.checkout.get(), Some(Ok(_))));
+
+    let bare = Scratch::new("verify-receipts-rejudges-bare");
+    let judges = Rejudges::new(&bare.0);
+    assert!(judges.checkout.get().is_none());
+    let fault = judges
+        .malformed_records()
+        .expect_err("the top holds no inventory");
+    assert!(
+        fault.to_string().starts_with("Crash: unreadable "),
+        "{fault}"
+    );
+    fs::create_dir(bare.0.join("scripts")).expect("the directory is made");
+    fs::write(bare.0.join("scripts/test-inventory.json"), "{}").expect("the file is written");
+    assert_eq!(judges.malformed_records(), Err(fault));
+}
+
+const STARTED: &str = "KESTRIKE_REJUDGE_CHILD_STARTED";
+const ROLE: &str = "KESTRIKE_REJUDGE_CHILD_ROLE";
+
+const PLANTED: &str = r#"{"qualified": {"fuzz": {"rows": []}}}"#;
+
+/// `WAIT` bounds the role's run.
+const WAIT: Duration = Duration::from_secs(120);
+
+const MAPPED: &str = "/proc/self/statm";
+
+#[test]
+fn role_of_a_child_of_the_aggregate() {
+    if started_again(STARTED).is_none() {
+        return;
+    }
+    let directory = PathBuf::from(std::env::var_os(ROLE).expect("the role is given a directory"));
+    let words = fs::read_to_string(directory.join("words")).expect("the words are read");
+    let words: Vec<OsString> = words.lines().map(OsString::from).collect();
+    let top = directory.join("top");
+    let queue = inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC)
+        .expect("the watch's queue is made");
+    let watched = |path: &Path| {
+        inotify::add_watch(&queue, path, inotify::WatchFlags::OPEN).expect("the watch is added")
+    };
+    let bound = watched(Path::new(MAPPED));
+    let inventory = watched(&top.join(super::INVENTORY));
+    let mut out = Vec::new();
+    let code = super::child(&top, &words, &mut out);
+    let mut records = [MaybeUninit::<u8>::uninit(); 4096];
+    let mut reader = inotify::Reader::new(&queue, &mut records);
+    let mut opens = Vec::new();
+    loop {
+        match reader.next() {
+            Ok(record) if record.wd() == bound => opens.push("bound"),
+            Ok(record) if record.wd() == inventory => opens.push("inventory"),
+            Ok(record) => panic!("the queue holds a record of watch {}", record.wd()),
+            Err(rustix::io::Errno::AGAIN) => break,
+            Err(error) => panic!("the watch's queue reads: {error}"),
+        }
+    }
+    fs::write(directory.join("opens"), opens.join(" ")).expect("the role writes the opens");
+    let document = format!("exit {code}: {}", String::from_utf8_lossy(&out));
+    fs::write(directory.join("document"), document).expect("the role writes the document");
+}
+
+/// `served` runs the role on `words` for a checkout whose one file is the inventory [`PLANTED`].
+/// When `receipt` is `Some`, `served` writes its contents to `receipt.json` in the sibling
+/// `evidence` directory, whose path replaces the word `EVIDENCE`. It returns the text of `opens`
+/// and the text of `document`, with `SCRATCH` in place of the scratch directory's path.
+fn served(evidence: &str, receipt: Option<&str>, words: &[&str]) -> (String, String) {
+    let scratch = Scratch::new("verify-receipts-child");
+    let inventory = scratch.0.join("top").join(super::INVENTORY);
+    fs::create_dir_all(inventory.parent().expect("a directory")).expect("the directory is made");
+    fs::write(&inventory, PLANTED).expect("the inventory is written");
+    let lane = scratch.0.join(evidence);
+    fs::create_dir(&lane).expect("the evidence directory is made");
+    if let Some(receipt) = receipt {
+        fs::write(lane.join("receipt.json"), receipt).expect("the receipt is written");
+    }
+    let lane = lane.to_str().expect("the scratch path is text");
+    let words: Vec<&str> = words
+        .iter()
+        .map(|word| if *word == "EVIDENCE" { lane } else { word })
+        .collect();
+    fs::write(scratch.0.join("words"), words.join("\n")).expect("the words are written");
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
+    command
+        .args([
+            "--exact",
+            "verify_receipts::command::tests::role_of_a_child_of_the_aggregate",
+            "--test-threads=1",
+        ])
+        .env(ROLE, &scratch.0);
+    let start = Start::of(&mut command, STARTED);
+    let output = crate::restart::bounded(command, WAIT);
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    start.expect_taken();
+    let opens = fs::read_to_string(scratch.0.join("opens")).expect("the role recorded the opens");
+    let document = fs::read_to_string(scratch.0.join("document")).expect("the role served");
+    let shown = scratch.0.to_str().expect("the scratch path is text");
+    (opens, document.replace(shown, "SCRATCH"))
+}
+
+#[test]
+fn a_reading_child_opens_no_inventory_of_the_checkout() {
+    let words = [READ, "EVIDENCE", "r1", "unselected", "classify"];
+    let (opens, document) = served("evidence-x-77-2", None, &words);
+    assert_eq!(opens, "bound", "the child opened the inventory");
+    assert_eq!(document, "exit 0: {\"value\": {\"unread\": true}}\n");
+}
+
+#[test]
+fn a_judging_child_reads_the_checkout_under_its_address_space_bound() {
+    let receipt = r#"{"job": "fuzz", "module": null}"#;
+    let digest = python::hexdigest(br#"{"job":"fuzz","module":null}"#);
+    let words = [JUDGE, "EVIDENCE", "r1", "77", "2", digest.as_str()];
+    let (opens, document) = served("evidence-fuzz-77-2", Some(receipt), &words);
+    assert_eq!(opens, "bound inventory", "an open ahead of the bound");
+    let refused = "exit 0: {\"value\": [{\"code\": \"unbound-input\", \"record\": null, \
+                   \"reason\": \"the lane's evidence cannot be judged again: unreadable \
+                   SCRATCH/top/verification/obligations.json: ";
+    assert!(document.starts_with(refused), "{document}");
 }
 
 const LANE: &str = "CONTRACT_CASE=unit::one\nLIBRARY_PEAK_MIB=64\nLIBRARY_TREE_PEAK_MIB=128\n\

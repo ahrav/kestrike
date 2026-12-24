@@ -3,6 +3,7 @@
 //! bounds come from `scripts/rust-lane.sh`, so the verifier applies the lane's own bounds.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -22,7 +23,7 @@ use super::receipt::{COMMITTED, LaneRun, Passed, ci_of, derived};
 use super::records::{MALFORMED, keyed, malformed, records_of};
 use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
-use super::shapes::receipt_shape_gap;
+use super::shapes::{ID_CHARS, receipt_shape_gap};
 use super::shared::{Crash, READ_LIMIT, dict_of, read_json, same_json, spelled};
 use super::starts::{REJUDGE, Starts};
 use super::unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated};
@@ -38,8 +39,6 @@ use crate::{hit_gate, python};
 const UNHELD: &str = "unheld.txt";
 
 const MALFORMED_LISTED: usize = 100;
-
-const ID_SHOWN: usize = 256;
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
@@ -674,8 +673,8 @@ fn listed_refusal(refusal: Refusal) -> Refused {
             Value::String(id) => Cow::Borrowed(id),
             other => Cow::Owned(Text::from(json::line(other))),
         };
-        let more = id.len().saturating_sub(ID_SHOWN);
-        (more > 0).then(|| (id.try_prefix(ID_SHOWN).unwrap_or_else(no_memory), more))
+        let more = id.len().saturating_sub(ID_CHARS);
+        (more > 0).then(|| (id.try_prefix(ID_CHARS).unwrap_or_else(no_memory), more))
     };
     let Some((shown, more)) = cut else {
         return lane_refusal(refusal);
@@ -683,7 +682,7 @@ fn listed_refusal(refusal: Refusal) -> Refused {
     let reason = text!(
         refusal.reason,
         "; the record is named by the first ",
-        ID_SHOWN,
+        ID_CHARS,
         " characters of its id, which holds ",
         more,
         " more"
@@ -848,25 +847,34 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
 /// `Rejudges` answers the aggregate's second judgment of a lane from this checkout: the
 /// catalog's malformed records by [`malformed_records`] over the catalog that credit reads, a
 /// checker lane's receipt by its judge's `derive`, and the lane's credit by [`credit`] with an
-/// empty `LaneRun::ci` object. A checkout whose committed inputs cannot be read answers the
-/// malformed records and every credit with that fault.
+/// empty `LaneRun::ci` object. The first call of `malformed_records` or `credit` reads the
+/// checkout's committed inputs, and later calls of either method reuse the cached result. A
+/// checkout whose committed inputs cannot be read answers the malformed records and every
+/// credit with that fault.
 pub(super) struct Rejudges<'a> {
-    checkout: Result<Checkout<'a>, Fault>,
+    top: &'a Path,
+    checkout: OnceCell<Result<Checkout<'a>, Fault>>,
     starts: Starts,
 }
 
 impl<'a> Rejudges<'a> {
     pub(super) fn new(top: &'a Path) -> Self {
         Self {
-            checkout: Checkout::read(top),
+            top,
+            checkout: OnceCell::new(),
             starts: Starts::own(top),
         }
+    }
+
+    fn checkout(&self) -> Result<&Checkout<'a>, Fault> {
+        let read = self.checkout.get_or_init(|| Checkout::read(self.top));
+        read.as_ref().map_err(Clone::clone)
     }
 }
 
 impl super::rejudge::LaneJudges for Rejudges<'_> {
     fn malformed_records(&self) -> Result<Vec<Refused>, Fault> {
-        let checkout = self.checkout.as_ref().map_err(Clone::clone)?;
+        let checkout = self.checkout()?;
         malformed_records(&checkout.catalog, &checkout.fuzz)
     }
 
@@ -901,7 +909,7 @@ impl super::rejudge::LaneJudges for Rejudges<'_> {
         revision: &Text,
         evidence: &Path,
     ) -> Result<Vec<Refused>, Fault> {
-        let checkout = self.checkout.as_ref().map_err(Clone::clone)?;
+        let checkout = self.checkout()?;
         let ci = Object::new();
         let run = LaneRun {
             top: checkout.top,
@@ -917,6 +925,8 @@ impl super::rejudge::LaneJudges for Rejudges<'_> {
     }
 }
 
+/// The judges `child` builds read the checkout at their first judgment, so that read runs under
+/// the address-space bound [`serve_child`](super::children::serve_child) sets.
 pub fn child(top: &Path, args: &[OsString], out: &mut dyn std::io::Write) -> u8 {
     let judges = Rejudges::new(top);
     super::children::serve_child(top, args, &Starts::own(top), &judges, out)

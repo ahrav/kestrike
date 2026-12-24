@@ -8,7 +8,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::shared::{
-    READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json, same_json,
+    PINS_LINES, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, pin_lines,
+    positive, read_json, same_json,
 };
 use super::test_support::{
     args, ascii_or_utf8, case, field, fifo_at, items, object, recorded_rows, unwaited,
@@ -449,4 +450,25 @@ fn a_file_with_a_number_over_the_bound_is_a_crash() {
     );
     let long = sentence(read_json_within(&path, Link::Followed, 5, NUMBER_BYTES));
     assert_eq!(long, format!("{prefix}it holds more than 5 bytes"));
+}
+
+#[test]
+fn pin_lines_lists_a_text_at_its_bound_and_counts_a_longer_one_ahead_of_any_copy() {
+    let listed = |text: &str| {
+        let lines = pin_lines(&Text::from(text)).expect("the text is within the bound");
+        lines.iter().map(json::line).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        listed("a\r\nb\n\nc"),
+        [r#""a""#, r#""b""#, r#""""#, r#""c""#]
+    );
+    assert_eq!(listed(&"- pin\n".repeat(PINS_LINES)).len(), PINS_LINES);
+    assert!(pin_lines(&Text::from("- pin\n".repeat(PINS_LINES + 1))).is_none());
+    let flooded = Text::from("\n".repeat(1_000_000));
+    let (lines, asked) = crate::heap::asked(|| pin_lines(&flooded));
+    assert!(lines.is_none());
+    assert_eq!(
+        asked, 0,
+        "a text past the bound is counted with no line copied"
+    );
 }

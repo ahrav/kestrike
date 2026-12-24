@@ -358,6 +358,38 @@ fn the_receipt_binds_the_digest_of_each_file_it_names_and_of_no_other() {
         if inputs.get("control-2.txt").is_none() && inputs.get("control-1.txt").is_some()));
 }
 
+/// A receipt lists each line of `pins.txt` as its tool provenance up to 4,096 lines. One line
+/// more is a fault that names the file and the bound.
+#[test]
+fn a_pins_file_past_its_line_bound_is_a_fault_and_one_at_the_bound_is_listed() {
+    let receipt = |lines: usize| {
+        let pins = "- pin\n".repeat(lines);
+        Planted::new(&[
+            ("report.json", CREDITED),
+            ("exit.txt", "0\n"),
+            ("pins.txt", &pins),
+        ])
+        .receipt("campaigns")
+    };
+    let listed = receipt(4096).unwrap();
+    let Value::Array(provenance) = at(&listed, &["tool", "provenance"]) else {
+        panic!("the provenance is a list");
+    };
+    assert_eq!(provenance.len(), 4096);
+    assert!(
+        provenance
+            .iter()
+            .all(|line| json::line(line) == r#""- pin""#)
+    );
+    let fault = receipt(4097).expect_err("a pins.txt of 4,097 lines is a fault");
+    let (class, reason) = fault.split_once(": ").expect("a class and a reason");
+    assert_eq!(class, "ValueError");
+    assert!(
+        reason.ends_with("/evidence/pins.txt: it holds more than 4096 lines"),
+        "{reason}"
+    );
+}
+
 #[test]
 fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
     for name in ["exit.txt", "failure.txt", "pins.txt", "run.txt"] {

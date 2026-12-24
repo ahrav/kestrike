@@ -17,6 +17,7 @@ use crate::json::{self, Object, Text, Value};
 use crate::paths::tests::{Scratch, in_directory};
 use crate::python;
 use crate::qualified_envelope::Domain;
+use crate::verify_receipts::starts::REJUDGE;
 
 const INSTALLS: &str = "crates/spdk-sys/src/generated/installs";
 
@@ -1387,6 +1388,63 @@ fn a_console_at_its_bound_is_refused_with_no_line_table_built() {
     let honest = console(READY, &recorded_reports(), PASSED, &["0"]);
     assert_eq!(gaps(&honest), [""; 0]);
     assert_eq!(built.get(), 1);
+}
+
+/// A log of line feeds one character short of its character bound holds 67,108,863 lines. The
+/// line bound refuses it with no line table built. An honest log padded to 1,048,576 lines is
+/// judged from one table, and one line more is refused by the bound.
+#[test]
+fn a_console_past_its_line_bound_is_refused_with_no_line_table_built() {
+    const LINES: usize = 1_048_576;
+    let receipt = planted(QEMU, &[]);
+    let ids = namespace_ids(&parsed(INVENTORY)).expect("the inventory names its members");
+    let built = Cell::new(0_usize);
+    let gaps = |console: &str| -> Vec<String> {
+        let table = |log| {
+            built.set(built.get() + 1);
+            console_lines(log)
+        };
+        let gaps = console_gaps_with(&receipt, console, &ids, table);
+        let gaps = gaps.expect("the console is judged");
+        gaps.iter().map(ToString::to_string).collect()
+    };
+    let over = ["the log holds more than 1048576 lines"];
+    let flooded = format!("{HEADER}{}", "\n".repeat(CONSOLE_BYTES - 1));
+    assert_eq!(gaps(&flooded), over);
+    assert_eq!(built.get(), 0);
+
+    let honest = console(READY, &recorded_reports(), PASSED, &["0"]);
+    let held = console_lines(&honest[HEADER.len()..]).len();
+    let padded = |lines: usize| format!("{honest}{}", "\n".repeat(lines - held));
+    assert_eq!(console_lines(&padded(LINES)[HEADER.len()..]).len(), LINES);
+    assert_eq!(gaps(&padded(LINES)), [""; 0]);
+    assert_eq!(built.get(), 1);
+    assert_eq!(gaps(&padded(LINES + 1)), over);
+    assert_eq!(built.get(), 1);
+}
+
+/// The mismatch gap lists 32 of a console's namespace reports and counts the rest. A console of
+/// 100 reports near the line's length, each character one that the reason's JSON text writes in
+/// twelve bytes, gives a reason inside the 64 MiB a judging child may reply.
+#[test]
+fn a_console_of_namespace_reports_gives_a_mismatch_gap_inside_the_child_s_reply() {
+    let long = "\u{1f600}".repeat(65_000);
+    let longest: Vec<String> = (0..100)
+        .map(|at| format!("namespace {at} {long}"))
+        .collect();
+    let gaps = console_of(Some(&console(READY, &longest, PASSED, &["0"])), &[]);
+    let mismatch = gaps.first().expect("the console leaves a gap");
+    let reply = json::line(&Value::String(Text::from(mismatch.as_str()))).len();
+    assert!(
+        u32::try_from(reply).is_ok_and(|reply| reply < REJUDGE.bytes()),
+        "a reason of {reply} bytes"
+    );
+    assert!(reply > 32 * 65_000 * 12, "a reason of {reply} bytes");
+    let listed = "namespace witnesses differ: expected ['namespace tools ready', \
+                  'namespace ns::one passed'], got ['namespace 0 ";
+    let shown: String = mismatch.chars().take(160).collect();
+    assert!(mismatch.starts_with(listed), "{shown}");
+    assert!(mismatch.ends_with("'] and 68 more"));
 }
 
 #[test]

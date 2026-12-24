@@ -160,16 +160,28 @@ impl Bench {
 
 impl Drop for Bench {
     fn drop(&mut self) {
-        let removed = fs::read_dir(self.path()).and_then(|entries| {
-            for entry in entries {
-                fs::remove_file(entry?.path())?;
-            }
-            fs::remove_dir(self.path())
-        });
+        let removed = fs::remove_dir_all(self.path());
         if !std::thread::panicking() {
             removed.expect("the scratch directory is removed");
         }
     }
+}
+
+#[test]
+fn a_bench_dropped_by_a_failing_case_removes_the_directories_that_case_made() {
+    let bench = Bench::new();
+    let made = bench.path().to_path_buf();
+    fs::create_dir(made.join("room")).expect("the directory is made");
+    planted(&made.join("room/stage"), b"staged");
+    let failed = std::thread::spawn(move || {
+        let _held = bench;
+        panic!("a failing assertion of the case");
+    })
+    .join();
+    assert!(failed.is_err(), "the case fails");
+    let left = fs::symlink_metadata(&made).err().map(|error| error.kind());
+    let gone = Some(std::io::ErrorKind::NotFound);
+    assert_eq!(left, gone, "{made:?} stands behind the failed case");
 }
 
 fn integer(value: &Value) -> u64 {

@@ -547,6 +547,36 @@ fn the_provenance_is_judged_from_the_one_read_of_the_pins_that_checks_their_dige
     assert_eq!(campaigns(&world, &[]), []);
 }
 
+/// The provenance rule holds `pins.txt` to 4,096 lines. A receipt that lists each line of a file at
+/// the bound is credited, and one line more is the gap of the count, whatever the receipt lists.
+#[test]
+fn a_pins_file_past_its_line_bound_is_a_gap_of_its_count() {
+    let world = World::new("credit-pins-lines");
+    let pins = world.evidence().join("pins.txt");
+    let judged = |text: &str, provenance: &str| {
+        fs::write(&pins, text).unwrap();
+        let digest = format!(r#""{}""#, python::hexdigest(text.as_bytes()));
+        let edits = [
+            ("inputs:pins.txt", &*digest),
+            ("tool.provenance", provenance),
+        ];
+        campaigns(&world, &edits)
+    };
+    let listed = |lines: usize| {
+        let listed = vec![Value::String("- pin".into()); lines];
+        judged(&"- pin\n".repeat(lines), &json::line(&Value::Array(listed)))
+    };
+    let over = one(
+        "missing-provenance",
+        "the lane's pins.txt holds more than 4096 lines",
+    );
+    assert_eq!(listed(4096), []);
+    assert_eq!(listed(4097), over);
+    // The line feeds stand inside the text, so the strip of both ends keeps them.
+    let flooded = format!("- first{}- last", "\n".repeat(100_000));
+    assert_eq!(judged(&flooded, r#"["- first", "- last"]"#), over);
+}
+
 #[test]
 fn a_record_is_credited_by_the_ok_outcome_of_each_test_and_control() {
     let world = World::new("credit-records");

@@ -3,6 +3,7 @@
 //! reads, and prints one report. The catalog's admission and the census also stand ahead of every
 //! credit.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -113,23 +114,29 @@ fn bounded(file: &Path, bound: u64) -> Result<String, String> {
     decoded.ok_or_else(|| "it holds a lone surrogate".to_owned())
 }
 
-/// `admitted` is `catalog` with the items of its `records` list that [`check_shape`] admits under
-/// the lanes of `fuzz`, in the catalog's order. A `records` object or text becomes an empty
-/// list: the rule fails each of its keys or code points.
-pub(super) fn admitted(catalog: &Value, fuzz: &[Text]) -> Value {
-    let mut admitted = catalog.clone();
-    if let Value::Object(top) = &mut admitted {
-        match top.get_mut("records") {
-            Some(Value::Array(records)) => {
-                records.retain(|record| check_shape(record, fuzz).is_none());
+/// `admitted` is the catalog the declaration reads. For a catalog object whose `records` is a
+/// list, an object or a text it is an object of one member, `records`: the items of the list
+/// that [`check_shape`] admits under the lanes of `fuzz`, in the catalog's order, and an empty
+/// list for an object or a text. Every other catalog is lent as it stands.
+pub(super) fn admitted<'a>(catalog: &'a Value, fuzz: &[Text]) -> Cow<'a, Value> {
+    let records = match catalog {
+        Value::Object(top) => top.get("records"),
+        _ => None,
+    };
+    let kept = match records {
+        Some(Value::Array(records)) => {
+            let admits = |record: &&Value| check_shape(record, fuzz).is_none();
+            if records.iter().all(|record| admits(&record)) {
+                return Cow::Borrowed(catalog);
             }
-            Some(records @ (Value::Object(_) | Value::String(_))) => {
-                *records = Value::Array(Vec::new());
-            }
-            _ => {}
+            records.iter().filter(admits).cloned().collect()
         }
-    }
-    admitted
+        Some(Value::Object(_) | Value::String(_)) => Vec::new(),
+        _ => return Cow::Borrowed(catalog),
+    };
+    let mut admitted = Object::new();
+    admitted.insert("records", Value::Array(kept));
+    Cow::Owned(Value::Object(admitted))
 }
 
 impl<'a> Checkout<'a> {
@@ -180,6 +187,7 @@ impl<'a> Checkout<'a> {
             &path(top, CATALOG),
         )
         .map_err(fault)?;
+        drop(committed.catalog);
         let Lanes {
             fuzz,
             tests: qualified,
