@@ -1690,7 +1690,7 @@ Prepare the host once, as root unless a step says otherwise:
    patch set that differs in another patch, and its build reports
    nothing; an executable that attaches an ENA port over a driver
    without the mark reads no allowance counter and says so in one line
-   at the attach. Take the patches from a
+   of its native log. Take the patches from a
    clean checkout of the revision the first archive is built at, and
    keep that revision's commit id with the host's records as the
    install's once `make install` has exited 0. A later build of the

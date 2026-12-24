@@ -91,14 +91,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use spdk_sys as sys;
+
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
     DataplaneError, StartupReport, allowed_devices, attach_port, current, start_port, stations,
     stop_port,
 };
 use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError};
-use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::ena::{EnaPort, PortError, unmarked};
+use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished, echo};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::recovery::RecoveryWatch;
 use super::registration::{
@@ -631,7 +633,8 @@ pub(crate) trait Stages<P: Platform> {
         reason = "a refused release hands the arena back by value, as the arena's own release does"
     )]
     fn release_arena(&mut self, arena: BufferArena<P>) -> Result<Released, ReleaseBlocked<P>>;
-    /// The environment's native log of initialization, taken once, where
+    /// The environment's native log of initialization, with each line the
+    /// stages noted behind it, taken once, where
     /// the stages kept it for their caller in place of its write to the
     /// process's error stream; `None` where they wrote it there or made
     /// none.
@@ -645,7 +648,8 @@ pub(crate) trait Stages<P: Platform> {
 pub(crate) struct Native {
     /// `Some` for a start that keeps the environment's native log to
     /// itself: the environment's stage puts the log here and writes none of
-    /// it to standard error.
+    /// it to standard error, and the port's stage puts behind it each line
+    /// it notes of the linked driver.
     log: Option<String>,
 }
 
@@ -665,6 +669,18 @@ impl Native {
     #[cfg(test)]
     pub(crate) fn keeps_log(&self) -> bool {
         self.log.is_some()
+    }
+
+    /// Puts `line` where this start puts the environment's native log: at
+    /// the end of the kept log where the start keeps one, with nothing
+    /// written, and through `write` where it keeps none. A start that keeps
+    /// the log holds its arena and its locks until its release, so a line
+    /// it wrote ahead of that would wait on the reader of standard error.
+    pub(crate) fn note(&mut self, line: &str, write: impl FnOnce(&str)) {
+        match self.log.as_mut() {
+            Some(kept) => kept.push_str(line),
+            None => write(line),
+        }
     }
 }
 
@@ -716,7 +732,13 @@ impl<P: Platform> Stages<P> for Native {
         supervisor: Arc<dyn Supervisor>,
     ) -> Result<EnaPort<'e>, DataplaneError> {
         let host = Host::system();
-        attach_port(env, registration, &host, mappings, receive, supervisor)
+        let port = attach_port(env, registration, &host, mappings, receive, supervisor)?;
+        // What the linked driver lacks stands behind the driver's probe log, once for the
+        // attached port.
+        if let Some(line) = unmarked(sys::ENA_STATISTICS_MARKED, sys::ENA_STATISTICS_MARK) {
+            self.note(&line, echo);
+        }
+        Ok(port)
     }
 
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError> {

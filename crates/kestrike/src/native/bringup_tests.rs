@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::bringup::{
-    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, ReleaseStage, Returned, Stage,
-    Stages, StartError, run,
+    CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, Native, ReleaseStage, Returned,
+    Stage, Stages, StartError, run,
 };
 use super::burst::{Burst, BurstError, BurstRefusal, BurstReport, Link, Port, Unproven};
 use super::dataplane::{
@@ -2820,4 +2820,29 @@ fn the_stages_charge_the_caller_s_budget_to_its_limit() {
     assert_eq!(downs(&log), down);
     assert_eq!(process.unmaps(), 1);
     assert_eq!(process.supervisor.requests(), 0);
+}
+
+/// A line the native stages note goes where their start puts the
+/// environment's native log. Stages that keep that log, as a hosted start's
+/// do, put the line at the end of the kept log and write nothing, and the
+/// start takes the line with the log. Stages that keep none hand the line to
+/// the write and keep nothing. Stages that wrote the line under a kept log
+/// would wait on the reader of standard error while their start holds its
+/// arena and its locks; ones that kept it and wrote nothing where no log is
+/// kept, or dropped it, would lose the line.
+#[test]
+fn the_native_stages_note_a_line_in_the_kept_log_or_write_it_where_none_is_kept() {
+    let taken = |stages: &mut Native| Stages::<TestPlatform>::native_log(stages);
+    let mut written = Vec::new();
+
+    let mut keeping = Native::keeping_log();
+    keeping.note("first\n", |line| written.push(line.to_owned()));
+    keeping.note("second\n", |line| written.push(line.to_owned()));
+    assert_eq!(written, [""; 0], "a write under a kept log");
+    assert_eq!(taken(&mut keeping).as_deref(), Some("first\nsecond\n"));
+
+    let mut plain = Native::default();
+    plain.note("first\n", |line| written.push(line.to_owned()));
+    assert_eq!(written, ["first\n"]);
+    assert_eq!(taken(&mut plain), None, "a line kept where no log is kept");
 }

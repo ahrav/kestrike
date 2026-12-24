@@ -488,7 +488,7 @@ pub(crate) fn metrics<T>(marked: bool, read: impl FnOnce() -> Option<T>) -> Opti
     if marked { read() } else { None }
 }
 
-/// The line [`EnaPort::attach`] writes over a linked ENA driver that lacks the statistics mark `mark`, and `None` over one that defines it (`marked`).
+/// The line a start writes, once it has attached a port, over a linked ENA driver that lacks the statistics mark `mark`, and `None` over one that defines it (`marked`). The attach itself writes nothing: the start's stage puts the line where it puts the environment's native log.
 pub(crate) fn unmarked(marked: bool, mark: &str) -> Option<String> {
     (!marked).then(|| {
         format!(
@@ -577,6 +577,10 @@ impl<'e> EnaPort<'e> {
     /// function at the same address as `Function::open` judges it under
     /// `host`, and leases it from `registration`. Descriptors name arena
     /// memory only once the port starts.
+    ///
+    /// The attach writes no line of its own to the process's error stream.
+    /// What a start says of the linked driver once the port is attached is
+    /// its stage's to put where the start puts its native log: [`unmarked`].
     ///
     /// The judged open describes the host at one moment, and the port's
     /// stop proof rests on it. It takes the calling thread's mount table
@@ -669,10 +673,6 @@ impl<'e> EnaPort<'e> {
             )
         })?;
         port.lease = Some(registration.device_attached());
-        // The line stands where the driver's probe log stands, once for the attached port.
-        if let Some(line) = unmarked(sys::ENA_STATISTICS_MARKED, sys::ENA_STATISTICS_MARK) {
-            echo(&line);
-        }
         Ok(port)
     }
 
