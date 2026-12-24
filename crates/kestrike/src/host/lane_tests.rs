@@ -1111,11 +1111,12 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
     use crate::failover::restart::tests::{Stored, shard_now, store as records_of};
     use crate::failover::takeover::tests::{
         Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, d_host, designate_fresh_host,
-        fence_page_zero, shard_record, stored_c, taken, takeover_of, with_c_and_b,
+        fence_owner, fence_page_zero, shard_record, stored_c, taken, takeover_of, with_c_and_b,
     };
     use crate::storage::store::{Outcome, Store, Write};
     let shared = records_of(shard_record(), with_c_and_b());
     fence_page_zero(&shared);
+    fence_owner(&shared);
     // The reconciler ends B's attach, which keeps B's pair recorded.
     let key = Key::Volume(volume_id());
     let item = shared.0.borrow().current(&key).cloned().unwrap();
@@ -1174,6 +1175,7 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
     assert_eq!(after.fence, ended.fence);
     // The shard stays recoverable: after A and C are lost, a fresh host takes it over from C's tenure.
     let d_record = designate_fresh_host(&shared);
+    fence_owner(&shared);
     let mut d_card = Card::new(d_record.pair(), &reservation);
     takeover_of(&shared, d_host())
         .run(&mut client(&shared), &Stored(Ok(d_record)), &mut d_card)
@@ -1312,6 +1314,34 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
             "{refused:?}: one volume read and no shard write"
         );
     }
+}
+
+#[test]
+fn a_transfer_refuses_while_the_owner_s_entry_reads_ended_and_commits_once_the_fence_marks_it() {
+    use crate::failover::records::EventKind;
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{
+        c_host, fence_owner, instance_of, shard_record, volume_now, with_c,
+    };
+    let owner = crate::failover::restart::tests::host();
+    let mut ended = with_c();
+    let at = ended.live(owner).unwrap();
+    let entry = ended
+        .events
+        .iter_mut()
+        .find(|event| event.seq == at)
+        .unwrap();
+    (entry.kind, entry.instance) = (EventKind::Ended, Some(instance_of(owner)));
+    let deposing = crate::failover::restart::tests::store(shard_record(), ended);
+    let (refused, keys, _) = transfer_on_lane(&deposing, None);
+    assert_eq!(refused.err(), Some(StoreError::Stale(Stale::Target)));
+    assert_eq!(keys, [(false, Key::Volume(volume_id()))], "no shard write");
+    let marked = crate::failover::restart::tests::store(shard_record(), with_c());
+    fence_owner(&marked);
+    assert!(volume_now(&marked).deposed(owner).is_some());
+    let (transferred, _, _) = transfer_on_lane(&marked, None);
+    let committed = transferred.expect("the transfer behind the mark");
+    assert_eq!(committed.committed().value().owner, c_host());
 }
 
 /// HOLD-UNDER-NAMED-SHARD at a planned transfer: a shard's step acts on no volume that another shard's record owns.
