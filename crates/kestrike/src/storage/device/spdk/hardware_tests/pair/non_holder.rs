@@ -178,8 +178,10 @@ pub(super) fn withheld<'a, 'l, N: Native>(
     let inventory = opened(Run::Withheld(form, end), found, lock, console);
     let claimed = (limits, claim);
     let mut pending =
-        Pending::<Seam<N>>::attach(host, lock, &mut registration, config, &inventory, claimed)
-            .unwrap_or_else(|error| panic!("the withheld attach refused: {error}"));
+        super::super::super::connect::attach_or_hold(&mut registration, |registration| {
+            Pending::<Seam<N>>::attach(host, lock, registration, config, &inventory, claimed)
+        })
+        .unwrap_or_else(|error| panic!("the withheld attach refused: {error}"));
     let at = console.ms();
     let attached = attached_fields(pending.acceptance().identity());
     console.say(format!("non-holder attached: at-ms {at} {attached}"));
@@ -329,8 +331,10 @@ pub(super) fn register<N: Native>(
     seam::open(REGISTRATION);
     opened(Run::Register, found, lock, console);
     let mut disk =
-        SpdkDisk::<Seam<N>>::attach(host, lock, metadata, &mut registration, config, limits)
-            .unwrap_or_else(|error| panic!("the registration's attach refused: {error}"));
+        super::super::super::connect::attach_or_hold(&mut registration, |registration| {
+            SpdkDisk::<Seam<N>>::attach(host, lock, metadata, registration, config, limits)
+        })
+        .unwrap_or_else(|error| panic!("the registration's attach refused: {error}"));
     registration.map().expect("the registration maps its arena");
     registration
         .verify()

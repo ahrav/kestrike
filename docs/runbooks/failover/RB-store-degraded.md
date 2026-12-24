@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 17 |
+| Revision | 18 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -88,8 +88,8 @@
     `regression`, `checkpoint` or `namespace`: go to [the restore section](#store-restore). `log`: follow
     [a host owner's failed watermark log](#a-host-owners-failed-watermark-log).
   - No client withdrew and the unit does not run: it reads inactive or failed after exit 2 or 4 or after a
-    stop, or it starts again every 30 s after exit 1, another exit status or a signal (`Restart=always`,
-    `RestartSec=30`, `RestartPreventExitStatus=2 3 4`). `status.json` is then the last run's document and shows
+    stop, or it starts again every 75 s after exit 1, another exit status or a signal (`Restart=always`,
+    `RestartSec=75`, `RestartPreventExitStatus=2 3 4`). `status.json` is then the last run's document and shows
     nothing of this outage: read the outage from the hosts' entries and the provider's check. By the last
     run's exit status and journal line (`journalctl -u kestrike-reconciler -n 50`):
     - A unit that step R1 of this runbook recorded and still holds stays stopped, whatever its exit status
@@ -392,6 +392,15 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 A state directory that ran before and lost its `watermark` has lost the floor the client checks reads against. A
 copy older than the last raise lowers the floor to the copy's marks, and the client then accepts a store that went
 back to any version at or above them ([the reconciler guide](../../agents/reconciler.md#state-directory)).
+A `watermark` that a mount covers is not shown lost by that alone: the service exits 4 with
+`the file watermark stands on another mount than its directory`, or 3 with `Log` where the cover lands during a
+run, and [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) holds both exits. A
+bind of the `watermark` at its own name keeps the file's device and inode, so it passes a raise that writes in
+place. A raise that writes the whole file is refused, since the rename of the new file over the bound name fails
+with `EBUSY` and the store client withdraws under `Log` (exit 3), and the next open of the file is refused with
+exit 4. The
+cover alone licenses no step W1 and does not show that the entry beneath the mount holds every raise; step W1
+keeps its own precondition and approvals.
 
 ### Step W1: Restore the watermark file
 

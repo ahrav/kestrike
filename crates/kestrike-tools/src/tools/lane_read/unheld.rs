@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 #[cfg(target_os = "linux")]
-use std::{fs::File, io, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{ffi::CString, fs::File, io, os::unix::ffi::OsStrExt, path::Path};
 
 #[cfg(target_os = "linux")]
 use crate::python::hexdigest;
@@ -14,10 +14,10 @@ use crate::tools::json_field::document::{Stop, read};
 #[cfg(target_os = "linux")]
 pub(super) use crate::verify_receipts::{DESCRIPTORS, on_procfs};
 #[cfg(target_os = "linux")]
-use crate::verify_receipts::{READ_LIMIT, Unreopened, bounded_read, reopened_within};
+use crate::verify_receipts::{READ_LIMIT, Unreopened, bounded_read, open_at, reopened_within};
 use crate::verify_receipts::{case_lines, mount_cases, passed_once, repeated, stands_once};
 
-const CASES: usize = 9;
+const CASES: usize = 12;
 
 /// The start of the line a case that mounts prints once its body ran, ahead of the case's name.
 const BODY: &str = "body ran ";
@@ -50,7 +50,7 @@ pub fn gap(script: &str, output: &str) -> Option<String> {
         } else {
             "cases that mount"
         };
-        return Some(format!("MOUNT_CASE lists {count} {mount}, not nine"));
+        return Some(format!("MOUNT_CASE lists {count} {mount}, not twelve"));
     }
     if let Some(name) = cases.iter().find(|name| !exact(name)) {
         return Some(format!(
@@ -128,8 +128,10 @@ pub(super) enum Entry {
 
 #[cfg(target_os = "linux")]
 pub(super) enum Unopened {
-    /// The `O_PATH` open or the status call on its descriptor failed. A link gives `ELOOP`.
+    /// `Named` carries the error from opening the name with `O_PATH`.
     Named(io::Error),
+    /// `Status` carries the error from querying metadata on the `O_PATH` descriptor.
+    Status(io::Error),
     /// The reopen for reading or the status call on its descriptor failed.
     Reopened(io::Error),
     /// The message identifies a descriptor-directory open failure, a procfs check failure, or a
@@ -148,12 +150,19 @@ pub(super) fn entry(
     procfs: impl Fn(&File) -> io::Result<bool>,
     file: &OsStr,
 ) -> Result<Entry, Unopened> {
-    let held = File::options()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(file)
-        .map_err(Unopened::Named)?;
-    let named = held.metadata().map_err(Unopened::Named)?;
+    let name = CString::new(file.as_bytes()).map_err(|_| {
+        Unopened::Named(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file name contained an unexpected NUL byte",
+        ))
+    })?;
+    let held = loop {
+        match open_at(None, &name, libc::O_PATH) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            opened => break opened.map_err(Unopened::Named)?,
+        }
+    };
+    let named = held.metadata().map_err(Unopened::Status)?;
     if named.file_type().is_symlink() {
         return Err(Unopened::Named(io::Error::from_raw_os_error(libc::ELOOP)));
     }
@@ -189,7 +198,7 @@ fn kept_within(
     let shown = Path::new(file).display();
     let opened = match entry(descriptors, procfs, file) {
         Ok(Entry::Regular(opened) | Entry::Other(opened)) => opened,
-        Err(Unopened::Named(error) | Unopened::Reopened(error)) => {
+        Err(Unopened::Named(error) | Unopened::Status(error) | Unopened::Reopened(error)) => {
             return Err(Stop::refused(read_error(&shown, &error)));
         }
         Err(Unopened::Refused(words)) => return Err(Stop::refused(format!("{shown}: {words}"))),
