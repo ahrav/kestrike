@@ -1267,7 +1267,7 @@ fn a_flush_marks_the_volume_once_for_a_saved_refusal_and_not_for_a_run_a_full_qu
     let (_, set) = &sets[0];
     assert_eq!(last_unit(&mut volume, &arena, *set, 0, 4), Ok(()));
     assert_eq!(volume.open_runs.len(), 1, "premise: the tail joins a run");
-    assert!(!volume.take_write_refused(), "a join saves no refusal");
+    assert!(!volume.take_refusal_saved(), "a join saves no refusal");
     control.refuse_next(SubmitRefusal {
         reason: RefusalReason::QueueFull,
         code: None,
@@ -1281,7 +1281,7 @@ fn a_flush_marks_the_volume_once_for_a_saved_refusal_and_not_for_a_run_a_full_qu
     );
     assert_eq!(volume.open_runs.len(), 1, "premise: the run stays");
     assert!(
-        !volume.take_write_refused(),
+        !volume.take_refusal_saved(),
         "a run a full queue sends back saves no refusal"
     );
     let refusal = SubmitRefusal {
@@ -1294,18 +1294,19 @@ fn a_flush_marks_the_volume_once_for_a_saved_refusal_and_not_for_a_run_a_full_qu
         Err(Refusal::Device(refusal)),
         "premise: the flush ahead of the header ends the tail's run unwritten"
     );
+    volume.begin_write_turn(1);
     assert!(
-        volume.take_write_refused(),
-        "the flush that write_at runs marks the refusal it saved"
+        volume.take_refusal_saved(),
+        "the flush that write_at runs marks the refusal it saved, and an owner turn that starts ahead of the take leaves the mark"
     );
-    assert!(!volume.take_write_refused(), "the take clears the mark");
+    assert!(!volume.take_refusal_saved(), "the take clears the mark");
     assert_eq!(
         segment(&mut volume, &arena, *set, 0, 4),
         Err(Refusal::Device(refusal)),
         "premise: a retried header takes the saved refusal"
     );
     assert!(
-        !volume.take_write_refused(),
+        !volume.take_refusal_saved(),
         "a segment that takes a saved refusal saves none"
     );
 }
@@ -1978,6 +1979,29 @@ fn a_failed_terminal_fails_every_member_of_its_command() {
     assert_eq!(volume.write_ends(), 2, "one end a member");
 }
 
+fn close_to_the_proven_stop<'a>(
+    volume: &mut TestVolume<'_, 'a>,
+    control: &SimControl,
+    out: &mut Vec<ReadEvent<'a>>,
+    row: &str,
+) {
+    control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
+    let mut progress = volume.close();
+    held_matches_census(volume, &format!("{row}: the close"));
+    for _ in 0..4 {
+        poll(volume, out);
+        held_matches_census(volume, &format!("{row}: a poll behind the close"));
+        progress = volume.close();
+        held_matches_census(volume, &format!("{row}: a later close"));
+    }
+    assert!(
+        matches!(progress, super::super::device::QuiesceProgress::Quiesced(_)),
+        "{row}: {progress:?}"
+    );
+    poll(volume, out);
+    held_matches_census(volume, &format!("{row}: the proven stop"));
+}
+
 #[test]
 fn an_unwound_submit_fails_every_member_at_the_proven_stop_and_uncharges_its_slot_once() {
     let storage = joined_storage(JOIN);
@@ -2002,21 +2026,7 @@ fn an_unwound_submit_fails_every_member_at_the_proven_stop_and_uncharges_its_slo
             "set {index} keeps its right"
         );
     }
-    control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
-    let mut progress = volume.close();
-    held_matches_census(&volume, "the close");
-    for _ in 0..4 {
-        poll(&mut volume, &mut out);
-        held_matches_census(&volume, "a poll behind the close");
-        progress = volume.close();
-        held_matches_census(&volume, "a later close");
-    }
-    assert!(
-        matches!(progress, super::super::device::QuiesceProgress::Quiesced(_)),
-        "{progress:?}"
-    );
-    poll(&mut volume, &mut out);
-    held_matches_census(&volume, "the proven stop");
+    close_to_the_proven_stop(&mut volume, &control, &mut out, "the unwound submit");
     every_member_failed(&storage, &volume, &sets, "the proven stop");
     for (_, set) in &sets {
         assert_eq!(volume.write_terminal_failed(*set), Some(true));
@@ -2615,18 +2625,7 @@ fn an_unwound_submit_in_the_flush_ahead_of_a_longer_segment_loses_the_volume_and
             (Some(0), 0),
             "the longer segment's set counts no command, direct {direct}"
         );
-        control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
-        let mut progress = volume.close();
-        for _ in 0..4 {
-            poll(&mut volume, &mut out);
-            held_matches_census(&volume, "a poll behind the close");
-            progress = volume.close();
-        }
-        assert!(
-            matches!(progress, super::super::device::QuiesceProgress::Quiesced(_)),
-            "direct {direct}: {progress:?}"
-        );
-        poll(&mut volume, &mut out);
+        close_to_the_proven_stop(&mut volume, &control, &mut out, &format!("direct {direct}"));
         every_member_failed(&storage, &volume, &sets[..2], "the proven stop");
         for (_, set) in &sets[..2] {
             assert_eq!(volume.write_terminal_failed(*set), Some(true));
@@ -2785,6 +2784,10 @@ fn a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volu
             usize::from(!unwinds),
             "unwinds {unwinds}: the flush that returns submits the run"
         );
+        assert!(
+            !volume.take_refusal_saved(),
+            "unwinds {unwinds}: the first flush saved no refusal, whether it unwound or submitted the run"
+        );
         let mut out = Vec::with_capacity(8);
         if flush_first {
             volume.flush_writes();
@@ -2806,12 +2809,20 @@ fn a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volu
             every_member_failed(&storage, &volume, &sets, step);
             for (index, (_, set)) in sets.iter().enumerate() {
                 assert_eq!(
-                    volume.write_terminal_failed(*set),
-                    Some(true),
-                    "{step}: set {index} ends as a device failure"
+                    (
+                        volume.write_refusal(*set),
+                        volume.write_terminal_failed(*set)
+                    ),
+                    (Some(Refusal::DeviceLost), Some(true)),
+                    "{step}: saves the loss on set {index}, which ends as a device failure"
                 );
             }
         }
+        assert_eq!(
+            volume.take_refusal_saved(),
+            unwinds,
+            "unwinds {unwinds}, flush first {flush_first}: the call behind an unwound flush marks the refusal it saved, and the call behind a flush that submitted its run saves none"
+        );
         volume.flush_writes();
         poll(&mut volume, &mut out);
         assert_eq!(
@@ -2819,17 +2830,19 @@ fn a_serving_clock_that_unwinds_in_the_flush_behind_put_progress_leaves_the_volu
             usize::from(!unwinds),
             "unwinds {unwinds}, flush first {flush_first}: no later call submits the run"
         );
-        control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
-        let mut progress = volume.close();
-        for _ in 0..4 {
-            poll(&mut volume, &mut out);
-            progress = volume.close();
-        }
         assert!(
-            matches!(progress, super::super::device::QuiesceProgress::Quiesced(_)),
-            "unwinds {unwinds}: {progress:?}"
+            !volume.take_refusal_saved(),
+            "unwinds {unwinds}, flush first {flush_first}: no later call saves a second refusal"
         );
-        poll(&mut volume, &mut out);
+        close_to_the_proven_stop(
+            &mut volume,
+            &control,
+            &mut out,
+            &format!("unwinds {unwinds}, flush first {flush_first}"),
+        );
+        if unwinds {
+            every_member_failed(&storage, &volume, &sets, "the proven stop");
+        }
         assert!(
             volume.release_driver().is_ok(),
             "unwinds {unwinds}: release finds no write set outstanding"
