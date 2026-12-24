@@ -1442,6 +1442,7 @@ fn a_second_runner_of_one_instance_exits_and_names_the_instance() {
         "the refused runner starts no child"
     );
     first.kill();
+    wait_unlocked(&case.state().join("runner.lock"));
     let mut second = case.start_at(&other, &cgroup, &case.metadata);
     case.wait_on(&mut second, "a runner of the freed instance", |_| {
         read_lenient(&other.join("health.json"))["instance"] == "i-0000000a"
