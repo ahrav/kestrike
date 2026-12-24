@@ -1920,10 +1920,14 @@ fn the_stand_s_input_check_refuses_a_workload_with_a_composition_that_the_cell_s
 }
 
 super::binding::head_form! {
-    const EBS_FULL: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../verification/measurement/targets/workload-ebs-full.json"
-    ));
+    fn ebs_full() -> String {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../verification/measurement/targets/workload-ebs-full.json"
+        );
+        std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("the workload file {path}: {:?}", error.kind()))
+    }
 
     fn full_tape([load, open, saturation]: [u64; 3], rate: u64) -> String {
         use std::fmt::Write;
@@ -1962,7 +1966,8 @@ super::binding::head_form! {
      {
         use super::owner::Composition;
         use super::shape::{Arena, held};
-        let workload = Workload::parse(EBS_FULL.as_bytes()).unwrap();
+        let full = ebs_full();
+        let workload = Workload::parse(full.as_bytes()).unwrap();
         let plan = workload.plan("ebs-full", workload.volume_bytes(), u64::MAX);
         let composition = Composition {
             retired_units: 531,
@@ -1972,8 +1977,8 @@ super::binding::head_form! {
         assert_eq!((plan.shape.bytes, plan.population), (64 << 30, 978_469));
         assert_eq!(workload.held(&plan.shape), Ok(()));
         let stated = "\"population_objects\": 978469";
-        assert_eq!(EBS_FULL.matches(stated).count(), 1);
-        let more = EBS_FULL.replacen(stated, "\"population_objects\": 978470", 1);
+        assert_eq!(full.matches(stated).count(), 1);
+        let more = full.replacen(stated, "\"population_objects\": 978470", 1);
         let more = Workload::parse(more.as_bytes()).unwrap();
         let over = more.plan("ebs-full", more.volume_bytes(), u64::MAX);
         let refused = more.held(&over.shape).unwrap_err();

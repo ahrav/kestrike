@@ -624,12 +624,18 @@ fn a_shape_record_of_another_form_is_refused_by_its_member() {
     assert!(matches!(shape_refused(&repeated).1, Problem::Unreadable(_)));
 }
 
-const EBS_FULL: &str =
-    include_str!("../../../../verification/measurement/targets/workload-ebs-full.json");
+fn ebs_full() -> String {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../verification/measurement/targets/workload-ebs-full.json"
+    );
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("the workload file {path}: {:?}", error.kind()))
+}
 
 #[test]
 fn the_full_volume_ebs_workload_reads_its_population_and_its_composition_as_written() {
-    let workload = Workload::read(EBS_FULL.as_bytes()).expect("the full-volume workload reads");
+    let workload = Workload::read(ebs_full().as_bytes()).expect("the full-volume workload reads");
     assert_eq!((workload.kind(), workload.volume_gib()), ("ebs", 64));
     assert_eq!(workload.population_objects(), 978_469);
     let composition = workload.composition().expect("the file holds the member");

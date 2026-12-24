@@ -544,13 +544,19 @@ fn a_tape_with_no_composition_and_one_of_two_zero_shares_hold_gets_at_version_1_
     }
 }
 
-const EBS_FULL: &str =
-    include_str!("../../../../verification/measurement/targets/workload-ebs-full.json");
+fn ebs_full() -> String {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../verification/measurement/targets/workload-ebs-full.json"
+    );
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("the workload file {path}: {:?}", error.kind()))
+}
 
 #[test]
 fn seed_1_of_the_full_volume_ebs_workload_draws_each_mutation_within_a_tenth_of_its_share_of_the_rows_that_are_no_miss()
  {
-    let made = Workload::read(EBS_FULL.as_bytes()).expect("the full-volume workload reads");
+    let made = Workload::read(ebs_full().as_bytes()).expect("the full-volume workload reads");
     let composition = made.composition().expect("the file holds the member");
     let population = made.population_objects();
     let tape = tape(&made, 1);
