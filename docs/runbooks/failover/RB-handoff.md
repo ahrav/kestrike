@@ -487,8 +487,8 @@
   Where that bound has passed since the admission with none of these ends read and the published `gate` pair
   reads no such halt or was not read, escalate to `{escalation_owner}` all the same, with the last report read,
   the shard-record read and the pair as read or that it was not read, and keep reading: the gate latches that
-  halt for this action only on an observed tick of a rebuilt gate that holds no other halt and has no resume recorded for this action
-  (`Gate::action_halt` and `Gate::latch` in `failover/rollout/gate.rs`).
+  halt for this action only on an observed tick that holds no other halt and has no resume in place recorded for this action: a tick of a rebuilt gate, or in the rebuild wait the fitting tick that decides a `Resume` of a standing halt
+  (`Gate::action_halt`, `Gate::latch` and `Gate::tick` in `failover/rollout/gate.rs`).
 - **Retry or reconcile:** none for the operator; the gate retries a resumed handoff once.
 - **Rollback or roll-forward:** a resumed owner serves at its tenure; the gate's retry or an `Abandon` settles the
   action.
