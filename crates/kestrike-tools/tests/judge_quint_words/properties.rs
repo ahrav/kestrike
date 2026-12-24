@@ -7,12 +7,11 @@ use std::fs;
 use kestrike_tools::python::hexdigest;
 
 use super::evidence::top;
-use super::observed::{made, snapshot, started};
+use super::observed::{made, quoted, snapshot, started};
 
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that
-/// such a property reaches through its conjuncts. The rows ahead of `starting.qnt` and behind it
-/// are the names the verifier's reader gave before the tool took its place.
+/// such a property reaches through its conjuncts.
 const MODELS: [(&str, &[&str]); 48] = [
     (
         "allowance.qnt",
@@ -534,23 +533,18 @@ fn properties_prints_each_model_s_names_and_digest() {
         .map(|(model, _)| (*model).to_owned())
         .collect();
     assert_eq!(models, rows, "each model has one row");
-    std::thread::scope(|scope| {
-        for (model, names) in MODELS {
-            let directory = scratch.0.as_path();
-            scope.spawn(move || {
-                let ended = started(directory, &["properties", model], &[]);
-                let bytes = fs::read(top().join("quint").join(model)).expect("the model reads");
-                let names: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
-                let document = format!(
-                    "{{\"properties\": [{}], \"sha256\": \"{}\"}}\n",
-                    names.join(", "),
-                    hexdigest(&bytes)
-                );
-                assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""), "{model}");
-                assert_eq!(ended.out, document, "{model}");
-            });
-        }
-    });
+    for (model, names) in MODELS {
+        let ended = started(&scratch.0, &["properties", model], &[]);
+        let bytes = fs::read(top().join("quint").join(model)).expect("the model reads");
+        let names: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+        let document = format!(
+            "{{\"properties\": [{}], \"sha256\": \"{}\"}}\n",
+            names.join(", "),
+            hexdigest(&bytes)
+        );
+        assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""), "{model}");
+        assert_eq!(ended.out, document, "{model}");
+    }
     assert!(snapshot(&scratch.0).is_empty(), "properties writes no file");
 }
 
@@ -558,11 +552,11 @@ fn properties_prints_each_model_s_names_and_digest() {
 fn properties_names_a_model_that_does_not_stand_as_unreadable() {
     let scratch = made();
     let ended = started(&scratch.0, &["properties", "absent.qnt"], &[]);
-    let document = format!(
-        "{{\"unreadable\": \"{}/quint/absent.qnt cannot be read: No such file or directory (os \
-         error 2)\"}}\n",
+    let reason = format!(
+        "{}/quint/absent.qnt cannot be read: No such file or directory (os error 2)",
         top().display()
     );
+    let document = format!("{{\"unreadable\": {}}}\n", quoted(&reason));
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
     assert_eq!(ended.out, document);
     assert!(snapshot(&scratch.0).is_empty(), "properties writes no file");

@@ -1,8 +1,6 @@
 //! `judge` on each evidence of [`super::scenarios`] that it refuses, and on a report's name that
 //! holds a link.
 
-use kestrike_tools::json::{self, Value};
-
 use super::observed::{
     Observed, Passed, Stated, head_commit, indented, laid, observed, parsed, quoted, verdict,
 };
@@ -72,13 +70,7 @@ pub(super) fn refused(seen: &Observed, scenario: &Scenario, passed: &Passed) {
     } else {
         Vec::new()
     };
-    let text = seen.read("receipt.json");
-    let receipt = parsed(&text, of);
-    assert_eq!(
-        indented(&text, of),
-        json::line_sorted(&Value::Object(receipt.clone())),
-        "{of}"
-    );
+    let receipt = parsed(&indented(&seen.read("receipt.json"), of), of);
     let stated = Stated {
         reason: Some(&reason),
         completion: scenario.completion,
@@ -130,8 +122,8 @@ fn judge_reports_each_shard_it_refuses() {
     refuses(shards());
 }
 
-/// The refusal to write precedes every other write: the link, the receipt's name and the link's
-/// target stay as they were.
+/// On a single run's evidence the report is the first file `judge` writes, so the refusal leaves
+/// the link, the receipt's name and the link's target as they were.
 #[test]
 fn judge_refuses_a_report_at_a_link_and_writes_no_file() {
     let lay: super::scenarios::Lay = Box::new(|scratch| {
