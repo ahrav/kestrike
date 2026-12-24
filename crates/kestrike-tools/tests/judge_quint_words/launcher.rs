@@ -23,7 +23,8 @@ const ROWS: [(&[&str], i32); 4] = [
 /// The checkout's `scripts/tool.sh` stands in a tree of its own beside stand-ins of rustup, rustc
 /// and a Cargo that links this build's binary. Each row starts the launcher in that tree, and the
 /// binary with the tree's top, under one environment and directory. Both starts give the row's
-/// exit status and the same bytes on each stream, and `judge` writes the same report under each.
+/// exit status and the same bytes on each stream, and `judge` writes the same report and the same
+/// receipt under each.
 #[test]
 fn the_launcher_starts_judge_quint_with_its_arguments_and_ends_as_the_tool_does() {
     let scratch = made();
@@ -34,7 +35,12 @@ fn the_launcher_starts_judge_quint_with_its_arguments_and_ends_as_the_tool_does(
         .expect("the scratch directory resolves");
     let (top, evidence) = (root.join("top"), root.join("top/evidence"));
     let path = format!("{}/standin:/usr/bin:/bin", root.display());
-    let run = |mut command: Command, args: &[&str]| -> (Output, Option<Vec<u8>>) {
+    let read = |name: &str| match fs::read(evidence.join(name)) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{name}: {error}"),
+    };
+    let run = |mut command: Command, args: &[&str]| -> (Output, [Option<Vec<u8>>; 2]) {
         command
             .args(args)
             .current_dir(&top)
@@ -44,10 +50,9 @@ fn the_launcher_starts_judge_quint_with_its_arguments_and_ends_as_the_tool_does(
             .stdin(Stdio::null());
         fs::create_dir(&evidence).expect("the evidence directory is made");
         let output = bounded(command, Duration::from_secs(120));
-        let report = fs::read(evidence.join("report.json")).ok();
-        assert_eq!(report.is_some(), evidence.join("receipt.json").exists());
+        let written = [read("report.json"), read("receipt.json")];
         fs::remove_dir_all(&evidence).expect("the evidence directory is removed");
-        (output, report)
+        (output, written)
     };
     for (args, status) in ROWS {
         let mut direct = Command::new(BINARY);
@@ -55,13 +60,15 @@ fn the_launcher_starts_judge_quint_with_its_arguments_and_ends_as_the_tool_does(
         let (direct, written) = run(direct, args);
         let mut launched = Command::new("/bin/bash");
         launched.args(["scripts/tool.sh", "judge-quint"]);
-        let (launched, report) = run(launched, args);
+        let (launched, files) = run(launched, args);
         assert_eq!(launched.status.code(), Some(status), "{args:?}");
         assert_eq!(direct.status.code(), Some(status), "{args:?}");
         assert_eq!(launched.stdout, direct.stdout, "{args:?}");
         assert_eq!(launched.stderr, direct.stderr, "{args:?}");
-        assert_eq!(report, written, "{args:?}");
-        assert_eq!(report.is_some(), args[0] == "judge", "{args:?}");
+        assert_eq!(files, written, "{args:?}");
+        for file in &files {
+            assert_eq!(file.is_some(), args[0] == "judge", "{args:?}");
+        }
         if args[0] == "artifact" {
             assert_eq!(launched.stdout, b"quint-shard-1-42-3\n");
             assert_eq!(launched.stderr, b"");
