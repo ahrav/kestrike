@@ -2572,47 +2572,6 @@ pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     })
 }
 
-type Numbers = (u64, u64);
-
-/// `kept_numbers` returns `Ok(None)` for a missing or non-directory `state`. For a directory, it collects the device and inode of `state` and of entries whose names [`owned`] accepts. It skips accepted entries whose `symlink_metadata` lookup returns `NotFound` and propagates other I/O errors.
-fn kept_numbers(state: &Path) -> io::Result<Option<(Numbers, Vec<Numbers>)>> {
-    let numbers = |meta: &fs::Metadata| (meta.dev(), meta.ino());
-    let held = match fs::metadata(state) {
-        Ok(meta) if meta.is_dir() => numbers(&meta),
-        Ok(_) => return Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let mut kept = Vec::new();
-    for entry in fs::read_dir(state)? {
-        let entry = entry?;
-        if !owned(state, &state.join(entry.file_name())) {
-            continue;
-        }
-        match fs::symlink_metadata(entry.path()) {
-            Ok(meta) => kept.push(numbers(&meta)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(Some((held, kept)))
-}
-
-/// `aliased` returns `true` if `entry` shares a device and inode with a kept entry. If `holder` shares the state directory's device and inode, a name that [`owned`] accepts also matches, even when the metadata lookup for `entry` returns `NotFound`.
-fn aliased(
-    (held, kept): &(Numbers, Vec<Numbers>),
-    holder: &Path,
-    entry: &Path,
-) -> io::Result<bool> {
-    let numbers = |path: &Path| fs::symlink_metadata(path).map(|meta| (meta.dev(), meta.ino()));
-    let named = numbers(holder)? == *held && owned(holder, entry);
-    match numbers(entry) {
-        Ok(found) => Ok(named || kept.contains(&found)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(named),
-        Err(error) => Err(error),
-    }
-}
-
 /// `collides` checks the spelling of the path [`located`] returns and the named entries `walked` visits, including entries in symlink targets. A mount alias or hard link can reach an entry under the state directory while every checked path falls outside `state`. A later open resolves `path` again and can reach a replacement for a directory `walked` visited.
 ///
 /// # Errors
@@ -2628,44 +2587,6 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
         crossed |= level.file_name().is_some() && owned(state, &entry(holder, level));
     })?;
     Ok(crossed || owned(state, &located(path)?))
-}
-
-/// `reaches_kept` reports a collision if [`collides`] does. When `state` is a directory, it also reports one for a visited entry that [`aliased`] accepts.
-///
-/// # Errors
-///
-/// A `walked` error takes precedence over errors from `aliased`. If the walk succeeds, `reaches_kept` returns the first `aliased` error even if another entry matched.
-pub(crate) fn reaches_kept(state: &Path, path: &Path) -> io::Result<bool> {
-    if collides(state, path)? {
-        return Ok(true);
-    }
-    let Some(kept) = kept_numbers(state)? else {
-        return Ok(false);
-    };
-    let (mut alias, mut unread) = (false, None);
-    let entry = |holder: &Path, level: &Path| match level.file_name() {
-        Some(name) => holder.join(name),
-        None => level.to_owned(),
-    };
-    walked(deepest(path), 40, &entry, &mut |holder, level| {
-        if level.file_name().is_none() {
-            return;
-        }
-        match aliased(&kept, holder, &entry(holder, level)) {
-            Ok(found) => alias |= found,
-            Err(error) => unread = unread.take().or(Some(error)),
-        }
-    })?;
-    if let Some(error) = unread {
-        return Err(error);
-    }
-    // When `standing` aliases the state directory, `rest` can name a kept path that does not yet exist. The device and inode identify the alias so `owned` can check the remaining path.
-    let standing = deepest(path);
-    let rest = path.strip_prefix(standing).unwrap_or(Path::new(""));
-    if let (false, false, Ok(meta)) = (alias, rest.as_os_str().is_empty(), fs::metadata(standing)) {
-        alias = (meta.dev(), meta.ino()) == kept.0 && owned(standing, &standing.join(rest));
-    }
-    Ok(alias)
 }
 
 pub(crate) fn cell_checked(
@@ -2700,7 +2621,7 @@ fn checked_over(
         ("SHAPE", inputs.shape.as_ref()),
     ];
     for (name, path) in given {
-        if path.is_some_and(|path| reaches_kept(&state, path).unwrap_or(true)) {
+        if path.is_some_and(|path| collides(&state, path).unwrap_or(true)) {
             return Err(format!("KESTRIKE_CELL_{name}"));
         }
     }

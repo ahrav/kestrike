@@ -7919,7 +7919,7 @@ fn a_walk_whose_directory_is_bound_at_its_vacated_name_behind_a_mount_read_is_re
     super::binding_tests::in_namespaces(id, what, bound_at_the_vacated_name);
 }
 
-pub(super) fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
+fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     let (source, over) = (path(source), path(over));
@@ -7931,7 +7931,7 @@ pub(super) fn bind(source: &Path, over: &Path) -> std::io::Result<()> {
     }
 }
 
-pub(super) fn unbind(over: &Path) -> std::io::Result<()> {
+fn unbind(over: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let over = std::ffi::CString::new(over.as_os_str().as_bytes()).unwrap();
     // SAFETY: `over` is NUL-terminated and outlives the call.
@@ -7941,7 +7941,7 @@ pub(super) fn unbind(over: &Path) -> std::io::Result<()> {
     }
 }
 
-pub(super) fn bind_admitted() -> Result<(), String> {
+fn bind_admitted() -> Result<(), String> {
     let probe = BuildScratch::new();
     let (source, over) = (
         probe.anchored().join("source"),
