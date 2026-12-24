@@ -825,42 +825,42 @@ statements, and what does not:
     which the command lacks for a host off the allowlist; and `vfio-pci driver: not listed` beside a loaded
     `vfio_pci`: `Posture`.
 
-A line of `namei` for the manifest with another owner than `root`, or with a `w` in the group's or the others'
-place, on any name but a link, which the block marks with its line `manifest: a name on the way is not root's alone`
-and reads no manifest behind: another user can replace the manifest between this read and step 3's open; make no
-bind, and escalate to `{escalation_owner}` with the lines. A `type:` line with another type than step 2's list
-behind it, as an overlay, a FUSE file system and the network file systems give, or with an error, a `links:` or a
-`link:` line behind it, which the block marks with its line
-`manifest: a name on the way stands on a file system outside step 2's list` and reads no manifest behind: the owner
-and mode that `namei` printed for that name can be what a daemon, a server or an overlay's backing layer reports.
-The tool reads no file system type for the manifest and takes such a file, so this stop is the step's own; make no
-bind, and escalate to `{escalation_owner}` with the lines. A `manifest: no absolute path` line: `{wc_manifest}`
-names a path relative to the shell's working directory, which `namei` does not judge; check it against the operator
-file and run the block again, and where the line stays, escalate to `{escalation_owner}` with it. A
-`manifest: unread:` line: the one read of the file failed or passed 10 seconds, and the block took no module line
-from it; run the block again, and where the line stays, escalate to `{escalation_owner}` with the block's output. A
-`manifest:` line: `{wc_manifest}` names no regular file root owns and alone can write, and step 3 would refuse with
-`Manifest("file")`, `Manifest("mode")` or `Manifest("owner")`; check it against the operator file and run the block
-again, and where the line stays, escalate to `{escalation_owner}` with it. A `manifest: malformed:` line, or one
-module's `module=` line printed twice: step 3 would refuse with `Manifest("module")`; escalate to
-`{escalation_owner}` with the block's output. The metadata read, for a bind that takes the ENI: any other output
-than `200` and `exit 0`: make no bind that takes the ENI. A `curl: (22)` line that names the status `403`, with
-`exit 22`: the service refused the request for a token, as it does where the instance's metadata endpoint is
-disabled. A `curl: (28)` line, with `exit 28`: no answer came within 6 seconds, as where the hop limit of the
-instance's metadata options is under the count of hops to this shell, or where this shell's network namespace has no
-route to the service; take a root shell in the host's own network namespace, run this step again from its first
-block there, and where the line stays, the hop limit or the route is the cause. A `curl: (7)` line, with `exit 7`:
-the connection was refused or had no route. A status of `401` or another than `200` beside `exit 0`: the service did
-not take the token it gave, or does not serve that listing. In each case the tool's session would fail the same way,
-and step 3 would refuse with `kestrike-bind: instance metadata:` or with `Eni(Metadata("<path>"))`. The endpoint,
-the tokens and the hop limit are the instance's metadata options, which the provider holds and no line of this
-runbook changes: escalate to `{escalation_owner}` with the read's output. The read of the volume's type, for a bind
-of kind `hdd` of an EBS volume: the read printed anything but one line of `st1` or `sc1`, a tab and `False` (another
-type, `True`, an error line, an empty reply) or gave no reply: stop ahead of the bind with `{bind_host}` blocked,
-make no bind of that kind and start no owner of the volume on it. The volume is not shown to be an HDD volume that
-one host alone can attach, the bind does not judge the volume's type, and that kind's owner sends no reservation
-command that would keep a second host off it. Where the operator holds no profile `{ec2_read_profile}`, the read is
-not made, and the same stop holds.
+  A line of `namei` for the manifest with another owner than `root`, or with a `w` in the group's or the others'
+  place, on any name but a link, which the block marks with its line `manifest: a name on the way is not root's alone`
+  and reads no manifest behind: another user can replace the manifest between this read and step 3's open; make no
+  bind, and escalate to `{escalation_owner}` with the lines. A `type:` line with another type than step 2's list
+  behind it, as an overlay, a FUSE file system and the network file systems give, or with an error, a `links:` or a
+  `link:` line behind it, which the block marks with its line
+  `manifest: a name on the way stands on a file system outside step 2's list` and reads no manifest behind: the owner
+  and mode that `namei` printed for that name can be what a daemon, a server or an overlay's backing layer reports.
+  The tool reads no file system type for the manifest and takes such a file, so this stop is the step's own; make no
+  bind, and escalate to `{escalation_owner}` with the lines. A `manifest: no absolute path` line: `{wc_manifest}`
+  names a path relative to the shell's working directory, which `namei` does not judge; check it against the operator
+  file and run the block again, and where the line stays, escalate to `{escalation_owner}` with it. A
+  `manifest: unread:` line: the one read of the file failed or passed 10 seconds, and the block took no module line
+  from it; run the block again, and where the line stays, escalate to `{escalation_owner}` with the block's output. A
+  `manifest:` line: `{wc_manifest}` names no regular file root owns and alone can write, and step 3 would refuse with
+  `Manifest("file")`, `Manifest("mode")` or `Manifest("owner")`; check it against the operator file and run the block
+  again, and where the line stays, escalate to `{escalation_owner}` with it. A `manifest: malformed:` line, or one
+  module's `module=` line printed twice: step 3 would refuse with `Manifest("module")`; escalate to
+  `{escalation_owner}` with the block's output. The metadata read, for a bind that takes the ENI: any other output
+  than `200` and `exit 0`: make no bind that takes the ENI. A `curl: (22)` line that names the status `403`, with
+  `exit 22`: the service refused the request for a token, as it does where the instance's metadata endpoint is
+  disabled. A `curl: (28)` line, with `exit 28`: no answer came within 6 seconds, as where the hop limit of the
+  instance's metadata options is under the count of hops to this shell, or where this shell's network namespace has no
+  route to the service; take a root shell in the host's own network namespace, run this step again from its first
+  block there, and where the line stays, the hop limit or the route is the cause. A `curl: (7)` line, with `exit 7`:
+  the connection was refused or had no route. A status of `401` or another than `200` beside `exit 0`: the service did
+  not take the token it gave, or does not serve that listing. In each case the tool's session would fail the same way,
+  and step 3 would refuse with `kestrike-bind: instance metadata:` or with `Eni(Metadata("<path>"))`. The endpoint,
+  the tokens and the hop limit are the instance's metadata options, which the provider holds and no line of this
+  runbook changes: escalate to `{escalation_owner}` with the read's output. The read of the volume's type, for a bind
+  of kind `hdd` of an EBS volume: the read printed anything but one line of `st1` or `sc1`, a tab and `False` (another
+  type, `True`, an error line, an empty reply) or gave no reply: stop ahead of the bind with `{bind_host}` blocked,
+  make no bind of that kind and start no owner of the volume on it. The volume is not shown to be an HDD volume that
+  one host alone can attach, the bind does not judge the volume's type, and that kind's owner sends no reservation
+  command that would keep a second host off it. Where the operator holds no profile `{ec2_read_profile}`, the read is
+  not made, and the same stop holds.
 - **Retry or reconcile:** repeat freely.
 - **Rollback or roll-forward:** none; the step changes nothing. The services stopped for an attempt that is
   abandoned here are handed back once no bind is in progress and the controller is on `nvme`; for a retry
