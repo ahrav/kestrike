@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 18 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -54,9 +54,13 @@ restart again: the rerun is the supervisor's, and no supervisor ships on this tr
 (HELD-RESTART-LATCH in `host/agent.rs`): each host report seals one diagnostic entry for it, with `entries.phase`
 held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages on it, and while the
 owner reads live the reconciler shows the blocker `RestartHeld` on the shard's row (HELD-RESTART in
-`failover/zone_loop/plan.rs`). The entry's tenure is the `(g, 2E)` of the record the restart read and names no
-session. Where the shard record names a standby on another host, the host-health rule reads the latched process
-held, the host's health bit reads false, and that standby takes the shard over once
+`failover/zone_loop/plan.rs`), except on a row that carries a blocker the plan names ahead of the owner's hold.
+`StandbySilent` is one, on the row of a shard whose named standby the loop reads silent. The loop makes that
+reading only beside an owner whose report does not read `health` `unhealthy`, which a held owner's host seals
+(HOST-HEALTH in `host/agent.rs`), so the blocker stands beside a held restart only in a report whose health
+reading has yet to follow its entry; the owner's entry and the page show the hold there. The entry's tenure is the `(g, 2E)` of the record the restart read and
+names no session. Where the shard record names a standby on another host, the host-health rule reads the latched
+process held, the host's health bit reads false, and that standby's waiting process takes the shard over once
 ([RB-blocker](RB-blocker.md#a-held-owner-on-a-live-host);
 `a_restart_held_after_an_unanswered_bump_is_taken_over_by_its_named_standby` in `host/agent_composed_tests.rs`).
 The record then names the writer's former standby owner at a later `E` with no standby, and step 3 routes it to
@@ -380,14 +384,15 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   (`Refused::retirement` in `failover/fresh.rs`), so the record of step 2 decides: while it still holds that `E`,
   open RB-retirement; once it names this host owner at `E + 1` the bump committed and the request is stale, so go
   to step 4's first branch, whose restart can refuse `local`
-  ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)). A `retention` refusal with `next`
-  `restart` is another case: the confirm or the fence that followed the acknowledged bump returned unknown, and
-  the release of the retention marker failed too (`Fresh::run` in `failover/fresh.rs`). It carries no retirement
-  request and ends the incarnation `Rerun::Unactivated` (`host/exit.rs`), so do not open RB-retirement on it:
+  ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)). A `retention` refusal always
+  reads `next` `flip`: the fresh acquisition writes its marker only for a refusal that requests a retirement
+  (RetainedRefusal in `failover/fresh.rs`). A confirm that followed the acknowledged bump and
+  returned unknown refuses under its own check, retains nothing, carries no retirement request and ends the
+  incarnation `Rerun::Unactivated` (`host/exit.rs`), so do not open RB-retirement on it:
   read the record's owner as for a coverage fence above, and where it names this host at the bumped `E` go to
-  step 4's first branch. Its restart refuses `local` with `next` `flip` where the marker stayed
-  ([RB-retirement](RB-retirement.md)) and `local` with `next` `stop` where the local record is gone or cannot be
-  read ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)). An unknown enrollment write
+  step 4's first branch. A coverage-page write that returned unknown is reconciled inside the fencing loop;
+  where it stays unresolved the entry reads `unresolved-page` with no store class, which
+  [RB-blocker](RB-blocker.md#a-coverage-fencing-refusal) rules. An unknown enrollment write
   (`check` `enroll-write`) leaves the shard record at `E = 0`; read the volume record (`volume#<volume id>`) for
   this host's enrollment, and the host runs its fresh acquisition again. Its confirm and fence follow the bump
   and end in a same-host restart: step 4 applies.

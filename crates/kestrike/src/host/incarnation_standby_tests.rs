@@ -9,7 +9,8 @@ use crate::failover::detect::host::Revalidated;
 use crate::failover::report::{Recovery as Part, RecoveryCheck, RecoveryNext, RecoveryOutcome};
 use crate::failover::restart::tests::{store, volume_id};
 use crate::failover::takeover::tests::{
-    d_host, designate, fence_page_zero, holder_on, shard_record, taken, volume_now, with_c,
+    d_host, designate, fence_owner, fence_page_zero, holder_on, shard_record, taken, volume_now,
+    with_c,
 };
 use crate::host::Inbound;
 use crate::host::fencer::Release;
@@ -271,6 +272,7 @@ fn held(phase: Phase) -> Option<(Phase, Run)> {
 #[test]
 fn a_standby_s_begin_waits_out_its_view_periods_and_takes_over_at_a_nomination_of_its_target() {
     let records = store(shard_record(), with_c());
+    fence_owner(&records);
     let registry = own_holds();
     let (link, now) = (Link::default(), Cell::new(999));
     let witness = witness_of(&records);
@@ -553,6 +555,7 @@ fn a_named_standby_attached_with_no_pair_enrolls_through_the_branch_and_waits_on
 #[test]
 fn a_witness_delivered_inside_a_view_period_ends_the_period_and_starts_the_takeover() {
     let records = store(shard_record(), with_c());
+    fence_owner(&records);
     let registry = own_holds();
     let (link, now) = (Link::default(), Cell::new(999));
     let witness = witness_of(&records);
@@ -802,7 +805,7 @@ pub(super) fn nominated<'d>(deliver: &'d mut dyn FnMut()) -> Drive<'d> {
 /// owner at `E = 5`, and the open is at the epoch of that attempt.
 #[test]
 fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
-    let (world, link) = (World::standby(), Link::default());
+    let (world, link) = (World::fenced(), Link::default());
     let witness = witness_of(&world.store);
     let mut deliver = || {
         let _ = link.inbox.deliver(Inbound::Nominate(witness));
@@ -858,6 +861,7 @@ fn a_standby_s_takeover_held_on_a_refused_warm_load_is_followed_by_exactly_one_f
         standby: true,
         ..World::warm(true)
     };
+    fence_owner(&world.store);
     let link = Link::default();
     let seeded = shard_now(&world.store);
     assert!(seeded.checkpoint.is_some(), "premise: a named checkpoint");
@@ -934,7 +938,7 @@ fn a_nomination_read_at_its_expiry_on_the_caller_s_witness_clock_starts_no_takeo
 /// hands the driver to the caller's stop with the transport, once, with no park behind it.
 #[test]
 fn a_takeover_refused_behind_its_write_hands_its_driver_to_the_caller_s_stop() {
-    let (mut world, link) = (World::standby(), Link::default());
+    let (mut world, link) = (World::fenced(), Link::default());
     let nobody = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
     world.registry = shared_table(nobody);
     let witness = witness_of(&world.store);
@@ -986,7 +990,7 @@ fn a_takeover_refused_behind_its_write_hands_its_driver_to_the_caller_s_stop() {
 #[test]
 fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released() {
     for kept in [false, true] {
-        let (world, link) = (World::standby(), Link::default());
+        let (world, link) = (World::fenced(), Link::default());
         let witness = witness_of(&world.store);
         let mut deliver = || {
             let _ = link.inbox.deliver(Inbound::Nominate(witness));
@@ -1044,7 +1048,7 @@ fn a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released
 #[test]
 fn a_standby_s_uncalled_vetting_step_whose_drop_unwinds_ends_its_tenure_at_the_caller_s_stop() {
     for bursts in [true, false] {
-        let (world, link) = (World::standby(), Link::default());
+        let (world, link) = (World::fenced(), Link::default());
         let witness = witness_of(&world.store);
         let mut deliver = || {
             let _ = link.inbox.deliver(Inbound::Nominate(witness));
@@ -1104,7 +1108,7 @@ fn a_standby_s_uncalled_vetting_step_whose_drop_unwinds_keeps_the_cause_and_the_
  {
     for refused in [false, true] {
         let ends = [true, false].map(|bursts| {
-            let (mut world, link) = (World::standby(), Link::default());
+            let (mut world, link) = (World::fenced(), Link::default());
             if refused {
                 let nobody = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
                 world.registry = shared_table(nobody);
@@ -1288,7 +1292,7 @@ fn an_unwind_inside_a_standby_s_wait_leaves_as_it_is_beside_a_clock_whose_drop_a
 #[test]
 fn a_tenure_whose_parts_unwind_as_they_drop_behind_an_unwound_vetting_step_still_reaches_the_stop()
 {
-    let (world, link) = (World::standby(), Link::default());
+    let (world, link) = (World::fenced(), Link::default());
     let witness = witness_of(&world.store);
     let mut deliver = || {
         let _ = link.inbox.deliver(Inbound::Nominate(witness));
@@ -1399,7 +1403,7 @@ fn ends_with_an_unused_clock(world: impl Fn() -> World, geometry: bool) -> Clock
 #[test]
 fn an_unused_clock_whose_drop_unwinds_beside_a_withheld_report_leaves_the_table_for_the_stop() {
     let withheld = || {
-        let world = World::standby();
+        let world = World::fenced();
         world.registry.borrow_mut().budget = Some(0);
         world
     };
@@ -1421,7 +1425,7 @@ fn an_unused_clock_whose_drop_unwinds_beside_a_withheld_report_leaves_the_table_
 #[test]
 fn an_unused_clock_whose_drop_unwinds_beside_a_ready_step_that_unwound_leaves_the_driver_for_the_stop()
  {
-    let (exit, open, _, stopped, custody) = ends_with_an_unused_clock(World::standby, true);
+    let (exit, open, _, stopped, custody) = ends_with_an_unused_clock(World::fenced, true);
     let unwound = Exit::Rerun(Rerun::Unwound);
     assert_eq!(open, Opening::Refused(Cause::Exit(unwound.clone())));
     assert_eq!(exit, unwound);
@@ -1440,7 +1444,7 @@ fn an_unused_clock_whose_drop_unwinds_beside_a_refused_holder_leaves_the_driver_
         let nobody = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
         World {
             registry: shared_table(nobody),
-            ..World::standby()
+            ..World::fenced()
         }
     };
     let (exit, open, events, stopped, custody) = ends_with_an_unused_clock(unheld, false);
@@ -1464,7 +1468,7 @@ fn an_unused_clock_whose_drop_unwinds_beside_a_refused_holder_leaves_the_driver_
 fn a_driver_whose_geometry_unwinds_in_the_ready_step_still_reaches_the_caller_s_stop() {
     for takeover in [true, false] {
         let world = match takeover {
-            true => World::standby(),
+            true => World::fenced(),
             false => World::warm(false),
         };
         let link = Link::default();
@@ -1525,7 +1529,7 @@ fn a_driver_that_unwinds_inside_the_table_s_build_still_reaches_the_caller_s_sto
         .flat_map(|takeover| answered.clone().map(move |passes| (takeover, passes)))
     {
         let world = match takeover {
-            true => World::standby(),
+            true => World::fenced(),
             false => World::warm(false),
         };
         let link = Link::default();
@@ -1577,7 +1581,7 @@ fn a_driver_that_unwinds_inside_the_table_s_build_still_reaches_the_caller_s_sto
 fn a_takeover_s_refused_start_up_leaves_its_driver_for_the_stop_where_the_unused_authority_s_drop_unwinds()
  {
     let [sour, quiet] = [true, false].map(|sours| {
-        let (world, link) = (World::standby(), Link::default());
+        let (world, link) = (World::fenced(), Link::default());
         let witness = witness_of(&world.store);
         let mut deliver = || {
             let _ = link.inbox.deliver(Inbound::Nominate(witness));

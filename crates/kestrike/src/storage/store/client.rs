@@ -101,6 +101,26 @@ pub enum StoreError {
     Log,
 }
 
+impl StoreError {
+    /// A `true` result means the write may already have committed or may still commit after the call returns.
+    /// Callers must establish that the error came from a write before interpreting `may_commit`.
+    pub(crate) fn may_commit(&self) -> bool {
+        match self {
+            Self::Unknown | Self::Log | Self::Regression(_) => true,
+            Self::Unavailable
+            | Self::Refused(_)
+            | Self::Absent
+            | Self::Codec(_)
+            | Self::Successor(_)
+            | Self::Flip(_)
+            | Self::Stale(_)
+            | Self::AttemptsExhausted
+            | Self::Withdrawn
+            | Self::Namespace => false,
+        }
+    }
+}
+
 impl From<TenureRefusal> for StoreError {
     /// A tenure writer's refusal as the error its store call returns before any request.
     fn from(refusal: TenureRefusal) -> Self {
@@ -1267,6 +1287,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// by an exact-version compare-and-swap on `read`'s version. Every other field is the read value's, so the
     /// retained volume keeps `g`, its identity, `ck` and the recovery manifest, and the witness names the successor.
     ///
+    /// The CAS checks use `read`, `target` and `successor`. The predecessor's recorded pair and the zone loop's fence
+    /// mark (`VolumeRecord::deposed`) are the caller's checks. After `read`, [`Takeover::run`] reads the active
+    /// volume's record and returns `Unfenced` at step 1, before this CAS, if that record lacks the predecessor's mark
+    /// (TAKEOVER-FENCE). After `read`, any other caller reads the active volume's record and sends this CAS only if
+    /// the record shows the predecessor's mark.
+    ///
+    /// [`Takeover::run`]: crate::failover::takeover::Takeover::run
+    ///
     /// # Errors
     ///
     /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `read` holds another `(g, owner, E)` than
@@ -1293,8 +1321,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// acknowledged Publish named, and the caller stopped emitting and withdrew its authority before this call.
     /// `outgoing` names the tenure of an activated session, so a transfer conditions on that tenure only. This method
     /// reads no volume record: the caller reads the volume record of `read`'s active volume after `read` and calls
-    /// it only when that record enrolls a pair for `target`'s live attach, as [`Job::Transfer`] does. That read and
-    /// this write are two requests, so an attach end that commits between them is not excluded.
+    /// this method only when that record enrolls a pair for `target`'s live attach, as [`Job::Transfer`] does. The
+    /// volume read and the shard write are separate requests, so an attach end can commit between them.
     ///
     /// [`Job::Transfer`]: crate::host::lane::Job::Transfer
     ///

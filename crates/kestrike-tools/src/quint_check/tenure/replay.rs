@@ -11,7 +11,7 @@ use crate::quint_check::{Declaration, Refusal, Trace};
 
 const DIRECTORY: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
 const SEED: u64 = 0x7e00;
-const ACTIONS: [&str; 24] = [
+const ACTIONS: [&str; 26] = [
     "start",
     "decideAny",
     "decideOf",
@@ -36,6 +36,8 @@ const ACTIONS: [&str; 24] = [
     "takeoverPreempt",
     "takeoverCrash",
     "nameStandby",
+    "fenceEnd",
+    "fenceMark",
 ];
 
 fn words<'a>(name: &str, recipe: &[&'a str]) -> Result<BTreeSet<&'a str>, Refusal> {
@@ -171,6 +173,7 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
     let arm = arm(3);
     let arm: Vec<_> = arm.iter().map(String::as_str).collect();
     let report = [r#"restartRecords("h2")"#, "restartReady(3)", "restartReport1(3)"];
+    let fence = ["fenceEnd", "fenceMark"];
     let lost = [r#"takeoverStart("h2")"#, "decideAny", "timeout(2)"];
     let fresh = [r#"start("h1")"#, "decideAny", "reply(1)", "freshReport(1)", "freshWrite(1)"];
     let withdrawn = [r#"observe(1, "planned")"#];
@@ -181,23 +184,25 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
     let pass2 = ["restartPreempt(2, false)", "restartReport2(2)"];
     let pass3 = ["restartPreempt(3, false)", "restartReport2(3)"];
     let win3 = ["takeoverReport1(3)", "takeoverPreempt(3)", "restartReport2(3)"];
-    let h3 = [r#"nameStandby("h3")"#, r#"takeoverStart("h3")"#, "decideAny", "reply(3)"];
-    let race = [r#"restartRecords("h1")"#, "restartReady(2)", "restartReport1(2)",
+    let h3 = [r#"nameStandby("h3")"#, fence[0], fence[1], r#"takeoverStart("h3")"#, "decideAny", "reply(3)"];
+    let race = [r#"restartRecords("h1")"#, "restartReady(2)", "restartReport1(2)", fence[0], fence[1],
                 r#"takeoverStart("h2")"#, "restartBump(2)"];
+    let again = [r#"takeoverStart("h2")"#, "decideAny", "reply(4)", "takeoverReport1(4)", "takeoverPreempt(4)",
+                 "restartReport2(4)"];
     let rows = [
         recipe("fresh_activates", "fresh", &[&fresh, &["command(1)", r#"observe(1, "newerFence")"#]]),
         recipe("fresh_reply_lost", "fresh", &[&[fresh[0], "decideAny", "timeout(1)"]]),
         recipe("fresh_timeout_then_commit", "fresh", &[&[fresh[0], "timeout(1)", "decideAny"]]),
-        recipe("takeover_reaches_fb", "serving", &[&taken, &["command(2)", "command(1)", r#"observe(1, "laterTenure")"#, "command(2)"]]),
-        recipe("takeover_unnamed_refuses", "serving", &[&[r#"takeoverStart("h3")"#, cas[0], "decideAny", "reply(3)"], &win3]),
-        recipe("takeover_stale_designation", "serving", &[&[cas[0], h3[0]], &cas[1..]]),
-        recipe("takeover_reply_lost_then_arm", "serving", &[&lost, &report, &arm, &["command(3)"]]),
-        recipe("takeover_crash_then_arm", "serving", &[&cas, &["takeoverCrash(2)"], &report, &arm]),
-        recipe("takeover_crash_registered_then_arm", "serving", &[&cas, &["takeoverReport1(2)", "takeoverCrash(2)"], &report, &arm]),
-        recipe("takeover_chain_recovers", "serving", &[&cas, &["takeoverCrash(2)"], &h3, &win3]),
-        recipe("takeover_paused_refuses_later_holder", "serving", &[&cas, &h3, &win3, &["takeoverReport1(2)"]]),
-        recipe("arm_register_fails", "serving", &[&lost, &report, &arm[..3], &["restartDeviceFail(3)"]]),
-        recipe("arm_preempt_fails", "serving", &[&lost, &report, &arm[..5], &["restartDeviceFail(3)"]]),
+        recipe("takeover_reaches_fb", "serving", &[&fence, &taken, &["command(2)", "command(1)", r#"observe(1, "laterTenure")"#, "command(2)"]]),
+        recipe("takeover_unnamed_refuses", "serving", &[&[r#"takeoverStart("h3")"#], &fence, &[cas[0], "decideAny", "reply(3)"], &win3]),
+        recipe("takeover_stale_designation", "serving", &[&fence, &[cas[0], h3[0]], &cas[1..]]),
+        recipe("takeover_reply_lost_then_arm", "serving", &[&fence, &lost, &report, &arm, &["command(3)"]]),
+        recipe("takeover_crash_then_arm", "serving", &[&fence, &cas, &["takeoverCrash(2)"], &report, &arm]),
+        recipe("takeover_crash_registered_then_arm", "serving", &[&fence, &cas, &["takeoverReport1(2)", "takeoverCrash(2)"], &report, &arm]),
+        recipe("takeover_chain_recovers", "serving", &[&fence, &cas, &["takeoverCrash(2)"], &h3, &win3]),
+        recipe("takeover_paused_refuses_later_holder", "serving", &[&fence, &cas, &h3, &win3, &["takeoverReport1(2)"]]),
+        recipe("arm_register_fails", "serving", &[&fence, &lost, &report, &arm[..3], &["restartDeviceFail(3)"]]),
+        recipe("arm_preempt_fails", "serving", &[&fence, &lost, &report, &arm[..5], &["restartDeviceFail(3)"]]),
         recipe("restart_reaches_fb", "serving", &[&withdrawn, &own2, &pass2, &["command(2)"]]),
         recipe("restart_ready_fails_then_rerun", "serving", &[&withdrawn, &[own2[0], "restartDeviceFail(2)"], &own3, &pass3]),
         recipe("restart_report1_fails", "serving", &[&withdrawn, &own2[..2], &["restartDeviceFail(2)"]]),
@@ -205,7 +210,8 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
         recipe("restart_report2_fails", "serving", &[&withdrawn, &own2, &[pass2[0], "restartDeviceFail(2)"]]),
         recipe("restart_reply_lost_then_rerun", "serving", &[&withdrawn, &own2[..5], &["timeout(2)"], &own3, &pass3]),
         recipe("restart_timeout_then_commit", "serving", &[&withdrawn, &own2[..4], &["timeout(2)", "decideAny"], &own3, &pass3]),
-        recipe("restart_wins_the_race", "serving", &[&withdrawn, &race, &["decideOf(2)", "decideOf(3)", "reply(2)", "reply(3)"], &pass2]),
+        recipe("restart_refuses_behind_the_fence", "serving", &[&withdrawn, &own2[..2], &[fence[0], "restartReport1(2)", fence[1]], &cas[..1], &["decideAny", "reply(3)"], &win3]),
+        recipe("restart_wins_the_race", "serving", &[&withdrawn, &race, &["decideOf(2)", "decideOf(3)", "reply(2)", "reply(3)"], &pass2, &again]),
         recipe("takeover_wins_the_race", "serving", &[&withdrawn, &race, &["decideOf(3)", "decideOf(2)", "reply(2)", "reply(3)"], &win3]),
     ];
     rows.into_iter().map(|row| make(row?)).collect()
