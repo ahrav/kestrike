@@ -1360,6 +1360,105 @@ fn a_row_that_enters_has_the_first_parent_read_at_the_row_s_path_alone() {
     );
 }
 
+/// The lists that the comparison keeps for a row that enters stand in the room of the commit's
+/// lists, the first parent's starting lines among them, which the range check reads here from
+/// the parent's tree. The first parent holds the starting line twice in a workflow and lists
+/// neither; the tip lists both beside the scratch tree's three rows, so both rows enter and the
+/// tip passes. The tip's five rows hold 263 bytes of paths and lines and the parent's three
+/// hold 149; the workflow's path and the line hold 57. Each list asks once for 32 slots: the
+/// rows of a list six words a slot, with 32 bytes for each of a row's two buffers beside the
+/// row's bytes, the view of the verdict four words, a count five, the rows that the parent
+/// lacks four, their paths two, and the parent's starting lines six, with 32 bytes for each of
+/// a line's two buffers beside its bytes. A room of the tip's rows, view and count, the
+/// parent's rows and the count of them, the rows that the parent lacks and their paths, the two
+/// starting lines and the count of them gives the range its verdict to the byte, and with one
+/// byte less the range has no verdict. A comparison that keeps one of those lists outside the
+/// room, the parent's starting lines among them, gives the verdict with one byte less.
+#[test]
+fn the_lists_of_a_row_that_enters_are_charged_to_the_room_of_a_commit_s_lists() {
+    use std::process::Stdio;
+
+    use kestrike_tools::tools::no_python::{FOUND, ranged};
+
+    use super::rule::LISTS_FULL;
+
+    let repo = passing("no-python-range-entered-room");
+    added(&repo, WORKFLOW, &started(2));
+    let parent = repo.commit(NOTHING);
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(WORKFLOW, START), (WORKFLOW, START)]),
+    );
+    let tip = repo.commit(NOTHING);
+    let start = |args: &[&str], piped: bool| {
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        let mut git = repo.command("git");
+        git.args(args).stdin(input);
+        git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    };
+    let since = |most: usize| ranged(&start, &tip, &parent, most, &mut { FOUND });
+    let word = size_of::<usize>();
+    let rows = |count: usize, bytes: usize| 32 * 6 * word + count * 2 * 32 + bytes;
+    let (view, count) = (32 * 4 * word, 32 * 5 * word);
+    let lacked = 32 * 4 * word + 32 * 2 * word;
+    let lines = 32 * 6 * word + 2 * (2 * 32 + 57);
+    let most = rows(5, 263) + view + count + rows(3, 149) + count + lacked + lines + count;
+    assert_eq!(since(most), Ok(vec![(tip.clone(), Vec::new())]));
+    assert_eq!(since(most - 1), Err(LISTS_FULL.to_owned()));
+}
+
+/// A row beyond those that enter draws its fault line in the room of the run's fault lines and
+/// takes nothing of the room of the commit's lists. The first parent holds the starting line
+/// twice in a workflow and lists it not at all; the tip holds it three times and lists it three
+/// times beside the scratch tree's three rows, so its own tree passes, two rows enter and the
+/// third is a fault, written by hand. The tip's six rows hold 320 bytes of paths and lines and
+/// the parent's three hold 149; the workflow's path and the line hold 57. The lists are those
+/// of the case above with the tip's sixth row: the tip's rows, view and count, the parent's
+/// rows and the count of them, the rows that the parent lacks and their paths, the parent's two
+/// starting lines and the count of them. In a room of those requests to the byte the range
+/// gives the tip its one fault, and the room of the fault lines is charged for that line alone:
+/// its bytes, the three words of its `String` and 32 bytes. With one byte less of the room of
+/// the lists the range has no verdict, in the one line of a commit's lists, and no fault line
+/// is charged. A comparison that charges its fault lines to the room of a commit's lists as
+/// well has no verdict in the room of the lists alone.
+#[test]
+fn a_row_beyond_those_that_enter_draws_its_fault_in_the_exact_room_of_a_commit_s_lists() {
+    use std::process::Stdio;
+
+    use kestrike_tools::tools::no_python::{FOUND, ranged};
+
+    use super::rule::LISTS_FULL;
+
+    let repo = passing("no-python-range-third-row");
+    added(&repo, WORKFLOW, &started(2));
+    let parent = repo.commit(NOTHING);
+    added(&repo, WORKFLOW, &started(3));
+    added(&repo, LEFT_PATH, &with_rows(&[(WORKFLOW, START); 3]));
+    let tip = repo.commit(NOTHING);
+    let start = |args: &[&str], piped: bool| {
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        let mut git = repo.command("git");
+        git.args(args).stdin(input);
+        git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    };
+    let since = |most: usize| {
+        let mut room = FOUND;
+        let judged = ranged(&start, &tip, &parent, most, &mut room);
+        (judged, FOUND - room)
+    };
+    let word = size_of::<usize>();
+    let rows = |count: usize, bytes: usize| 32 * 6 * word + count * 2 * 32 + bytes;
+    let (view, count) = (32 * 4 * word, 32 * 5 * word);
+    let lacked = 32 * 4 * word + 32 * 2 * word;
+    let lines = 32 * 6 * word + 2 * (2 * 32 + 57);
+    let most = rows(6, 320) + view + count + rows(3, 149) + count + lacked + lines + count;
+    let fault = gained(WORKFLOW, START);
+    let charge = (fault.len() + 3 * word + 32) as u64;
+    assert_eq!(since(most), (Ok(vec![(tip.clone(), vec![fault])]), charge));
+    assert_eq!(since(most - 1), (Err(LISTS_FULL.to_owned()), 0));
+}
+
 /// A line that a literal's text makes a starting line waits in a row as every starting line
 /// does, and its row enters by the same comparison: the first parent holds the line in a Rust
 /// source and lists it not, and the commit that lists it passes the hosted step. A comparison
@@ -1410,6 +1509,106 @@ fn a_range_the_tool_cannot_read_has_no_verdict() {
     );
 }
 
+/// The tool's run in a clone of the scratch repository, made in a directory of its own. `tip`
+/// and `base` are the words that `git clone` and the fetch of the branch `base` take ahead of
+/// the source, a depth among them.
+fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -> Run {
+    let clone = repo.temp.join(name);
+    let path = clone.to_str().expect("the scratch path is UTF-8");
+    let source = format!("file://{}", repo.repo.display());
+    let first: &[&str] = &["clone", "-q"];
+    repo.git(&[first, tip, &[source.as_str(), path]].concat());
+    let second: &[&str] = &["-C", path, "fetch", "-q"];
+    repo.git(&[second, base, &["origin", "base:base"]].concat());
+    let mut command = repo.command(BINARY);
+    command
+        .current_dir(&clone)
+        .arg(&repo.temp)
+        .arg(NAME)
+        .args(args);
+    finished(spawn_with_input(&mut command, ""))
+}
+
+/// A shallow history leaves out the parents of its boundary commits, and Git then gives such a
+/// commit no parent, as it gives a root. The tip here adds a shell file against its parent:
+/// with the whole history the range draws that fault. A shallow clone of depth one holds the
+/// tip as a boundary commit and the base as a ref of its own, and there the range has no
+/// verdict in one line that names the commit, whose stored header names its parent. A range
+/// that takes such a commit for a root reads it by its tree alone and passes it.
+#[test]
+fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
+    let repo = passing("no-python-range-shallow");
+    repo.git(&["branch", "base"]);
+    let tip = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    let range = ["--commit", "HEAD", "--since", "base"];
+    let fault = lines(&tip, &["tools/helper.sh: the commit adds a shell file"]);
+    assert_eq!(
+        read(tool(&repo, &range, "")),
+        (Some(1), String::new(), fault)
+    );
+    let refusal = format!(
+        "{NAME}: the commit {tip} has a parent that this repository's history leaves out, so the \
+         range has no verdict\n"
+    );
+    let depth = ["--depth", "1"];
+    assert_eq!(
+        read(cloned(&repo, "shallow", &depth, &depth, &range)),
+        (Some(2), String::new(), refusal)
+    );
+}
+
+/// A shallow history may be cut on the base's side. Here a first commit holds the port list
+/// and the file `old.py`; the tip, one child of it, removes the file, and the base, another
+/// child, changes a note. With both histories whole the range of the tip since the base holds
+/// the tip alone, which passes. A clone that holds the tip's history whole and fetches the
+/// base at depth one leaves the base's parent out of what the base reaches, so Git lists the
+/// first commit in the range. The tool gives the range no verdict in one line that names the
+/// base and the first commit, the oldest listed, and asks for the base's history. A range
+/// that judges what Git lists reads the first commit by its tree alone, as a root, and
+/// reports `old.py` as a fault of this range at exit 1.
+#[test]
+fn a_range_whose_base_is_cut_from_its_history_has_no_verdict() {
+    let repo = passing("no-python-range-base-cut");
+    repo.git(&["checkout", "-q", "--orphan", "whole"]);
+    let first = repo.commit(&[("old.py", "x = 1\n")]);
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    let base = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "whole"]);
+    repo.git(&["rm", "-q", "old.py"]);
+    let tip = repo.commit(NOTHING);
+    let range = ["--commit", "HEAD", "--since", "base"];
+    assert_eq!(read(tool(&repo, &range, "")), passed(&tip));
+    let refusal = format!(
+        "{NAME}: the history of the base {base} is cut in this repository, and the commit \
+         {first} may stand below the cut, so the range has no verdict: fetch the base's history \
+         and run again\n"
+    );
+    assert_eq!(
+        read(cloned(&repo, "cut", &[], &["--depth", "1"], &range)),
+        (Some(2), String::new(), refusal)
+    );
+}
+
+/// A shallow history that is cut below the place where the range leaves its base keeps its
+/// verdict. The clone here holds the tip and the base at depth two, so both are cut at their
+/// common parent. The tip descends from that boundary commit and cannot stand below it, and
+/// the range gives the tip's fault at exit 1, as the whole history does. A reader that
+/// refuses every base whose history is cut gives this range no verdict.
+#[test]
+fn a_range_above_the_cut_of_a_shallow_base_keeps_its_verdict() {
+    let repo = passing("no-python-range-base-above");
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "-"]);
+    let tip = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    let range = ["--commit", "HEAD", "--since", "base"];
+    let fault = lines(&tip, &["tools/helper.sh: the commit adds a shell file"]);
+    let judged = (Some(1), String::new(), fault);
+    assert_eq!(read(tool(&repo, &range, "")), judged);
+    let depth = ["--depth", "2"];
+    assert_eq!(read(cloned(&repo, "above", &depth, &depth, &range)), judged);
+}
+
 #[test]
 fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
     let repo = passing("no-python-range-shell");
@@ -1450,7 +1649,9 @@ fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
 /// limit on one source holds, so the tool has no verdict on it; the commit of the range deletes
 /// that source. The hosted step passes the commit, as the tool on that commit alone does. A
 /// range check that reads the parent as it reads a commit of the range ends with the parent's
-/// refusal and keeps the clean commit from its verdict.
+/// refusal and keeps the clean commit from its verdict. A piece's slot is four words, so the
+/// pieces pass the limit at 32 bytes a slot and fit it where a pointer has 32 bits.
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn a_first_parent_whose_rust_source_passes_a_limit_keeps_no_commit_from_its_verdict() {
     let repo = passing("no-python-range-parent");

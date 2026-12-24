@@ -129,5 +129,9 @@ fn the_answer_is_one_line_and_a_record_s_prefix_that_is_no_line_of_text_is_refus
         );
         let reason = format!("the record's prefix `{shown}` is no line of UTF-8 text");
         assert_eq!(stop.stderr, reason);
+        let elsewhere = answered(install, OsStr::new("/opt"), OsStr::from_bytes(root));
+        assert_eq!(elsewhere, Ok("raw\n".to_owned()), "{shown}");
     }
+    let rootless = printed(b"-I/usr/lo\xffcal/headers");
+    assert_eq!(rootless, Ok("raw\n".to_owned()));
 }

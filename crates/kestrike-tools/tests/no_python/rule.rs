@@ -1,14 +1,27 @@
 //! The rule's functions on lines, paths and findings they are given.
 
 use kestrike_tools::tools::no_python::{
-    self, Finding, LEFT, LEFT_PATH, Spent, bounded, faults, faults_within, invokes, launches,
-    listed, scanned, starts,
+    self, Finding, Held, LEFT, LEFT_PATH, Spent, bounded, faults_within, invokes, launches,
+    matched, scanned, spread, starts,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
 /// cases, so a cause in the list's place fails the case that meets it.
 fn findings(path: &[u8], held: Option<&[u8]>) -> Vec<Finding> {
     no_python::findings(path, held).expect("the rule holds the pieces of the source")
+}
+
+/// The fault lines of the tree whose entries gave `found`. The memory for the count of the
+/// rows of `left` is given in each of these cases, so a cause in the lines' place fails the
+/// case that meets it.
+fn faults(found: &[Finding], left: &[(&str, &str)]) -> Vec<String> {
+    no_python::faults(found, left).expect("the memory for the count of the rows is given")
+}
+
+/// The rows of the port list's text `source`, read into a room that holds every list.
+fn listed(source: &str) -> Option<Vec<(String, String)>> {
+    let read = no_python::listed(source, &mut { usize::MAX })?;
+    Some(read.expect("the room holds the rows"))
 }
 
 #[test]
@@ -1354,6 +1367,339 @@ fn a_name_that_a_use_renames_counts_as_the_name_it_was_brought_from() {
     assert_eq!(launched(rooted), ["        Command::new(TOOL);"]);
 }
 
+/// In a macro's text the path of a `use` may hold a repetition: `$(`, its pieces, `)`, a
+/// separator or none, and a mark. The reader passes it and reads on, so a rename behind it or
+/// inside it whose two names the source spells counts as any other: a start by the new name
+/// draws its line where the constant brought under it holds the interpreter's name. The first
+/// four imports hold a repetition with no separator, with `::`, with a comma, and one that
+/// holds the rename itself. In the next three the name that is brought ends the repetition or
+/// stands ahead of one that may stand no time, and `as` stands behind the mark, with `::`,
+/// with no separator and with the mark `?`. The eighth holds a repetition inside a repetition.
+/// In the ninth two repetitions that may stand no time stand one behind the other behind the
+/// name, and in the tenth one stands inside a repetition, behind the name: the name may end
+/// the path through both. In the eleventh a repetition that may stand no time opens another,
+/// and `as` stands behind the inner mark; in the twelfth such a repetition is all that one
+/// which stands once or more holds; in the thirteenth `as` opens a repetition. In each of
+/// these three the first piece of a repetition stands directly behind the name, and with no
+/// turn of the inner part the import brings the name. Each line is written by hand. With the
+/// values of the two constants changed about, the new name is brought from the constant of
+/// `git` and the start draws no line. A reader that ends a `use` at the `(` of a repetition
+/// passes the thirteen starts, one that asks a word directly ahead of `as` passes the fifth
+/// to the seventh and the ninth to the thirteenth, one that keeps the name through one
+/// repetition alone passes the ninth and the tenth, one whose repetition opens with no word
+/// that may end the path passes the last three, and one that takes a name behind such a
+/// `use` for the interpreter's refuses the controls.
+#[test]
+fn a_rename_beside_a_repetition_in_the_path_of_a_use_counts_as_any_other() {
+    for import in [
+        "use $($module::)*PROGRAM as TOOL;",
+        "use $($module)::+::PROGRAM as TOOL;",
+        "use $crate::{$($module),*, PROGRAM as TOOL};",
+        "use $($module::{PROGRAM as TOOL}),*;",
+        "use $($module::PROGRAM)::+ as TOOL;",
+        "use $($module::PROGRAM)+ as TOOL;",
+        "use a::PROGRAM$(::$module)? as TOOL;",
+        "use $($module::$($module::)*)*PROGRAM as TOOL;",
+        "use crate::PROGRAM$(::$a)?$(::$b)? as TOOL;",
+        "use $(a::PROGRAM$(::b)?)+ as TOOL;",
+        "use crate::PROGRAM$( $(::$m)? as TOOL )?;",
+        "use crate::PROGRAM$($(::$m)?)+ as TOOL;",
+        "use crate::PROGRAM$( as TOOL )?;",
+    ] {
+        let source = |program: &str, other: &str| {
+            format!(
+                "const PROGRAM: &str = \"{program}\";\nconst OTHER: &str = \"{other}\";\n\nmacro_rules! \
+                 start {{\n    ($($module:ident),*) => {{\n        {import}\n        \
+                 Command::new(TOOL);\n    }};\n}}\n"
+            )
+        };
+        assert_eq!(
+            launched(&source("python3", "git")),
+            ["        Command::new(TOOL);"],
+            "{import}"
+        );
+        assert_eq!(
+            launched(&source("git", "python3")),
+            [] as [&str; 0],
+            "{import}"
+        );
+    }
+}
+
+/// What a `use` with a `$(` brings is read from the names the source spells and from a group
+/// that is a repetition. In each of the first six sources the constant `PROGRAM` names the
+/// interpreter and the start by `TOOL` starts nothing that the source shows: a macro's
+/// parameter `$PROGRAM` stands ahead of `as`, inside a repetition and behind one, a parameter
+/// ends the path behind the constant's name, inside a repetition and ahead of one, a group has
+/// no mark, and a group's `)` stands ahead of the brace that closes the tree around the `use`,
+/// with a `*` behind that brace. None draws a line. A reader that takes the word ahead of `as`
+/// whatever stands ahead of it refuses the first two, one that takes the last word it passed
+/// for the path's last refuses the next two, one that records a rename before it knows the
+/// group for a repetition refuses the fifth, and one that takes any piece for a separator
+/// refuses the sixth. The last three sources stay refused, as the reader without
+/// repetitions refuses them: a parameter ahead of `as` in a `use` with no repetition, and a
+/// `use` of its own inside a group, one that is no repetition and one that is. An inner `use`
+/// is read on its own, its parameter among its names: a reader that takes it for words of the
+/// outer path passes the last source.
+#[test]
+fn a_parameter_ahead_of_as_and_a_group_that_is_no_repetition_bring_no_name() {
+    let source = |text: &str| format!("const PROGRAM: &str = \"python3\";\n\n{text}\n");
+    let start = "        Command::new(TOOL);";
+    let ruled = |matcher: &str, import: &str| {
+        format!(
+            "macro_rules! start {{\n    ({matcher}) => {{\n        {import}\n{start}\n    }};\n}}"
+        )
+    };
+    let called = |text: &str| format!("fn run() {{\n        let _ = {text};\n{start}\n}}");
+    for harmless in [
+        ruled(
+            "$($PROGRAM:ident),+",
+            "use crate::bins::{$($PROGRAM as TOOL),+};",
+        ),
+        ruled(
+            "$PROGRAM:ident, $($m:ident),*",
+            "use $($m::)*$PROGRAM as TOOL;",
+        ),
+        ruled("$($m:ident),+", "use $(PROGRAM::$m)::+ as TOOL;"),
+        ruled(
+            "$p:ident, $($m:ident),*",
+            "use PROGRAM::$p$(::$m)* as TOOL;",
+        ),
+        called("stringify!(use $(PROGRAM as TOOL))"),
+        called("stringify!({ use $(tag) } * PROGRAM as TOOL)"),
+    ] {
+        assert_eq!(launched(&source(&harmless)), [] as [&str; 0], "{harmless}");
+    }
+    // A `}` that the `use` did not open ends a `use` that holds a repetition, so the rename
+    // behind the brace is no part of the import. A reader that reads on past the brace
+    // refuses the source.
+    let outside = called("stringify!({ use $(tag)* } * PROGRAM as TOOL)");
+    assert_eq!(launched(&source(&outside)), [] as [&str; 0], "{outside}");
+    // The word ahead of a repetition is the path's last only where the repetition stands
+    // directly behind it and `as` stands behind that repetition's mark. In the first and the
+    // third source `as` stands inside the repetition behind `PROGRAM`, behind the mark of an
+    // inner one. In the second and the fourth `::` stands between `PROGRAM` and the
+    // repetition, which stands once or more in the one and may stand no time in the other,
+    // and in the fifth a comma stands there, so the repetition opens another entry of the
+    // `use`. A reader that takes the last word ahead of the outermost repetition for the
+    // word that `as` renames refuses the first and the third, one that takes it across `::`
+    // the fourth, and one that takes it across a comma the fifth.
+    for apart in [
+        ruled(
+            "$($($m:ident),+)?",
+            "use crate::{PROGRAM$(, $($m)::+ as TOOL)?};",
+        ),
+        ruled(
+            "$($name:ident),+",
+            "use crate::PROGRAM::$($name)::+ as TOOL;",
+        ),
+        ruled("$($($m:ident),+)?", "use PROGRAM$(::$($m)::+ as TOOL)?;"),
+        ruled(
+            "$($name:ident),*",
+            "use crate::PROGRAM::$($name)::* as TOOL;",
+        ),
+        ruled("$($m:ident),*", "use crate::{PROGRAM, $($m)::* as TOOL};"),
+    ] {
+        assert_eq!(launched(&source(&apart)), [] as [&str; 0], "{apart}");
+    }
+    // A repetition that stands once or more leaves the word ahead of it no place at the
+    // path's end, and here its own last word is a parameter. A reader that takes the word
+    // ahead of any repetition for one that may end the path refuses the source.
+    let mandatory = ruled("$($a:ident),+", "use crate::PROGRAM$(::$a)+ as TOOL;");
+    assert_eq!(
+        launched(&source(&mandatory)),
+        [] as [&str; 0],
+        "{mandatory}"
+    );
+    // A piece of a repetition that leaves no word to end the path leaves none of the words
+    // that the repetition was entered with either, for the pieces behind it. In the first
+    // source the repetition stands once or more and holds `::x` ahead of an inner one that
+    // may stand no time; in the second `::x` stands ahead of such an inner one and `as`
+    // behind the inner mark. The import brings `x` or what a parameter names, and never
+    // `PROGRAM`. A reader that takes a repetition which stands once or more for one that may
+    // stand no time wherever it holds a repetition refuses the first, and one whose inner
+    // repetition restores the words of the outer one's entry refuses the second.
+    for cleared in [
+        ruled(
+            "$(@ $($m:ident)?)+",
+            "use crate::PROGRAM$(::x$(::$m)?)+ as TOOL;",
+        ),
+        ruled(
+            "$(@ $($m:ident)?)?",
+            "use crate::PROGRAM$(::x $(::$m)? as TOOL)?;",
+        ),
+    ] {
+        assert_eq!(launched(&source(&cleared)), [] as [&str; 0], "{cleared}");
+    }
+    for refused in [
+        ruled("$m:ident, $PROGRAM:ident", "use $m::$PROGRAM as TOOL;"),
+        called("stringify!(use $(use PROGRAM as TOOL))"),
+        called("stringify!(use $(use $PROGRAM as TOOL)*)"),
+    ] {
+        assert_eq!(launched(&source(&refused)), [start], "{refused}");
+    }
+}
+
+/// A source of two constants, the first under the name `constant`, each with one of the two
+/// `values`, and a macro whose text holds `text` and a start by `name`. The start's line is
+/// the second that `started` gives.
+fn started(constant: &str, values: [&str; 2], text: &str, name: &str) -> (String, String) {
+    let start = format!("        Command::new({name});");
+    let source = format!(
+        "const {constant}: &str = \"{}\";\nconst OTHER: &str = \"{}\";\n\nmacro_rules! start \
+         {{\n    ($($use:ident),*) => {{\n        {text}\n{start}\n    }};\n}}\n",
+        values[0], values[1]
+    );
+    (source, start)
+}
+
+/// A word `use` opens an import only where it is the keyword. A constant may be named
+/// `r#use` and a macro's parameter `$use`, and in the path of a `use` each is a piece of that
+/// import as any other name and parameter. In the first source the constant `r#use` stands
+/// ahead of a repetition that may stand no time, and in the second a parameter `$use` stands
+/// inside such a repetition behind the constant `PROGRAM`: each start draws its line, written
+/// by hand, and none with the values of the two constants changed about. A reader that ends
+/// the walk of a `use` at each word `use` and reads a new import from there passes both
+/// starts, and one that takes a raw name alone for a piece of the import passes the second.
+#[test]
+fn a_name_and_a_parameter_spelled_use_end_no_use_that_holds_them() {
+    for (constant, import, name) in [
+        ("r#use", "use crate::r#use$(::$m)? as T;", "T"),
+        ("PROGRAM", "use a::PROGRAM$(::$use)? as TOOL;", "TOOL"),
+    ] {
+        let (source, start) = started(constant, ["python3", "git"], import, name);
+        assert_eq!(launched(&source), [start], "{import}");
+        let (source, _) = started(constant, ["git", "python3"], import, name);
+        assert_eq!(launched(&source), [] as [&str; 0], "{import}");
+    }
+}
+
+/// A parameter `$use` ahead of `as` inside a repetition of a `use` brings no name, as any
+/// other parameter there, so the start by the new name draws no line though a constant of
+/// the source is named `r#use` and names the interpreter. A reader that ends the walk at the
+/// parameter's word and reads a new import from there takes the word for a name and refuses
+/// the source. The other two sources hold a cast outside every `use`, by the constant and
+/// by a parameter. Each draws its line, written by hand: outside the walk of a `use` the
+/// reader takes a word `use` for the keyword whatever stands ahead of it, and so reads the
+/// cast as a rename.
+#[test]
+fn a_parameter_spelled_use_brings_no_name_in_a_repetition_of_a_use() {
+    let values = ["python3", "git"];
+    let import = "use crate::bins::{$($use as TOOL),+};";
+    let (source, _) = started("r#use", values, import, "TOOL");
+    assert_eq!(launched(&source), [] as [&str; 0], "{import}");
+    for cast in ["let _ = r#use as TOOL;", "let _ = $use as TOOL;"] {
+        let (source, start) = started("r#use", values, cast, "TOOL");
+        assert_eq!(launched(&source), [start], "{cast}");
+    }
+}
+
+/// A chain of renames brings the interpreter's constant under a new name at each link, and a
+/// start by the chain's last name draws its line whatever order the links stand in: here in
+/// the chain's order and in the reverse. A start by a name that no link brings draws none,
+/// and neither start draws one where the chain's constant names `git`. Each line is written by
+/// hand. A reader that follows a rename only where the `use` of the name it brings stands
+/// ahead of it passes the start of the reverse order.
+#[test]
+fn a_start_by_the_last_name_of_a_chain_of_renames_draws_its_line_in_either_order() {
+    let links: Vec<String> = (1..=8)
+        .map(|link| format!("use A{} as A{link};\n", link - 1))
+        .collect();
+    let reverse: String = links.iter().rev().map(String::as_str).collect();
+    for links in [links.concat(), reverse] {
+        let source = |program: &str| {
+            format!(
+                "const A0: &str = \"{program}\";\nconst NOTE: &str = \"python3 -V\";\n{links}\nfn run() \
+                 {{\n    Command::new(A8);\n    Command::new(A9);\n}}\n"
+            )
+        };
+        assert_eq!(launched(&source("python3")), ["    Command::new(A8);"]);
+        assert_eq!(launched(&source("git")), [] as [&str; 0]);
+    }
+}
+
+/// A rename of a name spelled with a byte above 127 stands ahead of the other renames in the
+/// reader's order, and the search for a name's renames runs behind it. The source holds one
+/// such rename beside a chain of two others, and both starts draw their lines, written by
+/// hand: the one by the chain's last name and the one by the name brought from the wide
+/// name. A reader that searches the renames from the list's start loses the first line, and
+/// one that orders the renames by their names' bytes alone loses the second. Neither start
+/// draws a line where the constant names `git`.
+#[test]
+fn a_rename_of_a_wide_name_beside_a_chain_of_others_loses_neither_start() {
+    let source = |program: &str| {
+        format!(
+            "const P: &str = \"{program}\";\nconst NOTE: &str = \"python3 -V\";\nuse m::Z\u{c9} as \
+             X;\nuse P as T;\nuse T as U;\n\nfn run() {{\n    Command::new(U);\n    \
+             Command::new(X);\n}}\n"
+        )
+    };
+    assert_eq!(
+        launched(&source("python3")),
+        ["    Command::new(U);", "    Command::new(X);"]
+    );
+    assert_eq!(launched(&source("git")), [] as [&str; 0]);
+}
+
+/// A generic list behind `new` runs to the `>` that closes it: the `>` of an arrow and a `>`
+/// inside braces close nothing. Each of the three lists holds such a `>` ahead of its end, the
+/// third behind an alias that uses its parameter, and the start behind each draws its line,
+/// written by hand: a reader that ends the list where the count of `<` and `>` alone ends it
+/// finds no call behind that `>` and passes all three. The same lists ahead of a program that
+/// is no interpreter draw no line, in a source that the reader reads for the name its
+/// constant spells. A list with no such `>` draws its line under either reader. The last
+/// source starts nothing: the count of `<` and `>` alone ends its list inside the braces,
+/// ahead of a literal in parentheses, and the line that this reading draws stays.
+#[test]
+fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
+    let ahead = "type Named<F> = <F as Tool>::Arg;\nconst NOTE: &str = \"python3 -V\";\n\n";
+    for list in [
+        "<<fn() -> () as Tool>::Arg>",
+        "<P<{ 1 > 0 }>>",
+        "<Named<fn() -> ()>>",
+    ] {
+        let start = format!("    Command::new::{list}(\"python3\");");
+        let source = format!("{ahead}fn run() {{\n{start}\n}}\n");
+        assert_eq!(launched(&source), [start.as_str()], "{list}");
+        let harmless = source.replace("(\"python3\")", "(\"git\")");
+        assert_eq!(launched(&harmless), [] as [&str; 0], "{list}");
+    }
+    let plain = "    Command::new::<P<u8>>(\"python3\");";
+    assert_eq!(launched(&format!("fn run() {{\n{plain}\n}}\n")), [plain]);
+    let counted = "    Command::new::<{ a > (\"python3\") }>(x);";
+    assert_eq!(
+        launched(&format!("fn run() {{\n{counted}\n}}\n")),
+        [counted]
+    );
+    // The second reading is taken where `Command` is the receiver, whatever path names it
+    // inside its brackets, a group or two parameters among its parts, and not where it is a
+    // type argument of another receiver, whose
+    // constructor starts nothing. Each list holds an arrow, so the count of `<` and `>` alone
+    // finds no call behind it. That count still refuses the last call, as it did.
+    let list = "::new::<fn() -> u8>(\"python3\");";
+    for (receiver, drawn) in [
+        ("<std::process::Command>", true),
+        ("<::std::process::Command>", true),
+        ("<$crate::Command>", true),
+        ("<<Runner as Tool>::Command>", true),
+        ("<Holder::<u8>::Command>", true),
+        ("<$root::$module::Command>", true),
+        ("Factory::<std::process::Command>", false),
+        ("Pair::<u8, Command>", false),
+    ] {
+        let start = format!("    {receiver}{list}");
+        let expected = if drawn {
+            vec![start.as_str()]
+        } else {
+            Vec::new()
+        };
+        let lines = launched(&format!("fn run() {{\n{start}\n}}\n"));
+        assert_eq!(lines, expected, "{receiver}");
+    }
+    let other = "    Factory::<Command>::new(\"python3\");";
+    assert_eq!(launched(&format!("fn run() {{\n{other}\n}}\n")), [other]);
+}
+
 /// A path to a constant may open with `::` or with a type in angle brackets, and a generic list
 /// of it may hold an arrow, parentheses or braces: the last word of the whole qualified path
 /// names the constant. The first six sources start the interpreter, and each line is written
@@ -1488,11 +1834,14 @@ fn a_fault_shows_a_line_within_its_bound_and_counts_the_bytes_it_leaves_out() {
         "\\t".repeat(16)
     );
     let mut room = u64::MAX;
-    assert_eq!(faults_within(&held, &[], 64, &mut room), Ok(vec![fault]));
+    assert_eq!(
+        faults_within(&held, &[], 64, &mut { usize::MAX }, &mut room),
+        Ok(vec![fault])
+    );
     // A line within the bound is shown whole, as `faults` shows it.
     let short = [launching("crates/a/src/b.rs", code)];
     assert_eq!(
-        faults_within(&short, &[], 64, &mut room),
+        faults_within(&short, &[], 64, &mut { usize::MAX }, &mut room),
         Ok(faults(&short, &[]))
     );
 }
@@ -1523,7 +1872,7 @@ fn a_gained_row_shows_its_path_within_the_bound_and_counts_the_bytes_it_leaves_o
     );
     let mut room = u64::MAX;
     assert_eq!(
-        no_python::gained(&list, &[], &[], &mut room),
+        no_python::gained(&list, &[], &mut { usize::MAX }, &mut room),
         Ok(vec![fault])
     );
 }
@@ -1544,8 +1893,10 @@ fn a_row_enters_up_to_the_greater_of_the_first_parent_s_rows_and_its_tree_s_line
         let parent = rows(listed);
         let starting = vec![(path.as_bytes().to_vec(), line.as_bytes().to_vec()); held];
         let faults = |count: usize| {
-            let mut room = u64::MAX;
-            no_python::gained(&rows(count), &parent, &starting, &mut room).map(|lines| lines.len())
+            let (mut spare, mut room) = (usize::MAX, u64::MAX);
+            let lines = |_: &[&[u8]], _: &mut usize| Ok(starting.clone());
+            no_python::beyond(&rows(count), &parent, lines, &mut spare, &mut room)
+                .map(|lines| lines.len())
         };
         assert_eq!(
             (faults(2), faults(3)),
@@ -1573,12 +1924,133 @@ fn the_fault_lines_of_a_run_are_charged_to_its_room() {
     let charge = |line: &str| (line.len() + 3 * size_of::<usize>() + 32) as u64;
     let mut room = charge(lines[0]) + charge(lines[1]);
     assert_eq!(
-        faults_within(&found, &[], 64, &mut room),
+        faults_within(&found, &[], 64, &mut { usize::MAX }, &mut room),
         Ok(lines.map(str::to_owned).to_vec())
     );
     assert_eq!(room, 0);
     let mut room = charge(lines[0]) + charge(lines[1]) - 1;
-    assert_eq!(faults_within(&found, &[], 64, &mut room), Err(Spent::Room));
+    assert_eq!(
+        faults_within(&found, &[], 64, &mut { usize::MAX }, &mut room),
+        Err(Spent::Room)
+    );
+}
+
+/// The line of a tree whose lists read from port lists pass their room, as the tool writes it
+/// behind its name.
+pub(super) const LISTS_FULL: &str = "the rows read from port lists for one tree and the lists \
+                                     made of them take more than the 134217728 bytes the rule \
+                                     holds, or the memory for them is refused";
+
+/// The lists read from a port list are charged to one room ahead of their growth: the rows, the
+/// view that the verdict makes of them and the count of them. The list here holds three rows,
+/// one of them twice, with 38 bytes of paths and lines. Its rows ask once for 32 slots of two
+/// `String`s, three words each, and for each row's two buffers, 32 bytes each for the
+/// allocator's record beside the row's bytes. The view asks once for 32 slots of two `&str`, two
+/// words each, and the count for 32 slots of two slices and a count, five words. A room of those
+/// requests holds the lists to the byte and gives the verdict that the list gives with no room:
+/// the three lines of the tree take the three rows, the row that stands twice among them. With
+/// one byte less the count does not fit, and with one byte less than the rows' own charge the
+/// rows do not: each has no verdict, in the one line that names the bound. A reader that charges
+/// a list to nothing gives the verdict under each of the three rooms and leaves the first as it
+/// was given.
+#[test]
+fn the_lists_read_from_a_port_list_are_charged_to_their_room() {
+    let source = "pub const LEFT: &[(&str, &str)] = &[\n    (\"a.sh\", r#\"python3 x\"#),\n    \
+                  (\"a.sh\", r#\"python3 x\"#),\n    (\"b.sh\", r#\"python y\"#),\n];\n";
+    let found = vec![
+        starting("a.sh", "python3 x"),
+        starting("b.sh", "python y"),
+        starting("a.sh", "python3 x"),
+    ];
+    let list = Some(source.as_bytes().to_vec());
+    let held = Held { found, list };
+    let judged = |mut spare: usize| {
+        let rows = no_python::rows(&held, &mut spare)?.expect("the tree holds a list");
+        let faults = no_python::verdict(&held, &rows, &mut spare, &mut { u64::MAX })?;
+        Ok::<_, String>((faults, spare))
+    };
+    let word = size_of::<usize>();
+    let rows = 32 * 6 * word + 3 * 2 * 32 + 38;
+    let lists = 32 * 4 * word + 32 * 5 * word;
+    assert_eq!(judged(rows + lists), Ok((Vec::new(), 0)));
+    assert_eq!(judged(rows + lists - 1), Err(LISTS_FULL.to_owned()));
+    assert_eq!(judged(rows - 1), Err(LISTS_FULL.to_owned()));
+}
+
+/// The comparison with a first parent counts a row as often as it stands, and its count of the
+/// parent's rows is charged to the room of the lists: one request of 32 slots of two `&str` and
+/// a count, five words. A list that holds a row twice and one other row, against a parent that
+/// holds each once, draws one line, for the second copy, in a room of that request to the byte,
+/// and no result with one byte less. A parent that holds the row twice draws no line from a list
+/// that holds it once, and none from one that holds it twice. The line is written by hand. A
+/// count that merges two equal rows of the parent into a count of one draws a line for the
+/// second copy of the last list, and one that charges nothing gives the line under any room.
+#[test]
+fn a_row_that_stands_twice_counts_twice_against_a_first_parent_within_the_room_of_its_count() {
+    let row = |path: &str, line: &str| (path.to_owned(), line.to_owned());
+    let (twice, other) = (row("a.sh", "python3 x"), row("b.sh", "python y"));
+    let list = [twice.clone(), twice.clone(), other.clone()];
+    let gained = |list: &[(String, String)], parent: &[(String, String)], mut spare: usize| {
+        let faults = no_python::gained(list, parent, &mut spare, &mut { u64::MAX })?;
+        Ok::<_, Spent>((faults, spare))
+    };
+    let count = 32 * 5 * size_of::<usize>();
+    let fault = "a.sh: the port list holds a row that the first parent's list lacks: python3 x";
+    let once = [twice.clone(), other];
+    assert_eq!(gained(&list, &once, count), Ok((vec![fault.to_owned()], 0)));
+    assert_eq!(gained(&list, &once, count - 1), Err(Spent::Listed));
+    assert_eq!(gained(&list[..1], &list, count), Ok((Vec::new(), 0)));
+    assert_eq!(gained(&list, &list, count), Ok((Vec::new(), 0)));
+}
+
+/// The comparison with a first parent asks for the parent's starting lines at the paths of the
+/// rows that the parent lacks, and at no other path. The list here holds the row of `b.sh`,
+/// three times the row of `a.sh` and the row of `c.sh`; the parent lists the rows of `a.sh` and
+/// `c.sh` once each, and its tree holds the line of `a.sh` twice and no line of `b.sh`. The
+/// parent lacks three rows, so the comparison asks once, for their two paths, ascending and
+/// each once, and not for the path of the row that the parent lists. Two rows of `a.sh` enter,
+/// the greater of one listed and two held: the row of `b.sh` and the third of `a.sh` draw their
+/// lines, written by hand, in the list's order. Where the parent holds a matching row for every
+/// row of the commit's list, the comparison asks for no starting line and holds one list, the
+/// count of the parent's rows: one request of 32 slots of five words, which a room holds to the
+/// byte and not with one byte less. A comparison that asks for the parent's lines where the
+/// parent lacks no row asks for them at the last list here, and one that asks at each listed
+/// path asks for `c.sh`; one that counts the parent's rows a second time, or makes a list more
+/// ahead of a row that the parent lacks, passes the room of the one count; and one that admits
+/// the sum of the two counts, or the listed count alone, draws another count of lines for
+/// `a.sh`. The lines here are handed over by the case, so it holds no room of a row that
+/// enters: the case `the_lists_of_a_row_that_enters_are_charged_to_the_room_of_a_commit_s_lists`
+/// of `no_python::entries` holds those lists to their room with the lines read from a tree.
+#[test]
+fn a_comparison_asks_for_the_parent_s_lines_at_the_paths_of_the_rows_it_lacks_alone() {
+    let row = |path: &str, line: &str| (path.to_owned(), line.to_owned());
+    let (a, b) = (row("a.sh", "python3 x"), row("b.sh", "python y"));
+    let c = row("c.sh", "python z");
+    let list = [b, a.clone(), a.clone(), a.clone(), c.clone()];
+    let parent = [a, c];
+    let held = vec![(b"a.sh".to_vec(), b"python3 x".to_vec()); 2];
+    let asked = std::cell::RefCell::new(Vec::new());
+    let beyond = |list: &[(String, String)], mut spare: usize| {
+        let lines = |paths: &[&[u8]], _: &mut usize| {
+            let paths = paths.iter().map(|path| path.to_vec());
+            asked.borrow_mut().push(paths.collect::<Vec<_>>());
+            Ok(held.clone())
+        };
+        let faults = no_python::beyond(list, &parent, lines, &mut spare, &mut { u64::MAX })?;
+        Ok::<_, String>((faults, spare))
+    };
+    let faults = [
+        "b.sh: the port list holds a row that the first parent's list lacks: python y",
+        "a.sh: the port list holds a row that the first parent's list lacks: python3 x",
+    ];
+    let drawn = beyond(&list, usize::MAX).map(|(faults, _)| faults);
+    assert_eq!(drawn, Ok(faults.map(str::to_owned).to_vec()));
+    assert_eq!(*asked.borrow(), [[b"a.sh".to_vec(), b"b.sh".to_vec()]]);
+    asked.borrow_mut().clear();
+    let count = 32 * 5 * size_of::<usize>();
+    assert_eq!(beyond(&list[1..2], count), Ok((Vec::new(), 0)));
+    assert_eq!(beyond(&list[1..2], count - 1), Err(LISTS_FULL.to_owned()));
+    assert_eq!(*asked.borrow(), [] as [Vec<Vec<u8>>; 0]);
 }
 
 /// The pieces of a source and the lists the reader makes of them are held to one limit in
@@ -1616,6 +2088,131 @@ fn a_source_whose_pieces_pass_the_limit_has_no_list_of_lines() {
     let all = first + lists + 32 * (3 + 4 + 2) * size_of::<usize>();
     assert_eq!(launches(renamed, all), Some(vec![start]));
     assert_eq!(launches(renamed, all - 1), None);
+}
+
+/// A start whose argument opens a group that never closes, and a generic list behind `new`
+/// that never closes, draw no line and hide none: the start ahead of them and the start
+/// behind them, whose own group closes, each draw theirs.
+#[test]
+fn a_group_that_never_closes_draws_no_line_and_hides_no_start_beside_it() {
+    let open = "    Command::new(<A\n    Command::new::<A\n".repeat(3);
+    let source = format!(
+        "const PY: &str = \"python3\";\n\nfn run() {{\n    Command::new(\"python3\");\n{open}    \
+         Command::new(<R as Tool>::PY);\n}}\n"
+    );
+    assert_eq!(
+        launched(&source),
+        [
+            "    Command::new(\"python3\");",
+            "    Command::new(<R as Tool>::PY);"
+        ]
+    );
+}
+
+/// The matching of a source's brackets holds, for each piece, the index behind the group it
+/// opens by the count of `<` and `>` alone and by the brackets and the arrow, and 0 where it
+/// opens none or its group never closes. In the first list the plain count ends the group of
+/// the first `<` at the `>` inside the braces, and the other reading passes the braces and the
+/// arrow and ends it at the last `>`. In the second the plain count never ends the group of
+/// the first `<`, since the inner `<` takes the one `>`, and the other reading never ends the
+/// group of the inner `<`, which meets a `)` that no bracket of its own opens.
+///
+/// The third list is 32 starts whose argument opens a group that never closes, each a word, a
+/// `(` and a `<`: 96 pieces and no group that closes. The matching asks for a piece five times
+/// at the most, 480 calls here. A matcher that walks on from each `<` to the last piece asks,
+/// for the plain count alone, for the 3 pieces of each start behind it: 3 times 31 + 30 + ... +
+/// 1, which is 1,488 calls.
+#[test]
+fn the_matching_of_brackets_asks_for_each_piece_a_bounded_number_of_times() {
+    let matching = |marks: &[u8]| {
+        let mut calls = 0;
+        let mark = |index: usize| {
+            calls += 1;
+            marks[index]
+        };
+        let ends = matched(marks.len(), mark, &mut { usize::MAX }).expect("the room holds it");
+        (ends, calls)
+    };
+    let (ends, _) = matching(b"<{>}->>");
+    assert_eq!(ends[..2], [[3, 7], [0, 4]]);
+    assert_eq!(ends[2..], [[0, 0]; 5]);
+    let (ends, _) = matching(b"<(<)>");
+    assert_eq!(ends, [[0, 5], [0, 4], [5, 0], [0, 0], [0, 0]]);
+    let starts = [0, b'(', b'<'].repeat(32);
+    let (ends, calls) = matching(&starts);
+    assert_eq!(ends, [[0, 0]; 96]);
+    assert!(calls <= 5 * 96, "{calls} calls for 96 pieces");
+}
+
+/// The matching is charged to the room of the source's lists. This source has 22 pieces, so
+/// its pieces take their first request of 32 slots of four words, and its one start asks where
+/// the generic list behind `new` ends: the matching takes 32 slots of two words, and the
+/// finding 32 offsets of one word and 32 lines of two. The limit holds the four requests to
+/// the byte: a reader that charges the matching to nothing gives the line with one byte less.
+#[test]
+fn a_source_whose_matching_passes_the_limit_has_no_list_of_lines() {
+    let source = b"fn run() {\n    Command::new::<P<u8>>(\"python3\");\n}\n";
+    let line: &[u8] = b"    Command::new::<P<u8>>(\"python3\");";
+    let first = 32 * 4 * size_of::<usize>();
+    let lists = 32 * (2 + 1 + 2) * size_of::<usize>();
+    assert_eq!(launches(source, first + lists), Some(vec![line]));
+    assert_eq!(launches(source, first + lists - 1), None);
+}
+
+/// `spread` takes each rename once, whatever order the renames stand in. The chain here is
+/// 32 renames, each of which brings the name that the one ahead of it brought another under,
+/// given in the chain's order and in the reverse, and `spread` reaches all 33 names from the
+/// first. Its count of reads is bounded by hand: one read of the first rename, which brings
+/// no name spelled above 127; for each of the 33 names one binary search of 32 sorted renames,
+/// six reads at the most, and one read of the rename behind those it takes; and one read of
+/// each of the 32 renames it takes. That is 1 + 33 * 7 + 32 = 264 reads. A reader that
+/// searches only the names known at the start of a pass reaches one name a pass and reads
+/// every rename in each of its 33 passes, 1,056 reads.
+///
+/// A ring of two renames brings each of two names under the other. `spread` takes each of
+/// them once and ends: the name it reaches a second time finds its rename taken. The room
+/// holds the list's first request of 32 names, so a reader that takes a rename as often as
+/// its name is reached spends it and gives no list.
+#[test]
+fn the_names_spread_along_a_chain_of_renames_with_a_bounded_number_of_reads() {
+    let names: Vec<String> = (0..=32).map(|link| format!("A{link:02}")).collect();
+    let names: Vec<&[u8]> = names.iter().map(String::as_bytes).collect();
+    let links: Vec<(&[u8], &[u8])> = names.windows(2).map(|pair| (pair[0], pair[1])).collect();
+    let reverse: Vec<_> = links.iter().rev().copied().collect();
+    for mut renamed in [links, reverse] {
+        let mut reached = vec![names[0]];
+        let read = spread(&mut reached, &mut renamed, &mut { usize::MAX });
+        let read = read.expect("the room holds the names");
+        reached.sort_unstable();
+        assert_eq!(reached, names);
+        assert!(read <= 264, "{read} reads of 32 renames");
+    }
+    let (first, second) = (b"A".as_slice(), b"B".as_slice());
+    let mut ring = [(first, second), (second, first)];
+    let mut reached = vec![first];
+    let mut room = 32 * 2 * size_of::<usize>();
+    assert!(spread(&mut reached, &mut ring, &mut room).is_some());
+    assert_eq!(reached, [first, second, first]);
+}
+
+/// The list of names holds one entry for each rename taken and is charged to the room of the
+/// source's lists. This source brings its one constant under one new name 32 times. Its 182
+/// pieces, 8 of the constant, 5 of each `use` and 14 of the function, take the reader's
+/// fourth request for pieces, 246 slots of four words. The constant takes 32 slots of three
+/// words, the 32 renames 32 pairs of four, and the finding 32 offsets of one word and 32
+/// lines of two. The names are the constant's and 32 entries of the new name, 33 in all, which
+/// pass the 32 slots of two words of the first request and take as many again. The limit
+/// holds the requests to the byte: a reader that holds each name once gives the line with
+/// the room of the second request less.
+#[test]
+fn a_source_whose_names_pass_the_limit_has_no_list_of_lines() {
+    let renames = "use P as T;\n".repeat(32);
+    let source =
+        format!("const P: &str = \"python3\";\n{renames}fn run() {{\n    Command::new(T);\n}}\n");
+    let line: &[u8] = b"    Command::new(T);";
+    let all = (246 * 4 + 32 * (3 + 4 + 1 + 2) + 64 * 2) * size_of::<usize>();
+    assert_eq!(launches(source.as_bytes(), all), Some(vec![line]));
+    assert_eq!(launches(source.as_bytes(), all - 1), None);
 }
 
 /// A dense source: one `use` that renames a name 300,000 times, 2,300,000 semicolons and one
@@ -1958,6 +2555,27 @@ fn a_line_of_a_rust_source_is_one_finding_of_one_class() {
     let held = found(&around(text));
     assert_eq!(faults(&held, &[]), [fault]);
     assert_eq!(faults(&held, &[(SOURCE, text)]), [] as [&str; 0]);
+}
+
+/// A line that both readings take is one finding of the class on a program's name also where
+/// only the reading of a generic list to the mark that closes it finds the call. The list here
+/// holds an arrow, so a count of `<` and `>` alone ends it ahead of the call and finds no start
+/// on the line, and the literal behind the call holds an `exec` of the bare name, which the
+/// reading of a literal's text takes. The finding and its fault are written by hand. A join of
+/// the two readings that tells the class of a line by the calls that the count alone finds
+/// gives the line to the class of the literal, which a row of the port list passes, and one
+/// that reports a line once for each class gives two findings.
+#[test]
+fn a_call_behind_an_arrow_beside_a_literal_s_form_is_one_finding_of_the_class_on_a_name() {
+    let line = r#"    Command::new::<<fn() -> () as Tool>::Arg>("python3").arg("exec python3");"#;
+    assert_eq!(invoked(line), [line]);
+    let held = found(&around(line));
+    assert_eq!(held, [launching(SOURCE, line)]);
+    let fault = format!(
+        "{SOURCE}: the line of Rust source names a Python interpreter as a program to start: \
+         {line}"
+    );
+    assert_eq!(faults(&held, &[]), [fault]);
 }
 
 /// A form that stands on a later line of its literal is a finding at the line on which the

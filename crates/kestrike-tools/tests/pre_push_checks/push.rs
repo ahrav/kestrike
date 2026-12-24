@@ -1219,6 +1219,25 @@ pub fn waited(mut ready: impl FnMut() -> bool) -> bool {
     true
 }
 
+/// `filled` writes zero bytes through `filler`, a nonblocking writing end of a pipe, until the pipe takes
+/// no further byte, and returns their count. A blocking write to the pipe then waits for a read.
+#[cfg(target_os = "linux")]
+pub fn filled(mut filler: &File) -> usize {
+    let mut filled = 0;
+    for size in [4096, 1] {
+        let chunk = vec![0u8; size];
+        loop {
+            match filler.write(&chunk) {
+                Ok(count) => filled += count,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => panic!("the pipe is filled: {error}"),
+            }
+        }
+    }
+    filled
+}
+
 /// `process_id` waits for the file at `path`, which a stand-in publishes by a rename, and reads the process
 /// id it holds.
 pub fn process_id(path: &Path) -> libc::pid_t {
