@@ -2075,10 +2075,7 @@ impl<'a> Zone<'a> {
                 Ok((_, Attach::Open))
             ),
         };
-        // BIND-LISTED: where `Zone::unlisted` refuses the current slot host's first record on `freed`, `crowded`
-        // returns `None`.
-        let parked = || current.is_some_and(|slot| self.unlisted(&freed, slot.host));
-        (open && !parked()).then_some(host)
+        open.then_some(host)
     }
 
     /// TAKEOVER-FENCE: Owner fencing requires `record.attempts > 0`, shared reach, and a pinned live standby attach on

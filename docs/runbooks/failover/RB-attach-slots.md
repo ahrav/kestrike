@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 29 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -40,9 +40,7 @@ report holds an entry for the shard and its active volume whose `entries.serving
 `recovering` or `serving` (DEPOSED-WAITS in `failover/zone_loop/plan.rs`), since the enrollment gives a host
 that shows such a serving machine no step: the shard record names another owner, and the plan holds the end
 until an accepted report of that host holds no such entry. It withholds that end too while the entry's slot waits for
-an in-flight unit under `enroll_inflight_max`, since a waiting slot takes no attach record. It withholds that end
-while the listing or the directory's rows refuse that entry host's first record over the volume record with the
-attach ended (`Zone::unlisted`, BIND-LISTED), since a parked slot takes no attach record. The plan also withholds that end
+an in-flight unit under `enroll_inflight_max`, since a waiting slot takes no attach record. The plan also withholds that end
 while `holds.operator` or `holds.zone_host` reads true
 in `status.json`, since either hold withholds the new attach the end serves: [RB-zone-hold](RB-zone-hold.md) for
 the operator hold, and the `fresh-held-zone-host` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)
