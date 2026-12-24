@@ -1159,6 +1159,7 @@ fn a_cold_first_view_requires_the_layout_bound_at_attach() {
                 let exit = duties.turn(owner, now);
                 if viewing && duties.open != Open::Viewing {
                     assert!(duties.viewed_tenure);
+                    assert_eq!(duties.views, 1, "the first View decides");
                     assert_eq!(owner.readiness(), crate::storage::Readiness::Live);
                     adopted = Some((duties.open, log_open(owner.storage())));
                     return Some(Exit::Stopped);
