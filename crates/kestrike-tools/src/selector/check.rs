@@ -2,8 +2,6 @@
 //! checkout's top. It loads the declared inventory and the registry at its baseline; a refusal of the load
 //! is the one problem, since every rule reads what the load returns. Then each rule runs in the order of
 //! [`RULES`] and returns its problems, a fault of a rule being the one problem `unexpected <words>`.
-//! With no problem `check` writes nothing and exits 0; otherwise it writes `select-tests: <problem>` for
-//! each, in the rules' order, on standard error and exits 2.
 //!
 //! The rules read the checkout's files whole, and the measure tick's rule starts `git ls-files` under
 //! the top: the starter trusts the checkout it names.
@@ -21,11 +19,14 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::command::{STREAM_FAILED, TOOL, answered, load_documents, written};
+use super::command::{
+    STREAM_FAILED, TOOL, UNKNOWN_DAY, answered, day_of, load_documents, local_day, written,
+};
 use super::input::read_plain_walked;
 use super::inventory::check_catalog;
+use super::registry::QUARANTINE;
 use super::samples::text_list;
-use super::{Error, READ_BYTES, Registry, cited_tests};
+use super::{Day, Error, READ_BYTES, Registry, cited_tests, policy_gaps};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::classes::{SPACE, WORD, compiled};
 use crate::json::{self, Value};
@@ -98,21 +99,26 @@ pub(super) fn command(
     if let Err(exit) = answered(reader.parse(args), out, err) {
         return exit;
     }
-    let lines: String = problems(top)
+    let (problems, gaps) = findings(top, day_of(&local_day()).ok());
+    let code = if problems.is_empty() { 0 } else { 2 };
+    let lines: String = problems
         .iter()
         .map(|problem| format!("{TOOL}: {problem}\n"))
+        .chain(
+            gaps.iter()
+                .map(|gap| format!("{TOOL}: policy gap: {gap}\n")),
+        )
         .collect();
     if lines.is_empty() {
         return 0;
     }
-    written(err, &lines).map_or(STREAM_FAILED, |()| 2)
+    written(err, &lines).map_or(STREAM_FAILED, |()| code)
 }
 
-/// `problems` returns every problem of the rules in their order, or the load's one problem.
-pub(super) fn problems(top: &Path) -> Vec<Text> {
+pub(super) fn findings(top: &Path, day: Option<Day>) -> (Vec<Text>, Vec<Text>) {
     let loaded = match load(top) {
         Ok(loaded) => loaded,
-        Err(error) => return vec![problem_of(&error)],
+        Err(error) => return (vec![problem_of(&error)], Vec::new()),
     };
     let mut problems = Vec::new();
     for rule in RULES {
@@ -121,7 +127,28 @@ pub(super) fn problems(top: &Path) -> Vec<Text> {
             Err(error) => problems.push(problem_of(&error)),
         }
     }
-    problems
+    let gaps = gaps(&loaded.registry, day, &mut problems);
+    (problems, gaps)
+}
+
+fn gaps(registry: &Registry, day: Option<Day>, problems: &mut Vec<Text>) -> Vec<Text> {
+    let mut gaps = Vec::new();
+    let quarantined = |row: &&super::Row| row.class() == QUARANTINE;
+    for row in registry.rows().iter().filter(quarantined) {
+        let Some(day) = day else {
+            return vec![Text::from(UNKNOWN_DAY)];
+        };
+        let super::Key { cfg, target, .. } = row.key();
+        match policy_gaps([row], day) {
+            Ok(found) => gaps.extend(
+                found
+                    .into_iter()
+                    .map(|gap| text!(cfg, " ", target, ": ", gap)),
+            ),
+            Err(error) => problems.push(problem_of(&error)),
+        }
+    }
+    gaps
 }
 
 fn problem_of(error: &Error) -> Text {

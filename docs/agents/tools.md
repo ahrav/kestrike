@@ -2668,8 +2668,21 @@ controls from `verification/obligations.json`.
   a tool failure, 3 a zero selection, 4 an execution mismatch. A policy gap leaves the code as it is. An
   argument fault writes the usage and exits 2 with no report.
 - `check` holds the inventory, the registry and the catalog to each other and to the crates' sources,
-  and the qualified rows to their sample lines. It writes nothing and exits 0 where every rule holds,
-  and otherwise writes `select-tests: <problem>` for each problem and exits 2. The pre-push hook's first
+  and the qualified rows to their sample lines. It writes `select-tests: <problem>` on standard error
+  for each problem and exits 2, and exits 0 where every rule holds. Behind the problems it writes
+  `select-tests: policy gap: <cfg> <target>: <gap>` for each `flaky-quarantine` row of the registry
+  that has a gap on the local day: the row's `cfg` and `target`, then the sentence of the row's first
+  gap, which `listing` and `run` print with no key ahead of it for the rows their listing selects. An
+  `ordinary` row and its `miri` twin are judged apart: each prints a line where it has a gap of its
+  own, so a gap that both hold is printed twice, once under each `cfg`. A gap leaves the exit as it is: 0 with gap
+  lines alone, 2 with a problem, and 120 where the write of either kind of line fails. Where the local
+  day cannot be read and the registry holds such a row, the one gap line is
+  `select-tests: policy gap: the local day is unknown`. A fault of a row's gap is a problem,
+  `select-tests: unexpected <words>`. Where every rule holds and no row has a gap, as with a registry
+  that holds no `flaky-quarantine` row, it writes nothing. A gap line of `check`, `listing` or `run` is
+  reported and blocks no pull request, as
+  [the lane evidence rules](ci.md#lane-evidence-and-flaky-tests) state; a problem line is repaired.
+  The pre-push hook's first
   row and the workflow's step run it. It runs no case of the selector library: after a change under
   `crates/kestrike-tools/src/selector/` or to the inventory, also run
   `cargo test -p kestrike-tools --lib -- selector::`.
