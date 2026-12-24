@@ -2297,6 +2297,67 @@ fn a_sent_handoff_that_a_reopen_s_log_leaves_out_explains_its_target_s_ownership
 }
 
 #[test]
+fn a_displaced_handoff_that_a_reopen_s_log_leaves_out_explains_no_owner_change() {
+    use crate::failover::report::{EndedExit, Phase};
+    let rows = [
+        ("the target at the attempt the handoff wrote", None, false),
+        ("the source's present exit overtaken", Some(false), true),
+        ("the source's ended exit overtaken", Some(true), true),
+    ];
+    for (name, ended, halts) in rows {
+        let mut world = World::new();
+        for hosted in world.hosts.values_mut() {
+            hosted.schema = 7;
+        }
+        let mut replaced = gate();
+        let command = handoff(&world, 1, 7);
+        let moved = tick(&mut replaced, &mut world, vec![command]).admitted;
+        assert_eq!(pairs(&moved), [(1, 1)], "{name}");
+        world.later(1);
+        world.inputs.store_alarm = true;
+        let halted = tick(&mut replaced, &mut world, Vec::new());
+        assert_eq!(read(&halted), ALARMED, "{name}");
+        world.inputs.store_alarm = false;
+        let admitted = world.entries[&shard(1)];
+        let (_, generation, attempts) = moved[0].shard;
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        record.owner = host(3);
+        record.attempts += 1;
+        record.standby = None;
+        let overtaken = exit(moved[0].id, ExitStatus::Overtaken);
+        let left = ended.map(|ended| match ended {
+            false => VolumeEntry {
+                exit: overtaken,
+                ..admitted
+            },
+            true => VolumeEntry {
+                role: Some(RecordedRole::Unrecorded),
+                phase: Some(Phase::Standby),
+                ended_exit: overtaken.map(|exit| EndedExit {
+                    exit,
+                    tenure: (generation, ActivatedEpoch::new(attempts * 2).unwrap()),
+                    withdrawal: Some(Withdrawal::Planned),
+                }),
+                ..VolumeEntry::unobserved(admitted.volume, admitted.shard)
+            },
+        });
+        world.departed.extend(left.map(|entry| (host(1), entry)));
+        world.later(1);
+        let mut gate = Gate::succeeding(bounds(), &replaced);
+        assert_eq!(gate.rebuild([], [], [], None, world.now_us), Ok(()));
+        tick(&mut gate, &mut world.clone(), Vec::new());
+        assert_eq!(gate.unreleased().count(), 0, "{name}");
+        world.later(1);
+        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+        let expected = match halts {
+            true => TAKEOVER,
+            false => (State::Idle, Some(Reason::NoWave)),
+        };
+        assert_eq!(read(&resumed), expected, "{name}");
+    }
+}
+
+#[test]
 fn a_resume_in_the_rebuild_wait_leaves_the_halt_of_an_action_past_its_progress_bound() {
     let overdue = Some(Reason::ProgressUnverified);
     let mut world = World::new();
