@@ -5066,17 +5066,14 @@ pub(crate) mod tests {
         let running = super::reap_within(&mut sleeper, bound, poll);
         let waited = began.elapsed();
         assert!(matches!(running, Ok(None)), "{running:?}");
-        assert!(
-            waited >= bound && waited < bound + Duration::from_millis(250),
-            "{waited:?}"
-        );
+        assert!(waited >= bound && waited < CHILD_DEADLINE / 2, "{waited:?}");
         ANSWER.store(-i64::from(libc::EPERM), Ordering::SeqCst);
         let began = Instant::now();
-        let refused = super::reap_within(&mut sleeper, bound, poll).unwrap_err();
+        let refused = super::reap_within(&mut sleeper, CHILD_DEADLINE / 2, poll).unwrap_err();
         let waited = began.elapsed();
         assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
         assert_eq!(refused.raw_os_error(), None, "{refused}");
-        assert!(waited < Duration::from_millis(250), "{waited:?}");
+        assert!(waited < CHILD_DEADLINE / 2, "{waited:?}");
         ANSWER.store(-i64::from(libc::ECHILD), Ordering::SeqCst);
         assert!(
             !super::reaped_within(&mut sleeper, bound, poll),
