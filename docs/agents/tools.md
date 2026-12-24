@@ -666,9 +666,9 @@ head's `blobs` where `again` holds none, and each path of `again.changed` writte
 document that holds its text. The fenced tenure model and its
 23 replay traces were laid this way under the 493 tenure rows of `sweep_listing_recorded.json` and
 of `sweep_recorded.json`, the tenure rows of `traces_recorded.json`, `run_recorded.json` and
-`judge_quint/view_recorded.json`,
-every row of `tests/quint_tenure_replay_recorded.json` and the two tenure rows of
-`tests/quint_check_command_recorded.json`. Each states in `again.command` how the tool
+`judge_quint/view_recorded.json` and every row of `tests/quint_tenure_replay_recorded.json`. The rows
+`the-workers-option` and `the-tenure-family-runs-a-case` of `tests/quint_check_command_recorded.json` took
+the model alone. Each of these recordings states in `again.command` how the tool
 or the frozen script gave the rows. The frozen tree's `tenure_fixtures.py` is the
 frozen writer with the recipes of the 23 traces, whose lines
 `tests/tenure_fixtures_program_recorded.json` holds;
