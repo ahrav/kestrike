@@ -45,7 +45,8 @@
 //! lease, a refunded reservation, a refused fill publication and a write or
 //! read operation's right; the `fetch_or` of [`WRITE_FAILED`], alone or with
 //! [`RANGE_DROPPED`], which a fill's
-//! write set makes under its write right; the park's
+//! write set makes under its write right, and the `fetch_and` that clears
+//! the bits that `fetch_or` added to a malformed word; the park's
 //! compare-exchange; the gate-held retirement's `AcqRel` `try_update` in
 //! `abandon`, which also moves the state to `Retired`; the anchor release's
 //! compare-exchange; the gate holder's state `fetch_xor` and `fetch_or`
