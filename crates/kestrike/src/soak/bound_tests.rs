@@ -538,8 +538,8 @@ fn the_smoke_soak_s_watermark_is_the_structural_floor_of_one_promise() {
         .expect("the smoke configuration");
     let marks = validated.volume().maintenance.expect("watermarks");
     assert_eq!(validated.largest_geometry().total_units(), 49);
-    assert_eq!((marks.retired_units, marks.low_units), (49, 99));
-    assert_eq!(validated.structural_floor(1), Ok(99));
+    assert_eq!((marks.retired_units, marks.low_units), (98, 148));
+    assert_eq!(validated.structural_floor(1), Ok(148));
 }
 
 #[test]

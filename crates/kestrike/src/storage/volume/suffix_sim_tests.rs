@@ -3164,6 +3164,133 @@ fn a_headroom_eviction_the_suffix_refuses_ends_the_stage_with_no_more_work() {
     );
 }
 
+/// After warm takeover, reads miss for every evicted key and return the published bytes for the surviving key.
+#[test]
+fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
+    use super::super::super::recovery::delta::Identity;
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 63,
+        retired_units: u64::MAX,
+    };
+    let storage = super::sim_tests::storage_with(1, Some(marks));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let media = dev.control.shared_media();
+    let session = predecessor_session().get();
+    let suffix = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let records = shard_store_with(named(), false, 4, (0, &[suffix]));
+    let published: Vec<(u8, AllocationId)> = (1..=6)
+        .map(|n| {
+            let lease = publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap();
+            (n, lease.id())
+        })
+        .collect();
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut host = client(&records);
+    let read = host
+        .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
+        .unwrap();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+    entry_cap::publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, Own::of(read.value()), Some(named())),
+        (session, counter),
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+
+    let head = log(&storage).1;
+    let mut removed = Vec::new();
+    let mut report = super::super::super::MaintainReport::default();
+    let maintained = storage.maintain_into(&mut WorkBudget::new(1 << 20), &mut report, |member| {
+        removed.push(member);
+    });
+    assert_eq!(maintained, Ok(None));
+    assert_eq!(
+        (report.evicted, removed.len(), report.suffix_refused),
+        (5, 5, 0),
+        "premise: six members leave the slot watermark five short, and one call takes the five: {report:?}"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    let name_of = |allocation: AllocationId| {
+        (published.iter())
+            .find(|(_, id)| *id == allocation)
+            .map(|(n, _)| *n)
+            .expect("a victim is a published member")
+    };
+    let victims: Vec<u8> = removed
+        .iter()
+        .map(|member| name_of(member.allocation))
+        .collect();
+    let expected: Vec<Identity> = (removed.iter().zip(&victims))
+        .map(|(member, n)| Identity {
+            key: key(*n),
+            allocation: member.allocation.record_tag(),
+            session,
+            version: 0,
+        })
+        .collect();
+    let recorded: Vec<Identity> = (head..log(&storage).1)
+        .flat_map(|lsn| block_records(&dev.control, lsn))
+        .filter_map(|record| match record {
+            Record::Remove { identity, .. } => Some(identity),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        recorded, expected,
+        "the medium holds one removal record for each victim, in the order the call reported them"
+    );
+    assert!(
+        dev.control.held().is_empty(),
+        "premise: the device holds no command of the tenure at the crash"
+    );
+    drop(dev);
+
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let seen = takeover(
+        &records,
+        &media,
+        (c_host(), &mut card, &stored_c()),
+        |storage, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            (1..=6u8)
+                .map(|n| {
+                    let found = lookup(&mut reader, &key(n), 4)
+                        .map(|lease| read_back(volume, control, &lease).bytes);
+                    (n, found)
+                })
+                .collect::<Vec<_>>()
+        },
+    );
+    for (n, found) in seen {
+        if victims.contains(&n) {
+            assert!(
+                matches!(found, Err(LookupError::Missing)),
+                "the restart revived victim {n}: {found:?}"
+            );
+        } else {
+            assert_eq!(
+                found.ok(),
+                Some(bytes(&key(n), &[n; 40])),
+                "the member the call kept serves behind the restart"
+            );
+        }
+    }
+}
+
 /// A block write's terminal that arrives while a membership change holds the capture mutex stays parked, with the
 /// durable prefix and the published prefix word unchanged, and the next stage after the mutex is free gives the same
 /// result to the log.

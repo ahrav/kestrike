@@ -72,7 +72,7 @@ fn storage_sharded(
 /// As [`storage_sharded`], with `block_roots` sequence arena roots and a
 /// search allowance that funds the largest extent, so the storage promises
 /// objects of several extents.
-fn storage_arena(
+pub(super) fn storage_arena(
     units: usize,
     marks: Option<VolumeWatermarks>,
     body_cap: usize,

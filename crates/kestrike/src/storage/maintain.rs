@@ -109,11 +109,8 @@
 //! flight beyond that bound. Maintenance never claims a reservation:
 //! reservation outcomes are unchanged.
 //!
-//! Removal identities use two inline entries. The stage loop runs each
-//! stage at most once; Expiry and Headroom each select at most one victim.
-//! Successful commits append the copied fingerprint and allocation identity
-//! in this call's execution order, starting at `started_in`. This bound covers
-//! both expiry and headroom removals for every allowance and storage geometry.
+//! The stage loop runs each stage at most once; Expiry selects at most one
+//! victim.
 //!
 //! Report readings, where `claimable_units == 0` means the free units sit
 //! at or below the clean reserve `R` plus the escrow `U` of units promised
@@ -445,10 +442,12 @@ pub struct MaintainReport {
     /// at its placeable watermark by evictions in flight, or no candidate
     /// among held or detached members.
     pub blocked_by_readers_or_io: bool,
-    /// The allowance ended in front of a stage. Set exactly when
-    /// `stopped_by` is `Some`.
+    /// The budget stopped execution before a stage or a repeated Headroom
+    /// step.
+    /// `budget_exhausted` equals `stopped_by.is_some()`.
     pub budget_exhausted: bool,
-    /// The allowance dimension that stopped the call in front of a stage.
+    /// The budget dimension that stopped execution before a stage or a
+    /// repeated Headroom step.
     pub stopped_by: Option<BudgetDimension>,
     /// Bytes of the full charged extents (header, payload and padding)
     /// Reclaim returned to the allocator in this call.
@@ -1135,6 +1134,8 @@ impl<P: Platform> Storage<P> {
                 // When `budget.remaining() < minimum`, `report.headroom.done`
                 // stays false because the last domain read preceded the eviction.
                 report.headroom.done = false;
+                report.budget_exhausted = true;
+                report.stopped_by = Some(BudgetDimension::Cpu);
                 return;
             }
             first = false;

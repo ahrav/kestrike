@@ -246,3 +246,40 @@ fn largest_objects_meet_retired_pressure_under_one_charge_and_none_under_two() {
         "{ran:?}"
     );
 }
+
+fn idle_calls(rounds: u32) -> (u32, Vec<usize>) {
+    let mut seen = (0, Vec::new());
+    scene_sized(0x5EED_F011, slot_zero, &[], FULL, |mut scene| {
+        scene.open(1);
+        let calls = |scene: &Scene<'_, '_>| {
+            let report = scene.owner.as_ref().expect("an owner stands").report();
+            report.maintained + report.maintenance_refused
+        };
+        for _ in 0..rounds {
+            let before = calls(&scene);
+            scene.round();
+            let made = calls(&scene) - before;
+            assert!(made <= 1, "one maintenance call a turn at the most");
+            if made == 1 {
+                let owner = scene.owner.as_ref().expect("an owner stands");
+                seen.0 += 1;
+                seen.1.push(owner.maintain_spent().0);
+            }
+        }
+        scene.drain();
+    });
+    seen
+}
+
+#[test]
+fn a_turn_with_no_fill_makes_one_call_each_rest_interval_of_nineteen_steps() {
+    let (calls, steps) = idle_calls(5_000);
+    assert_eq!(
+        calls, 500,
+        "an owner at rest makes one maintenance call each tenth round"
+    );
+    assert!(
+        steps.iter().all(|spent| *spent == 19),
+        "a call on a volume at its watermarks spends 19 steps: {steps:?}"
+    );
+}
