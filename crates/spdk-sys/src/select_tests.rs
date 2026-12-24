@@ -7,7 +7,7 @@ use std::vec::Vec;
 
 use crate::select::{
     Held, INCLUDE_ROOT, Install, LOCK, LOCK_WAIT, OUTPUTS, agreed, bindings_only, digest_words,
-    flags_line, include_root, install_patches, matching, normalized, opened, prefixes,
+    flags_line, include_root, install_patches, matching, names, normalized, opened, prefixes,
     record_directory, record_file, recorded, recorded_sanitizer, sanitizer, shared, states,
 };
 
@@ -733,6 +733,16 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     ] {
         assert_eq!(states(&lines, name, digest), stated, "{name} {digest}");
     }
+    // And they name an archive by its whole file name, whatever digest its line states.
+    for (name, named) in [
+        ("libspdk_nvme.a", true),
+        ("librte_eal.a", true),
+        ("spdk_nvme.a", false),
+        ("libspdk_nvme", false),
+        (INPUTS, false),
+    ] {
+        assert_eq!(names(&lines, name), named, "{name}");
+    }
     // The digest is handed on where the lane's measure of the linked archives is the SHA-256 of the
     // record's `Archive: ` lines, and with no measure stated. A value that is no UTF-8 is read as
     // Cargo keys it, as no value.
@@ -1081,7 +1091,7 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     // A record of `patches` with the `Archive: ` lines `archives`, and the value the lane states in
     // `SPDK_SYS_ARCHIVES` for an install it measured those lines of: their SHA-256, by `sha256sum`.
     // The first lines are the rows of the copy's own archives, to which the build holds each copy
-    // it stages under a stated measure, and the second those rows and the row of one archive more,
+    // it stages, and the second those rows and the row of one archive more,
     // which the link does not take.
     let written = |patches: &str, archives: &str| {
         std::format!("Source: SPDK a DPDK b\nPatches: {patches}\n{archives}")
@@ -5179,7 +5189,12 @@ fn archive_rows(lib: &Path) -> String {
         .collect();
     names.sort();
     let mut summed = Command::new("sha256sum");
-    let summed = summed.arg("--").args(&names).current_dir(lib).output().unwrap();
+    let summed = summed
+        .arg("--")
+        .args(&names)
+        .current_dir(lib)
+        .output()
+        .unwrap();
     assert!(summed.status.success(), "sha256sum in {}", lib.display());
     let lines = String::from_utf8(summed.stdout).unwrap();
     lines
@@ -5195,14 +5210,19 @@ fn archive_rows(lib: &Path) -> String {
 /// rows of the copy's archives as they stand: an archive of one object under that library's name
 /// gives the record's digest, with no measure stated and with the lane's measure of the record's
 /// rows, and none once an entry stands beside it under that library's shared object's name, which
-/// the linker would take ahead of the archive. A thin archive under the archive's name, whose
+/// the linker would take ahead of the archive, nor where that entry stands with no archive. With
+/// neither entry standing, a record that still holds the archive's row, under the lane's measure
+/// of the record's rows, gives no digest: the record describes an archive that the link does not
+/// take. A thin archive under the archive's name, whose
 /// member stands outside the copy, gives no digest
-/// under either, though the record holds the thin file's own row and the measure is the record's.
+/// under either, though the record holds the thin file's own row and the measure is the record's,
+/// and the script's lines name the refused file as a rerun input.
 /// A directory under that name gives no digest, and the script's lines name no rerun input at it.
 /// With the archive of one object back and a second library in the metadata whose archive name
 /// is longer than a file name may be, so that its lookup fails and not as not found, the build
 /// gives no digest. A build script that held such an entry to its place under the prefix alone,
-/// or read a failed lookup as an absent entry, hands the record's digest on in those states.
+/// read a failed lookup as an absent entry, asked the shared object beside a standing archive
+/// alone, or named a rerun input for the archives it staged alone, fails in those states.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archive_of_its_members() {
@@ -5213,10 +5233,9 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
     let archive = warm.lib.join("libkestrike_bare_row.a");
     let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-    // The script's lines of a build under a record of the copy's rows as they stand, and whether
-    // they hold `stated` as the install's digest: `measured` states the lane's measure of the rows.
-    let handed = |entry: &str, measured: bool, stated: &str| {
-        let rows = archive_rows(&warm.lib);
+    // The script's lines of a build under a record of the rows `rows`, and whether they hold
+    // `stated` as the install's digest: `measured` states the lane's measure of the rows.
+    let under = |entry: &str, rows: String, measured: bool, stated: &str| {
         std::fs::write(&record, std::format!("Patches: {APPLIED}\n{rows}")).unwrap();
         let lines = root.join("archive-lines");
         std::fs::write(&lines, rows).unwrap();
@@ -5230,22 +5249,30 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
         assert!(held, "{entry}, measured {measured}: {lines}");
         lines
     };
+    // The same under a record of the copy's rows as they stand.
+    let handed = |entry: &str, measured: bool, stated: &str| {
+        under(entry, archive_rows(&warm.lib), measured, stated)
+    };
+    let watched = std::format!("cargo::rerun-if-changed={}", archive.display());
     archive_of(root, &archive, "kestrike_bare_row", "rcs");
     handed("an archive", false, APPLIED);
     handed("an archive", true, APPLIED);
     let shared = archive.with_extension("so");
     std::fs::write(&shared, "").unwrap();
     handed("a shared object beside the archive", false, "");
-    std::fs::remove_file(&shared).unwrap();
+    let rows = archive_rows(&warm.lib);
     std::fs::remove_file(&archive).unwrap();
+    handed("a shared object and no archive", false, "");
+    std::fs::remove_file(&shared).unwrap();
+    under("a row of an archive that no longer stands", rows, true, "");
     archive_of(root, &archive, "kestrike_bare_row", "rcsT");
-    handed("a thin archive", false, "");
+    let lines = handed("a thin archive", false, "");
+    assert!(lines.lines().any(|line| line == watched), "{lines}");
     handed("a thin archive", true, "");
     std::fs::remove_file(&archive).unwrap();
     std::fs::create_dir(&archive).unwrap();
-    let tree = std::format!("cargo::rerun-if-changed={}", archive.display());
     let lines = handed("a directory", false, "");
-    assert!(!lines.lines().any(|line| line == tree), "{lines}");
+    assert!(!lines.lines().any(|line| line == watched), "{lines}");
     std::fs::remove_dir(&archive).unwrap();
     archive_of(root, &archive, "kestrike_bare_row", "rcs");
     warm.links(&std::format!("-l{}", "k".repeat(252)));
@@ -5257,22 +5284,23 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
 /// system libraries, the case's own: the archive of the first stands in the copy's `lib`, and
 /// that of the second in a directory of the case's, which the case hands the link last, as the
 /// linker's own directories stand. Under a record whose row of the first library's archive, or of
-/// one of the plan's archives, states
-/// another digest than the archive's, a build that states the lane's measure of the record's rows
-/// hands on no digest and names three link search paths, the library directory last, and a build
-/// that states no measure hands on the record's digest, since the copies are held to their rows
-/// under a stated measure alone. Under the rows of the copy's archives as they stand and the
-/// lane's measure of them the build hands on the record's digest and names two paths, the
-/// copies' directory and its output directory, and the first
-/// library's archive stands in the copies' directory byte for byte, with the archive and its
-/// copy among the script's rerun inputs. The archive in `lib` is then
+/// one of the plan's archives, states another digest than the archive's, a build hands on no
+/// digest and names three link search paths, the library directory last, both where it states
+/// the lane's measure of the record's rows and where it states none: the copies are held to the
+/// rows that the record holds, whatever the lane states. Under the rows of the copy's archives as
+/// they stand and the lane's measure of them the build hands on the record's digest and names two
+/// paths, the copies' directory and its output directory, and the first library's archive stands
+/// in the copies' directory byte for byte, as a file of its own and no link to the archive, with
+/// the archive and its copy among the script's rerun inputs. The archive in `lib` is then
 /// exchanged for an older one of another symbol, an archive of another symbol is made in `lib`
 /// under the second library's name, and a further build under the same measure runs no script. A
 /// program that needs the two first symbols then links, by `rustc` under the script's own search
-/// paths in their order and its link lines of the two libraries, with no Cargo started: the link
-/// takes the copy that the run read and finds the second library in the directory handed last. A
-/// build script that named the library directory under a digest, staged no copy of a system
-/// library's archive or held no copy to its row fails here.
+/// paths in their order and its link lines of the two libraries, with no Cargo started and with
+/// one path ahead of the script's, a directory of the case's that holds an archive of another
+/// symbol under the first library's name: the link takes the copy that the run read, which its
+/// line names, and finds the second library in the directory handed last. A build script that
+/// named the library directory under a digest, staged no copy of a system library's archive,
+/// left the first library to the search by its own name or held no copy to its row fails here.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_did_not_read() {
@@ -5325,18 +5353,27 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
     for archive in [&read, &warm.lib.join("libspdk_nvme.a")] {
         let other = rows.replace(&sha256(archive), APPLIED);
         assert_ne!(other, rows, "{rows}");
-        let (digest, script) = built(&other, true);
-        assert_eq!(digest.as_deref(), Some(""), "{}", archive.display());
-        assert_eq!(script.paths, searched(&script, true));
-        let (digest, script) = built(&other, false);
-        assert_eq!(digest.as_deref(), Some(APPLIED), "no measure stated");
-        assert_eq!(script.paths, searched(&script, false));
+        for measured in [true, false] {
+            let (digest, script) = built(&other, measured);
+            let state = std::format!("{}, measured {measured}", archive.display());
+            assert_eq!(digest.as_deref(), Some(""), "{state}");
+            assert_eq!(script.paths, searched(&script, true), "{state}");
+        }
     }
     let (digest, script) = built(&rows, true);
     assert_eq!(digest.as_deref(), Some(APPLIED), "the copy's own rows");
     assert_eq!(script.paths, searched(&script, false));
-    let copy = script.out.join("archives/libkestrike_read_row.a");
+    // The first library's copy, by its place and the end of its name alone.
+    let copies = std::fs::read_dir(script.out.join("archives")).unwrap();
+    let mut copies = copies.map(|entry| entry.unwrap().path());
+    let copy = copies.find(|copy| copy.to_str().unwrap().ends_with("kestrike_read_row.a"));
+    let copy = copy.expect("a copy of the first library's archive");
     assert_eq!(std::fs::read(&copy).ok(), std::fs::read(&read).ok());
+    assert_ne!(
+        inode(&copy),
+        inode(&read),
+        "the copy is a link to the archive"
+    );
     let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
     for watched in [&read, &copy] {
         let line = std::format!("cargo::rerun-if-changed={}", watched.display());
@@ -5360,20 +5397,21 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
         "{}",
         again.stderr
     );
-    let program = root.join("program.rs");
+    let (program, ahead) = (root.join("program.rs"), root.join("ahead"));
     std::fs::write(&program, PROGRAM).unwrap();
+    std::fs::create_dir(&ahead).unwrap();
+    let earlier = ahead.join("libkestrike_read_row.a");
+    archive_of(root, &earlier, "kestrike_earlier_row", "rcs");
     let mut rustc = Command::new(env!("SPDK_SYS_RUSTC"));
     rustc.arg(&program).arg("-o").arg(root.join("program"));
+    let first = std::format!("native={}", ahead.display());
     let last = std::format!("native={}", system.display());
-    for path in script.paths.iter().chain([&last]) {
+    for path in [&first].into_iter().chain(&script.paths).chain([&last]) {
         rustc.arg("-L").arg(path);
     }
     let own = script.libs.iter().filter(|lib| lib.contains("kestrike_"));
     let own: Vec<&String> = own.collect();
-    assert_eq!(
-        own,
-        ["dylib=kestrike_read_row", "dylib=kestrike_system_row"]
-    );
+    assert_eq!(own.len(), 2, "{:?}", script.libs);
     let linked = rustc.args(own.iter().flat_map(|lib| ["-l", lib.as_str()]));
     let linked = linked.output().unwrap();
     assert!(

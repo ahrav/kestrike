@@ -441,6 +441,16 @@ pub fn states(rows: &str, name: &str, digest: &str) -> bool {
     rows.lines().any(|line| line == row)
 }
 
+/// Whether `rows` hold a line for the archive of the installed file name `name`, whatever
+/// digest it states: the record then describes an archive under that name.
+pub fn names(rows: &str, name: &str) -> bool {
+    let rows = rows
+        .lines()
+        .filter_map(|line| line.strip_prefix(MEASUREMENT[3]));
+    rows.filter_map(|row| row.split_once("  "))
+        .any(|(_, file)| file == name)
+}
+
 /// The install's digest as the build hands it to the library: `patches`,
 /// the record's, where the record describes the archives the build links,
 /// and `None` where it does not. `measured` is the value of
@@ -449,8 +459,10 @@ pub fn states(rows: &str, name: &str, digest: &str) -> bool {
 /// of the install's library directory, and `archives` the SHA-256 of the
 /// record's own [`Recorded::archives`], `None` for a record that holds no
 /// such line. The two are held to one digest wherever the variable is set.
-/// With the variable unset nothing states the linked archives, and the
-/// record is bound to them by its place under the install's prefix alone.
+/// With the variable unset the lane states nothing of the linked archives:
+/// the build holds each copy to the record's own rows where the record
+/// holds any, and a record with none is bound to the archives by its place
+/// under the install's prefix alone.
 /// The variable is read as Cargo keys a rerun on it, as text: a value that
 /// is no UTF-8 reads as unset, so one key of Cargo's gives one result.
 pub fn agreed(patches: String, archives: Option<&str>, measured: Option<&OsStr>) -> Option<String> {

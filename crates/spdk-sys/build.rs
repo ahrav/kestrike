@@ -31,30 +31,36 @@
 //! brings. Where the install holds no such directory at
 //! the build's run and holds `share`, the build names `share`, so it reads a
 //! record that is created later; an install
-//! that holds no `share` either names no such input. The build hands the
+//! that holds no `share` either names no such input where the lane states
+//! its measure. The build hands the
 //! digest on only where the record describes the linked archives: where the
 //! lane that starts it states their measure in `SPDK_SYS_ARCHIVES`, the
 //! SHA-256 of the record's `Archive: ` lines is that value, and with the
 //! variable unset, or set to a value that is no UTF-8, which Cargo keys as
-//! unset, the record is bound to the archives by its place under the
-//! prefix alone. Under either, the digest is handed on only where the
+//! unset, a record with no such line is bound to the archives by its place
+//! under the prefix alone. Under either, the digest is handed on only where the
 //! library directory resolves, through links, to the `lib` of the resolved
 //! prefix and each linked archive to a file under it, as does each entry
 //! in that directory under the archive name of a library the link takes by
-//! a bare name, which is besides a regular file that opens with the magic
+//! a bare name, which is besides a regular file whose copy opens with the magic
 //! of an archive that holds its members: a thin archive, a directory and an
 //! entry whose lookup fails other than as not found give no digest, and so
 //! does an entry `lib<name>.so` of such a library in that directory. Where
-//! the build hands the digest on, it stages a copy of each such archive
-//! beside the plan's copies and names two link search paths, the copies'
+//! the build hands the digest on, it links each such archive from a copy
+//! that it stages beside the plan's copies, by the copy's own link name,
+//! and names two link search paths, the copies'
 //! directory and its output directory: the link then takes from the library
-//! directory no archive that the script's run did not read, unless that
-//! directory is one of the linker's own, which the linker searches behind
-//! every path the script names. Where it hands on none, the library
-//! directory is a third path behind those two. Under a stated measure the
+//! directory no archive that the script's run did not read, but for a bare
+//! name whose archive was absent at that run, where a search path that the
+//! script does not name reaches the directory: one of the linker's own, a
+//! directory of `LIBRARY_PATH`, or a path of the Rust flags or of another
+//! build script. Where it hands on none, the library
+//! directory is a third path behind those two. Where the record holds
+//! `Archive: ` lines, under a stated measure and with none, the
 //! digest is handed on only where besides the SHA-256 of each copy, the
-//! plan's and the bare names', stands in the record's `Archive: ` line of
-//! the archive's name. With the variable unset the build names the install's prefix
+//! plan's and the bare names', stands in the record's line of
+//! the archive's name, and no such line names a bare name's archive that
+//! does not stand. With the variable unset the build names the install's prefix
 //! as a rerun input, so an entry made, removed or exchanged in the library
 //! directory, in `share` or in the prefix itself reruns the script at the
 //! next build. On a host other than Linux on AArch64 or x86-64 the build
@@ -289,8 +295,9 @@ fn main() {
     // own: the library directory resolves, through links, to the `lib` of the resolved prefix, and
     // each archive of the link plan to a file under it. A library the plan names bare is left to the
     // linker where the library directory holds no entry of its archive's name or of its shared
-    // object's; an entry under the archive's name is held by `bare_archives` to a regular archive
-    // of the prefix's own that holds its members. Each planned archive is resolved once here and
+    // object's; an entry under the archive's name is held by `bare_archives` to a regular file
+    // of the prefix's own, and its copy to an archive that holds its members. Each planned archive
+    // is resolved once here and
     // opened beneath the held prefix, and the staging copies from the files this check opened.
     let named = |name: &String| libdir.join(format!("lib{name}.a"));
     let planned = plan.archives.iter().chain(&plan.bundled);
@@ -323,6 +330,14 @@ fn main() {
         let whole = prefix.unwrap_or(libdir.as_path());
         println!("cargo::rerun-if-changed={}", whole.display());
     }
+    // Under either, the archive of a bare name that stands in the library directory as a regular
+    // file is a rerun input whatever this run makes of it, so one that is refused and then
+    // rewritten in place reruns the script; a directory under that name is named by no line.
+    for file in plan.system.iter().map(named) {
+        if fs::metadata(&file).is_ok_and(|entry| entry.is_file()) {
+            println!("cargo::rerun-if-changed={}", file.display());
+        }
+    }
     // The record's digest, its `Archive: ` lines and the open archives of the bare names, where the
     // record describes the linked archives by the lane's measure or, with none stated, by its place.
     let agreed = recorded.zip(bare).and_then(|(recorded, bare)| {
@@ -331,28 +346,31 @@ fn main() {
         let patches = select::agreed(recorded.patches, lines.as_deref(), measured.as_deref())?;
         Some((patches, recorded.archives, bare))
     });
-    let (patches, rows, bare) = match agreed {
-        Some((patches, rows, bare)) => (Some(patches), rows, bare),
-        None => (None, String::new(), Vec::new()),
-    };
     // Where the record so describes the archives, each archive of a bare name is staged beside the
-    // plan's: under a digest the link takes its copy and the script names no path of the library
-    // directory, so a link takes from that directory no archive that this run did not read. Under
-    // a stated measure each copy, the plan's and the bare names', is held besides to the record's
-    // own row of its archive, by the SHA-256 of the copy: a copy that the record states no such row
-    // for, or that is not read, gives no digest.
-    let system: Vec<String> = bare.iter().map(|(name, _)| name.clone()).collect();
-    let (staged, copies) = staged_archives(&libdir, &plan, sources, bare, &out);
-    let described = |(copy, name): &(PathBuf, String)| {
-        let digest = fs::read(copy).map(|archive| sha256::hex(&archive));
-        digest.is_ok_and(|digest| select::states(&rows, name, &digest))
-    };
-    let installed = patches.filter(|_| !stated || copies.iter().all(described));
+    // plan's under its checked link name, and its copy is held to the archive's magic as the
+    // plan's copies are. Where the record holds `Archive: ` lines, each copy, the plan's and the
+    // bare names', is held to the record's row of its archive by the SHA-256 of the copy, whatever
+    // the lane states, and a bare name whose archive the record states a row for has a copy. A
+    // bare name's copy that fails, a copy that the record states no such row for or that is not
+    // read, and such a row with no copy give no digest and fail no build. The digest comes with
+    // the bare names whose copies the link then takes.
+    let (staged, mut copies) = staged_archives(&libdir, &plan, sources, &out);
+    let installed = agreed.and_then(|(patches, rows, bare)| {
+        let names: Vec<String> = bare.iter().map(|(name, _)| name.clone()).collect();
+        copies.extend(staged_bare(&staged, bare)?);
+        let described = |(copy, name): &(PathBuf, String)| {
+            let digest = fs::read(copy).map(|archive| sha256::hex(&archive));
+            digest.is_ok_and(|digest| select::states(&rows, name, &digest))
+        };
+        let mut absent = plan.system.iter().filter(|name| !names.contains(name));
+        let gone = absent.any(|name| select::names(&rows, &format!("lib{name}.a")));
+        let held = rows.is_empty() || (copies.iter().all(described) && !gone);
+        held.then_some((patches, names))
+    });
     // The digest is handed on behind the staging: a run that fails at a step ahead hands on none.
-    println!(
-        "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={}",
-        installed.as_deref().unwrap_or_default()
-    );
+    let withheld = installed.is_none();
+    let (patches, copied) = installed.unwrap_or_default();
+    println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={patches}");
     let archive = |name: &str| Archive {
         copy: staged.join(copy_file(name)),
         installed: libdir.join(format!("lib{name}.a")),
@@ -382,14 +400,19 @@ fn main() {
         println!("cargo::rustc-link-lib=static:-bundle={name}");
         let _ = writeln!(recorded, "static {}", tracked(archive).display());
     }
+    // Under a digest a bare name whose archive was staged links from its copy, by the copy's link
+    // name as a bundled archive does, so no search path ahead of the script's supplies another
+    // file under the library's name; every other bare name is left to the linker.
     for lib in &plan.system {
-        println!("cargo::rustc-link-lib=dylib={lib}");
-        let _ = writeln!(recorded, "system {lib}");
-    }
-    for name in &system {
-        let file = format!("lib{name}.a");
-        for watched in [libdir.join(&file), linked.join(&file)] {
-            println!("cargo::rerun-if-changed={}", watched.display());
+        if copied.contains(lib) {
+            let name = metadata::checked_name(lib);
+            println!("cargo::rustc-link-lib=static:-bundle={name}");
+            let copy = linked.join(copy_file(lib));
+            println!("cargo::rerun-if-changed={}", copy.display());
+            let _ = writeln!(recorded, "static {}", named(lib).display());
+        } else {
+            println!("cargo::rustc-link-lib=dylib={lib}");
+            let _ = writeln!(recorded, "system {lib}");
         }
     }
     if install.lineage.is_none() {
@@ -418,8 +441,11 @@ fn main() {
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=spdk_sys_shim");
     // With no digest handed on, a system library of the plan that stands in the library directory
-    // links from there, behind the copies and the shim.
-    if installed.is_none() {
+    // links from there, behind the copies and the shim. Under a digest the script names no path of
+    // that directory: a link then takes from it no archive that this run did not read, but for a
+    // bare name whose archive was absent at this run, where another search path of the link, which
+    // the script does not name, reaches the directory.
+    if withheld {
         println!("cargo::rustc-link-search=native={}", libdir.display());
     }
     // The registry tests link their probes with the rustc that builds this crate.
@@ -484,16 +510,14 @@ fn commit_patches() -> String {
     sha256::hex(lines.as_bytes())
 }
 
-/// The archives that stand in the library directory `libdir` under the names of `system`, the
-/// libraries the link takes by a bare name, each with the file opened for it beneath the held
-/// prefix; a library with no entry `lib<name>.a` in the prefix's own `lib` has none. Each entry
-/// is asked beneath the held prefix and not by the directory's path. `None` where such an entry is
-/// no archive of the prefix's own: one that resolves, through links, to no regular file under the
-/// prefix's `lib`, a directory and a link that leads nowhere among them; one that opens with
-/// another magic than an archive's that holds its members, as a thin archive does; and one whose
-/// lookup fails other than as not found, which may stand there. `None` as well where an entry
-/// `lib<name>.so` of such a library stands there, or may: the linker takes it ahead of the
-/// archive in one directory, and a copy binds neither it nor a thin archive's members.
+/// The open archives of the libraries of `system`, which the link takes by a bare name, that
+/// stand in the library directory `libdir`; a library with no entry `lib<name>.a` in the
+/// prefix's own `lib` has none. Each entry is asked beneath the held prefix and not by the
+/// directory's path. `None` where such an entry is no archive of the prefix's own: one that
+/// resolves, through links, to no regular file under the prefix's `lib`, a directory and a link
+/// that leads nowhere among them, and one whose lookup fails other than as not found, which may
+/// stand there. `None` as well where an entry `lib<name>.so` of such a library stands there, or
+/// may: the linker takes it ahead of the archive in one directory, and a copy does not bind it.
 fn bare_archives(
     held: &select::Held,
     libdir: &Path,
@@ -501,34 +525,28 @@ fn bare_archives(
 ) -> Option<Vec<(String, fs::File)>> {
     let mut archives = Vec::new();
     for name in system {
-        let archive = libdir.join(format!("lib{name}.a"));
+        let archive = format!("lib{name}.a");
         if held.stands(&format!("lib{name}.so"))? {
             return None;
         }
-        if !held.stands(&format!("lib{name}.a"))? {
-            continue;
+        if held.stands(&archive)? {
+            archives.push((name.clone(), held.archive(&libdir.join(archive))?));
         }
-        let (mut file, mut opening) = (held.archive(&archive)?, [0; 8]);
-        file.read_exact(&mut opening).ok()?;
-        metadata::check_archive_members(&archive, &opening).ok()?;
-        archives.push((name.clone(), file));
     }
     Some(archives)
 }
 
-/// Copies each planned archive into a new staging directory under `out`, and behind them each of
-/// `bare`, the open archives of the libraries the link takes by a bare name, under its own file
-/// name. `sources` holds, in the
+/// Copies each planned archive into a new staging directory under `out`. `sources` holds, in the
 /// plan's order, the file that the build's one check of each archive opened beneath the held
 /// prefix, and the copy is taken from that open file: an archive's name turned elsewhere behind
 /// the check stages the checked file. An archive that the check opened no file for, for which no
-/// digest is handed on, is copied by its name, and one that is absent fails there as before.
-/// Returns the staging directory and each copy with its archive's installed file name.
+/// digest is handed on, is opened by its name, and the build fails where that name leads to no
+/// regular file. Returns the staging directory and each copy with its archive's installed file
+/// name.
 fn staged_archives(
     libdir: &Path,
     plan: &metadata::LinkPlan,
     sources: Vec<Option<fs::File>>,
-    bare: Vec<(String, fs::File)>,
     out: &Path,
 ) -> (PathBuf, Vec<(PathBuf, String)>) {
     let staged = out.join(STAGED);
@@ -541,33 +559,46 @@ fn staged_archives(
     fs::create_dir(&staged).unwrap_or_else(|e| fail(&format!("making {}: {e}", staged.display())));
     let planned = plan.archives.iter().chain(&plan.bundled);
     let mut copies = Vec::new();
-    let failed =
-        |installed: &Path, e| -> ! { fail(&format!("copying {}: {e}", installed.display())) };
     for (archive, source) in planned.zip(sources) {
         let installed = libdir.join(format!("lib{archive}.a"));
         let copy = staged.join(copy_file(archive));
-        let opening = copied(source, &installed, &copy).unwrap_or_else(|e| failed(&installed, e));
+        let named = || {
+            let opened = select::regular(&installed)?;
+            opened.ok_or_else(|| io::Error::other("the entry is no regular file"))
+        };
+        let opening = source
+            .map_or_else(named, Ok)
+            .and_then(|source| copied(source, &copy))
+            .unwrap_or_else(|e| fail(&format!("copying {}: {e}", installed.display())));
         metadata::check_archive_members(&installed, &opening)
             .unwrap_or_else(|reason| fail(&reason));
         copies.push((copy, format!("lib{archive}.a")));
     }
-    for (name, source) in bare {
-        let file = format!("lib{name}.a");
-        let (installed, copy) = (libdir.join(&file), staged.join(&file));
-        copied(Some(source), &installed, &copy).unwrap_or_else(|e| failed(&installed, e));
-        copies.push((copy, file));
-    }
     (staged, copies)
 }
 
-/// Copies the open archive `source`, or the file at `installed` where there is none, to the new
-/// file `copy`, which takes the archive's permissions ahead of its first byte and the archive's
-/// modification time behind its last, and returns the copy's first eight bytes. The copy is made
-/// exclusively: an entry that stands at its name fails it. Cargo
-/// reruns the build script when a path listed by `rerun-if-changed` has a modification time later
-/// than the script's last start.
-fn copied(source: Option<fs::File>, installed: &Path, copy: &Path) -> io::Result<[u8; 8]> {
-    let mut source = source.map_or_else(|| fs::File::open(installed), Ok)?;
+/// Copies each open archive of `bare`, a library the link takes by a bare name, into the staging
+/// directory `staged` under its checked link name, and gives each copy with its archive's
+/// installed file name. `None` where a copy fails, or does not open with the magic of an archive
+/// that holds its members, as a thin archive's does not: the install then gives no digest, and
+/// the build goes on and links the library from the library directory.
+fn staged_bare(staged: &Path, bare: Vec<(String, fs::File)>) -> Option<Vec<(PathBuf, String)>> {
+    let mut copies = Vec::new();
+    for (name, source) in bare {
+        let (file, copy) = (format!("lib{name}.a"), staged.join(copy_file(&name)));
+        let opening = copied(source, &copy).ok()?;
+        metadata::check_archive_members(Path::new(&file), &opening).ok()?;
+        copies.push((copy, file));
+    }
+    Some(copies)
+}
+
+/// Copies the open archive `source` to the new file `copy`, which takes the archive's
+/// permissions ahead of its first byte and the archive's modification time behind its last, and
+/// returns the copy's first eight bytes. The copy is made exclusively: an entry that stands at
+/// its name fails it. Cargo reruns the build script when a path listed by `rerun-if-changed`
+/// has a modification time later than the script's last start.
+fn copied(mut source: fs::File, copy: &Path) -> io::Result<[u8; 8]> {
     let archive = source.metadata()?;
     let (mut written, mut opening) = (fs::File::options(), [0; 8]);
     written.read(true).write(true).create_new(true);
@@ -577,8 +608,7 @@ fn copied(source: Option<fs::File>, installed: &Path, copy: &Path) -> io::Result
     io::copy(&mut source, &mut written)?;
     written.rewind()?;
     written.read_exact(&mut opening)?;
-    let modified = archive.modified()?;
-    written.set_modified(modified).map(|()| opening)
+    written.set_modified(archive.modified()?).map(|()| opening)
 }
 
 /// The build script calls `publish` only after all checks pass, so a failed check leaves the previous

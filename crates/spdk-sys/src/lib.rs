@@ -229,18 +229,21 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// that prefix and `/lib`; a library directory, a linked archive or an
 /// entry in that directory under the archive name of a library the link
 /// takes by a bare name that resolves, through links, outside the `lib` of
-/// the resolved prefix; such an entry that is no regular file, that opens
-/// with another magic than `!<arch>`, as a thin archive does, or whose
+/// the resolved prefix; such an entry that is no regular file, whose copy
+/// is not made or opens
+/// with another magic than `!<arch>`, as a thin archive's does, or whose
 /// lookup fails other than as not found; an entry `lib<name>.so` of such a
-/// library in that directory; under a measure of the lane, a linked archive
-/// or such an archive whose copy the build could not read or whose SHA-256
-/// the record's `Archive: ` line of its name does not state;
+/// library in that directory; a record that holds `Archive: ` lines and
+/// states, for a linked archive or such an archive, no line of the
+/// archive's name with the SHA-256 of the build's copy, whatever the lane
+/// states, or whose copy the build could not read, or that holds such a
+/// line for a bare name's archive that does not stand;
 /// and a bindings-only
 /// build, which reads no install. A record states the build that wrote it:
 /// a manual install over a prefix that a controlled build made keeps that
 /// build's record, and the constant states that build's patch set there
-/// unless a clause above withholds it, as the lane's measure of the
-/// replaced archives does. The build
+/// unless a clause above withholds it, as the record's rows of the
+/// replaced archives do. The build
 /// compared the digest with nothing.
 pub const INSTALL_PATCHES: Option<&str> = {
     let stated = env!("SPDK_SYS_INSTALL_PATCHES");
@@ -258,7 +261,8 @@ pub const INSTALL_PATCHES: Option<&str> = {
 /// build reads files and no commit: the digest is the patch set of the
 /// checkout's commit only where the checkout held that commit's patches and
 /// no other. An executable that linked an install whose build record states
-/// this patch set holds this value in [`INSTALL_PATCHES`] as well.
+/// this patch set holds this value in [`INSTALL_PATCHES`] as well, unless a
+/// clause of that constant's text withholds the install's value.
 pub const COMMIT_PATCHES: &str = env!("SPDK_SYS_COMMIT_PATCHES");
 
 #[cfg(test)]
