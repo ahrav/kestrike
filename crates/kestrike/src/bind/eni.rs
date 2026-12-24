@@ -157,6 +157,7 @@
 //! the kernel's defaults for it. A nexthop group that spans devices keeps
 //! its other members and loses the one on this device.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read as _};
@@ -333,7 +334,7 @@ pub struct Eni {
 /// The kernel network state of the ENI's device, which release restores:
 /// its MTU, its administrative link state, its IPv4 addresses and its
 /// main-table IPv4 routes. The capture admits only the module's restoration
-/// domain. A bind compares two captures with `same_configuration`, which
+/// domain. A bind compares two captures with `same_configuration`, which holds each prefix to its primary and otherwise
 /// ignores the order of addresses and routes. Release replays a record as it
 /// stands, whatever the admission rule a later binder applies: that holds for
 /// the captured addresses and routes, and not for a record that the mappings
@@ -732,12 +733,23 @@ pub(crate) fn next_hop(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> Ipv4Addr {
 
 impl NetState {
     /// Whether `other` records the same configuration: the MTU, the link
-    /// state, and the same addresses and routes in any order.
+    /// state, the same addresses with the same primary for each prefix, and
+    /// the same routes. A prefix's primary is the first address listed with
+    /// that network and prefix length. The secondaries and the routes
+    /// compare as multisets.
     pub(crate) fn same_configuration(&self, other: &Self) -> bool {
         fn sorted(items: &[String]) -> Vec<&str> {
             let mut items: Vec<&str> = items.iter().map(String::as_str).collect();
             items.sort_unstable();
             items
+        }
+        fn primaries(addresses: &[String]) -> BTreeMap<Option<(u32, u32)>, &str> {
+            let mut first = BTreeMap::new();
+            for address in addresses {
+                let prefix = address.split_whitespace().next().and_then(network);
+                first.entry(prefix).or_insert(address.as_str());
+            }
+            first
         }
         let Self {
             mtu,
@@ -750,6 +762,7 @@ impl NetState {
         };
         (*mtu, *up) == (other.mtu, other.up)
             && same(addresses, &other.addresses)
+            && primaries(addresses) == primaries(&other.addresses)
             && same(routes, &other.routes)
     }
 

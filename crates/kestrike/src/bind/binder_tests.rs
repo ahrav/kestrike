@@ -4669,11 +4669,28 @@ const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 /// `linkdown` and a carrier flag that changed still bind.
 #[test]
 fn the_eni_s_second_check_refuses_a_changed_network_state() {
-    let two = format!("{ENS6_ADDRESS}3: ens6    inet 10.0.1.6/24 scope global secondary ens6\n");
+    let line = |address: &str, flags: &str| {
+        format!("3: ens6    inet {address}/24 scope global {flags}ens6\n")
+    };
+    let other = line("10.0.2.5", "noprefixroute ");
+    let [six, seven] = ["10.0.1.6", "10.0.1.7"].map(|address| line(address, "secondary "));
+    let two = format!("{ENS6_ADDRESS}{other}{six}{seven}");
+    // The reordering preserves each prefix's primary.
     let two_reordered = format!(
-        "3: ens6    inet 10.0.1.6/24 scope global secondary ens6\n{}",
+        "{other}{}{seven}{six}",
         ENS6_ADDRESS.replace("3000sec", "2990sec")
     );
+    // 10.0.2.6 replaces 10.0.2.5 as the primary of 10.0.2.0/24. Both carry `noprefixroute`, which keeps the
+    // route listing the same under either primary.
+    let promoted = [
+        [("10.0.2.5", ""), ("10.0.2.6", "secondary ")],
+        [("10.0.2.6", ""), ("10.0.2.5", "secondary ")],
+    ]
+    .map(|pair| {
+        let [first, second] =
+            pair.map(|(address, role)| line(address, &format!("{role}noprefixroute ")));
+        format!("{ENS6_ADDRESS}{first}{second}")
+    });
     let routes =
         "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n10.9.0.0/16 via 10.0.1.1\n";
     let routes_reordered = "10.9.0.0/16 via 10.0.1.1 linkdown\n10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
@@ -4697,6 +4714,11 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
     let removed = routes.lines().next().unwrap().to_owned() + "\n";
     let ip_cases = [
         ("an added address", [ENS6_ADDRESS.into(), two], routes),
+        (
+            "a prefix's secondary promoted to its primary",
+            promoted,
+            routes,
+        ),
         (
             "a changed broadcast address",
             [
