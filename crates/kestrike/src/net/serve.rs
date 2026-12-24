@@ -1987,6 +1987,7 @@ impl ServeCore {
     }
 
     /// Ends `peer`'s GETs and clears their pending ERRORs and queued replies.
+    /// Each ended GET frees its wire slot while its record drains.
     pub(super) fn retire_peer<C: Chunk, F>(
         &mut self,
         requests: &mut Requests<C, F>,
@@ -2003,6 +2004,7 @@ impl ServeCore {
                     Terminal::Error(Status::SessionMismatch),
                     now_us,
                 );
+                unbind_sent(requests, id);
             }
         }
         if let Some(ring) = Self::of_peer(&mut self.replies, peer, self.config.replies) {

@@ -2857,6 +2857,7 @@ fn retiring_a_session_ends_work_and_forgets_cached_terminals() {
     let live = started(&mut core, &running, 2);
     core.retire_peer(PeerId(0), 10);
     assert!(core.is_ended(live));
+    assert_eq!(core.requests.slot(PeerId(0), 2).unwrap().active, None);
     assert_eq!(core.requests().census().draining, 1);
     let next = Admitted {
         epoch: 5,
@@ -2886,6 +2887,12 @@ fn retiring_a_session_ends_work_and_forgets_cached_terminals() {
             20
         ),
         GetOutcome::Refused(Status::RequestPressure)
+    );
+    let refused = core.report().refused_pressure;
+    assert_eq!(
+        (refused.busy, refused.peer),
+        (0, 1),
+        "the freed slot refuses for the peer's share, which the draining record fills"
     );
     core.release_drained(|id| id == live);
     // The refusal settled the new session's generation 0 on the slot, so the

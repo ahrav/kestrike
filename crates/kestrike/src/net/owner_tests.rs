@@ -7944,6 +7944,7 @@ fn held_reads_fill_the_peer_share(end: FirstEnd) {
             FirstEnd::OwnerTimeout => (Status::TimedOut, Decider::Owner, u64::from(count)),
             FirstEnd::ClientCancel => (Status::Cancelled, Decider::Cancel, 0),
             FirstEnd::ClientDeadline => (Status::TimedOut, Decider::Wait, 0),
+            FirstEnd::SessionReplaced => (Status::SessionMismatch, Decider::Session, 0),
         };
         assert_eq!(client.outcome(id), Some(Outcome::Failed(status)));
         assert_eq!(
@@ -8015,6 +8016,11 @@ fn timed_out_reads_fill_the_peer_share_after_their_wire_bindings_free() {
 #[test]
 fn cancelled_reads_fill_the_peer_share_after_their_wire_bindings_free() {
     held_reads_fill_the_peer_share(FirstEnd::ClientCancel);
+}
+
+#[test]
+fn replaced_sessions_reads_fill_the_peer_share_after_their_wire_bindings_free() {
+    held_reads_fill_the_peer_share(FirstEnd::SessionReplaced);
 }
 
 #[test]
@@ -8535,17 +8541,19 @@ enum FirstEnd {
     ClientCancel,
     /// The client's deadline expires before the owner's.
     ClientDeadline,
+    /// The client's new handshake replaces the session and ends the first GET with `Status::SessionMismatch`.
+    SessionReplaced,
 }
 
 impl FirstEnd {
     fn wait_us(self) -> u64 {
         match self {
-            Self::OwnerTimeout | Self::ClientCancel => REUSE_CLIENT_WAIT_US,
+            Self::OwnerTimeout | Self::ClientCancel | Self::SessionReplaced => REUSE_CLIENT_WAIT_US,
             Self::ClientDeadline => REUSE_SHORT_WAIT_US,
         }
     }
 
-    /// `OwnerTimeout` returns the turn when the client observes `first`'s outcome. `ClientCancel` and `ClientDeadline` allow `REUSE_SETTLE` turns for the owner to process the client's CANCEL.
+    /// `OwnerTimeout` returns the turn when the client observes `first`'s outcome, and `SessionReplaced` the turn when the client's new session is active. `ClientCancel` and `ClientDeadline` allow `REUSE_SETTLE` turns for the owner to process the client's CANCEL.
     fn end<'m>(
         self,
         client: &mut Client<'m, LinkEnd<'m>>,
@@ -8575,8 +8583,9 @@ impl FirstEnd {
                 client.cancel(first);
                 turn
             }
+            Self::SessionReplaced => open(client, owner, control, nets, turn),
         };
-        if self == Self::OwnerTimeout {
+        if matches!(self, Self::OwnerTimeout | Self::SessionReplaced) {
             return turn;
         }
         let settle = REUSE_SETTLE;
@@ -8610,6 +8619,8 @@ struct Reused {
     /// The owner's live and draining records after the second GET was retired, the first read still held.
     live_while_held: u32,
     draining_while_held: u32,
+    peer_active_while_held: u32,
+    peer_draining_while_held: u32,
     /// The owner's live records after the held read was released.
     live_after_release: u32,
 }
@@ -8698,6 +8709,7 @@ fn reuse_the_wire_slot_after(first_end: FirstEnd) -> Reused {
     );
     let census = owner.census();
     let (live_while_held, draining_while_held) = (census.live(), census.draining);
+    let share = owner.peer_census(PeerId(0));
 
     control.release(token);
     drive(
@@ -8724,6 +8736,8 @@ fn reuse_the_wire_slot_after(first_end: FirstEnd) -> Reused {
         peer,
         live_while_held,
         draining_while_held,
+        peer_active_while_held: share.active,
+        peer_draining_while_held: share.draining,
         live_after_release: owner.census().live(),
     }
 }
@@ -8792,6 +8806,14 @@ fn assert_the_reuse_was_admitted_while_the_record_drained(observed: &Reused) {
         "the old record keeps its table record while its read is held: {observed:?}"
     );
     assert_eq!(
+        (
+            observed.peer_active_while_held,
+            observed.peer_draining_while_held
+        ),
+        (0, 1),
+        "the old record keeps its place in the peer's share while its read is held: {observed:?}"
+    );
+    assert_eq!(
         observed.live_after_release, 0,
         "the old record leaves the census once its read is released: {observed:?}"
     );
@@ -8826,6 +8848,22 @@ fn a_get_reusing_the_wire_slot_of_a_get_its_client_gave_up_at_its_deadline_is_ad
         (observed.errors_before_reuse, observed.timeouts_before_reuse),
         (0, 0),
         "premise: the client's CANCEL ended the GET at the owner ahead of the owner's deadline, so the owner sent no terminal: {observed:?}"
+    );
+    assert_the_reuse_was_admitted_while_the_record_drained(&observed);
+}
+
+#[test]
+fn a_get_reusing_the_wire_slot_of_a_replaced_sessions_get_is_admitted_while_the_record_drains() {
+    let observed = reuse_the_wire_slot_after(FirstEnd::SessionReplaced);
+    assert_eq!(
+        observed.first_outcome,
+        Some(Outcome::Failed(Status::SessionMismatch)),
+        "premise: the client's new session ended the first GET: {observed:?}"
+    );
+    assert_eq!(
+        (observed.errors_before_reuse, observed.timeouts_before_reuse),
+        (0, 0),
+        "premise: the owner sent no terminal for the replaced session's GET: {observed:?}"
     );
     assert_the_reuse_was_admitted_while_the_record_drained(&observed);
 }
