@@ -256,8 +256,6 @@ fn held<T>(
     Ok(read(bytes))
 }
 
-/// The FIFO reads share one monotonic deadline: `FIFO_READS` after the worker starts. If the
-/// deadline expires before the worker reports every result, the panic message names the test.
 const FIFO_READS: Duration = Duration::from_secs(10);
 
 const FIFO_START: Duration = Duration::from_secs(10);
