@@ -191,7 +191,11 @@ and, only when the validator exits 0, replaces the claim entry itself with it
 codeset, such as ISO-8859-1, holds that codeset's bytes: the check ends with `cannot read` and
 exit 2 where those bytes are no UTF-8, and reports `stale-claim` where they decode to other text. A render that finds a problem prints its findings, exits
 nonzero and leaves the committed claim as it was. The second command prints nothing for a current
-claim. The pre-push hook's tool `pre-push-checks` runs it as
+claim. Where `main` itself holds a finding, the second command prints it at a tip above `main`
+that leaves its cause in place, and exits 1. The tip then passes where each line it prints stands
+in the same command's output at the push's base: the ref's commit on the remote or, for a new
+ref, the tip's merge base with `origin/main`. While a finding stands the validator compares no
+claim, so equal outputs say nothing about the claim. The pre-push hook's tool `pre-push-checks` runs it as
 [the pre-push checks](ci.md#pre-push-checks) describe.
 
 A `row-changed-after-run` or `stale-receipt` finding stays after a new render: a
@@ -238,9 +242,13 @@ runs those three rows. For each ref that selects the contract check or the
 judges' row, the hook runs the same row at the ref's base (the remote's
 reported commit, or the origin/main merge base for a new ref) and compares
 the two results. A validator finding that the base's output lacks refuses
-the push. A chaos case that fails at the tip refuses the push as new only
+the push. A finding that both outputs hold passes, and `main` can hold
+one: behind the line of the two counts the hook prints it as
+`pre-push: LABEL: on the base as well: FINDING`, where LABEL is the
+command, the ref and the base. A chaos case that fails at the tip refuses the push as new only
 where the base's report names the same case as passed; where the base's
-report names it as failed, the failure passes the comparison. A failing case
+report names it as failed, the failure passes the comparison and the hook
+prints the case's name in the same marked line. A failing case
 that the base ignored or did not run leaves the comparison incomplete, and
 an incomplete comparison refuses the push, as does a missing base or a
 report from either side that is cut short. See
