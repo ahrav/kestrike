@@ -18,6 +18,11 @@
 {"family": "watermark", "name": "watermark-mutant-drop-clears-a-capture-at-the-flips-zero", "after": "watermark-mutant-drop-clears-an-unactivated-capture", "outcome": "violation DropClearsActivated", "shard": 1},
 {"family": "watermark", "name": "watermark-mutant-drop-clears-at-the-capturing-value", "after": "watermark-mutant-drop-clears-a-capture-at-the-flips-zero", "outcome": "violation DropClearsActivated", "shard": 0},
 {"family": "watermark", "name": "watermark-mutant-floor-ignores-the-flips-zero", "after": "watermark-mutant-refused-drop-loses-the-floor", "outcome": "violation runSafety", "shard": 0},
-{"family": "watermark", "name": "watermark-mutant-drop-timeout-commits-at-any-version", "after": "watermark-mutant-floor-ignores-the-flips-zero", "outcome": "violation runSafety", "shard": 1}
+{"family": "watermark", "name": "watermark-mutant-drop-timeout-commits-at-any-version", "after": "watermark-mutant-floor-ignores-the-flips-zero", "outcome": "violation runSafety", "shard": 1},
+{"family": "detect", "name": "detect-safety-restart", "after": "detect-safety", "outcome": "ok safety", "shard": 1},
+{"family": "detect", "name": "detect-restart-replay", "after": "detect-witness-replay", "outcome": "ok", "shard": 0},
+{"family": "detect", "name": "detect-reach-witnessReattempted", "after": "detect-reach-witnessRetracked", "outcome": "violation unreached", "shard": 1},
+{"family": "detect", "name": "detect-reach-witnessDeclaredAfterReattempt", "after": "detect-reach-witnessReattempted", "outcome": "violation unreached", "shard": 0},
+{"family": "detect", "name": "detect-mutant-retrack-keeps-declared", "after": "detect-mutant-empty-close-resets-declared", "outcome": "violation DeclaredCountFollowsWindows", "shard": 1}
 ]
 }

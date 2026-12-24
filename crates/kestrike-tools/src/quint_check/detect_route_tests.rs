@@ -393,7 +393,7 @@ fn every_case_gives_its_texts_and_argv_on_the_tree() {
             _ => assert_eq!(step, None),
         }
     }
-    assert_eq!(counts, [56, 36]);
+    assert_eq!(counts, [61, 36]);
 }
 
 #[test]

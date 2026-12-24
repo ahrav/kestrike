@@ -220,7 +220,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,775 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,780 cases from all 46
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -652,6 +652,36 @@ more, up to the onset count, after a window that admitted a heartbeat and no
 healthy one, zero after a healthy heartbeat, the same after a window with
 none. A control breaks it by
 zeroing the count at an observed window with no heartbeat.
+The model opens a newer observation of the sender in two ways, one of them
+once in a trace, at generation 1. `retrack` stands for every change of the sender's
+targets but a rise of an attempt count alone, a new designation, a new
+generation, a changed owner or a move between partitions among them: it
+starts every count, the reading, the votes and the new-peer grace again.
+`reattempt` stands for a rise of the attempt count alone, which a restart of
+the owner's process on the same host causes: it starts the suspicion, the
+empty and stalled counts, the reading and the votes again, keeps the start of
+the new-peer grace, and keeps the declared count unless the open window
+admitted a healthy heartbeat. The scheduler `step` offers the retrack, and
+`restartStep` offers the reattempt beside every choice of `step`:
+`detect-safety` and the searches behind a prefix run `step` with the counts
+the registry pins for them, and `detect-safety-restart` runs `restartStep`
+and holds every invariant of `safety` there. `DeclaredCountFollowsWindows` states the count
+at both openings too: zero behind a retrack, and behind a reattempt the count
+as it stood, or zero where the open window admitted a healthy heartbeat. A
+second control, `detect-mutant-retrack-keeps-declared`, breaks it by keeping
+the count across a retrack. `detect-reach-witnessDeclaredAfterReattempt` shows
+that one declaring window behind a reattempt reads declared where the count
+stood at the onset count, and the recipe of `detect-reach-witnessReattempted`
+takes a reattempt behind a healthy heartbeat, which ends the count. The
+traces of both recipes stand under
+`crates/kestrike/src/failover/detect_restart_fixtures`, and
+`detect-restart-replay` regenerates them and replays them through
+`Peer::reattempt`. The
+verdict takes the holder's age as evidence, so the model does not state from
+where the host detector counts the holder grace: the detector counts it from
+the start that a reattempt keeps, and the cases of
+`failover::detect::tests::attempt` hold that at a holder grace of two
+windows.
 `DeclaredReadingIsFresh` holds: a declared reading comes only from an observed
 close of a window that admitted a heartbeat and no healthy one. A control
 breaks it by reading a held declaration declared at an unobserved close. A
@@ -744,10 +774,11 @@ actions against the Rust route core; `net::client::route::tests` and
 client's session table.
 
 [The detect and route family](../crates/kestrike-tools/src/quint_check/detect_route.rs) declares legal reachability and
-control recipes, and the tool `detect_route_fixtures` writes the four committed
-ITF fixtures. For each family, run
+control recipes, and the tool `detect_route_fixtures` writes the six committed
+ITF fixtures of its three families. For each family, run
 `bash scripts/tool.sh detect_route_fixtures --quint /path/to/quint --family detect --output /path/to/new-directory`
-with `detect` or `route`. Rust replay checks the committed model digest, that
+with `detect`, `route` or `restart`; `restart` writes the two traces of
+`crates/kestrike/src/failover/detect_restart_fixtures` from the detect model. Rust replay checks the committed model digest, that
 each recorded action and its arguments are the declared recipe action, and each
 decision's projected state. The lane's replay cases regenerate the traces with
 Quint and require them to equal the committed fixtures before replaying. The

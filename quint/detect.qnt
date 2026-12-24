@@ -5,6 +5,9 @@
 /// while an observed stall reads gray and needs two. A window with no heartbeat keeps the declared count.
 /// A silent suspicion ends after two windows with a healthy heartbeat; a window whose every heartbeat reports the
 /// sender unhealthy keeps that count, and a window with no heartbeat restarts it.
+/// A retrack opens a newer observation of the sender within one boot and starts every count and the grace again. A
+/// reattempt opens it for a rise of the attempt count alone: the suspicion, the empty and stalled counts and the votes
+/// start again, and the declared count and the grace start stay, so one more declaring window reads declared.
 module detect {
   const BOUND: int
   type Peer = { generation: int, trackedSince: int, seq: int, progress: int, seen: bool, progressed: bool, affirmed: bool, empty: int, stalled: int, declared: int, exit: int, since: int, kind: str }
@@ -113,6 +116,13 @@ module detect {
     commit({ ...fresh, generation: 2, trackedSince: now, seq: peer.seq, progress: peer.progress }, "Alive", now, Set(), nominated),
     ev' = { ...ev, act: "retrack", res: "Retracked" },
   }
+  /// A rise of the attempt count alone opens generation 2. The new observation keeps the grace start, and it keeps
+  /// the declared count unless the open window admitted a healthy heartbeat.
+  action reattempt = all { peer.generation == 1,
+    commit({ ...fresh, generation: 2, trackedSince: peer.trackedSince, seq: peer.seq, progress: peer.progress,
+      declared: if (peer.affirmed) 0 else peer.declared }, "Alive", now, Set(), nominated),
+    ev' = { ...ev, act: "reattempt", res: "Reattempted" },
+  }
   action step = any {
     closeWindow(true, false), closeWindow(false, false), closeWindow(true, true),
     nondet seq = Set(0, 1, 2, 3, 4).oneOf()
@@ -127,6 +137,8 @@ module detect {
     nominate("a", { ...ready, dead: votes.size(), answers: votes.size(), grayVotes: grayVotes, declaredVotes: declaredVotes, second: second }),
     retrack,
   }
+  /// The free scheduler with the reattempt among its choices.
+  action restartStep = any { step, reattempt }
   action fixedStep = any {
     closeWindow(true, false), probe("a"), probe("b"),
     nominate("a", { ...ready, dead: votes.size(), answers: votes.size() }),
@@ -148,9 +160,14 @@ module detect {
   val DeclaredNeedsOnsetCount = ev.act == "window" and peer.kind == "Declared" and prior.kind != "Declared"
     implies peer.declared >= 3 and declaring(prior)
   /// An observed window adds one to the declared count when it admitted a heartbeat and no healthy one, ends the count
-  /// when it admitted a healthy one and keeps the count when it admitted none.
-  val DeclaredCountFollowsWindows = ev.act == "window" and ev.observed implies peer.declared ==
-    (if (prior.affirmed) 0 else if (declaring(prior)) cap(prior.declared + 1, 3) else prior.declared)
+  /// when it admitted a healthy one and keeps the count when it admitted none. A retrack ends the count. A reattempt
+  /// keeps it, or ends it when the open window admitted a healthy heartbeat.
+  val DeclaredCountFollowsWindows = and {
+    ev.act == "window" and ev.observed implies peer.declared ==
+      (if (prior.affirmed) 0 else if (declaring(prior)) cap(prior.declared + 1, 3) else prior.declared),
+    ev.act == "retrack" implies peer.declared == 0,
+    ev.act == "reattempt" implies peer.declared == (if (prior.affirmed) 0 else prior.declared),
+  }
   /// A declared reading comes only from an observed close of a window that admitted a heartbeat and no healthy one.
   val DeclaredReadingIsFresh = ev.act == "window" and reported == "Declared" implies declaring(prior) and ev.observed
   /// An observed window whose every heartbeat reports the sender unhealthy keeps a silent suspicion and its exit
@@ -184,6 +201,8 @@ module detect {
     weakFair(nominate("a", oneClass), (peer, prior, now, votes, nominated, turn, ev, reported)),
   } implies eventually(nominated)
   val witnessRetracked = ev.act == "retrack"
+  val witnessReattempted = ev.act == "reattempt"
+  val witnessDeclaredAfterReattempt = ev.act == "window" and ev.res == "Declared" and peer.generation == 2
   val witnessHeartbeat = ev.res == "Heartbeat"
   val witnessDuplicate = ev.res == "Duplicate"
   val witnessSilent = ev.act == "window" and ev.res == "Silent"

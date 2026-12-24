@@ -134,7 +134,7 @@
       "inputs": [
         [
           "detect.qnt",
-          "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089"
+          "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399"
         ],
         [
           "case.qnt",
@@ -454,7 +454,7 @@
         "progress",
         "safety"
       ],
-      "sha256": "1c4745ee5eb60487e5c50e1e0fe5114f6ea1d98732180f4e2840279d8b2c5089"
+      "sha256": "3408fd2dbba70f26d22a9997a7148f31b67a558115af5f12ce3dff22ca5eb399"
     },
     "endbind.qnt": {
       "properties": [],
@@ -894,7 +894,7 @@
   "recorded": {
     "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
-    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watchdog family changed once since as well: quint/watchdog.qnt stands at blob 76873b88e32a582ee74a9b265feea7cbe1fb9e0c. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well.",
+    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watchdog family changed once since as well: quint/watchdog.qnt stands at blob 76873b88e32a582ee74a9b265feea7cbe1fb9e0c. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well. The model of the detect family changed once since as well: quint/detect.qnt stands at blob ed7f68d0890c55a7fc7716c87ef77eab77bc18ce. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well, and the inputs of the case detect-replay hold that SHA-256 for the model's copy; no script was started over the new model.",
     "over": {
       "changed": [
         "quint/watermark.qnt"

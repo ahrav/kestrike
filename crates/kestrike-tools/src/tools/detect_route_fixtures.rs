@@ -22,11 +22,18 @@ const SEED: u64 = 0x1169;
 
 const FAMILY: Choice = Choice {
     name: &["--family"],
-    choices: &["detect", "route"],
+    choices: &["detect", "route", "restart"],
 };
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    let build = |family| (model(family), traces(family, detect_route_recipes(family)));
+    let build = |family| {
+        let name = if family == "restart" {
+            "detect"
+        } else {
+            family
+        };
+        (model(name), traces(name, detect_route_recipes(family)))
+    };
     fixtures::write_chosen(NAME, ABOUT, &FAMILY, top, args, build, fixtures::keep)
 }
 
