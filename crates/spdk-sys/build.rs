@@ -46,8 +46,9 @@
 //! of an archive that holds its members: a thin archive, a directory and an
 //! entry whose lookup fails other than as not found give no digest, and so
 //! does an entry `lib<name>.so` of such a library in that directory. Where
-//! the build hands the digest on, it links each such archive from a copy
-//! that it stages beside the plan's copies, by the copy's own link name,
+//! the build hands the digest on, it stages a copy of each such archive
+//! beside the plan's copies, names the copy's link name on the library's
+//! link line,
 //! and names two link search paths, the copies'
 //! directory and its output directory: the link then takes from the library
 //! directory no archive that the script's run did not read, but for a bare
@@ -295,7 +296,8 @@ fn main() {
     // The record under the prefix describes the linked archives only where they are the prefix's
     // own: the library directory resolves, through links, to the `lib` of the resolved prefix, and
     // each archive of the link plan to a file under it. A library the plan names bare is left to the
-    // linker where the library directory holds no entry of its archive's name or of its shared
+    // link's search, the paths that others name and the linker's own directories, where the library
+    // directory holds no entry of its archive's name or of its shared
     // object's; an entry under the archive's name is held by `bare_archives` to a regular file
     // of the prefix's own, and its copy to an archive that holds its members. Each planned archive
     // is resolved once here and
@@ -405,9 +407,10 @@ fn main() {
         println!("cargo::rustc-link-lib=static:-bundle={name}");
         let _ = writeln!(recorded, "static {}", tracked(archive).display());
     }
-    // Under a digest a bare name whose archive was staged links from its copy, by the copy's link
-    // name as a bundled archive does, so no search path ahead of the script's supplies another
-    // file under the library's name; every other bare name is left to the linker.
+    // Under a digest the line of a bare name whose archive was staged names the copy's link name,
+    // as a bundled archive's does, so a search path ahead of the script's that holds an archive
+    // under the library's own name supplies nothing; every other bare name is left to the link's
+    // search.
     for lib in &plan.system {
         if copied.contains(lib) {
             let name = metadata::checked_name(lib);

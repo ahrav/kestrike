@@ -295,7 +295,8 @@ impl Held {
         self.root.join(LIB.trim_start_matches('/'))
     }
 
-    /// Whether an entry of whatever type stands under `name` in the prefix's own `lib`, asked
+    /// Whether an entry of whatever type stands under `name`, one plain file name, in the
+    /// prefix's own `lib`, asked
     /// beneath the held directory with no link followed, and not by the library directory's
     /// path: `None` where that `lib` is no directory or the lookup fails other than as not
     /// found.
@@ -347,8 +348,10 @@ impl Held {
     /// Opens for reading the regular file at `below`, a place of plain names under the held
     /// directory, or gives `None`, as it does for a place that holds another component than a
     /// plain name. Each name is opened in turn as an entry of the directory opened before it,
-    /// as [`entry`] opens it, and the opened entry's own type is read: a name exchanged for a
-    /// link, a FIFO or a directory behind the resolution that gave `below` is refused, and
+    /// as [`entry`] opens it, and the opened entry's own type is read: the last name exchanged
+    /// for a link, a FIFO or a directory behind the resolution that gave `below` is refused, and
+    /// so is a name ahead of it exchanged for a link. A name ahead of it exchanged for another
+    /// directory is opened, as the last name exchanged for another regular file is.
     /// `None` is also a host whose `/proc` is not mounted.
     pub fn beneath(&self, below: &Path) -> Option<fs::File> {
         let plain = |name: &Component| matches!(name, Component::Normal(_));
