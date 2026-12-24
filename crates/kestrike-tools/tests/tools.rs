@@ -9,6 +9,44 @@ include!(concat!(env!("OUT_DIR"), "/cases.rs"));
 #[cfg(target_os = "linux")]
 const _: () = assert!(kestrike_tools::process::CRT_STATIC == cfg!(target_feature = "crt-static"));
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+static FORKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const FORKS_A_TRIM: usize = 64;
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const TRIM_THRESHOLD: libc::c_int = 128 << 10;
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+extern "C" fn trimmed_ahead_of_a_fork() {
+    if FORKS
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(FORKS_A_TRIM)
+    {
+        // SAFETY: the prepare handler calls `malloc_trim` on the forking thread before the C
+        // library takes the allocator's locks for the fork.
+        unsafe { libc::malloc_trim(0) };
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+extern "C" fn lean() {
+    // SAFETY: `lean` runs on the main thread before `main`. The handler that `pthread_atfork`
+    // keeps is a function of this executable, which lives as long as the process.
+    unsafe {
+        libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM_THRESHOLD);
+        libc::pthread_atfork(Some(trimmed_ahead_of_a_fork), None, None);
+    }
+}
+
+// SAFETY: the C library calls each function of `.init_array` once, on the main thread, ahead of
+// `main`. `lean` ignores the arguments the C library passes.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static LEAN: extern "C" fn() = lean;
+
 /// `case_id` is the test id of the fn `name` of the module `module`, as `module_path!` writes it: the
 /// path without the test executable's own name.
 pub fn case_id(module: &str, name: &str) -> String {
@@ -75,4 +113,67 @@ fn every_entry_of_tests_is_a_case() {
         "the build listed {CASES:?} in {}",
         tests.display()
     );
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks() {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::Command;
+
+    const OWN: &str = "KESTRIKE_TOOLS_LEAN_PROCESS";
+    const CASE: &str = "a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks";
+    if std::env::var_os(OWN).is_none() {
+        let mut own = Command::new(std::env::current_exe().expect("the test executable"));
+        own.args(["--exact", CASE, "--nocapture", "--test-threads", "1"])
+            .env(OWN, "1");
+        let run = restart::bounded(own, std::time::Duration::from_secs(60));
+        let shown = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(run.status.code(), Some(0), "{shown}");
+        assert!(shown.contains("test result: ok. 1 passed;"), "{shown}");
+        return;
+    }
+    // SAFETY: `mallinfo2` reads the allocator's counters and returns them by value.
+    let mapped = || unsafe { libc::mallinfo2() }.hblks;
+    let before = mapped();
+    drop(std::hint::black_box(vec![1u8; 8 << 20]));
+    let block = std::hint::black_box(vec![1u8; 1 << 20]);
+    assert_eq!(
+        mapped(),
+        before + 1,
+        "behind the free of a block of 8 MiB, a block of 1 MiB is mapped by itself"
+    );
+    drop(block);
+
+    let resident = || {
+        let status = std::fs::read_to_string("/proc/self/status").expect("the status reads");
+        let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:"));
+        let kilobytes = line.and_then(|line| line.trim().strip_suffix(" kB"));
+        kilobytes
+            .and_then(|kilobytes| kilobytes.parse::<usize>().ok())
+            .expect("the status holds the resident memory in kB")
+    };
+    let mut chunks: Vec<Vec<u8>> = (0..1024).map(|_| vec![1u8; 64 << 10]).collect();
+    let kept = chunks.pop();
+    drop(chunks);
+    let held = resident();
+    for _ in 0..FORKS_A_TRIM {
+        let mut start = Command::new("/bin/sh");
+        start.args(["-c", ":"]);
+        // SAFETY: the `pre_exec` hook only returns `Ok(())`.
+        unsafe { start.pre_exec(|| Ok(())) };
+        let ended = start.status().expect("the shell starts");
+        assert!(ended.success(), "{ended}");
+    }
+    let left = resident();
+    assert!(
+        held.saturating_sub(left) >= 32 << 10,
+        "64 MiB of chunks freed below a kept one: {held} kB resident before {FORKS_A_TRIM} \
+         starts behind a hook and {left} kB behind them"
+    );
+    drop(kept);
 }
