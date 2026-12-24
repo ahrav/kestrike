@@ -87,7 +87,7 @@ fn source_in(root: &Path, path: &str) -> Result<String, String> {
         .map(|(_, text)| text)
         .map_err(|refusal| refusal.to_string());
     }
-    read_file(&root.join(relative))
+    read_file(root, relative)
 }
 
 /// `runbook_name` returns the name of the runbook at `path`, the file's name without `.md`, for a

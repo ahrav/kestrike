@@ -2900,9 +2900,6 @@ fn each_takeover_the_wait_runs_is_one_attempt_that_completes_with_its_tenure() {
     assert_eq!(stood.recovery, takeover_part(RecoveryOutcome::Completed, 2));
 }
 
-/// A refused takeover leaves its attempt refused with the refusal's class. A takeover that refuses at step 1 over a
-/// stale target reads next step `stop` while the wait goes on to its stop request, and a takeover whose write has an
-/// unknown reply reads next step `restart` as it ends the incarnation.
 #[test]
 fn a_waiting_standby_publishes_its_refused_takeover_attempt_at_its_next_role_read() {
     use crate::failover::report::{RecoveryKind, RecoveryOutcome};
@@ -2966,6 +2963,9 @@ fn a_waiting_standby_publishes_its_refused_takeover_attempt_at_its_next_role_rea
     );
 }
 
+/// A refused takeover leaves its attempt refused with the refusal's class. A takeover that refuses at step 1 over a
+/// stale target reads next step `stop` while the wait goes on to its stop request, and a takeover whose write has an
+/// unknown reply reads next step `restart` as it ends the incarnation.
 #[test]
 fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_where_it_ends() {
     use crate::failover::report::{Recovery, RecoveryOutcome, StoreClass};
@@ -3164,4 +3164,41 @@ fn a_takeover_that_unwinds_leaves_its_attempt_running() {
     let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
     assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Unwound)));
     assert_eq!(stood.recovery, takeover_part(RecoveryOutcome::Running, 1));
+}
+
+#[test]
+fn a_wait_behind_an_unwound_takeover_publishes_it_running_until_a_witness_starts_the_next() {
+    use crate::failover::report::{RecoveryCheck, RecoveryOutcome, RecoveryStatus};
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let now = Cell::new(AGE_US);
+    let link = super::Link::default();
+    let mut found = RecoveryStatus::NO_ATTEMPT;
+    found.start_takeover(witness.target, 0);
+    let mut entries = Vec::new();
+    let stood = stood(
+        &store,
+        &Standby {
+            link: Some(&link),
+            found,
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, stop| {
+            entries.extend(link.status.take().and_then(|status| status.entry));
+            stop.store(period == 4, Ordering::Release);
+            (period == 2).then_some(witness)
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    let read = |entry: &crate::failover::report::VolumeEntry| {
+        let attempt = entry.recovery;
+        (attempt.outcome, attempt.check, attempt.attempts)
+    };
+    let running = (Some(RecoveryOutcome::Running), None, Some(1));
+    let unfenced = Some(RecoveryCheck::Unfenced);
+    let refused = (Some(RecoveryOutcome::Refused), unfenced, Some(2));
+    assert_eq!(entries.first().map(read), Some(running), "{entries:?}");
+    assert_eq!(entries.last().map(read), Some(refused), "{entries:?}");
 }

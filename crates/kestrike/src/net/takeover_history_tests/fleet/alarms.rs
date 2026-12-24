@@ -637,6 +637,7 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
         HandoffFault::UnreadTakeover => &[
             "host-silent",
             "owner-attach-ended",
+            "producer-missing",
             "shard-silent",
             "store-unread",
             "wave-halted",
