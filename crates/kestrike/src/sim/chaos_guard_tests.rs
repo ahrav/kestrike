@@ -34,8 +34,12 @@
 //! file whose first line opens with `#!` and opens no inner attribute is a
 //! finding, as in that guard's walk: the compiler drops the line, and the
 //! tokens can read it as the opening of a comment over the file's code. A
-//! declaration that a build without `test` leaves out is not walked,
-//! outside `src` as inside it. In a file under `src` such a declaration is
+//! declaration that a build without `test` leaves out is not walked for
+//! attempts, outside `src` as inside it. In a file outside `src` the file
+//! that such a declaration names is held as each file reached outside `src`
+//! is, to no mention of `chaos`, with no attempt counted in it and with its
+//! own declarations followed the same way, and a declaration there whose
+//! file the guard cannot name is a finding. In a file under `src` such a declaration is
 //! a finding where its `path` leaves `src` or is one the walk does not
 //! read, and so is a test-only `include!` that leaves `src`, whether the
 //! walk reads the file or only test builds compile it: the macro fires in
@@ -750,7 +754,8 @@ fn parent(file: &str) -> &str {
 }
 
 /// One file of the crate's non-test source and the token ranges of it
-/// that a build without `test` leaves out.
+/// that a build without `test` leaves out; or a file outside `src` that a
+/// test build alone compiles, with the whole of it as one such range.
 struct Compiled<'a> {
     file: &'a str,
     source: &'a str,
@@ -763,8 +768,9 @@ struct Compiled<'a> {
 /// walk cannot resolve.
 type Declaration = Result<(String, String, Vec<String>), String>;
 
-/// The module declarations and `include!` calls of `unit` outside its
-/// skipped ranges, in file order, with `owned` the directory the file
+/// The module declarations and `include!` calls of `unit` that the walk
+/// follows or records a finding for, in file order, each with whether it
+/// stands inside a skipped range; `owned` is the directory the file
 /// owns. A `path` attribute resolves against the file's directory at its
 /// top level, and against the owned directory below the enclosing inline
 /// modules inside one. Any other declaration resolves to `NAME.rs` or
@@ -786,34 +792,36 @@ type Declaration = Result<(String, String, Vec<String>), String>;
 /// written.
 ///
 /// A declaration inside a skipped range, which only a test build compiles,
-/// is not walked. In a file under `src` the walk still reads such a range
+/// is not walked for attempts. In a file under `src` it is not handed over:
+/// the walk still reads such a range
 /// for its paths, since the macro `chaos` fires in test builds and the
 /// catalog guard reads `src` alone: a `path` or an `include!` there that
 /// leaves `src` is a finding, in the followed form too, and so is each
 /// `path` the walk does not read and an `include!` with no string literal.
-/// The skipped ranges of a file outside
-/// `src` are passed by whole.
-fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
+/// In a file outside `src` such a declaration is resolved as any other of
+/// that file and handed over as one that a test build alone compiles, for
+/// [`compiled`] to read the file it names; where the walk cannot name that
+/// file, by a `path` it does not read or does not follow or an `include!`
+/// with no string literal, the declaration is a finding as under `src`.
+fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<(bool, Declaration)> {
     let (file, tokens) = (unit.file, &unit.tokens);
     let mut out = Vec::new();
     let mut inline: Vec<(&str, usize)> = Vec::new();
     let mut depth = 0_usize;
     // `test_only` returns disjoint ranges in ascending order.
     let mut skipped = unit.skipped.iter().peekable();
-    // The end of the skipped range the walk stands in, in a file under `src`.
+    // The end of the skipped range the walk stands in.
     let mut gated_until = 0;
     let mut i = 0;
     while i < tokens.len() {
         if let Some(range) = skipped.next_if(|range| range.start == i) {
-            if outside(file) {
-                i = range.end;
-                continue;
-            }
             gated_until = range.end;
         }
-        // Inside a skipped range no declaration is walked, and each finding
-        // for a `path` stands, with no path out of `src` followed.
         let gated = i < gated_until;
+        // Inside a skipped range of a file under `src` no declaration is
+        // walked, and each finding for a `path` stands, with no path out of
+        // `src` followed.
+        let held = gated && !outside(file);
         let below = || {
             inline
                 .iter()
@@ -836,7 +844,7 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
                             below()
                         };
                         let followed = |target: &str| {
-                            !outside(target) || (!gated && follows(unit.source, name, path))
+                            !outside(target) || (!held && follows(unit.source, name, path))
                         };
                         match resolved(&base, path).filter(|target| followed(target)) {
                             Some(target) => Ok((label, parent(&target).to_owned(), vec![target])),
@@ -895,7 +903,8 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
             }
             _ => None,
         };
-        out.extend(declared.filter(|declared| !gated || declared.is_err()));
+        let kept = declared.filter(|declared| !held || declared.is_err());
+        out.extend(kept.map(|declared| (gated, declared)));
         i += 1;
     }
     out
@@ -989,7 +998,14 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
 /// followed path out of `src` to a file outside `files`, a test-only
 /// declaration whose `path` leaves `src`, in a file the walk reads or in a
 /// file under `src` that it does not reach, and a file whose skipped
-/// ranges reach their block's end past an open `<`.
+/// ranges reach their block's end past an open `<`. Beside those files it
+/// gives each file outside `src` that a test build alone compiles: the
+/// file that a declaration inside a skipped range of a file outside `src`
+/// names, and each file that a declaration of such a file names in turn.
+/// Such a file is read whole as a skipped range is, so no attempt is
+/// counted in it, and it is held as each reached file outside `src` is; a
+/// file that a build without `test` compiles as well is given once, by
+/// that build's reading.
 ///
 /// The walk follows each declaration outside the skipped ranges as Cargo
 /// does ([`declarations`]), once for each pair of a file and the directory
@@ -1010,23 +1026,31 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
     }
     let (roots, refused) = roots(&sources, manifest);
     found.extend(refused);
-    let mut pending: Vec<(&str, String)> = roots
+    let mut pending: Vec<(&str, String, bool)> = roots
         .into_iter()
-        .map(|file| (file, parent(file).to_owned()))
+        .map(|file| (file, parent(file).to_owned(), false))
         .collect();
     let mut units: BTreeMap<&str, Compiled<'a>> = BTreeMap::new();
+    // The files outside `src` that a test-only declaration names, each read
+    // whole as a skipped range is.
+    let mut tests: BTreeMap<&str, Compiled<'a>> = BTreeMap::new();
     let mut walked = BTreeSet::new();
-    while let Some((file, owned)) = pending.pop() {
-        if !walked.insert((file, owned.clone())) {
+    while let Some((file, owned, gated)) = pending.pop() {
+        if !walked.insert((file, owned.clone(), gated)) {
             continue;
         }
-        let unit = units.entry(file).or_insert_with(|| {
+        let read = if gated { &mut tests } else { &mut units };
+        let unit = read.entry(file).or_insert_with(|| {
             let source = sources[file];
             let tokens = tokens(source);
             if dropped_line(source) {
                 found.push(format!("{file}: {DROPPED_LINE}"));
             }
-            let (skipped, open) = test_only(source, &tokens);
+            let (skipped, open) = if gated {
+                (std::iter::once(0..tokens.len()).collect(), 0)
+            } else {
+                test_only(source, &tokens)
+            };
             if open > 0 {
                 found.push(format!(
                     "{file}: {open} skipped ranges reach their block's end past an open `<`"
@@ -1039,14 +1063,14 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
                 skipped,
             }
         });
-        for declared in declarations(unit, &owned) {
+        for (below, declared) in declarations(unit, &owned) {
             let finding = match declared {
                 Ok((label, owns, candidates)) => match candidates
                     .iter()
                     .find_map(|target| sources.get_key_value(target.as_str()))
                 {
                     Some((&target, _)) => {
-                        pending.push((target, owns));
+                        pending.push((target, owns, below));
                         continue;
                     }
                     None if matches!(candidates.as_slice(), [target] if outside(target)) => {
@@ -1087,14 +1111,17 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
         };
         for finding in declarations(&unit, parent(file))
             .into_iter()
-            .filter_map(Result::err)
+            .filter_map(|(_, declared)| declared.err())
         {
             if !found.contains(&finding) {
                 found.push(finding);
             }
         }
     }
-    (units.into_values().collect(), found)
+    // A file that a build without `test` compiles is judged by that reading.
+    tests.retain(|file, _| !units.contains_key(file));
+    let units = units.into_values().chain(tests.into_values());
+    (units.collect(), found)
 }
 
 /// The findings over the nonblocking attempts of `files`, the crate's
@@ -1941,8 +1968,9 @@ fn attempt_crate(declared: &str, extra: &[(&str, &str)]) -> Vec<(String, String)
         .fold(files, |files, (file, source)| added(files, file, source))
 }
 
-/// A row of the fixtures of a test-only `path`: the declaration planted in
-/// `storage/mod.rs`, further files of the crate, and the findings.
+/// A row of the fixtures of a test-only declaration: the declaration planted
+/// in `storage/mod.rs` or the text of the followed file, further files of
+/// the crate, and the findings.
 type Gated<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
 
 /// Each fixture breaks one rule of the attempt guard over a small crate,
@@ -2404,9 +2432,92 @@ fn each_attempt_fixture_fails_its_own_rule() {
     assert_eq!(leaving(inside, &[("gate_tests.rs", "")]), [""; 0]);
     let nested = "#[cfg(test)]\nmod tests {\n    #[path = \"../../x.rs\"]\n    mod x;\n}";
     assert_eq!(leaving(nested, &[("x.rs", "")]), [""; 0]);
-    // The test-only declarations of a followed file are not read.
-    let cases = "#[cfg(test)]\n#[path = \"cases.rs\"]\nmod cases;";
-    assert_eq!(leaving(leaves, &[(entry, cases)]), [""; 0]);
+    // A test-only declaration of a followed file names a file that a test
+    // build compiles, where the macro fires, and the catalog guard reads
+    // `src` alone. The file it names is held as each reached file outside
+    // `src` is, to no mention of `chaos`: by a followed `path` and by its
+    // name, and so is the file that a declaration of that file names in
+    // turn. No attempt is counted there: the child of the first two trees
+    // holds an unnamed one and no `chaos`, and records no finding. Where the
+    // guard cannot name the file, the declaration is a finding: a `path` in a
+    // form the walk does not read, a `path` it does not follow, an `include!`
+    // with no string literal, and a name with no file. A walk that passed
+    // such a declaration by passes each tree from the third on; one that
+    // walked the child as a build without `test` compiles it fails the
+    // first two; and one that held the first child alone passes the fifth.
+    // In the last tree a plain declaration names the child as well, so a
+    // build without `test` compiles it: its attempt is counted and its
+    // mention of `chaos` is one finding. A walk that let the test-only
+    // reading stand for the file counts no attempt there, and one that
+    // judged the file by both readings records the mention twice.
+    let cases = "../benches/probe/cases.rs";
+    let by_path = "#[cfg(test)]\n#[path = \"cases.rs\"]\nmod cases;";
+    let by_name = "#[cfg(test)]\nmod cases;";
+    let fires = "fn act() -> bool { crate::sim::chaos::chaos!(GateBusy) }";
+    let both = format!("{fires}\n{PROBE}");
+    let both = both.as_str();
+    let tested: [Gated<'_>; 10] = [
+        (by_path, &[(cases, PROBE)], &[]),
+        (by_name, &[(cases, PROBE)], &[]),
+        (
+            by_path,
+            &[(cases, fires)],
+            &[
+                "../benches/probe/cases.rs: names `chaos` outside `src`, where the catalog guard does not read",
+            ],
+        ),
+        (
+            by_name,
+            &[(cases, fires)],
+            &[
+                "../benches/probe/cases.rs: names `chaos` outside `src`, where the catalog guard does not read",
+            ],
+        ),
+        (
+            by_name,
+            &[
+                (cases, "mod deeper;"),
+                ("../benches/probe/cases/deeper.rs", fires),
+            ],
+            &[
+                "../benches/probe/cases/deeper.rs: names `chaos` outside `src`, where the catalog guard does not read",
+            ],
+        ),
+        (
+            "#[cfg(test)]\n#[cfg_attr(unix, path = \"cases.rs\")]\nmod cases;",
+            &[(cases, fires)],
+            &["../benches/probe/entry.rs: module `cases` names a `path` the walk does not read"],
+        ),
+        (
+            "#[cfg(test)]\n#[path = \"cases.rs\"]\npub mod cases;",
+            &[(cases, fires)],
+            &["../benches/probe/entry.rs: module `cases` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\nfn t() { include!(concat!(\"cases\", \".rs\")); }",
+            &[(cases, fires)],
+            &[
+                "../benches/probe/entry.rs: `include!` names no string literal, which the walk does not read",
+            ],
+        ),
+        (
+            by_name,
+            &[],
+            &["../benches/probe/entry.rs: module `cases` resolves to no file"],
+        ),
+        (
+            "mod cases;\n#[cfg(test)]\n#[path = \"cases.rs\"]\nmod again;",
+            &[(cases, both)],
+            &[
+                "../benches/probe/cases.rs: names `chaos` outside `src`, where the catalog guard does not read",
+                "../benches/probe/cases.rs probe: `compare_exchange` is named by neither the catalog nor the declined table",
+            ],
+        ),
+    ];
+    assert_eq!(
+        tested.map(|(text, extra, _)| leaving(leaves, &[&[(entry, text)][..], extra].concat())),
+        tested.map(|(_, _, findings)| findings.to_vec())
+    );
     // A file outside `src` that the walk does not reach is not read at all,
     // since no build of the crate compiles it. A walk that read it as it
     // reads an unreached file under `src` would report its first line.
