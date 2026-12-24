@@ -135,11 +135,18 @@ pub(super) fn recovery_watch() -> RecoveryWatch {
     RecoveryWatch::new(recovery_deadline(), Arc::new(Unexpected))
 }
 
-/// Containment the tests never expect: a request fails the run.
+/// Containment the tests never expect: a request fails the run. A request
+/// made while its thread unwinds returns: a second panic there aborts the
+/// process, ahead of the shared runner's reading of the function, and the
+/// unwind in flight fails the run. The port that asks keeps its stop
+/// unproven, so no caller reads a stop from the return.
 pub(crate) struct Unexpected;
 
 impl Supervisor for Unexpected {
     fn contain(&self) {
+        if std::thread::panicking() {
+            return;
+        }
         panic!("containment requested");
     }
 }
