@@ -53,7 +53,7 @@ pub(super) const STEP_US: u64 = VIEW_US / 2;
 
 /// Feeds and publishes one FILL of object `n` with `payload`. `None` while the fill is pending, and `None` with
 /// `filling` left empty when the storage refused the fill's begin or its reservation.
-pub(super) fn fill<'w>(
+pub(crate) fn fill<'w>(
     owner: &mut TestOwner<'w>,
     storage: &'w Storage<TestPlatform>,
     filling: &mut Filling<'w>,
