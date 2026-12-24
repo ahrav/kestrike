@@ -14,7 +14,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use rustix::fs::OFlags;
 
 use crate::chaos_receipt_replay::streams::{polling, watchable};
-use crate::process_support::{Pinned, Stat};
+use crate::process_support::{Pinned, Stat, report};
 use crate::restart::own_proc;
 use crate::rust_lane::scanned;
 use crate::scratch_support::scratch_root;
@@ -1858,22 +1858,23 @@ impl Traced {
         Self(id)
     }
 
-    fn ended(&self) -> bool {
-        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-        let id = libc::id_t::try_from(self.0).expect("a process id fits id_t");
-        let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT | libc::__WALL;
-        // SAFETY: `waitid` writes one `siginfo_t` into `info`, which outlives the call.
-        let read = unsafe { libc::waitid(libc::P_PID, id, info.as_mut_ptr(), options) };
-        // SAFETY: Zero-initialization gives `si_pid` the value 0 even when `waitid` returns 0
-        // without reporting an exit.
-        read == 0 && unsafe { info.assume_init().si_pid() } == self.0
+    fn end(&self, options: libc::c_int) -> Option<(i32, i32)> {
+        let id = u32::try_from(self.0).expect("a process id is positive");
+        let read = report(id, libc::WEXITED | libc::__WALL | options);
+        read.ok().flatten().filter(|(code, _)| {
+            matches!(
+                *code,
+                libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
+            )
+        })
+    }
+
+    fn ended(&self) -> Option<(i32, i32)> {
+        self.end(libc::WNOWAIT)
     }
 
     fn released(&self) -> bool {
-        let mut status = 0;
-        // SAFETY: `waitpid` writes one `c_int` into `status`, which outlives the call.
-        let reaped = unsafe { libc::waitpid(self.0, &raw mut status, libc::__WALL) };
-        reaped == self.0
+        self.end(0).is_some()
     }
 
     fn halted(&self) -> bool {
@@ -2035,7 +2036,7 @@ fn a_child_that_a_tracer_holds_as_a_zombie_reads_125_at_the_reap_bound() {
     let child = case.written("pid");
     let traced = Traced::seized(child);
     assert!(
-        within(PREMISE, || traced.ended()),
+        within(PREMISE, || traced.ended().is_some()),
         "premise: the traced child {child} ends"
     );
     let began = Instant::now();
@@ -2378,9 +2379,10 @@ fn a_cut_launch_keeps_one_deadline_from_its_first_sigkill_through_the_drain() {
     lease.holds_for(REAP + PROMPT);
     let began = Instant::now();
     hold.stop();
-    let killed = within(PROMPT, || traced.ended());
+    let by_kill = Some((libc::CLD_KILLED, libc::SIGKILL));
+    let killed = within(PROMPT, || traced.ended() == by_kill);
     thread::sleep(Duration::from_secs(6).saturating_sub(began.elapsed()));
-    let released = traced.released();
+    let released = killed && traced.released();
     let line = hold.line_within(REAP + PROMPT);
     let took = began.elapsed();
     holder.signal(libc::SIGCONT);
@@ -2388,7 +2390,7 @@ fn a_cut_launch_keeps_one_deadline_from_its_first_sigkill_through_the_drain() {
     let log = case.logged();
     assert!(
         killed && released,
-        "premise: the tracer holds the leader's end: {log}"
+        "premise: the tracer holds the end of the leader that SIGKILL ended: {log}"
     );
     assert_eq!(line.as_deref(), Some("125\n"), "{took:?}: {log}");
     assert!(
