@@ -62,6 +62,8 @@ const HELD_CHECK: &str =
     "native::hosted_tests::check_prints_ok_only_for_an_equal_count_and_a_complete_release";
 const HELD_REFUSED: &str = "native::hosted_tests::a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stopped";
 const UNSHOWN: &str = "native::hosted_tests::a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record";
+const UNWOUND_COUNT: &str = "native::hosted_tests::a_start_in_reach_whose_starter_unwinds_at_its_last_count_still_parks_with_the_notice";
+const UNWOUND_READY: &str = "native::hosted_tests::a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with_the_notice";
 const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_stays_where_its_supervisor_holds_it";
 const DEADLINE: Duration = Duration::from_secs(60);
 
@@ -298,7 +300,7 @@ struct Shown {
     contained: u32,
 }
 
-/// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor; and what it gives that process: the command register its scripted network function reads from the environment's stage on, where the case sets one, whether that function refuses the open a start makes for its clear, whether it has no `reset` entry by then, and whether the scripted environment holds no port at the recorded address.
+/// What a case keeps of the scripted process its start's polling thread builds: the count of the steps its script records, and its supervisor; and what it gives that process: the command register its scripted network function reads from the environment's stage on, where the case sets one, whether that function's command register refuses its open where the start claims it, whether it has no `reset` entry by then, and whether the scripted environment holds no port at the recorded address; and whether the case's own ready step panics where a start that came up reports ready.
 #[derive(Default)]
 struct Scene {
     steps: OnceLock<Arc<Steps>>,
@@ -307,6 +309,7 @@ struct Scene {
     unopenable: bool,
     resetless: bool,
     unheld: bool,
+    ready_panics: bool,
 }
 
 impl Scene {
@@ -468,6 +471,7 @@ fn run_scene(
     };
     let ran = hosted_started(given, prepare, &read, |_, _| {
         ready_at = Some(scene.steps());
+        assert!(!scene.ready_panics, "the case's ready step panics");
         ready
             .then_some(())
             .ok_or_else(|| Unserved::Unready("the case's ready step reports none".to_owned()))
@@ -874,6 +878,8 @@ struct Parked {
     clears: usize,
     /// The scripted function's command register as the start's stages left it where they dropped, ahead of the park: the polling thread ends, and its stages with it, before the starter parks.
     command: Option<u16>,
+    /// The notice the parking thread was given.
+    notice: String,
 }
 
 /// How a start ended that a rule may park.
@@ -885,7 +891,7 @@ enum Ended {
 /// A start of `step` over `state` and `peer` under `script`, on a thread
 /// of its own, reading `counts`, over the scripted network function
 /// `given` gives: its command register from the environment's stage on,
-/// where the case gives one, and whether it refuses the open for a clear.
+/// where the case gives one, and what else the scene scripts.
 /// Where `gone`, the state directory is removed once the start holds it
 /// open, so it takes no record.
 /// A start that ends with its network function in reach makes its attempt
@@ -915,11 +921,12 @@ fn started_over(
         }
         let scene = Arc::new(given);
         let (seen, parks) = (Arc::clone(&scene), told.clone());
-        crate::storage::device::connect::HELD.set(Some(Box::new(move |_: &str| {
+        crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
             let _ = parks.send(Ended::Parked(Parked {
                 stood: end.exists(),
                 clears: seen.clears(),
                 command: seen.left(),
+                notice: why.to_owned(),
             }));
         })));
         let (start, inventory) = ((kind, &words), mappings(false));
@@ -1414,6 +1421,76 @@ fn a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record() 
         assert!(parked.stood, "behind an attached port");
         assert_eq!(parked.clears, 1, "behind an attached port");
         assert_eq!(failed_and_held(&state), ["Stations", "PortStop", "false"]);
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// A start that ended with its network function in reach holds its process also where its starter unwinds behind the start's return. The start is refused at its port's attach over a function that reads all zeroes, so its one clear is not shown; the starter then panics at its last count, the one it reads behind the start's return and ahead of its end record. The starter's thread parks with the runtime's notice and does not end; the unwind passes the end record's attempt by, so no record stands.
+///
+/// The case rejects a hold that is paid only on the starter's straight line behind its end record: the unwind passes that line by, the thread ends, and the process goes on to hand back memory the function may still reach.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_in_reach_whose_starter_unwinds_at_its_last_count_still_parks_with_the_notice() {
+    crate::exact_child::run(UNWOUND_COUNT, DEADLINE, || {
+        let state = scratch("unwound-count");
+        let [(_, script, counts, _, _, _), ..] = unstopped();
+        // The starter's last count is left out of the script, so the scripted reader panics there, on the starter's thread.
+        let counts = &counts[..counts.len() - 1];
+        let unshown = Scene {
+            function: Some(0),
+            ..Scene::default()
+        };
+        let ended = started_over(
+            unshown,
+            false,
+            "start-fail",
+            &state,
+            UNROUTED,
+            script,
+            counts,
+        );
+        let Ended::Parked(parked) = ended else {
+            panic!("a starter that unwinds at its last count: the start returned");
+        };
+        assert_eq!(parked.notice, super::hosted::runtime::HELD_IN_REACH);
+        assert_eq!(parked.clears, 1, "one attempt at the clear");
+        assert_eq!(parked.command, Some(0), "the register");
+        assert!(!parked.stood, "the unwind passes the end record by");
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
+/// A served start that ends with its network function in reach holds its process also where its starter unwinds out of its ready step. The start comes up over a function that reads all zeroes; its ready step panics, and the unwind drops the runtime, whose polling thread runs the release: the port's stop cannot show its clear, and neither can the start's own. The starter's thread parks with the runtime's notice, behind the runtime's stop, and does not end.
+///
+/// The case rejects a hold that is paid only on the starter's straight line: an unwind out of the ready step never reaches it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with_the_notice() {
+    crate::exact_child::run(UNWOUND_READY, DEADLINE, || {
+        let state = scratch("unwound-ready");
+        // A start that came up reads its first count, the two of its stages and its second; the unwind reads no third.
+        let counts = no_share(free(10), free(6), free(10));
+        let counts = &counts[..counts.len() - 1];
+        let unshown = Scene {
+            function: Some(0),
+            ready_panics: true,
+            ..Scene::default()
+        };
+        let up = (None, None);
+        let ended = started_over(unshown, false, "serve", &state, ROUTED, up, counts);
+        let Ended::Parked(parked) = ended else {
+            panic!("a ready step that unwinds: the start returned");
+        };
+        assert_eq!(parked.notice, super::hosted::runtime::HELD_IN_REACH);
+        assert_eq!(parked.clears, 1, "one attempt at the clear");
+        assert_eq!(parked.command, Some(0), "the register");
+        assert!(!parked.stood, "the unwind passes the end record by");
         let _ = std::fs::remove_dir_all(&state);
     });
 }

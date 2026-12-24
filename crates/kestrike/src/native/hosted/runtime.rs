@@ -278,7 +278,7 @@ fn in_reach(
 }
 
 /// The notice of a thread that parks for a start [`in_reach`] answered for: the one line it writes ahead of parking, the polling thread of a start nobody watches and the client program's starter alike.
-pub(super) const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
+pub(crate) const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
 
 /// What the polling thread tells its starter, once: the bring-up stages' times where the driver stands over the lent transport, or why the start gave no runtime.
 pub(crate) type Told = Result<Vec<(bringup::Stage, u64)>, StartError>;
