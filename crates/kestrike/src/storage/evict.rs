@@ -604,7 +604,12 @@ fn select(
 /// a storage configured without watermarks has `retired_limit` `u64::MAX`,
 /// which every victim fits.
 fn fits_allowance(tables: &Tables<'_>, live: &Pool, units: u64) -> bool {
-    tables.domain.retired_units + units <= live.image.retired_limit
+    let retired = tables.domain.retired_units;
+    let spare = u64::from(retired > 0);
+    (live.image.retired_limit)
+        .checked_sub(retired)
+        .and_then(|room| room.checked_sub(spare))
+        .is_some_and(|room| units <= room)
 }
 
 /// What one walk did: the candidate's slot, incarnation and the hand's new
