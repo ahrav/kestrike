@@ -1686,14 +1686,12 @@ const SKIPPED: Pick = Pick {
 };
 
 fn decisive(volume: &mut Successor<'_, '_>, out: usize) -> Pick {
-    use super::gate_fixture::{PickEvent, pick_events};
+    use super::gate_fixture::{PickEvent, traced};
     let mut events = Vec::with_capacity(out);
-    let _ = pick_events();
     let stale = volume.report().stale;
-    let _ = volume.poll_storage(0, &mut events);
+    let (_, recorded) = traced(|| volume.poll_storage(0, &mut events));
     let stale = usize::try_from(volume.report().stale - stale).unwrap();
     let eligible = volume.pick_drained.get();
-    let recorded = pick_events();
     let pick = match recorded[..] {
         [] => Pick {
             stale,
@@ -2377,4 +2375,35 @@ fn an_expiry_behind_a_refused_load_leaves_the_cold_fallbacks_decision_a_hold() {
         (HELD, Some(crate::storage::LoadCause::Limit), false),
         "the load refused with the cause `Limit` and the expiry ends the open held with no root answer"
     );
+}
+
+#[test]
+fn the_reserving_double_keeps_a_pick_event_only_while_a_case_asks_for_its_trace() {
+    use super::gate_fixture::{PICK_EVENTS, PickEvent, traced};
+    let arena = gate_arena();
+    let storage = plain(2);
+    let (mut volume, control, _registry) =
+        attach_reserving(&storage, &arena, ServingAuthority::fixture());
+    at(&storage, Some(T0));
+    let kept = || PICK_EVENTS.with_borrow(|events| events.as_ref().map(Vec::len));
+    ticks(&mut volume, &control, 8);
+    assert_eq!(kept(), None, "the events of eight ticks outside a trace");
+    let ((), inside) = traced(|| {
+        tick(&mut volume, &control);
+        let ((), nested) = traced(|| tick(&mut volume, &control));
+        assert_eq!(nested.len(), 2, "the inner trace's tick: {nested:?}");
+    });
+    let one_tick = [
+        PickEvent::Pick { limit: 0, raw: 0 },
+        PickEvent::Drained(true),
+    ];
+    let kinds =
+        |events: &[PickEvent]| -> Vec<_> { events.iter().map(std::mem::discriminant).collect() };
+    assert_eq!(
+        kinds(&inside),
+        kinds(&one_tick),
+        "the outer trace holds its own tick's pick and word, and none of the inner trace's: {inside:?}"
+    );
+    ticks(&mut volume, &control, 8);
+    assert_eq!(kept(), None, "the events of eight ticks behind the traces");
 }
