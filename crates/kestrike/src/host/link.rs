@@ -57,11 +57,11 @@ use crate::failover::report::{ENTRY_LEN, Ended, Phase, ReportError, VolumeEntry}
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-/// Link version 4 carries each status's [`Incarnation`] and a 509-byte schema-5 report entry. Changes to the report
+/// Link version 5 carries each status's [`Incarnation`] and a 509-byte schema-6 report entry. Changes to the report
 /// schema or `ENTRY_LEN` require a new link version. Readers return [`LinkError::Version`] on a version mismatch
 /// before decoding the remaining fields.
-pub const VERSION: u16 = 4;
-const _: () = assert!(crate::failover::report::SCHEMA == 5 && ENTRY_LEN == 509 && VERSION == 4);
+pub const VERSION: u16 = 5;
+const _: () = assert!(crate::failover::report::SCHEMA == 6 && ENTRY_LEN == 509 && VERSION == 5);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 

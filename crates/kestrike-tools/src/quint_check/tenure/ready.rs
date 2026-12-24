@@ -27,8 +27,12 @@ pub const LANDING_ISSUER: Replacement = (
     "    val takes = effect\n",
 );
 
+pub fn unfenced_processes(n: u64) -> Vec<(String, String)> {
+    [processes(n), unfenced()].concat()
+}
+
 pub fn takeover_unwaited() -> Vec<(String, String)> {
-    [processes(5), vec![edit(TAKEOVER_REGISTER_WAITS)]].concat()
+    [unfenced_processes(5), vec![edit(TAKEOVER_REGISTER_WAITS)]].concat()
 }
 
 /// `h2`'s takeover captures `h1`'s key at Report #1 and stops. `h1` takes the record back, `h1`'s restart serves,
