@@ -458,6 +458,19 @@ pub(crate) trait Counts {
         None
     }
 
+    fn began(&mut self, _id: u64, _key: u64, _version: Option<u64>) {}
+
+    /// `ended` removes the pending write for `id`, if present. On `Outcome::Acked`, it sets the key's floor to the recorded version if that version exceeds 1; otherwise it clears the floor.
+    fn ended(&mut self, _id: u64, _outcome: Outcome) {}
+
+    fn missed(&mut self, _key: u64) {}
+
+    fn reads(&mut self, _id: u64, _key: u64) {}
+
+    fn floor(&mut self, _id: u64) -> Option<u64> {
+        None
+    }
+
     fn tally(&self, _evicted: u64) -> Option<Tally> {
         None
     }
@@ -480,6 +493,12 @@ pub(crate) struct Counted {
     evicted: u64,
     kept: Vec<(Request, Vec<u8>)>,
     kept_bytes: usize,
+    /// `writes` stores `(id, key, version)` for each in-flight write. Fills and replacements carry `Some(version)`; invalidations carry `None`.
+    writes: Vec<(u64, u64, Option<u64>)>,
+    /// `replaced` maps a key to its floor: the version of the key's last acknowledged write, where that version is above 1. An acknowledged write at version 1, an acknowledged invalidation and a get that misses remove the key.
+    replaced: BTreeMap<u64, u64>,
+    /// `floors` holds the id of each get in flight whose key had a floor at the get's start, with that floor.
+    floors: Vec<(u64, u64)>,
 }
 
 impl Counts for Counted {
@@ -527,6 +546,38 @@ impl Counts for Counted {
         let (_, body) = self.kept.remove(at);
         self.kept_bytes -= body.len();
         Some(body)
+    }
+
+    fn began(&mut self, id: u64, key: u64, version: Option<u64>) {
+        self.writes.push((id, key, version));
+    }
+
+    fn ended(&mut self, id: u64, outcome: Outcome) {
+        let Some(at) = self.writes.iter().position(|&(write, ..)| write == id) else {
+            return;
+        };
+        let (_, key, version) = self.writes.swap_remove(at);
+        if outcome == Outcome::Acked {
+            match version.filter(|&version| version > 1) {
+                Some(version) => drop(self.replaced.insert(key, version)),
+                None => drop(self.replaced.remove(&key)),
+            }
+        }
+    }
+
+    fn missed(&mut self, key: u64) {
+        self.replaced.remove(&key);
+    }
+
+    fn reads(&mut self, id: u64, key: u64) {
+        if let Some(&floor) = self.replaced.get(&key) {
+            self.floors.push((id, floor));
+        }
+    }
+
+    fn floor(&mut self, id: u64) -> Option<u64> {
+        let at = self.floors.iter().position(|&(get, _)| get == id)?;
+        Some(self.floors.swap_remove(at).1)
     }
 
     fn tally(&self, evicted: u64) -> Option<Tally> {
@@ -594,6 +645,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R, Counted> {
     #[cfg(test)]
     pub(super) fn bodies_kept(&self) -> usize {
         self.counts.kept.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn acknowledge(&mut self, id: u64, key: u64, version: u64) {
+        self.counts.began(id, key, Some(version));
+        self.counts.ended(id, Outcome::Acked);
     }
 }
 
@@ -677,6 +734,11 @@ impl<'t, 's, 'a, R: Rig<'a>, C: Counts> Local<'t, 's, 'a, R, C> {
     }
 
     #[cfg(test)]
+    pub(super) fn domain(&self) -> Option<crate::storage::DomainReport> {
+        self.storage.domain_report()
+    }
+
+    #[cfg(test)]
     pub(super) fn prepared(&self) -> Option<(Request, bool, Option<usize>)> {
         let prepared = self.prepared.as_ref()?;
         let body = prepared.body.as_ref().map(Vec::len);
@@ -720,7 +782,10 @@ impl<'t, 's, 'a, R: Rig<'a>, C: Counts> Local<'t, 's, 'a, R, C> {
         );
         let lease = match self.reader.lookup(&key_bytes(key), TRIES, &mut budget()) {
             Ok(lease) => lease,
-            Err(LookupError::Missing | LookupError::Expired) => return Some(Outcome::Miss),
+            Err(LookupError::Missing | LookupError::Expired) => {
+                self.counts.missed(key);
+                return Some(Outcome::Miss);
+            }
             Err(LookupError::Contended) => return Some(self.refused(Cause::LookupContended)),
             Err(LookupError::LeaseLimit) => return Some(self.refused(Cause::LookupLeaseLimit)),
             Err(LookupError::RetainLimit) => return Some(self.refused(Cause::LookupRetainLimit)),
@@ -739,6 +804,7 @@ impl<'t, 's, 'a, R: Rig<'a>, C: Counts> Local<'t, 's, 'a, R, C> {
                     ahead: self.storage.read_ahead,
                     kept: Vec::new(),
                 });
+                self.counts.reads(id, key);
                 if let Some(reading) = self.reads.last_mut() {
                     reading.grant(self.volume);
                 }
@@ -794,6 +860,7 @@ impl<'t, 's, 'a, R: Rig<'a>, C: Counts> Local<'t, 's, 'a, R, C> {
         match reserved {
             Ok(fill) => {
                 self.staged += bytes.len();
+                self.counts.began(id, key, Some(version));
                 self.fills.push(Filling {
                     id,
                     fill,
@@ -842,6 +909,7 @@ impl<'t, 's, 'a, R: Rig<'a>, C: Counts> Local<'t, 's, 'a, R, C> {
         self.marks.feed += 1;
         match self.storage.advance_coverage(self.marks.feed) {
             Ok(_) => {
+                self.counts.began(id, key, None);
                 self.settling.push(id);
                 None
             }
@@ -941,7 +1009,8 @@ impl<'t, 's, 'a, R: Rig<'a>, C: Counts> Local<'t, 's, 'a, R, C> {
                         continue;
                     };
                     let mut reading = self.reads.swap_remove(at);
-                    let outcome = judge(&reading, info, status);
+                    let floor = self.counts.floor(reading.id);
+                    let outcome = judge(&reading, info, status, floor);
                     if keep {
                         let read = info.filter(|info| {
                             status == ReadStatus::Complete
@@ -975,7 +1044,13 @@ impl<'t, 's, 'a, R: Rig<'a>, C: Counts> Local<'t, 's, 'a, R, C> {
 }
 
 /// `judge` returns `Mismatched` regardless of `status` when a handed-off chunk differs from the pattern or `reading.seen` exceeds `reading.class.staged()`. Otherwise, `info == None` or `status != ReadStatus::Complete` yields `Error`. When `reading.pattern` is `Some`, a `Hit` requires `identity.version` to match the pattern version.
-fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
+/// When `floor` is `Some`, a `Hit` requires `identity.version` to be at least `floor`.
+fn judge(
+    reading: &Reading,
+    info: Option<VerifiedReadInfo>,
+    status: ReadStatus,
+    floor: Option<u64>,
+) -> Outcome {
     let Class { metadata, body } = reading.class;
     let length = reading.class.staged();
     if !reading.matched || reading.seen > length {
@@ -987,6 +1062,7 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     let identity = info.identity();
     let version =
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
+    let version = version && floor.is_none_or(|floor| identity.version >= floor);
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
     let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
@@ -1085,23 +1161,29 @@ impl<'a, R: Rig<'a>, C: Counts> Ops for Local<'_, '_, 'a, R, C> {
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.deliver(ended);
         self.advance(ended);
-        self.reclaim();
-        let _ = self.storage.certify(&mut budget());
-        let _ = self.storage.service(&mut budget());
+        if !C::COUNTED {
+            self.reclaim();
+            let _ = self.storage.certify(&mut budget());
+            let _ = self.storage.service(&mut budget());
+        }
         let journaled = match self.settling.is_empty() {
             true => Some(false),
             false => journaled(self.storage),
         };
-        let Some(journaled) = journaled else {
-            return;
-        };
-        let live =
-            !journaled && !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
-        let journal = self.volume.journal_settled();
-        let outcome = settled(live, journal, self.volume.metadata_outcome());
-        if let Some(outcome) = outcome {
-            debug_assert!(self.settling.is_empty() || self.marks.retired());
-            ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
+        if let Some(journaled) = journaled {
+            let live =
+                !journaled && !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
+            let journal = self.volume.journal_settled();
+            let outcome = settled(live, journal, self.volume.metadata_outcome());
+            if let Some(outcome) = outcome {
+                debug_assert!(self.settling.is_empty() || self.marks.retired());
+                ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
+            }
+        }
+        if C::COUNTED {
+            for &(id, outcome) in ended.iter() {
+                self.counts.ended(id, outcome);
+            }
         }
     }
 

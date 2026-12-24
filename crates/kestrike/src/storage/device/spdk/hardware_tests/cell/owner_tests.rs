@@ -12470,6 +12470,18 @@ fn settled(ops: &mut impl Ops, ended: &mut Vec<(u64, Outcome)>, id: u64) -> Outc
     panic!("operation {id} did not end");
 }
 
+fn started(
+    ops: &mut impl Ops,
+    ended: &mut Vec<(u64, Outcome)>,
+    id: u64,
+    request: Request,
+) -> Outcome {
+    match ops.start(id, request) {
+        Some(outcome) => outcome,
+        None => settled(ops, ended, id),
+    }
+}
+
 fn two_refusals<'a, C: super::ops::Counts>(
     ops: &mut Local<'_, '_, 'a, Sim<'a>, C>,
     control: &SimControl,
@@ -12520,6 +12532,17 @@ fn two_refusals<'a, C: super::ops::Counts>(
     assert_eq!(settled(ops, &mut ended, 5), Outcome::Acked);
     assert_eq!(ops.start(6, of(Op::Replace, 1, 4)), None);
     assert_eq!(settled(ops, &mut ended, 6), Outcome::Acked);
+    ops.keep_hits = true;
+    assert_eq!(ops.start(7, of(Op::Get, 1, 1)), None);
+    assert_eq!(settled(ops, &mut ended, 7), Outcome::Hit);
+    let read = ops.verified.take().expect("a complete read of key 1");
+    let replaced = content(SEED, 1, 4, ops.classes[1].staged());
+    assert_eq!(
+        (read.version, read.bytes),
+        (4, replaced),
+        "the key reads back at the replace's version with that version's bytes"
+    );
+    ops.keep_hits = false;
     ops.tally()
 }
 
@@ -12619,4 +12642,137 @@ fn a_composition_keeps_the_body_of_a_fill_refused_at_its_start_for_its_second_st
     );
     let tally = ops.tally().expect("a composition's counts");
     assert_eq!(tally.refused.get("begin InProgress"), Some(&3));
+}
+
+#[test]
+fn under_a_composition_a_get_behind_an_acknowledged_replace_ends_mismatched_on_an_older_whole_body()
+{
+    use super::owner::Composition;
+    let shape = Shape {
+        composition: Some(Composition {
+            retired_units: 150,
+            attach_budget: owner::ENGINE_BUDGET,
+        }),
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape.bytes);
+    zero(&mut rig, scratch.path(), &shape).unwrap();
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let mut ops = Local::counted(&mut rig, &mut tenure, SEED, &shape.classes).expect("a reader");
+    let of = |op: Op, version: u64| Request {
+        op,
+        key: 1,
+        version,
+        class: 1,
+    };
+    let mut ended = Vec::new();
+    let mut ids = 0u64..;
+    let mut ran = |ops: &mut _, request: Request| {
+        let id = ids.next().expect("an id");
+        started(ops, &mut ended, id, request)
+    };
+    let get = of(Op::Get, 1);
+
+    assert_eq!(ran(&mut ops, of(Op::Fill, 1)), Outcome::Acked);
+    assert_eq!(
+        ran(&mut ops, get),
+        Outcome::Hit,
+        "version 1 behind its fill"
+    );
+    ops.acknowledge(1000, 1, 2);
+    assert_eq!(
+        ran(&mut ops, get),
+        Outcome::Mismatched,
+        "the whole body of version 1 behind an acknowledged replace at version 2"
+    );
+    assert_eq!(ran(&mut ops, of(Op::Replace, 3)), Outcome::Acked);
+    assert_eq!(
+        ran(&mut ops, get),
+        Outcome::Hit,
+        "version 3 behind its replace"
+    );
+    ops.acknowledge(1001, 1, 4);
+    assert_eq!(
+        ran(&mut ops, get),
+        Outcome::Mismatched,
+        "version 3 behind 4"
+    );
+    assert_eq!(ran(&mut ops, of(Op::Invalidate, 1)), Outcome::Acked);
+    assert_eq!(ran(&mut ops, get), Outcome::Miss);
+    assert_eq!(ran(&mut ops, of(Op::Fill, 1)), Outcome::Acked);
+    assert_eq!(
+        ran(&mut ops, get),
+        Outcome::Hit,
+        "version 1 behind the fill that answers a miss"
+    );
+    ops.acknowledge(1002, 1, 5);
+    assert_eq!(
+        ran(&mut ops, get),
+        Outcome::Mismatched,
+        "version 1 behind 5"
+    );
+    assert_eq!(ran(&mut ops, of(Op::Invalidate, 1)), Outcome::Acked);
+    assert_eq!(ran(&mut ops, get), Outcome::Miss);
+    ops.acknowledge(1003, 1, 1);
+    assert_eq!(
+        ran(&mut ops, get),
+        Outcome::Miss,
+        "a miss stands under any floor"
+    );
+}
+
+#[test]
+fn under_a_composition_a_settle_leaves_certification_and_slot_service_to_the_maintenance_call() {
+    use super::owner::Composition;
+    let shape = Shape {
+        composition: Some(Composition {
+            retired_units: 150,
+            attach_budget: owner::ENGINE_BUDGET,
+        }),
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape.bytes);
+    zero(&mut rig, scratch.path(), &shape).unwrap();
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let mut ops = Local::counted(&mut rig, &mut tenure, SEED, &shape.classes).expect("a reader");
+    let of = |op: Op| Request {
+        op,
+        key: 1,
+        version: 1,
+        class: 1,
+    };
+    let retired = |domain: Option<crate::storage::DomainReport>| {
+        let domain = domain.expect("a domain under watermarks");
+        domain.retired_units
+    };
+    let mut ended = Vec::new();
+    assert_eq!(ops.start(0, of(Op::Fill)), None);
+    assert_eq!(settled(&mut ops, &mut ended, 0), Outcome::Acked);
+    assert_eq!(retired(ops.domain()), 0);
+    assert_eq!(ops.start(1, of(Op::Invalidate)), None);
+    assert_eq!(settled(&mut ops, &mut ended, 1), Outcome::Acked);
+    for _ in 0..256 {
+        ops.step(&mut ended);
+    }
+    assert!(
+        retired(ops.domain()) > 0,
+        "256 settles with no maintenance call return no unit of the invalidated object"
+    );
+    for _ in 0..256 {
+        ops.step(&mut ended);
+        ops.maintain();
+    }
+    assert_eq!(
+        retired(ops.domain()),
+        0,
+        "the maintenance calls return the units"
+    );
 }
