@@ -1060,6 +1060,16 @@ impl Latched {
 }
 
 impl Admitted {
+    fn against(&mut self, observation: &Observation<'_>, bounds: &Bounds) {
+        if target(&self.action).is_some() {
+            let (grade, _) = graded(&self.action, observation, bounds);
+            (self.latched).against(&self.action, observation, grade);
+        }
+        if resumed(&self.action, observation) {
+            self.resumed_us.get_or_insert(observation.now_us);
+        }
+    }
+
     /// Whether the row is an action of `release`: a restart of it that is neither superseded nor an abandoned
     /// restart of an earlier install.
     fn of(&self, release: u64) -> bool {
@@ -1336,7 +1346,7 @@ pub struct Gate {
     /// [`Gate::succeeding`] sets it, and the next successful rebuild clears it and abandons each unverified row
     /// that its log leaves out ([`Gate::staged`]).
     unsupplied: bool,
-    omitted: bool,
+    omitted: BTreeSet<[u8; 16]>,
     /// `changed` marks a takeover detected by [`Gate::note`] during a halt for another reason. After `Resume`,
     /// [`Gate::latch`] raises `Takeover` and clears `changed`. An install also clears `changed`.
     changed: bool,
@@ -1361,6 +1371,7 @@ struct Began {
     engaged: bool,
     watched: Vec<ExitOperation>,
     taken: Option<BTreeSet<Shard>>,
+    ended: BTreeSet<[u8; 16]>,
 }
 
 /// A `Move` represents a standing move outside the gate.
@@ -1485,7 +1496,7 @@ impl Gate {
             superseded: BTreeSet::new(),
             unkept: false,
             unsupplied: false,
-            omitted: false,
+            omitted: BTreeSet::new(),
             changed: false,
         }
     }
@@ -1631,7 +1642,10 @@ impl Gate {
                     held.progress == Progress::Unverified
                         && matches!(staged.progress, Progress::Abandoned { .. })
                 };
-                self.omitted |= self.actions.iter().zip(&actions).any(abandoned);
+                let ended = (self.actions.iter().zip(&actions))
+                    .filter(|&rows| abandoned(rows))
+                    .map(|(held, _)| held.action.id.bytes());
+                self.omitted.extend(ended);
                 self.actions = actions;
                 self.unsupplied = false;
                 if !self.seeded {
@@ -2216,15 +2230,8 @@ impl Gate {
         self.mark(observation);
         self.follow(observation);
         for admitted in &mut self.actions {
-            if admitted.progress != Progress::Unverified {
-                continue;
-            }
-            if target(&admitted.action).is_some() {
-                let (grade, _) = graded(&admitted.action, observation, &self.bounds);
-                (admitted.latched).against(&admitted.action, observation, grade);
-            }
-            if resumed(&admitted.action, observation) {
-                admitted.resumed_us.get_or_insert(observation.now_us);
+            if admitted.progress == Progress::Unverified {
+                admitted.against(observation, &self.bounds);
             }
         }
         if self.seeded && self.halt.is_none() {
@@ -2563,8 +2570,16 @@ impl Gate {
 
     fn begin(&mut self, observation: &Observation<'_>) {
         self.began = Began::default();
-        let ended = !self.refused && std::mem::take(&mut self.omitted);
-        let engaged = self.engaged() || ended;
+        let ended = match self.refused {
+            true => BTreeSet::new(),
+            false => std::mem::take(&mut self.omitted),
+        };
+        for admitted in &mut self.actions {
+            if ended.contains(&admitted.action.id.bytes()) {
+                admitted.against(observation, &self.bounds);
+            }
+        }
+        let engaged = self.engaged() || !ended.is_empty();
         let watched = (self.watched(observation))
             .map(|admitted| admitted.action.id)
             .collect();
@@ -2572,6 +2587,7 @@ impl Gate {
             engaged,
             watched,
             taken: None,
+            ended,
         };
     }
 
@@ -2759,7 +2775,9 @@ impl Gate {
         let written = record.attempts > attempts;
         (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
-            admitted.progress == Progress::Unverified
+            let standing = admitted.progress == Progress::Unverified
+                || self.began.ended.contains(&action.id.bytes());
+            standing
                 && !matches!(admitted.latched, Latched::Taken | Latched::Refused)
                 && self.dispatched.contains(&action.id.bytes())
                 && admitted.resumed_us.is_none()
