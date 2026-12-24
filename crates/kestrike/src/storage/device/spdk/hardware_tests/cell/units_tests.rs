@@ -3460,7 +3460,8 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
         &[&[&gone], &[&own]],
         &[(&gone, ""), (&own, &launched_at(STATE))],
     );
-    failing.failing.push(own.clone());
+    let failed = format!("systemctl stop {own}: exit status: 1");
+    failing.stops.push((own.clone(), Err(failed)));
     let refused = failing.ended(&base);
     assert_eq!(
         refused,
@@ -3484,8 +3485,7 @@ const UNSCRIPTED: &str = "the stand-in holds no further listing";
 struct Scripted {
     listings: std::collections::VecDeque<Result<Vec<Live>, String>>,
     launches: Vec<(String, String)>,
-    failing: Vec<String>,
-    absent: Vec<String>,
+    stops: Vec<(String, Result<Stopped, String>)>,
     log: Rc<RefCell<Vec<String>>>,
     listed: Rc<Cell<u64>>,
 }
@@ -3529,14 +3529,8 @@ impl Units for Scripted {
 
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
         self.log.borrow_mut().push(format!("stop {unit}"));
-        if self.failing.iter().any(|failing| failing == unit) {
-            return Err(format!("systemctl stop {unit}: exit status: 1"));
-        }
-        match self.absent.iter().position(|absent| absent == unit) {
-            Some(at) => {
-                self.absent.remove(at);
-                Ok(Stopped::Absent)
-            }
+        match self.stops.iter().position(|(stopped, _)| stopped == unit) {
+            Some(at) => self.stops.remove(at).1,
             None => Ok(Stopped::Ended),
         }
     }
@@ -3715,13 +3709,17 @@ fn a_name_whose_stop_answers_not_loaded_is_read_again_at_the_next_listing() {
     let base = base(scratch.path());
     let (named, other) = (unit_name(&base, 1), unit_name(&base, 2));
     let (own, foreign) = (launched_at(STATE), launched_at((STATE.0, STATE.1 + 1)));
-    let ended = |listings: &[&[&String]], launches: &[(&String, &str)]| {
+    let ended_behind = |absent: usize, listings: &[&[&String]], launches: &[(&String, &str)]| {
         let mut units = Scripted::of(listings, launches);
-        units.absent.push(named.clone());
+        let absent = std::iter::repeat_n((named.clone(), Ok(Stopped::Absent)), absent);
+        units.stops.extend(absent);
         let outcome = units.ended(&base);
         let log = units.log.borrow().clone();
+        assert_eq!(units.stops, [], "each scripted answer");
         (outcome, log)
     };
+    let ended =
+        |listings: &[&[&String]], launches: &[(&String, &str)]| ended_behind(1, listings, launches);
     let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
     let (read, stop) = (format!("read {named}"), format!("stop {named}"));
 
@@ -3746,6 +3744,12 @@ fn a_name_whose_stop_answers_not_loaded_is_read_again_at_the_next_listing() {
     let stopped_twice = [
         &list, &read, &stop, &pause, &list, &read, &stop, &pause, &list,
     ];
+    assert_eq!(log, stopped_twice.map(String::clone), "{what}");
+
+    let launches = [(&named, own.as_str()), (&named, own.as_str())];
+    let (outcome, log) = ended_behind(2, &[&[&named], &[&named], &[]], &launches);
+    let what = "a listed name that answers not loaded twice";
+    assert_eq!(outcome, Ok(false), "{what}");
     assert_eq!(log, stopped_twice.map(String::clone), "{what}");
 
     let (outcome, log) = ended(&[&[&named], &[]], &[(&named, own.as_str())]);

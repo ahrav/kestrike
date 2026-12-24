@@ -949,6 +949,9 @@ pub(crate) fn awaited_by(
 /// names no unit ([`Live::may_be`]). `ended` applies the same rule to each name whose stop request returned
 /// [`Stopped::Ended`].
 ///
+/// `ended` returns `Ok(true)` when a stop request of the call returned [`Stopped::Ended`] and `Ok(false)` when none
+/// did.
+///
 /// # Errors
 ///
 /// `ended` returns an error if [`Units::active`] or [`Units::stop`] fails, or if a row names no unit of the cycle.
