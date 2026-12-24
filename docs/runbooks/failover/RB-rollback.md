@@ -526,7 +526,8 @@ generations only rise across it. A shard record that names no checkpoint where t
   colors. Do not repeat the rollback as it stands: it meets the same refusal until an input changes.
   Record the decision, read the deciding tick's `gate` pair, and escalate to `{escalation_owner}` at once, as
   [RB-wave](RB-wave.md) step 4 does for `inventory`. A pair that reads `Held` with `inventory`, or the latched
-  halt's reason, fits the first rule and shows nothing of the second; the counts of kept owners and of members
+  halt's reason, or `rebuilding` on a gate that has not rebuilt, fits the first rule and shows nothing of the
+  second; the counts of kept owners and of members
   are the readback of `Gate::kept` and `Gate::members` through the controller, `TBD - BLOCKS EXECUTION`. The
   way on is RB-wave's: its step 8 removals of shards that left the zone, or a directory change that lists
   shards again, in that step 4's order where a wave is installed, and then this step again from its pre-send
