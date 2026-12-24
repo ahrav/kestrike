@@ -103,6 +103,9 @@ fn errno() -> Option<libc::c_int> {
         .filter(|errno| (1..=4095).contains(errno))
 }
 
+/// `failure` reads the calling thread's `errno` for a `code` of -1. A caller
+/// that passes the result of an `int` wrapper makes that call through
+/// [`fresh`], and keeps `errno` as the call left it until `failure` runs.
 fn failure(code: libc::c_long) -> io::Error {
     if code == -1
         && let Some(errno) = errno()
