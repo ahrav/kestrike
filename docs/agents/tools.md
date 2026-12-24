@@ -2366,6 +2366,10 @@ and closes on one line, and it refuses:
   no link is text, which the rules of this list read as any other;
 - a line that opens with `[`, behind indentation, quote marks and list marks, and holds no `]`
   behind it or holds `]:` there: a link reference definition, which a page does not show;
+- outside a code span and a fenced block, a character reference by its form: an unescaped `&`
+  ahead of 1 to 32 letters and digits, of `#` and 1 to 7 digits or of `#x` and 1 to 6
+  hexadecimal digits, closed by `;`. A page shows the character in the place of a reference it
+  knows; the rule goes by the form and refuses an unknown name as well;
 - outside a code span and a fenced block, an unescaped `[` behind `://`, `www.`, `mailto:` or
   `xmpp:`, in either ASCII case, with no blank, tab, code span or closed link between, since a
   page can take the `[` into a bare address behind `://` or `www.` and show the parentheses as

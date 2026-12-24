@@ -5,7 +5,8 @@ use super::controls::{NONE, Tree, VEILED, VEILED_WHOLE, failed_on, row_on, withi
 use super::cuts::Cut;
 use super::markdown::{
     ADDRESS, BEHIND, BOM, CARRIED, CELLS, DEEP, DEFINITION, DIAGRAM, DIVIDED, HTML, IMAGE, INDENT,
-    INFO, LEFT, LONG, MATH, OPENER, REOPENED, SEPARATOR, SWALLOWED, TICK, TITLE, UNPAIRED,
+    INFO, LEFT, LONG, MATH, OPENER, REFERENCE, REOPENED, SEPARATOR, SWALLOWED, TICK, TITLE,
+    UNPAIRED,
 };
 use super::read::{Form, Row, read_file};
 use super::{table, top};
@@ -246,6 +247,19 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             "\u{feff}~~~\ncode\n~~~\n<span title=\"The gate holds.\"></span>\n",
             1,
             BOM,
+        ),
+        ("entity.md", "The gate holds. &amp; more\n", 1, REFERENCE),
+        (
+            "entity-decimal.md",
+            "| a |\n| - |\n| The gate holds. &#38; |\n",
+            3,
+            REFERENCE,
+        ),
+        (
+            "entity-hex.md",
+            "See [The gate holds. &#x26;](#a)\n",
+            1,
+            REFERENCE,
         ),
         (
             "geojson.md",
@@ -638,6 +652,14 @@ fn a_mark_that_a_page_shows_is_read_beside_the_forms_the_reader_refuses() {
             "| a | b |\n| - | - |\n| x \\\\| y | The gate holds. |\n",
         ),
         ("after.md", "See [a](#a) and `The gate holds.`\n"),
+        (
+            "entity-span.md",
+            "The gate holds. `&amp;` and `&#38;` and `&#x26;`\n",
+        ),
+        (
+            "ampersand.md",
+            "The gate holds. a & b, R&D and \\&amp; stay; &#; and &#x; too\n",
+        ),
         (
             "quoted-tables.md",
             "> | a |\n> | - |\n> | x |\n>\n> | a | b |\n> | - | - |\n> | x | The gate holds. |\n",

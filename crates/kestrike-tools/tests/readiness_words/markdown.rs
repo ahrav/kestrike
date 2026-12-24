@@ -112,6 +112,11 @@ pub(super) const TITLE: &str = "a link whose parentheses hold white space, a con
      tables read writes a link as `[text](destination)` on one line, since \
      a page does not show a link's title";
 
+pub(super) const REFERENCE: &str = "a character reference outside a code span and a fenced block, by its form: `&` \
+     ahead of a name or of `#` and a number, closed by `;`; a Markdown document that the \
+     word tables read writes the character or sets the reference in a code span, since a \
+     page shows the character in the reference's place";
+
 pub(super) const SEPARATOR: &str = "a code span over a cell separator of a table's row; a Markdown document that the \
      word tables read writes a `|` of a code span in a table as `\\|`, since a page \
      splits the row into cells ahead of its code spans";
@@ -472,6 +477,21 @@ fn spans(line: &str) -> Result<Vec<Range<usize>>, &'static str> {
     Ok(found)
 }
 
+fn reference(behind: &[u8]) -> bool {
+    let Some(end) = behind.iter().position(|&byte| byte == b';') else {
+        return false;
+    };
+    match &behind[..end] {
+        [b'#', b'x' | b'X', digits @ ..] => {
+            (1..=6).contains(&digits.len()) && digits.iter().all(u8::is_ascii_hexdigit)
+        }
+        [b'#', digits @ ..] => {
+            (1..=7).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit)
+        }
+        name => (1..=32).contains(&name.len()) && name.iter().all(u8::is_ascii_alphanumeric),
+    }
+}
+
 fn addressed(ahead: &str) -> bool {
     let word = ahead.rsplit([' ', '\t']).next().unwrap_or_default();
     let word = word.to_ascii_lowercase();
@@ -555,6 +575,9 @@ fn prose(
             }
             (b'$', _) => {
                 return Err(MATH);
+            }
+            (b'&', _) if !escaped(bytes, at) && reference(&bytes[at + 1..]) => {
+                return Err(REFERENCE);
             }
             (b'|', _) if tabled && separates(bytes, at) => brackets.carried = brackets.open,
             (b'[', _) if !escaped(bytes, at) => {
