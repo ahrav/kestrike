@@ -85,8 +85,8 @@
   names standby keeps that role and its census entry while it holds a live attach. That step's later passes
   still record and escalate a standby role the host gained. And a standby role the host holds can become an
   owner role: a host reads its role from the volume and shard records and reads no directory state (`role` in
-  `host/recover.rs`), so when that shard's owner is lost a nomination starts the draining host's takeover as it
-  starts any named standby's. That step's later passes read the zone's shard records again, and step 2 hands off
+  `host/recover.rs`), so when that shard's owner is lost a nomination, or the takeover fence's mark of that owner,
+  starts the draining host's takeover as it starts any named standby's. That step's later passes read the zone's shard records again, and step 2 hands off
   every shard the host came to own.
 - **Timeout:** one tick.
 - **Deviation:** as that step.

@@ -496,8 +496,8 @@ serving owner whose `entries.registrants` reads `ended-registrant` over 6 report
   other records read again names the host owner: this step stops no owner process by plan, since with a live
   standby the stop turns the health bit false one grace later, which can move every shard the host owns whose
   record names a standby on another host, and with none it ends the owner while no host takes the shard over. It stops no named standby either: a standby
-  becomes owner by its own takeover, which a nomination starts and which the stop does not interrupt once it
-  runs (`stand_by` in `host/recover.rs`), or by the owner's planned transfer while the process is stopped. On
+  becomes owner by its own takeover, which a nomination or the takeover fence's mark of the owner starts and which
+  the stop does not interrupt once it runs (`stand_by` in `host/recover.rs`), or by the owner's planned transfer while the process is stopped. On
   an abort do not stop; escalate to `{escalation_owner}` with the records. The host agent
   turns the host's health bit false for a process that gives no status for longer than `RESTART_GRACE_US`
   (60 s) after a status other than parked or closing, or after the parked status of a restart refused for want
