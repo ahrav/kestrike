@@ -30,7 +30,7 @@ use crate::ownership::{PathError, ignored};
 use crate::paths;
 use crate::process::refuse_ignored_sigchld;
 use crate::text::{Text, escaped, strip_str, text};
-use crate::tools::record_places::top::Launch;
+use crate::tools::record_places::top::{Launch, named};
 
 /// The score's path under the checkout's top: a file of the build directory, which the repository's
 /// `.gitignore` names.
@@ -245,7 +245,7 @@ pub(super) fn checkout(
             "the invoking directory is outside a Git checkout",
         ));
     }
-    let found = Path::new(strip_str(&done.stdout));
+    let found = named(done.stdout.as_bytes());
     if let Some(refusal) = launch.strayed(found) {
         return Err(Stop::rejected(escaped(&refusal)));
     }

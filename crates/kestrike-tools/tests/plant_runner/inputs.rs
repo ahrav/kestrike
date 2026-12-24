@@ -17,8 +17,8 @@ use kestrike_tools::python::hexdigest;
 use kestrike_tools::text::Text;
 
 use super::repository::{
-    CAMPAIGN, Call, Change, LOCK, Repository, chmod, executable, is_root, patch, private_dir,
-    shown, write,
+    CAMPAIGN, Call, Change, LOCK, Repository, chmod, executable, git_in, is_root, patch,
+    private_dir, shown, write,
 };
 
 const VARIABLES: [&str; 5] = [
@@ -892,18 +892,44 @@ fn a_run_hands_on_the_record_and_environment_as_given() {
     assert_eq!(inputs.env(), &expected);
 }
 
-/// The checkout's top is Git's answer with its edge whitespace stripped, so a checkout whose directory
-/// name ends in a space is read as the name without it, and the head commit of that missing directory
-/// is refused.
 #[test]
-fn the_top_loses_its_edge_whitespace() {
+fn a_checkout_whose_name_ends_in_a_space_is_read_and_no_directory_beside_it() {
     let repository = Repository::new();
     let spaced = repository.scratch.join("checkout ");
     fs::rename(&repository.top, &spaced).expect("renamed");
-    let outcome = repository.prepare(&repository.call(&[]).here(&spaced));
+    let env = repository.env();
+    let head = git_in(&spaced, &env, &["rev-parse", "HEAD"]);
+    let head = head.trim();
+    git_in(
+        &repository.scratch,
+        &env,
+        &["clone", "-q", "checkout ", "checkout"],
+    );
+    let identity = [
+        "-c",
+        "user.name=case",
+        "-c",
+        "user.email=case@example.invalid",
+    ];
+    let empty = ["commit", "-q", "--allow-empty", "-m", "beside"];
+    git_in(&repository.top, &env, &[&identity[..], &empty].concat());
+    let beside = git_in(&repository.top, &env, &["rev-parse", "HEAD"]);
+    assert_ne!(head, beside.trim(), "the two checkouts hold two heads");
+    let call = repository.call(&[]).here(&spaced);
+    let outcomes = [&spaced, &repository.scratch].map(|launcher| {
+        prepare(
+            launcher,
+            &call.args,
+            call.env.clone(),
+            Ok(call.here.clone()),
+        )
+    });
+    fs::remove_dir_all(&repository.top).expect("the clone is removed");
     fs::rename(&spaced, &repository.top).expect("renamed back");
-    let Outcome::Rejected(reason) = outcome else {
-        panic!("the stripped top is refused, not {outcome:?}");
-    };
-    assert_eq!(reason.to_string(), "the checkout names no HEAD commit");
+    for outcome in outcomes {
+        let Outcome::Run(inputs) = outcome else {
+            panic!("the spaced checkout is read, not {outcome:?}");
+        };
+        assert_eq!((inputs.top(), inputs.head()), (spaced.as_path(), head));
+    }
 }
