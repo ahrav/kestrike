@@ -1602,7 +1602,7 @@ fn step_that_withdraws_the_client(how: Withdrawing) -> Withdrew {
                 let named =
                     (duties.read.as_ref()).is_some_and(|read| read.value().checkpoint.is_some());
                 let idle = !duties.writing && !duties.paging && duties.viewing.is_none();
-                let covers = duties.page_next.is_some()
+                let covers = !duties.page_next.is_empty()
                     || duties.page_after.is_some()
                     || owner.cover_waits();
                 let due = duties.open == Open::Opened

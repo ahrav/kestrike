@@ -826,7 +826,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             Step::Capture => roll.capture = Some(Asked::Start),
             Step::StopMutations => {
                 owner.drain(DrainStage::Mutations, now);
-                self.page_next = None;
+                self.page_next.clear();
             }
             Step::Seal => roll.seal = true,
             Step::Certify { end } => roll.certify = Some(end),
