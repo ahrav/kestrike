@@ -36,6 +36,7 @@ mod rules;
 mod send;
 mod unknown_build;
 mod wait;
+mod wide;
 
 pub(crate) use self::gate::{admitted_pairs, solo, tick};
 

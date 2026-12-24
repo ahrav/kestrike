@@ -1,0 +1,177 @@
+use super::rules::handoff;
+use super::*;
+use crate::failover::records::Reach;
+use crate::storage::store_tests::ending_at;
+
+const NARROW_END: u64 = 0xFFFF_FFFF;
+const THIRD: [u8; 32] = [0x2F; 32];
+
+fn with_shard(reads: (u32, u32), writes: (u32, u32)) -> FormatSet {
+    let current = FormatSet::current();
+    let mut rows = Family::ALL.map(|family| current.versions(family));
+    rows[Family::ShardRecord.position()] = Versions { reads, writes };
+    FormatSet::new(rows).unwrap()
+}
+
+fn end_at(world: &mut World, at: u32, end: u64) {
+    let record = world.records.get_mut(&shard(at)).unwrap();
+    *record = ending_at(*record, end);
+}
+
+fn rollback_to_this_build(id: u64) -> Release {
+    let writer = with_shard((2, 7), (2, 7));
+    Release {
+        formats: vec![(OLD, writer), (NEW, FormatSet::current())],
+        ..release(id, NEW)
+    }
+}
+
+fn held(outcome: &TickOutcome) -> (State, Option<Reason>, usize) {
+    (outcome.state, outcome.reason, outcome.admitted.len())
+}
+
+#[test]
+fn a_restart_toward_a_target_that_writes_shard_formats_2_to_4_is_refused_over_an_owned_format_6_record()
+ {
+    let refused = (State::Held, Some(Reason::Incompatible), 0);
+    for at in [1, 5] {
+        let mut world = solo();
+        let mut gate = gate();
+        end_at(&mut world, at, NARROW_END + 1);
+        let first = tick(
+            &mut gate,
+            &mut world,
+            vec![start(A, rollback_to_this_build(1))],
+        );
+        assert_eq!(first.decisions, [Decision::Accepted], "shard {at}");
+        assert_eq!(held(&first), refused, "shard {at}: the admission");
+
+        end_at(&mut world, at, NARROW_END);
+        world.later(1);
+        let admitted = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(admitted_pairs(&admitted), [(1, 1)], "shard {at}");
+        let action = admitted.admitted[0];
+        assert_eq!(gate.unwritten(&action, &world.observation()), None);
+        assert_eq!(gate.deliverable(action.id, &world.observation()), Ok(()));
+
+        end_at(&mut world, at, NARROW_END + 1);
+        assert_eq!(
+            gate.unwritten(&action, &world.observation()),
+            Some(shard(at)),
+            "shard {at}: the refusal names the shard"
+        );
+        assert_eq!(
+            gate.deliverable(action.id, &world.observation()),
+            Err(Reason::Incompatible),
+            "shard {at}: the delivery"
+        );
+
+        end_at(&mut world, at, NARROW_END);
+        world.later(1);
+        world.entry(1).exit = exit(action.id, resumed());
+        tick(&mut gate, &mut world, Vec::new());
+        world.later(100);
+        end_at(&mut world, at, NARROW_END + 1);
+        let retried = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(held(&retried), refused, "shard {at}: the retry");
+        let ids: Vec<_> = gate.unreleased().map(|action| action.id).collect();
+        assert_eq!(ids, [action.id], "shard {at}");
+        end_at(&mut world, at, NARROW_END);
+        world.later(1);
+        let retried = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(retried.admitted.len(), 1, "shard {at}");
+        assert_eq!(retried.admitted[0].retry, 1, "shard {at}");
+    }
+}
+
+#[test]
+fn the_admission_refuses_each_stored_format_from_5_to_7_ahead_of_the_standby_checks() {
+    type Shape = fn(&mut ShardRecord);
+    let shapes: [(u16, Shape, Reason); 3] = [
+        (5, |record| record.standby = None, Reason::NoStandby),
+        (6, |_| {}, Reason::Incompatible),
+        (
+            7,
+            |record| {
+                record.standby = None;
+                record.reach = Reach::Instance;
+            },
+            Reason::NoStandby,
+        ),
+    ];
+    for (format, shape, narrow) in shapes {
+        let mut world = solo();
+        shape(world.records.get_mut(&shard(1)).unwrap());
+        end_at(&mut world, 1, NARROW_END + 1);
+        assert_eq!(world.records[&shard(1)].version(), format);
+        let mut gate = gate();
+        let wide = tick(
+            &mut gate,
+            &mut world,
+            vec![start(A, rollback_to_this_build(1))],
+        );
+        assert_eq!(
+            held(&wide),
+            (State::Held, Some(Reason::Incompatible), 0),
+            "format {format}"
+        );
+        end_at(&mut world, 1, NARROW_END);
+        world.later(1);
+        let narrowed = tick(&mut gate, &mut world, Vec::new());
+        match narrow {
+            Reason::Incompatible => assert_eq!(admitted_pairs(&narrowed), [(1, 1)]),
+            reason => assert_eq!(
+                held(&narrowed),
+                (State::Held, Some(reason), 0),
+                "format {}",
+                format - 3
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_standby_is_ready_for_a_shard_only_where_its_build_writes_the_record_s_stored_format() {
+    let mut world = solo();
+    let mut idle = gate();
+    end_at(&mut world, 1, NARROW_END + 1);
+    let command = handoff(&world, 1, 7);
+    let refused = tick(&mut idle, &mut world, vec![command.clone()]);
+    assert_eq!(
+        refused.decisions,
+        [Decision::Refused(Reason::Incompatible)],
+        "a handoff with no release: the standby's build has no listed row"
+    );
+    end_at(&mut world, 1, NARROW_END);
+    let admitted = tick(&mut idle, &mut world, vec![command]);
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{:?}",
+        admitted.decisions
+    );
+
+    let writer = with_shard((2, 7), (2, 7));
+    let forward = Release {
+        formats: vec![(OLD, writer), (NEW, writer), (THIRD, FormatSet::current())],
+        ..release(1, NEW)
+    };
+    let mut world = solo();
+    let mut gate = gate();
+    end_at(&mut world, 1, NARROW_END + 1);
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
+    let waits = tick(&mut gate, &mut world, vec![start(A, forward)]);
+    assert_eq!(waits.decisions, [Decision::Accepted]);
+    assert_eq!(
+        held(&waits),
+        (State::Held, Some(Reason::Incompatible), 0),
+        "the standby's build writes formats 2 to 4"
+    );
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(OLD);
+    world.later(1);
+    let admitted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        admitted_pairs(&admitted),
+        [(1, 1)],
+        "the standby's build writes formats 2 to 7"
+    );
+}

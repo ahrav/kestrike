@@ -193,12 +193,14 @@ use std::num::NonZeroU32;
 use sha2::{Digest, Sha256};
 
 use crate::failover::attachments::InstanceId;
-use crate::failover::records::{ATTEMPTS_MAX, Host, ShardRecord, VolumeId, VolumeState};
+use crate::failover::records::{
+    ATTEMPTS_MAX, Host, SHARD_VERSION, SINGLE_REACH_VERSION, ShardRecord, VolumeId, VolumeState,
+};
 use crate::failover::report::status::positions;
 use crate::failover::report::{
     Exit, ExitOperation, ExitStatus, Gauge, HostReport, Restart, VolumeEntry,
 };
-use crate::failover::rollout::formats::{FormatSet, compatible};
+use crate::failover::rollout::formats::{Family, FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, active, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, owner_entry,
     standby_of, target,
@@ -546,7 +548,8 @@ pub enum Reason {
     Unknown,
     /// A reported digest has no format set in the release.
     Digest,
-    /// A reported build or the target fails to read a format version the other writes.
+    /// A reported build or the target fails to read a format version the other writes. An owned shard's stored
+    /// record version falls outside the write range of the restart target or of the shard's named standby build.
     Incompatible,
     /// A shard of a watched action reports a refused or held restart, a hold or a retirement request. The gate
     /// watches each unreleased action, and each restart of the installed release from its basic evidence to its full
@@ -1882,6 +1885,16 @@ impl Gate {
 
     fn rebinds(&self, release: u64, digest: [u8; 32]) -> bool {
         (self.bound()).is_some_and(|held| held.id == release && held.target != digest)
+    }
+
+    pub fn unwritten(&self, action: &Action, observation: &Observation<'_>) -> Option<Shard> {
+        let ActionKind::Restart { release, digest } = action.kind else {
+            return None;
+        };
+        let held = self.bound().filter(|held| held.id == release);
+        let mut owned = observation.owned(action.host);
+        let parked = owned.find(|record| !writes(held, Some(digest), record))?;
+        Some(parked.shard)
     }
 
     /// The unreleased actions, oldest first.
@@ -4003,10 +4016,13 @@ impl Gate {
         if !entry.is_some_and(usable) {
             return Err(Reason::OwnerNotServing);
         }
+        if self.unwritten(action, observation).is_some() {
+            return Err(Reason::Incompatible);
+        }
         for fact in &observation.shards {
             let Some(record) = fact.record else { continue };
             if record.owner == host {
-                standby_ready(fact, record, own, observation)?;
+                standby_ready(fact, record, own, (observation, self.bound()))?;
             }
             if record.standby == Some(host) {
                 owner_ready(record, observation)?;
@@ -4118,15 +4134,18 @@ fn standby_ready(
     fact: &ShardFact<'_>,
     record: &ShardRecord,
     own: Placement,
-    observation: &Observation<'_>,
+    (observation, release): (&Observation<'_>, Option<&Release>),
 ) -> Result<(), Reason> {
     #[cfg(test)]
     if super::tests::replaces(super::tests::Plant::StandbyUnchecked, || {
-        standby_ready(fact, record, own, observation).is_err()
+        standby_ready(fact, record, own, (observation, release)).is_err()
     }) {
         return Ok(());
     }
     let (standby, report) = standby_of(fact, record, observation)?;
+    if !writes(release, report.host.build.digest, record) {
+        return Err(Reason::Incompatible);
+    }
     let room = match report.host.headroom.recovery {
         Gauge::Known { used, limit } => used < limit.get(),
         Gauge::Unavailable => false,
@@ -4139,6 +4158,16 @@ fn standby_ready(
         return Err(Reason::Placement);
     }
     Ok(())
+}
+
+/// Whether the write range of `digest`'s build holds `record`'s stored version. A digest `release` leaves unlisted
+/// uses the inclusive write range `SHARD_VERSION..=SINGLE_REACH_VERSION`.
+fn writes(release: Option<&Release>, digest: Option<[u8; 32]>, record: &ShardRecord) -> bool {
+    let listed = release.zip(digest.as_ref());
+    let listed = listed.and_then(|(release, digest)| release.formats(digest));
+    let narrow = (SHARD_VERSION.into(), SINGLE_REACH_VERSION.into());
+    let (low, high) = listed.map_or(narrow, |set| set.versions(Family::ShardRecord).writes);
+    (low..=high).contains(&u32::from(record.version()))
 }
 
 fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<(), Reason> {
