@@ -60,6 +60,9 @@ struct Turns {
     /// The data leases of the receive view as the last finished turn left them: the received fragments the engine still held.
     #[cfg(test)]
     leases_held: u32,
+    /// The driver's row of the runtime's one endpoint as the last finished turn left it: whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and the client's session, whose count of activating READYs moves only where the client took one. Absent until a turn has finished.
+    #[cfg(test)]
+    peer: Option<driver::PeerRow>,
     /// What the polling side's body left behind its return, once it returned.
     #[cfg(test)]
     left_behind: Option<LeftBehind>,
@@ -156,6 +159,20 @@ impl Shell {
         turns.leases_held
     }
 
+    /// Notes the driver's row of the runtime's one endpoint as a polling turn left it.
+    #[cfg(test)]
+    pub(crate) fn peered(&self, row: Option<driver::PeerRow>) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.peer = row;
+    }
+
+    /// The driver's row of the runtime's one endpoint at the end of the last finished turn, or `None` while no turn has finished.
+    #[cfg(test)]
+    pub(crate) fn peer(&self) -> Option<driver::PeerRow> {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.peer
+    }
+
     /// Notes what the polling side's body left behind its return.
     #[cfg(test)]
     pub(crate) fn left(&self, left: LeftBehind) {
@@ -247,6 +264,12 @@ impl Handle {
     #[cfg(test)]
     pub(crate) fn leases_held(&self) -> u32 {
         self.shell.leases_held()
+    }
+
+    /// The driver's row of the runtime's one endpoint at the end of the polling thread's last finished turn, which stays readable behind the runtime's stop: `None` while no turn has finished. A case reads here which READY the client took: a READY frame its transport handed in is none while the row does not show it.
+    #[cfg(test)]
+    pub(crate) fn peer(&self) -> Option<driver::PeerRow> {
+        self.shell.peer()
     }
 
     /// What the polling side's body left behind its return, which stays readable behind the runtime's stop.

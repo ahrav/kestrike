@@ -1326,6 +1326,9 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         // A case's witness of the received fragments the engine holds: the receive view's data leases as this turn left them.
         #[cfg(test)]
         shell.leased(parts.view.report().data);
+        // A case's witness of the READY the client took: the driver's row of the one endpoint as this turn left it.
+        #[cfg(test)]
+        shell.peered(driver.peers().next());
         between(until_us);
         shell.lock.idle(until_us);
     }
