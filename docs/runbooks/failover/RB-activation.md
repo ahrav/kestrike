@@ -339,17 +339,17 @@ the deployment runs on AArch64.
   (`failover/zone_loop/actuate.rs`, RECORD-SETTLED).
   No settle time covers the detach requests of a second loop that still runs. A loop that starts after another
   ended is covered by its own wait of `tick_us + detach_settle_us` from its first survey, which RECORD-SETTLED
-  applies where the volume record cannot exclude a detach request of an earlier run. The margin: the owner measures `LISTING_HOLD_US` on its own clock and the reconciler measures `detach_settle_us` on its own, and a provider's answer that shows an earlier state reads as fresh by the clock of the host that asked. Confirm that `detach_settle_us` exceeds `LISTING_HOLD_US` by the largest difference of the two clocks' rates over the settle time plus the longest lag of a provider's answer and the longest landing delay of an earlier request. A settle time just above the floor has no such margin, and the default `DETACH_SETTLE_US` of 300 s has 180 s. A listing answer that lags longer than the margin can still retire the owner of a healthy volume.
+  applies where the volume record cannot exclude a detach request of an earlier run. The margin: the owner measures `LISTING_HOLD_US` on its own clock and the reconciler measures `detach_settle_us` on its own, and a provider's answer that shows an earlier state reads as fresh by the clock of the host that asked. Confirm that `detach_settle_us` exceeds `LISTING_HOLD_US` by the largest difference of the two clocks' rates over the settle time plus one listing call's duration, the longest lag of a provider's answer and the longest landing delay of an earlier request. A settle time just above the floor has no such margin, and the default `DETACH_SETTLE_US` of 300 s has 180 s. A listing answer that lags longer than the margin can still retire the owner of a healthy volume.
 - **Expected invariant:** one reconciler per zone at a time, and a reconciler that starts after another ended
   waits `tick_us + detach_settle_us` from its first survey (RECORD-SETTLED); every owner's store client ends
-  each call within the `store_deadline_us` its periods were built with. `detach_settle_us` exceeds `LISTING_HOLD_US` by more than the stated bounds on the clocks' rates, on the provider's lag and on a request's landing delay.
+  each call within the `store_deadline_us` its periods were built with. `detach_settle_us` exceeds `LISTING_HOLD_US` by more than the stated bounds on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay.
 - **Timeout:** none.
 - **Deviation:** two reconcilers can run in one zone with overlapping lives, an owner's store call can
-  outlast its `store_deadline_us`, or no stated bound on the clocks' rates, on the provider's lag and on a request's landing delay fits inside `detach_settle_us` less `LISTING_HOLD_US`: the gate stays closed.
+  outlast its `store_deadline_us`, or no stated bound on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay fits inside `detach_settle_us` less `LISTING_HOLD_US`: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the configuration values, each owner's period and deadline values beside its store client's call
-  deadline, the deployment's reconciler count per zone, and the stated bounds on the clocks' rates, on the provider's lag and on a request's landing delay beside `detach_settle_us` less `LISTING_HOLD_US`.
+  deadline, the deployment's reconciler count per zone, and the stated bounds on the clocks' rates, on a listing call's duration, on the provider's lag and on a request's landing delay beside `detach_settle_us` less `LISTING_HOLD_US`.
 
 ### Step 3: Every host runs on storage with no sequence arena
 

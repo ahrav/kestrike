@@ -43,7 +43,7 @@
 //!   it healthy and arrived in its current observation generation, the latest receipt among the healthy heartbeats
 //!   admitted since the last unhealthy one is at most `h + jitter` and less than `D·h - tau - jitter` earlier, and
 //!   fewer than `D` stalled windows stand. The reading a track or a retrack starts with therefore vetoes nothing at
-//!   the observer, and neither does the reading of a prober whose windows trail the observer's or that paused: a
+//!   the observer, and neither does the reading of a prober whose windows trail the observer's: a
 //!   silent suspect's last heartbeat, received here at most `jitter` after the observer received it, is at least
 //!   `D·h - tau - jitter` old by this host's clock when the observer's first request can be answered. A prober whose
 //!   windows trail an observer's declaration, or whose new-peer grace holds the declaration back, answers UNKNOWN
