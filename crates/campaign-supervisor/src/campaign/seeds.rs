@@ -251,6 +251,8 @@ pub(super) const CHECKPOINT_BOUND: u64 = 16 << 20;
 /// for window names, uncredited-rule keys, and suspect class-and-identity keys.
 const KEY_BOUND: usize = 256;
 
+const NAME_BOUND: usize = 242;
+
 /// The bytes `character` takes in escaped JSON string contents: a
 /// control character takes six, a quote or backslash two.
 fn escaped(character: char) -> usize {
@@ -2290,7 +2292,8 @@ fn outside_archive(root: &Path, archive: &Path) -> Result<(), Error> {
 ///
 /// [`Error::Rejected`] for a root marked with a failed closing
 /// verification; [`Error::Unreadable`] for a `sweep.json` that cannot be
-/// read and [`Error::Held`] for a parse error or inconsistent reach counts.
+/// read and [`Error::Held`] for a parse error, a profile name longer than
+/// [`NAME_BOUND`] bytes or inconsistent reach counts.
 /// A healthy profile marked as a control also holds the root.
 fn read(root: &Path) -> Result<Option<Progress>, Error> {
     let Some(bytes) = crate::store::read_host(&root.join("sweep.json"), CHECKPOINT_BOUND)? else {
@@ -2305,14 +2308,15 @@ fn read(root: &Path) -> Result<Option<Progress>, Error> {
         )));
     }
     for (profile, totals) in &mut progress.profiles {
-        if !totals.counts_agree() {
-            let name = if profile.len() > 242 {
-                format!("a profile name of {} bytes", profile.len())
-            } else {
-                format!("{profile:?}")
-            };
+        if profile.len() > NAME_BOUND {
             return Err(Error::Held(format!(
-                "sweep.json: inconsistent reach counts for {name}"
+                "sweep.json: a profile name of {} bytes exceeds the {NAME_BOUND} a sweep writes",
+                profile.len()
+            )));
+        }
+        if !totals.counts_agree() {
+            return Err(Error::Held(format!(
+                "sweep.json: inconsistent reach counts for {profile:?}"
             )));
         }
         if totals.control && controls::HEALTHY.contains(&profile.as_str()) {
@@ -2608,9 +2612,9 @@ pub(super) fn accepted(
 /// [`Error::Rejected`] for a name longer than 242 bytes or one that is no
 /// single path component.
 fn component(profile: &Text) -> Result<(), Error> {
-    if profile.as_str().len() > 242 {
+    if profile.as_str().len() > NAME_BOUND {
         return Err(Error::Rejected(format!(
-            "the swept profile {:?} exceeds 242 bytes for its staged manifest name",
+            "the swept profile {:?} exceeds {NAME_BOUND} bytes for its staged manifest name",
             profile.as_str()
         )));
     }

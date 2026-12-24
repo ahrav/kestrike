@@ -4565,7 +4565,6 @@ fn impossible_reach_counts_hold_status_and_resume() {
     plan.campaign = progress.campaign.clone();
     plan.counts = progress.counts.clone();
     let large = u64::from(u32::MAX);
-    let long = "z".repeat(243);
     for (profile, profile_runs, pass, covered, runs, total) in [
         ("cluster-pressure", 63, 64, 0, 0, 0),
         ("cluster-pressure", 65, 64, 65, 0, 0),
@@ -4574,7 +4573,6 @@ fn impossible_reach_counts_hold_status_and_resume() {
         ("cluster-pressure", 65, 64, 64, 0, 1),
         ("cluster-pressure", 65, 64, 64, 1, large + 1),
         ("a\nb\x1bc", 63, 64, 0, 0, 0),
-        (long.as_str(), 63, 64, 0, 0, 0),
     ] {
         progress.profiles.insert(
             profile.into(),
@@ -4587,12 +4585,7 @@ fn impossible_reach_counts_hold_status_and_resume() {
             },
         );
         crate::store::replace_host(&file, &serde_json::to_vec(&progress).unwrap()).unwrap();
-        let name = if profile == long {
-            "a profile name of 243 bytes".into()
-        } else {
-            format!("{profile:?}")
-        };
-        let expected = format!("sweep.json: inconsistent reach counts for {name}");
+        let expected = format!("sweep.json: inconsistent reach counts for {profile:?}");
         for refusal in [status(&plan.root).err(), stored(&plan, &pins.build).err()] {
             assert!(
                 matches!(refusal, Some(Error::Held(reason)) if reason == expected),
@@ -4628,6 +4621,49 @@ fn impossible_reach_counts_hold_status_and_resume() {
     for refusal in [status(&plan.root).err(), stored(&plan, &pins.build).err()] {
         assert!(
             matches!(refusal, Some(Error::Held(reason)) if reason.contains("marked as a control"))
+        );
+    }
+}
+
+#[test]
+fn a_stored_profile_name_longer_than_a_sweep_writes_holds_every_reader() {
+    let case = Case::new();
+    let mut plan = plan(&case, 1);
+    plan.root = case.root.clone();
+    let pins = pins('b');
+    let file = plan.root.join("sweep.json");
+    crate::store::replace_host(&file, &swept(&pins)).unwrap();
+    let mut progress = super::read(&plan.root).unwrap().unwrap();
+    plan.campaign = progress.campaign.clone();
+    plan.counts = progress.counts.clone();
+    let caught = Totals {
+        runs: 2,
+        caught: 2,
+        caught_rules: [("a rule".to_owned(), 2)].into(),
+        ..Totals::default()
+    };
+    let widest = "z".repeat(242);
+    progress.profiles.insert(widest.clone(), caught.clone());
+    crate::store::replace_host(&file, &serde_json::to_vec(&progress).unwrap()).unwrap();
+    let read = status(&plan.root).unwrap().unwrap();
+    assert_eq!(
+        read["rules"]["caught"]["a rule"]["controls"],
+        json!([widest])
+    );
+    assert!(matches!(stored(&plan, &pins.build), Ok(Some(_))));
+    progress.profiles.remove(&widest);
+    progress.profiles.insert("z".repeat(243), caught);
+    crate::store::replace_host(&file, &serde_json::to_vec(&progress).unwrap()).unwrap();
+    let expected = "sweep.json: a profile name of 243 bytes exceeds the 242 a sweep writes";
+    let refusals = [
+        status(&plan.root).err(),
+        stored(&plan, &pins.build).err(),
+        build(&plan.root).err(),
+    ];
+    for (reader, refusal) in refusals.into_iter().enumerate() {
+        assert!(
+            matches!(&refusal, Some(Error::Held(reason)) if reason == expected),
+            "reader {reader}: {refusal:?}"
         );
     }
 }
