@@ -2030,6 +2030,8 @@ fn a_standby_s_two_agreeing_rows_name_its_instance_and_two_that_differ_name_none
             ([own_row, named(standby), named(standby)], standby, true),
             ([own_row, named(standby), named(other)], other, false),
             ([own_row, named(other), named(standby)], other, false),
+            ([own_row, named(standby), named(other)], standby, false),
+            ([own_row, named(other), named(standby)], standby, false),
             ([own_row, named(other), named(other)], other, false),
         ];
         for (rows, beside, ends) in cases {
