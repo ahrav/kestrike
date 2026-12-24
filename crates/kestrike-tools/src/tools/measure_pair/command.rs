@@ -189,8 +189,7 @@ steady GET first tried behind
 two ends of earlier steady rows that differ and stand at or behind its intended send is
 refused, since a turn of that loop gives one end to every request it decides and stands behind
 the offer of every call whose time has come. Beside a
-driver's file a workload file whose restart_span_s is above its steady_s is refused. A workload
-file that holds the member composition is refused for either file, also where its two shares are 0. The hit
+driver's file a workload file whose restart_span_s is above its steady_s is refused. The hit
 gate's file is refused where its header differs
 from the workload file, where its header plans more than 4,194,304 requests, the most one run of
 the cell plans, where it holds another count of lines than its header plans, where a
@@ -477,9 +476,6 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
     })
 }
 
-const COMPOSED: &str =
-    "the workload holds a composition, and the tool judges the file of a workload with none";
-
 /// The ending of `asked` at exit 0, its lines and its notes, and beside it the observation of
 /// a driver's file, with the record created where `asked` names one.
 ///
@@ -491,9 +487,6 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     let read = |path: &Path, limit| input::file(path, limit).map_err(|reason| named(path, reason));
     let workload = Workload::read(&read(&asked.workload, FILE_MAX_BYTES)?)
         .map_err(|refusal| named(&asked.workload, refusal.to_string()))?;
-    if workload.composition().is_some() {
-        return Err(named(&asked.workload, COMPOSED.to_owned()));
-    }
     let targets = match &asked.targets {
         Some(path) => {
             let targets = Targets::read(&read(path, FILE_MAX_BYTES)?, workload.kind());

@@ -12,7 +12,6 @@ use super::sim::Sim;
 use super::state;
 use crate::failover::records::NamedCheckpoint;
 use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
-use crate::storage::layout::ObjectGeometry;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -46,10 +45,10 @@ impl Scratch {
         }
         let base = std::env::temp_dir();
         match base.is_absolute() {
-            true => Self::under(&super::binding::scratch_base(base)),
+            true => Self::under(&base),
             false => {
                 let working = std::env::current_dir().expect("the working directory");
-                Self::under(&super::binding::scratch_base(working.join(base)))
+                Self::under(&working.join(base))
             }
         }
     }
@@ -462,7 +461,6 @@ pub(crate) fn shape() -> Shape {
         concurrency: 2,
         record: None,
         cpus: None,
-        composition: None,
     }
 }
 
@@ -883,49 +881,6 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
         assert_eq!(json["format_version"], 0x8004);
         stop(&mut rig, tenure).unwrap();
     }
-}
-
-#[test]
-fn an_owner_file_of_the_open_s_own_session_opens_cold_as_the_fallback() {
-    let scratch = Scratch::new();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    let storages = Storages::default();
-    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
-    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
-    let file = clean_stop(&mut rig, tenure).unwrap();
-    let own = crate::storage::recovery::session_at(rig.generation, rig.attempts + 1).get();
-    assert!(own > file.session);
-    let named = NamedCheckpoint {
-        session: own,
-        ..file.captured.named
-    };
-    let captured = Captured {
-        named,
-        ..file.captured
-    };
-    let line = OwnerFile {
-        session: own,
-        captured,
-        ..file.clone()
-    }
-    .line();
-    authorized_owned(&rig, &scratch.anchored(), &line, shape().bytes);
-    let storages = Storages::default();
-    let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
-    assert_eq!(
-        (
-            record.open,
-            record.reason_code.as_str(),
-            record.owner_file,
-            record.fallback
-        ),
-        (Opened::Cold, "Session", true, true)
-    );
-    assert_eq!(record.session, Some(own));
-    let left = state::read_bounded(scratch.path(), state::OWNER, state::OWNER_LIMIT).unwrap();
-    assert_eq!(left, None);
-    stop(&mut rig, tenure).unwrap();
 }
 
 /// A session the store refuses reads `refused` with the code `store`, with no tenure and no byte written to the medium.
@@ -1491,7 +1446,6 @@ fn closed_load(facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>) ->
         concurrency: 8,
         record: Some(super::shape::Record::parse(pinned.as_bytes()).unwrap()),
         cpus: None,
-        composition: None,
     };
     let scratch = Scratch::new();
     let arena = tuned.arena(TestPlatform::heap(4096));
@@ -3070,7 +3024,6 @@ fn a_tenure_fills_as_many_objects_above_one_extent_as_its_shape_counts() {
         concurrency: 2,
         record: None,
         cpus: None,
-        composition: None,
     };
     assert_eq!((large.large_objects(), large.roots()), (Ok(514), Ok(2)));
     let scratch = Scratch::new();
@@ -3714,7 +3667,6 @@ fn the_arena_holds_a_sequence_block_of_the_largest_class_for_each_large_object()
         concurrency: 2,
         record: None,
         cpus: None,
-        composition: None,
     };
     assert_eq!(five(511).large_objects(), Ok(512));
     assert_eq!(five(511).roots(), Ok(1));
@@ -4503,31 +4455,6 @@ fn drained<'a>(
     all
 }
 
-/// After a get starts, `failed_behind_its_first` drains `ops`. It lets the sole command ready at `Stage::Execute` complete and faults each later command at that stage with `Kernel(-5)`.
-///
-/// # Panics
-///
-/// `failed_behind_its_first` panics unless one command is ready at the call and at least one later command is faulted.
-fn failed_behind_its_first<'a>(
-    ops: &mut Local<'_, '_, 'a, Sim<'a>>,
-    control: &SimControl,
-) -> Vec<(u64, Outcome)> {
-    use crate::storage::device::sim::{Fault, Stage};
-    let first = control.ready(Stage::Execute);
-    assert_eq!(first.len(), 1, "the get's first command");
-    let mut later = 0;
-    let ended = drained(ops, || {
-        for token in control.ready(Stage::Execute) {
-            if token != first[0] {
-                control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-                later += 1;
-            }
-        }
-    });
-    assert!(later > 0, "a command behind the first failed");
-    ended
-}
-
 #[test]
 fn a_granted_fill_revoked_in_flight_returns_its_record_to_the_same_seam() {
     failed_in_flight(true);
@@ -5253,8 +5180,9 @@ fn a_get_whose_first_chunk_differs_reads_mismatched_though_every_later_chunk_mat
 }
 
 #[test]
-fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_error_behind_the_pattern_s_bytes_within_it()
+fn a_get_that_handed_off_other_bytes_and_then_failed_reads_mismatched_and_one_of_matching_bytes_error()
  {
+    use crate::storage::device::sim::{Fault, Stage};
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -5270,48 +5198,34 @@ fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_
     let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
     assert_eq!(acked, [Outcome::Acked]);
     let control = rig.control().unwrap().clone();
-    let chunk = BUFFER_BYTES as usize;
-    let (_, config, _) = shape().plan(false).unwrap();
-    let stored = ObjectGeometry::new((metadata + body) as u64, &config.record()).unwrap();
-    assert_eq!(stored.extents(), 1, "the record is one extent");
-    let handed = chunk - stored.header_bytes(0) as usize;
-    let first = Class {
-        metadata,
-        body: handed - metadata,
-    };
-    let under_first = Class {
-        metadata,
-        body: handed - metadata - 1,
-    };
-    let classes = [classes[0], classes[1], first, under_first];
-    assert!(
-        classes[0].staged() < handed,
-        "the first chunk passes the short class"
-    );
-    assert!(
-        first.staged() == handed && handed < metadata + body,
-        "the first chunk fills the third class, and the record passes it"
-    );
-    assert_eq!(
-        under_first.staged() + 1,
-        handed,
-        "the first chunk passes the fourth class by one byte"
-    );
-    let under = |class: usize| Request {
-        class,
+    let short = Request {
+        class: 0,
         ..request(Op::Get, 1)
     };
-    let rows = [
-        (SEED ^ 1, under(1), Outcome::Mismatched),
-        (SEED, under(1), Outcome::Error),
-        (SEED, under(0), Outcome::Mismatched),
-        (SEED, under(2), Outcome::Error),
-        (SEED, under(3), Outcome::Mismatched),
-    ];
-    for (seed, get, outcome) in rows {
+    let chunk = BUFFER_BYTES as usize;
+    assert!(
+        classes[0].staged() < chunk,
+        "one chunk passes the short class"
+    );
+    for (seed, get, outcome) in [
+        (SEED ^ 1, request(Op::Get, 1), Outcome::Mismatched),
+        (SEED, request(Op::Get, 1), Outcome::Error),
+        (SEED, short, Outcome::Mismatched),
+    ] {
         let mut ops = Local::new(&mut rig, &mut tenure, seed, &classes).unwrap();
         assert_eq!(ops.start(0, get), None);
-        let ended = failed_behind_its_first(&mut ops, &control);
+        let first = control.ready(Stage::Execute);
+        assert_eq!(first.len(), 1, "the get's first command");
+        let mut later = 0;
+        let ended = drained(&mut ops, || {
+            for token in control.ready(Stage::Execute) {
+                if token != first[0] {
+                    control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+                    later += 1;
+                }
+            }
+        });
+        assert!(later > 0, "seed {seed}: a command behind the first failed");
         assert_eq!(ended, [(0, outcome)], "seed {seed} class {}", get.class);
     }
     let hit = drive(
@@ -5323,48 +5237,8 @@ fn a_failed_get_reads_mismatched_behind_other_bytes_or_bytes_past_its_class_and_
     assert_eq!(
         hit,
         [Outcome::Hit],
-        "the record stands behind the five failed gets"
+        "the record stands behind both failures"
     );
-    stop(&mut rig, tenure).unwrap();
-}
-
-#[test]
-fn a_get_under_a_class_whose_two_lengths_sum_past_usize_is_judged_against_usize_max() {
-    let scratch = Scratch::new();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape().bytes);
-    let storages = Storages::default();
-    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
-    let fill = [request(Op::Fill, 1)];
-    let acked = drive(&mut rig, scratch.path(), &mut tenure, &fill);
-    assert_eq!(acked, [Outcome::Acked]);
-    let control = rig.control().unwrap().clone();
-    let classes = shape().classes;
-    let vast = [Class {
-        metadata: usize::MAX,
-        body: 1,
-    }];
-    assert_eq!(vast[0].staged(), usize::MAX);
-    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
-    ops.classes = &vast;
-    let get = Request {
-        class: 0,
-        ..request(Op::Get, 1)
-    };
-    assert_eq!(ops.start(0, get), None);
-    let failed = failed_behind_its_first(&mut ops, &control);
-    assert_eq!(
-        failed,
-        [(0, Outcome::Error)],
-        "the failed read's one chunk stands within usize::MAX bytes"
-    );
-    ops.keep_hits = true;
-    assert_eq!(ops.start(1, get), None);
-    let kept = drained(&mut ops, || {});
-    assert_eq!(kept, [(1, Outcome::Mismatched)], "the kept read");
-    let verified = ops.verified.take().expect("a complete read of the key");
-    assert_eq!((verified.version, verified.bytes.len()), (get.version, 0));
-    drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
 
@@ -6726,14 +6600,14 @@ const TABLE_REFUSED: &str = "KESTRIKE_CELL_CASE_TABLE_REFUSED";
 fn a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store() {
     super::tools_tests::on_a_table_of_its_own_in_a_child(
         CLEANUP_ALONE,
-        &[(TABLE_REFUSED, std::ffi::OsStr::new("0"))],
+        &[(TABLE_REFUSED, "0")],
         removed_on_a_thread_with_a_descriptor_table_of_its_own,
     );
 }
 
 #[test]
 fn a_store_cleanup_on_a_thread_refused_a_descriptor_table_of_its_own_is_told_as_not_run() {
-    let env = [(TABLE_REFUSED, std::ffi::OsStr::new("1"))];
+    let env = [(TABLE_REFUSED, "1")];
     assert!(
         !super::tools_tests::ran_in_a_child_this_process_reaps(CLEANUP_ALONE, &env),
         "a child whose thread removed nothing counts as a cleanup"
@@ -6790,11 +6664,11 @@ fn removed_on_a_thread_with_a_descriptor_table_of_its_own() -> bool {
     put(&store.join("watermark"), b"kept").unwrap();
     let forced = std::env::var_os(TABLE_REFUSED).is_some_and(|mode| mode == "1");
     let unshared = move || {
-        let mut quiet = super::binding::spawn_quiet();
+        let _quiet = super::binding::spawn_quiet();
         let status = match forced {
             true => -1,
             // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
-            false => unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) },
+            false => unsafe { libc::unshare(libc::CLONE_FILES) },
         };
         (status == 0).then(|| owner::remove_store(&dir))
     };
@@ -12202,8 +12076,7 @@ fn a_clean_stop_cut_in_its_unit_loop_or_at_its_capture_check_leaves_no_authoriza
     dead_code,
     reason = "the cases of `reach.rs` alone call it, and the start form compiles that file empty"
 )]
-#[must_use = "the spawn guard ends where this value drops"]
-fn quiet() -> super::binding::Quiet {
+fn quiet() -> std::sync::MutexGuard<'static, u32> {
     super::binding::spawn_quiet()
 }
 
@@ -12458,165 +12331,4 @@ fn a_poll_finds_work_in_the_turns_that_hand_the_seam_a_read_event() {
     assert!(!ops.found(), "the settle took the events");
     drop(ops);
     stop(&mut rig, tenure).unwrap();
-}
-
-fn settled(ops: &mut impl Ops, ended: &mut Vec<(u64, Outcome)>, id: u64) -> Outcome {
-    for _ in 0..65536 {
-        ops.step(ended);
-        if let Some(at) = ended.iter().position(|(ended, _)| *ended == id) {
-            return ended.remove(at).1;
-        }
-    }
-    panic!("operation {id} did not end");
-}
-
-fn two_refusals<'a, C: super::ops::Counts>(
-    ops: &mut Local<'_, '_, 'a, Sim<'a>, C>,
-    control: &SimControl,
-) -> Option<super::ops::Tally> {
-    let of = |op: Op, key: u64, version: u64| Request {
-        op,
-        key,
-        version,
-        class: (key % 2) as usize,
-    };
-    let mut ended = Vec::new();
-
-    assert_eq!(ops.start(0, of(Op::Fill, 1, 1)), None);
-    let occupied = of(Op::Replace, 1, 2);
-    ops.prepare(occupied);
-    assert_eq!(ops.start(1, occupied), Some(Outcome::Refused));
-    assert_eq!(ops.start(2, of(Op::Invalidate, 1, 1)), None);
-    let revoked = match C::COUNTED {
-        true => Outcome::Refused,
-        false => Outcome::Error,
-    };
-    assert_eq!(
-        settled(ops, &mut ended, 0),
-        revoked,
-        "a receive behind the invalidation"
-    );
-    assert_eq!(settled(ops, &mut ended, 2), Outcome::Acked);
-
-    control.set_halted(true);
-    assert_eq!(ops.start(3, of(Op::Fill, 2, 1)), None);
-    let mut none = Vec::new();
-    ops.step(&mut none);
-    assert_eq!(
-        none,
-        [],
-        "the fill's units are submitted and none has ended"
-    );
-    assert_eq!(ops.start(4, of(Op::Invalidate, 2, 1)), None);
-    control.set_halted(false);
-    assert_eq!(
-        settled(ops, &mut ended, 3),
-        revoked,
-        "a publication behind the invalidation"
-    );
-    assert_eq!(settled(ops, &mut ended, 4), Outcome::Acked);
-
-    assert_eq!(ops.start(5, of(Op::Fill, 1, 3)), None);
-    assert_eq!(settled(ops, &mut ended, 5), Outcome::Acked);
-    assert_eq!(ops.start(6, of(Op::Replace, 1, 4)), None);
-    assert_eq!(settled(ops, &mut ended, 6), Outcome::Acked);
-    ops.tally()
-}
-
-#[test]
-fn a_composition_counts_a_fill_under_an_occupied_record_and_a_revoked_fill_as_refused_by_their_causes()
- {
-    use super::owner::Composition;
-    for composed in [true, false] {
-        let composition = composed.then_some(Composition {
-            retired_units: 150,
-            attach_budget: owner::ENGINE_BUDGET,
-        });
-        let shape = Shape {
-            composition,
-            ..shape()
-        };
-        let scratch = Scratch::new();
-        let arena = shape.arena(TestPlatform::heap(4096));
-        let mut rig = Sim::new(&arena, shape.bytes);
-        zero(&mut rig, scratch.path(), &shape).unwrap();
-        let storages = Storages::default();
-        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
-        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
-        let control = rig.control().expect("the simulated device").clone();
-        match composed {
-            true => {
-                let counted = Local::counted(&mut rig, &mut tenure, SEED, &shape.classes);
-                let mut ops = counted.expect("a reader");
-                let tally = two_refusals(&mut ops, &control).expect("a composition's counts");
-                let causes: Vec<(&str, u64)> = (tally.refused.iter())
-                    .map(|(cause, count)| (cause.as_str(), *count))
-                    .collect();
-                assert_eq!(causes, [("begin InProgress", 1), ("revoked", 2)]);
-                assert_eq!((tally.history, tally.absent), (0, 2));
-            }
-            false => {
-                let mut ops =
-                    Local::new(&mut rig, &mut tenure, SEED, &shape.classes).expect("a reader");
-                assert_eq!(two_refusals(&mut ops, &control), None);
-            }
-        }
-    }
-}
-
-#[test]
-fn a_composition_keeps_the_body_of_a_fill_refused_at_its_start_for_its_second_start() {
-    use super::owner::Composition;
-    let shape = Shape {
-        composition: Some(Composition {
-            retired_units: 150,
-            attach_budget: owner::ENGINE_BUDGET,
-        }),
-        ..shape()
-    };
-    let scratch = Scratch::new();
-    let arena = shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape.bytes);
-    zero(&mut rig, scratch.path(), &shape).unwrap();
-    let storages = Storages::default();
-    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
-    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
-    let mut ops = Local::counted(&mut rig, &mut tenure, SEED, &shape.classes).expect("a reader");
-    let fill = |version: u64| Request {
-        op: Op::Fill,
-        key: 1,
-        version,
-        class: 1,
-    };
-    let mut ended = Vec::new();
-    assert_eq!(ops.start(0, fill(1)), None);
-    for attempt in 1..=3 {
-        assert_eq!(ops.start(attempt, fill(2)), Some(Outcome::Refused));
-        assert_eq!(ops.bodies_kept(), 1, "attempt {attempt}: one body waits");
-        ops.prepare(fill(2));
-        assert_eq!(ops.bodies_kept(), 0, "attempt {attempt}: prepare took it");
-        let (prepared, ready, body) = ops.prepared().expect("prepared");
-        assert_eq!((prepared, ready), (fill(2), true));
-        assert_eq!(body, Some(shape.classes[1].staged()));
-    }
-    assert_eq!(settled(&mut ops, &mut ended, 0), Outcome::Acked);
-    assert_eq!(ops.start(4, fill(2)), None, "the kept body starts");
-    assert_eq!(settled(&mut ops, &mut ended, 4), Outcome::Acked);
-    assert_eq!(
-        ops.start(
-            5,
-            Request {
-                op: Op::Get,
-                ..fill(2)
-            }
-        ),
-        None
-    );
-    assert_eq!(
-        settled(&mut ops, &mut ended, 5),
-        Outcome::Hit,
-        "the body's bytes verify"
-    );
-    let tally = ops.tally().expect("a composition's counts");
-    assert_eq!(tally.refused.get("begin InProgress"), Some(&3));
 }
