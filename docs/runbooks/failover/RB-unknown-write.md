@@ -375,11 +375,13 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   to step 4's first branch, whose restart can refuse `local`
   ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)). A `retention` refusal always
   reads `next` `flip`: the fresh acquisition writes its marker only for a refusal that requests a retirement
-  (RetainedRefusal in `failover/fresh.rs`). A confirm or a fence that followed the acknowledged bump and
+  (RetainedRefusal in `failover/fresh.rs`). A confirm that followed the acknowledged bump and
   returned unknown refuses under its own check, retains nothing, carries no retirement request and ends the
   incarnation `Rerun::Unactivated` (`host/exit.rs`), so do not open RB-retirement on it:
   read the record's owner as for a coverage fence above, and where it names this host at the bumped `E` go to
-  step 4's first branch. An unknown enrollment write
+  step 4's first branch. A coverage-page write that returned unknown is reconciled inside the fencing loop;
+  where it stays unresolved the entry reads `unresolved-page` with no store class, which
+  [RB-blocker](RB-blocker.md#a-coverage-fencing-refusal) rules. An unknown enrollment write
   (`check` `enroll-write`) leaves the shard record at `E = 0`; read the volume record (`volume#<volume id>`) for
   this host's enrollment, and the host runs its fresh acquisition again. Its confirm and fence follow the bump
   and end in a same-host restart: step 4 applies.

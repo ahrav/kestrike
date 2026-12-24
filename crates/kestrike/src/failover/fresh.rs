@@ -183,7 +183,8 @@ pub enum Check {
         page: u16,
     },
     /// [`LocalRecords::retain_refusal`] failed with `error` for the refusal of `original`: a bump of unknown
-    /// outcome, or a check from the activation write onward that requests a flip.
+    /// outcome, or a check from the activation write onward that requests a flip. [`Fresh::run`] returns
+    /// [`Check::Retention`] with the flip from `original`.
     Retention {
         original: Box<Check>,
         error: AdmissionError,
