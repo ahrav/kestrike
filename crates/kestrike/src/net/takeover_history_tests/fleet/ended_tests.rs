@@ -98,6 +98,43 @@ fn judge(row: &Row, taken: &[Taken<'_>], parked: &[(u32, u64)], alarms: &[&str])
     }
 }
 
+fn opened(row: &Row, exits: &[(u32, u64)]) {
+    let trace = &row.case.trace;
+    for &(shard, host) in exits {
+        let cell = usize::try_from(shard).expect("a shard") - 1;
+        let seen = row.case.owners.iter().rev().find(|seen| seen.0 == cell);
+        let owner = seen.map(|&(_, owner, attempts, _)| (owner, attempts));
+        let placed = row.case.owners.iter().find(|seen| seen.0 == cell);
+        let before = placed.map(|&(.., attempts, _)| attempts);
+        let taken = before.expect("the placed owner's attempts") + 1;
+        assert_eq!(owner, Some((host, taken + 1)), "shard {shard}: {trace:?}");
+        let recoveries = &row.report.shards[cell].recoveries;
+        let last = recoveries.last().expect("a recovery of the shard");
+        assert_eq!(last.host.get(), host, "shard {shard}: {trace:?}");
+        let (retained, served) = last.sweep.expect("the successor's sweep");
+        assert!(retained > 0, "shard {shard}: a retained object");
+        assert_eq!(served, retained, "shard {shard}: {trace:?}");
+        let table = &row.case.tables[cell];
+        assert!(table.ends_with("t2"), "shard {shard} holds: {table}");
+    }
+}
+
+fn dark_past_the_grace_alone(row: &Row, cells: &[usize]) {
+    let grace = row.case.grace.expect("the case's grace");
+    for (cell, &dark) in row.case.not_live.iter().enumerate() {
+        let trace = &row.case.trace;
+        if cells.contains(&cell) {
+            assert!((grace + 1..=2 * grace).contains(&dark.into()), "{trace:?}");
+        } else {
+            assert_eq!(dark, 0, "cell {cell}: {trace:?}");
+        }
+    }
+    let moved: Vec<usize> = (0..row.case.not_live.len())
+        .map(|cell| usize::from(cells.contains(&cell)))
+        .collect();
+    assert_eq!(moves(&row.case), moved, "{:?}", row.case.owners);
+}
+
 const LOSS_KEPT: [&str; 4] = [
     "host-silent",
     "owner-attach-ended",
@@ -106,7 +143,7 @@ const LOSS_KEPT: [&str; 4] = [
 ];
 
 #[test]
-fn a_lost_host_s_successors_park_on_their_refusal_and_page_where_its_registrations_end_with_it() {
+fn a_lost_host_s_successors_exit_the_unheld_table_and_serve_every_retained_object_with_no_page() {
     let held = |refusal, commands| {
         [
             (1, 1004, refusal, commands),
@@ -114,28 +151,22 @@ fn a_lost_host_s_successors_park_on_their_refusal_and_page_where_its_registratio
             (3, 1006, refusal, commands),
         ]
     };
-    let paged = [&LOSS_KEPT[..], &["hold-no-holder"]].concat();
     for root in ROOTS {
         let kept = armed(&Config::reenroll(root), case_of(None, None));
         judge(&kept, &held(None, DONE), &[], &LOSS_KEPT);
         assert!(kept.case.removed.is_empty());
         for form in FORMS {
             let row = armed(&Config::reenroll(root), case_of(Some(form), None));
-            let parked = [(1, 1004), (2, 1004), (3, 1006)];
-            judge(&row, &held(Some("Holder"), ONE_REPORT), &parked, &paged);
+            judge(&row, &held(None, ONE_REPORT), &[], &LOSS_KEPT);
+            opened(&row, &[(1, 1004), (2, 1004), (3, 1006)]);
+            assert_eq!(row.report.verdicts.retained, Verdict::Pass);
             assert_eq!(row.case.removed, [(0, true), (1, true), (2, true)]);
-            let table = match form {
-                Ended::Removed => "-[]t0",
-                Ended::Unheld => "-[0]t0",
-            };
-            let tables = &row.case.tables;
-            assert!(tables[..3].iter().all(|shown| shown == table), "{tables:?}");
         }
     }
 }
 
 #[test]
-fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registration_ends() {
+fn a_detached_owner_s_successor_exits_the_unheld_table_and_serves_where_its_registration_ends() {
     let wide = |refusal, commands| {
         [
             (1, 1004, refusal, commands),
@@ -153,21 +184,22 @@ fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registr
         for lead in [20, 60] {
             for form in [None, Some(Ended::Removed), Some(Ended::Unheld)] {
                 let ends = form.is_some();
-                let refusal = ends.then_some("Holder");
                 let commands = if ends { ONE_REPORT } else { DONE };
-                let page: &[&str] = if ends { &["hold-no-holder"] } else { &[] };
+                let alarms = [&narrow[..], &["producer-missing"]].concat();
 
                 let row = armed(&Config::settle(root), case_of(form, Some((0, lead))));
-                let parked: &[(u32, u64)] = if ends { &[(1, 1004)] } else { &[] };
-                let alarms = [&narrow[..], &["producer-missing"], page].concat();
-                judge(&row, &wide(refusal, commands), parked, &alarms);
+                judge(&row, &wide(None, commands), &[], &alarms);
                 assert_eq!(row.case.removed.len(), usize::from(ends));
+                if ends {
+                    opened(&row, &[(1, 1004)]);
+                }
 
                 let row = armed(&Config::settle(root), case_of(form, Some((3, lead))));
-                let parked: &[(u32, u64)] = if ends { &[(4, 1001)] } else { &[] };
-                let alarms = [&narrow[..], page].concat();
-                judge(&row, &[(4, 1001, refusal, commands)], parked, &alarms);
+                judge(&row, &[(4, 1001, None, commands)], &[], &narrow);
                 assert_eq!(row.case.removed.len(), usize::from(ends));
+                if ends {
+                    opened(&row, &[(4, 1001)]);
+                }
             }
         }
     }
@@ -175,25 +207,24 @@ fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registr
 
 #[test]
 fn control_an_unheld_park_that_publishes_nothing_fails_the_host_rule_and_fires_no_page() {
-    let silent = Case {
-        silent: true,
-        ..case_of(Some(Ended::Removed), None)
-    };
-    let row = armed(&Config::reenroll(1), silent);
+    let crashed = |silent| rebooted(1, None, (None, OBSERVE), (Boot::Crash, silent));
+    let row = crashed(true);
     let published: Vec<u32> = (row.report.hosts.parks.iter())
         .map(|park| park.published)
         .collect();
-    assert_eq!(published, [0, 0, 0]);
-    let unpaged = [&LOSS_KEPT[..], &["producer-missing"]].concat();
-    assert_eq!(fired(&row.report), rows_of(&unpaged));
+    assert_eq!(published, [0]);
+    assert_eq!(
+        fired(&row.report),
+        rows_of(&["owner-stalled", "producer-missing"])
+    );
     let first = &row.report.hosts.parks[0];
     let at = format!("shard {} host {}", first.shard, first.host);
     let rule = "a restart parked for want of a holder published no parked status";
     assert_eq!(hosts::UNHELD_SILENT, rule);
     assert_eq!(hosts::expected(&row.report), Verdict::Fail(rule, at));
-    let standing = armed(&Config::reenroll(1), case_of(Some(Ended::Removed), None));
-    let judged = hosts::expected(&standing.report);
-    assert_eq!(judged, Verdict::Unrun(hosts::TAKEOVERS));
+    let standing = hosts::expected(&crashed(false).report);
+    let silent = matches!(standing, Verdict::Fail(hosts::UNHELD_SILENT, _));
+    assert!(!silent, "{standing:?}");
 }
 
 const PAGE: &str = "page";
@@ -466,12 +497,10 @@ fn a_rebooted_owner_s_parked_restart_pages_two_rounds_behind_the_crash() {
 fn past_the_restart_grace_a_parked_restart_keeps_its_record_and_a_silent_one_loses_it() {
     let read = (Some(100), 600);
     let stalled = [("owner-stalled", TICKET)];
-    let refused = |shard, host| (shard, host, Some("Holder"), ONE_REPORT);
-    let one = (None, vec![3], H3, vec![refused(4, H0)]);
-    let taken = vec![refused(1, H3), refused(2, H3), refused(3, H5)];
-    let three = (Some(0), vec![0, 1, 2], H0, taken);
+    let one = (None, vec![3], H3, vec![(4, H0)]);
+    let three = (Some(0), vec![0, 1, 2], H0, vec![(1, H3), (2, H3), (3, H5)]);
     for root in ROOTS {
-        for (member, cells, host, taken) in [&one, &three] {
+        for (member, cells, host, exits) in [&one, &three] {
             let dark = |cell: usize| if cells.contains(&cell) { 600 } else { 0 };
             let dark: Vec<u32> = (0..6).map(dark).collect();
 
@@ -492,12 +521,12 @@ fn past_the_restart_grace_a_parked_restart_keeps_its_record_and_a_silent_one_los
             assert_eq!(found.rows(), rows, "{:?}", silent.case.trace);
             assert_eq!(found.first("producer-missing"), Some((TICKET, 22)));
             assert_eq!(found.parked, vec![Held::new(); 60]);
-            assert_eq!(takeovers(&silent.report), *taken, "{:?}", silent.case.trace);
-            let moved: Vec<usize> = (0..6)
-                .map(|cell| usize::from(cells.contains(&cell)))
+            let taken: Vec<Taken<'_>> = (exits.iter())
+                .map(|&(shard, host)| (shard, host, None, ONE_REPORT))
                 .collect();
-            assert_eq!(moves(&silent.case), moved, "{:?}", silent.case.owners);
-            assert_eq!(silent.case.not_live, dark, "{:?}", silent.case.trace);
+            assert_eq!(takeovers(&silent.report), taken, "{:?}", silent.case.trace);
+            opened(&silent, exits);
+            dark_past_the_grace_alone(&silent, cells);
         }
     }
 }
@@ -554,17 +583,8 @@ fn a_handoff_target_parked_behind_the_outgoing_host_s_removed_registration_pages
 }
 
 #[test]
-fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_brings_six() {
-    let refused = |host| (3, host, Some("Holder"), ONE_REPORT);
-    let done = |shard, host| (shard, host, None, DONE);
-    let taken = [
-        refused(H0),
-        refused(1003),
-        done(1, H3),
-        done(2, H3),
-        refused(1005),
-        done(5, H5),
-    ];
+fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_brings_one_that_serves()
+ {
     let halted = [
         ("owner-stalled", TICKET),
         ("shard-silent", TICKET),
@@ -589,9 +609,10 @@ fn past_the_restart_grace_a_parked_target_brings_no_takeover_and_a_silent_one_br
         let rows = with_row(&rows, ("owner-attach-ended", TICKET));
         assert_eq!(read.rows(), rows, "{:?}", silent.case.trace);
         assert!(read.parked.iter().all(Held::is_empty), "{:?}", read.parked);
+        let taken = [(3, H0, None, ONE_REPORT)];
         assert_eq!(takeovers(&silent.report), taken, "{:?}", silent.case.trace);
-        assert_eq!(moves(&silent.case), [1, 1, 3, 0, 1, 0]);
-        assert_eq!(silent.case.not_live[HANDED_AT], 600);
+        opened(&silent, &[(3, H0)]);
+        dark_past_the_grace_alone(&silent, &[HANDED_AT]);
     }
 }
 
@@ -720,7 +741,7 @@ fn control_a_takeover_that_starts_against_a_standing_park_and_refuses_ahead_of_i
     let takes = |attempt: &&hosts::Attempt| (attempt.shard, attempt.host) == (4, host);
     let attempt = silent.report.hosts.takeovers.iter().find(takes);
     let attempt = attempt.expect("the silent park's takeover").clone();
-    assert_eq!(attempt.refused.as_deref(), Some("Holder"));
+    assert_eq!(attempt.commands, ONE_REPORT);
     let unwritten = |consumed: hosts::Consumed| hosts::Consumed {
         wrote: None,
         ..consumed

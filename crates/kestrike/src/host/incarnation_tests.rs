@@ -383,6 +383,7 @@ struct Drive<'d> {
     run: Run,
     /// The holder of the incarnation's inputs, whose volume the open line names.
     holder: Holder,
+    behind: Option<Exit>,
     /// Gives the open writer one whole line of another tag ahead of the incarnation, so the stream holds a
     /// line that is no open beside the open's.
     beside: bool,
@@ -468,6 +469,7 @@ impl Drive<'_> {
             opens_refuse: None,
             run: run(2),
             holder: *inputs().holder(),
+            behind: None,
             beside: false,
             vet: Box::new(admitted),
             clock: Box::new(ZeroClock),
@@ -731,6 +733,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         opens_refuse,
         run: announced,
         holder,
+        behind,
         beside,
         vet,
         clock,
@@ -785,6 +788,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let fixed = inputs();
     let bounds = window.map_or(fixed.bounds(), |window| bounds_with(limits(), window, 0));
     let inputs = Inputs::new(fixed.shard(), holder, bounds, limits(), 4).expect("the inputs");
+    let inputs = behind.map_or(inputs, |exit| inputs.behind(&exit));
     let resolves = world.standby;
     let unbound = move |host| {
         if lookup_unwinds {

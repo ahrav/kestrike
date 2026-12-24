@@ -484,7 +484,8 @@ fn only_a_restart_refused_for_want_of_a_holder_parks_on_a_status_that_carries_it
 }
 
 #[test]
-fn the_successor_of_a_takeover_that_found_nobody_holding_parks_on_its_refusal_and_pages() {
+fn the_successor_of_an_unheld_takeover_parks_at_a_process_start_and_opens_behind_that_takeover_s_exit()
+ {
     const TURNS: usize = 90;
     let holder = Holder {
         host: c_host(),
@@ -495,6 +496,7 @@ fn the_successor_of_a_takeover_that_found_nobody_holding_parks_on_its_refusal_an
         let rows = table.len();
         let mut world = World::fenced();
         world.registry = shared_table(table);
+        world.registry.borrow_mut().rtype = 0;
         let link: &'static Link = Box::leak(Box::default());
         let witness = Revalidated {
             shard: shard(),
@@ -509,10 +511,11 @@ fn the_successor_of_a_takeover_that_found_nobody_holding_parks_on_its_refusal_an
             .ending
             .expect("the refused takeover ends the incarnation");
         assert_eq!(
-            (ending.exit, ending.left),
-            (Exit::Rerun(Rerun::Takeover(Some(committed_c()))), None),
+            (&ending.exit, ending.left),
+            (&Exit::Rerun(Rerun::Takeover(Some(committed_c()))), None),
             "{rows} rows"
         );
+        let behind = Some(ending.exit);
         let record = shard_now(&world.store);
         assert_eq!(
             (record.owner, record.attempts),
@@ -553,6 +556,38 @@ fn the_successor_of_a_takeover_that_found_nobody_holding_parks_on_its_refusal_an
         }
         let page = BTreeMap::from([("hold-no-holder".to_owned(), ("page", 1))]);
         assert_eq!(fired(&turns), page, "{rows} rows");
+
+        let _ = link.status.take();
+        let drive = Drive {
+            holder,
+            behind,
+            run: run(4),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        let ending = ran.ending.expect("the exit's tenure ends at the stop");
+        assert_eq!((&ending.exit, ending.left), (&Exit::Stopped, None));
+        let exited = shard_now(&world.store);
+        assert_eq!((exited.owner, exited.attempts), (c_host(), 6));
+        let Opening::Warm(generation, epoch) = ending.open else {
+            panic!("the open ended {:?}", ending.open);
+        };
+        assert_eq!((generation, epoch.get()), (record.generation, 12));
+        let mut expected = vec![
+            "report", "report", "report", "register", "acquire", "report",
+        ];
+        expected.retain(|command| rows == 0 || *command != "register");
+        let issued = commands(&world.registry);
+        assert_eq!(issued[..expected.len()], expected, "{rows} rows");
+        let part = ran.status.recovery(0);
+        assert_eq!(
+            (part.kind, part.outcome),
+            (
+                Some(RecoveryKind::Restart),
+                Some(RecoveryOutcome::Completed)
+            ),
+            "{rows} rows"
+        );
     }
 }
 

@@ -74,6 +74,7 @@ enum Exit {
     Successor,
     /// The record names A standby and A's takeover runs on the unheld table.
     SuccessorUnheld,
+    SuccessorExits,
     /// The control: D's registration stands through C's acts, as behind an end of D's process with no boot, and D's
     /// restart runs.
     Held,
@@ -215,6 +216,26 @@ pub(super) fn restart_of(
     if let Ok(restarted) = &restarted {
         world.fence(restarted);
     }
+    (restarted, card.log)
+}
+
+fn exit_of(world: &World, host: Host) -> (Result<Restarted, String>, Vec<&'static str>) {
+    let (mut card, local) = world.host(host);
+    fence_ahead(&world.records, world.shard, host);
+    let path = takeover_of(&world.records, host);
+    let refused = path
+        .run(&mut store_client(&world.records), &local, &mut card)
+        .expect_err("premise: nobody holds");
+    assert_eq!(card.log.join(" "), REPORT_ONLY, "the takeover's commands");
+    let crate::failover::takeover::Next::Restart(restart) = path.next(&refused) else {
+        panic!("premise: the takeover's write committed: {refused:?}");
+    };
+    let (mut card, local) = world.host(host);
+    let restarted = restart.run(&mut store_client(&world.records), &local, &mut card);
+    if let Ok(restarted) = &restarted {
+        world.fence(restarted);
+    }
+    let restarted = restarted.map_err(|refused| format!("{refused:?}"));
     (restarted, card.log)
 }
 
@@ -616,7 +637,10 @@ pub(super) fn rule_of<T>(judged: Result<T, Verdict>) -> Result<T, String> {
 }
 
 fn run(row: Row) -> Shown {
-    let third = matches!(row.exit, Exit::Successor | Exit::SuccessorUnheld);
+    let third = matches!(
+        row.exit,
+        Exit::Successor | Exit::SuccessorUnheld | Exit::SuccessorExits
+    );
     let mut world = World::new(4, false);
     if let Some(strategy) = row.moving {
         world.set_moving_clock(strategy);
@@ -713,8 +737,12 @@ fn run(row: Row) -> Shown {
                 &world.records,
                 Some(restart_tests::host()),
             );
-            let (taken, log) = world.takeover(restart_tests::host());
-            (taken.map_err(|refused| format!("{refused:?}")), log)
+            if row.exit == Exit::SuccessorExits {
+                exit_of(&world, restart_tests::host())
+            } else {
+                let (taken, log) = world.takeover(restart_tests::host());
+                (taken.map_err(|refused| format!("{refused:?}")), log)
+            }
         } else {
             let host = if third {
                 restart_tests::host()
@@ -1456,6 +1484,35 @@ fn a_takeover_by_a_third_host_reads_no_block_of_the_interval_as_the_restart_read
             "start ready host report register preempt report"
         ),
         "A registers, preempts D and serves what D's restart serves: {name}"
+    );
+}
+
+#[test]
+fn the_exit_of_a_third_host_s_takeover_serves_what_d_served_where_c_s_commands_land_and_where_none_do()
+ {
+    const EXITED: &str = "start ready host report register acquire report";
+    let exit = Exit::SuccessorExits;
+    let (name, landed) = serves_what_d_served_behind_a_fill_and_a_held_removal(exit);
+    assert_eq!(landed.logs[0], EXITED, "A's restart acquires: {name}");
+    assert_eq!(
+        landed.ownership,
+        Err(DEPOSED.to_string()),
+        "C's commands land behind its mark, against the exit's premise: {name}"
+    );
+    let row = Row {
+        exit,
+        detached: true,
+        ..Row::of(&[F9, Act::Drop(1)])
+    };
+    let (name, detached) = seen(row);
+    assert!(detached.writes > 0, "C's write reaches the device: {name}");
+    assert_eq!(detached.changed, (0, 0, 0), "none of them lands: {name}");
+    assert_eq!(detached.ownership, Ok(()), "the premise holds: {name}");
+    assert_eq!(detached.logs, landed.logs, "{name}");
+    assert_eq!(
+        (moved(&name, &detached), &detached.history),
+        ((Vec::new(), Vec::new()), &Ok(4)),
+        "the exit serves what D served: {name}"
     );
 }
 
