@@ -778,7 +778,8 @@ statements, and what does not:
   has a second form, made in the first form's place: one `DescribeVolumes` request over HTTPS to the provider's
   query interface in `{region}`, with the server's certificate and host name verified, for the one volume
   `{volume_id}`, under `{ec2_read_role}`. The reply is read as that interface sent it: its HTTP status and its XML
-  document.
+  document. For a bind of kind `hdd` of an EBS volume the read has no second form: where the operator holds no
+  profile `{ec2_read_profile}`, the read is not made, as the Deviation states.
 - **Expected invariant:** the read prints one line: `io2`, a tab and `True`. The block prints one controller name,
   one namespace name, one PCI address and a driver link that ends in `/nvme`, then one line for the namespace, one
   for each of its partitions and one for each of the two character devices, each with its kind and its device
@@ -811,7 +812,8 @@ statements, and what does not:
   stands for the first form's one line, here and wherever this runbook names what step 1's read printed. Every
   other outcome of the second form, a reply that misses an expectation, an error and no reply among them, stands
   for a line that is not printed, so the Timeout's sentence and the Deviation hold for the second form as they
-  stand.
+  stand. For a bind of kind `hdd` of an EBS volume no reply of the second form stands for that kind's line,
+  whatever the reply holds.
 - **Timeout:** none; the two blocks' reads return at once, and each request of the metadata read ends at 6 seconds.
   No wait stands in for the line of the volume's read: while that line is not printed, the Deviation holds.
 - **Deviation:** the read printed anything but that one line (another type, `False`, an error line, an empty reply)
