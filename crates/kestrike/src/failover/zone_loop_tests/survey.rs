@@ -5234,6 +5234,56 @@ fn a_census_entry_host_at_the_unhealthy_count_fails_for_its_slot_and_gets_no_cap
 }
 
 #[test]
+fn a_host_whose_report_states_a_refused_local_check_takes_no_reservation_and_fails_for_its_slot() {
+    use crate::failover::report::{RecordedRole, Recovery};
+    let stated = |shard: u32, volume: VolumeId| VolumeEntry {
+        role: Some(RecordedRole::Unrecorded),
+        tenure: None,
+        recovery: Recovery::LOCAL_REFUSED,
+        ..wait_entry(shard, volume)
+    };
+    assert!(stated(1, volume(1)).local_refused());
+    let planned = |alone: bool, slotted: bool, entries: Vec<VolumeEntry>| {
+        let mut scene = live_on_12(1, Gauge::known(0, 4), entries);
+        if !alone {
+            scene.listing.hosts = hosts();
+        }
+        if slotted {
+            scene.census = census_of(&[(scene.shards[0].record, 12)]);
+        }
+        scene.plan()
+    };
+    let none = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
+    let designate = |plan: &Plan| {
+        let named =
+            |step: &Step| matches!(step, Step::Designate { host: named, .. } if *named == host(12));
+        plan.steps.iter().any(named)
+    };
+    for slotted in [false, true] {
+        let elsewhere = [
+            vec![],
+            vec![stated(1, volume(9))],
+            vec![stated(2, volume(1))],
+        ];
+        for entries in elsewhere {
+            let plan = planned(false, slotted, entries);
+            let taken = match slotted {
+                true => designate(&plan),
+                false => reserves(&plan) == [(1, 12)],
+            };
+            assert!(taken, "census entry {slotted}: {:?}", plan.steps);
+        }
+        let beside = planned(false, slotted, vec![stated(1, volume(1))]);
+        let [(1, other)] = reserves(&beside)[..] else {
+            panic!("census entry {slotted}: {:?}", beside.steps);
+        };
+        assert!(other != 12 && !designate(&beside), "census entry {slotted}");
+        let alone = planned(true, slotted, vec![stated(1, volume(1))]);
+        assert_eq!((&alone.steps[..], state_of(&alone, 1)), (&[][..], none));
+    }
+}
+
+#[test]
 fn a_named_standby_whose_pair_is_unenrolled_keeps_its_enrollment_at_the_unhealthy_count() {
     let at_count = |scene: &Scene, count: u32| {
         let mut observation = scene.observation();

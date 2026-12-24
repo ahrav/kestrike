@@ -235,7 +235,7 @@ use crate::failover::zone_loop::observe::{
 };
 use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
-    next_generation, pending, unissuable,
+    next_generation, pending, refuses, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Owed, Rejected, Replaced};
 use crate::failover::zone_loop::silent::UNHEALTHY_REPORTS;
@@ -852,18 +852,17 @@ impl Tick<'_> {
     /// The loss evidence a reservation or a release of `shard`'s census entry takes for `host`: the host reads
     /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`),
     /// the survey read it as the shard's silent standby (SILENT-STANDBY), it stands at the unhealthy count while the
-    /// record names another standby or none, or this call ended its attach of the shard's active volume.
+    /// record names another standby or none, its held report states a refused check of its host-local record for
+    /// the shard (`plan::refuses`), or this call ended its attach of the shard's active volume.
     fn lost(&self, shard: Shard, host: Host) -> bool {
         let held = records(self.view, shard);
         let yields = held.is_some_and(|held| drained(self.view, held, host));
         let named = held.is_some_and(|held| held.record.standby == Some(host));
         let silent = named && self.silent.contains(&shard);
         let unhealthy = !named && unhealthy(self.view, host);
-        lost(self.view, host)
-            || yields
-            || silent
-            || unhealthy
-            || self.ended.contains(&(shard, host))
+        let refuses = held.is_some_and(|held| refuses(report(self.view, host), &held.record));
+        let failed = yields || silent || unhealthy || refuses;
+        lost(self.view, host) || failed || self.ended.contains(&(shard, host))
     }
 }
 

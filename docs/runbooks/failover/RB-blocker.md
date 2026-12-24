@@ -2138,15 +2138,16 @@ A waiting standby runs the takeover's check of its host-local record once in eac
 `host/recover.rs` calls `bound` of `failover/restart.rs`, the takeover's second step). From the third view period
 in a row whose check refuses, its entry reads `entries.role` `unrecorded` beside `entries.recovery.kind`
 `takeover`, `entries.recovery.outcome` `refused`, `entries.recovery.check` `local` and `entries.recovery.next`
-`stop`, with `entries.tenure` null. The zone loop reads that entry as no wait entry. Beside an owner whose host
-reads live and whose report does not read `health` `unhealthy`, it reads the standby silent at the bound of the
-`standby-silent` row ([RB-route-standby-capacity](RB-route-standby-capacity.md)) and, where another host passes
-its candidate rules, names another standby, with no act of a person. Where the owner's host is lost or its report
-reads unhealthy the loop counts no silence, each nomination of that standby is refused at its local check, and the
-shard has no owner: read it by the ownership guide ([RB-route-ownership](RB-route-ownership.md)) and escalate to
-`{escalation_owner}` with the entry. The host keeps its attach of the volume and its enrolled pair. While its record
-refuses it stays a candidate of a start that displaces no named standby, so the plan can name it again there, and
-the loop then replaces it again at that bound.
+`stop`, with `entries.tenure` null. The zone loop reads that entry as the host's statement that its takeover will
+refuse. Beside an owner whose host reads live, whatever the owner's report reads of `health`, it reads the standby
+silent on the survey that accepts the report, as the `standby-silent` row states
+([RB-route-standby-capacity](RB-route-standby-capacity.md)), and, where another host passes its candidate rules,
+names another standby, with no act of a person. Where the owner's host reads lost, unknown or in conflict the loop
+reads no standby silent, each nomination of that standby is refused at its local check, and the shard has no
+owner while its row reads `Protected` and no alarm of its own fires: read it by the ownership guide
+([RB-route-ownership](RB-route-ownership.md)) and escalate to `{escalation_owner}` with the entry. The host keeps
+its attach of the volume and its enrolled pair. While its report states the refusal the plan gives it no
+reservation and no designation for that shard, and a census entry that names it goes to another host.
 
 Repairing a host-local record: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the entry. The
 reason is the code's: it holds no act for it. One function writes the record, inside an enrollment

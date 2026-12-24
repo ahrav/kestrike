@@ -58,9 +58,10 @@ another standby. For a standby with no wait entry the loop counts no silence whi
 `health` `unhealthy` (`ZoneLoop::silent` in `failover/zone_loop/silent.rs`), and the host of a held owner seals that
 reading while its synced record names the standby (HOST-HEALTH in `host/agent.rs`), so a held owner's row reads as
 it does beside a waiting standby, with `RestartHeld` where its restart holds. For a standby whose host reads
-`health` `unhealthy` on its last three accepted reports the loop makes the reading whatever the owner's report
-reads, so the row of a held owner then carries `StandbySilent` in place of `RestartHeld` for as long as that count
-stands. The blocker of the successor's enrollment stays
+`health` `unhealthy` on its last three accepted reports, or whose last report states a refused check of its
+host-local record for the shard, the loop makes the reading whatever the owner's report reads, so the row of a held
+owner then carries `StandbySilent` in place of `RestartHeld` for as long as that ground stands. The blocker of the
+successor's enrollment stays
 behind `StandbySilent`, as the `DeviceFailureHold` of the host that holds the census slot does, and the row's
 `host` names that host. The row reads `Enrolling` where the plan names a host for the
 shard's census slot and `StandbySilent` where it names none. `StandbyUnhealthy` is that last row for the loop's
@@ -150,8 +151,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   later batch, a device-failure hold shows as [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold) reads
   it. For a standby with no wait entry the loop counts no silence while the owner's report reads `health`
   `unhealthy`, which a held owner's host seals, so this read finds a hold only in a report whose health reading
-  has yet to follow its entry. For a standby whose host stands at three unhealthy reports the loop makes the
-  reading beside an unhealthy owner as well, so this read finds each hold of the row's owner. In each
+  has yet to follow its entry. For a standby whose host stands at three unhealthy reports, or whose report states
+  a refused check of its host-local record, the loop makes the reading beside an unhealthy owner as well, so this
+  read finds each hold of the row's owner. In each
   repetition read as well the last report of the row's `host`, where the row prints one, for a device-failure
   hold on the shard's active volume: that host holds the census slot of the standby's successor. For the
   checkpoint, read that the record names one: a serving owner publishes a new checkpoint with each capture, so a

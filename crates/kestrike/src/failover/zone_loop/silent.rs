@@ -32,6 +32,7 @@ use crate::failover::report::Health;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::Observation;
+use crate::failover::zone_loop::plan::refuses;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
 
@@ -140,7 +141,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (run.standby, run.volume, run.enrolled) == (standby, volume, enrolled)
             });
             let live = |host: Host| verdict(host) == Some(HostEvidence::Live);
-            let yields = self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS;
+            let stated = seen(standby).and_then(|seen| seen.report.as_deref());
+            let yields = self.reports.unhealthy(standby) >= UNHEALTHY_REPORTS
+                || refuses(stated, &records.record);
             if yields && live(holder) && live(standby) {
                 silent.insert(held.shard);
             }

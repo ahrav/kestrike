@@ -6,6 +6,7 @@ use crate::failover::zone_loop::status::{Blocker, ShardState};
 use super::actuate::{Cell, census_of, shard, take_over};
 use super::config::config_of;
 use super::survey::state_of;
+use super::units::slot_host;
 
 const PROTECTED: (ShardState, Option<Blocker>) = (ShardState::Protected, None);
 
@@ -581,14 +582,6 @@ fn a_standby_whose_wait_seals_the_entry_of_a_refused_local_check_is_succeeded_an
     let record = cell.shard(1);
     let refusing = record.standby.unwrap();
     cell.fixture.refusing.insert((refusing.get(), 1));
-    for at in 0..10 {
-        let (survey, named, slot) = tick(&mut cell);
-        assert_eq!(state_of(survey.plan(), 1), PROTECTED, "tick {at}");
-        assert_eq!(
-            (kinds(&survey), named, slot),
-            (vec![], Some(refusing), Some(refusing))
-        );
-    }
     let (survey, named, _) = tick(&mut cell);
     let [("reserve", successor)] = kinds(&survey)[..] else {
         panic!("{:?}", survey.plan().steps)
@@ -614,4 +607,53 @@ fn a_standby_whose_wait_seals_the_entry_of_a_refused_local_check_is_succeeded_an
         tick(&mut twin);
     }
     assert_eq!(take_over(&twin, 1), sound);
+}
+
+#[test]
+fn a_standby_that_states_its_refusal_beside_a_live_owner_that_reads_unhealthy_is_succeeded() {
+    let mut cell = designated(6);
+    let record = cell.shard(1);
+    let refusing = record.standby.unwrap();
+    cell.fixture.refusing.insert((refusing.get(), 1));
+    let unhealthy = crate::failover::report::Health::Unhealthy;
+    cell.fixture.health.insert(record.owner.get(), unhealthy);
+    let (survey, named, _) = tick(&mut cell);
+    let [("reserve", successor)] = kinds(&survey)[..] else {
+        panic!("{:?}", survey.plan().steps)
+    };
+    assert!(successor != refusing && successor != record.owner);
+    let (state, blocker) = state_of(survey.plan(), 1);
+    assert!(matches!(state, ShardState::Enrolling { .. }), "{state:?}");
+    assert_eq!((blocker, named), (NAMES_SILENT, Some(refusing)));
+    cell.run_until(4, |cell| cell.shard(1).standby == Some(successor));
+}
+
+#[test]
+fn a_census_entry_s_host_that_states_a_refused_local_check_loses_its_slot_to_a_host_that_waits() {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(40, |cell| slot_host(cell, 1).is_some());
+    let entry = slot_host(&cell, 1).unwrap();
+    cell.fixture.refusing.insert((entry.get(), 1));
+    cell.run_until(20, Cell::designated);
+    let standby = cell.shard(1).standby;
+    assert_eq!(standby, slot_host(&cell, 1));
+    assert_ne!(standby, Some(entry));
+    assert!(cell.volume(1).enrolled(entry).is_some());
+}
+
+#[test]
+fn a_standby_that_states_its_refusal_behind_a_lost_owner_keeps_its_role_and_the_row_reads_protected()
+ {
+    let mut cell = designated(6);
+    let record = cell.shard(1);
+    let refusing = record.standby.unwrap();
+    cell.fixture.refusing.insert((refusing.get(), 1));
+    cell.lose(record.owner.get());
+    for at in 0..30 {
+        let (survey, named, slot) = tick(&mut cell);
+        assert_eq!(state_of(survey.plan(), 1), PROTECTED, "tick {at}");
+        let held = (kinds(&survey), named, slot);
+        assert_eq!(held, (vec![], Some(refusing), Some(refusing)), "tick {at}");
+    }
 }

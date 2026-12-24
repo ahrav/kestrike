@@ -817,6 +817,17 @@ pub(super) fn drained(view: &ZoneView, records: &ShardRecords, host: Host) -> bo
     retiring(view, host) && (volume.live(host).is_none() || unended)
 }
 
+/// Whether `report` holds, for `record`'s shard and active volume, the entry of a waiting process whose check of its
+/// host-local record refuses (`VolumeEntry::local_refused`). `Zone::waits`, `Zone::slot_failed`, the reservation's
+/// loss evidence (`Tick::lost` in `zone_loop::actuate`) and the silent reading (`ZoneLoop::silent`) read this one
+/// rule.
+pub(super) fn refuses(report: Option<&HostReport>, record: &ShardRecord) -> bool {
+    let stated = |entry: &VolumeEntry| {
+        (entry.shard, entry.volume) == (record.shard, record.active) && entry.local_refused()
+    };
+    report.is_some_and(|report| report.entries.iter().any(stated))
+}
+
 /// `items` as a list that takes one allocation, of `bound` entries, at its first item, and none for no item.
 /// `bound` is the count the caller expects `items` to stay within; past it the list grows as any list does. A list
 /// collected from a filter starts at four entries and doubles: a reallocation at the fifth, ninth and seventeenth
@@ -1156,6 +1167,9 @@ impl<'a> Zone<'a> {
     /// `waits` returns whether `host` may take the shard's standby role.
     fn waits(&self, records: &ShardRecords, host: Host) -> bool {
         let record = &records.record;
+        if self.refuses(records, host) {
+            return false;
+        }
         let wait = |entry: &VolumeEntry| {
             waits(entry) && (entry.shard, entry.volume) == (record.shard, record.active)
         };
@@ -1178,6 +1192,11 @@ impl<'a> Zone<'a> {
         (self.hosts.get(&host)).is_some_and(|view| view.unhealthy >= UNHEALTHY_REPORTS)
     }
 
+    fn refuses(&self, records: &ShardRecords, host: Host) -> bool {
+        let report = (self.hosts.get(&host)).and_then(|view| view.report.as_deref());
+        refuses(report, &records.record)
+    }
+
     fn name_silent(&self, plan: &mut ShardPlan, standby: Host) {
         plan.name_silent();
         if plan.state == ShardState::StandbySilent && self.unhealthy(standby) {
@@ -1197,13 +1216,15 @@ impl<'a> Zone<'a> {
 
     /// Whether `host` has failed for the census slot of `records`' shard: it reads `Lost`, its own entries close its
     /// attach of the active volume, it yields the slot under DRAIN-YIELDS (`drained`), it is the shard's silent
-    /// standby (SILENT-STANDBY), or it stands at the unhealthy count while the record names another standby or none.
+    /// standby (SILENT-STANDBY), it stands at the unhealthy count while the record names another standby or none, or
+    /// its held report states a refused check of its host-local record for the shard (`refuses`).
     fn slot_failed(&self, records: &ShardRecords, host: Host) -> bool {
         self.lost(host)
             || standbys::own_entry_closed(&records.active, host)
             || drained(self.view, records, host)
             || self.silent(records) == Some(host)
             || (records.record.standby != Some(host) && self.unhealthy(host))
+            || self.refuses(records, host)
     }
 
     /// What the shard's census slot reads of the in-flight units of `enroll_inflight_max`, with the slot: `None`
