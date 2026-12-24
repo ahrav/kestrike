@@ -274,7 +274,7 @@ pub(crate) fn checked(word: u64) -> u64 {
 
 #[cold]
 #[inline(never)]
-fn malformed(word: u64) -> ! {
+pub(crate) fn malformed(word: u64) -> ! {
     if word & RESERVED != 0 {
         panic!("a slot word with a reserved bit set");
     }
