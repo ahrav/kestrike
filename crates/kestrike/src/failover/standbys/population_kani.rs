@@ -737,6 +737,7 @@ mod verification {
             captures: Captures {
                 refused: None,
                 abandoned: None,
+                side_list: false,
             },
             exit: None,
             pressure: Pressure {

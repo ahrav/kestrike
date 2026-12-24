@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` reads; `{oncall}` and `{approver}` change the cap. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3) |
 | Execution ownership | `{oncall}` executes. |
-| Verification | By the branch taken. A cap raise (step 3): `census-refused-full` and `census-cap-below-shards` stop; the shard rows move from `NoCandidate` with `CensusFull` to `Enrolling` or `Protected`, or to another blocker that the full census had masked, which is that blocker's reading and no failure of the raise. The plan names two kinds of blocker once the census no longer stops the shard. The enrollment names one of its own: `Placement`, `Headroom`, `DeviceFailureHold`, `PerHostCap`, `AttachClosed`, `ControlPlaneUnavailable` or `NoEligibleHost` (`Zone::enroll` and `Zone::choose` in `failover/zone_loop/plan.rs`). Each goes to its own procedure: `AttachClosed` to [RB-attach-slots](RB-attach-slots.md), `DeviceFailureHold` to [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold), `ControlPlaneUnavailable` to [RB-control-plane](RB-control-plane.md), and every other one is an observation, recorded as the `no-standby-past-target` row of the standby-capacity guide reads it ([RB-route-standby-capacity](RB-route-standby-capacity.md)). A row that reads `Enrolling` with no blocker of the enrollment's own, or `Protected`, can show the shard's host-side blocker, which `CensusFull` stood ahead of: `RestartHeld`, `RecordedHolderHold`, `DeviceFailureHold` or `SelfSuspect` (`Zone::assess` and `Zone::host_side`). None of the four is an observation: `RestartHeld` goes to [RB-unknown-write](RB-unknown-write.md), `DeviceFailureHold` to RB-hold-device as above, and `RecordedHolderHold` and `SelfSuspect` each to the procedure step 3's Deviation opens for it. A `Protected` row whose owner reads lost while its named standby is short of a quorum reads that standby's `SelfSuspect` or else `QuorumUnreachable` in place of the host-side blocker (`Zone::protected_blocker`); `QuorumUnreachable` is no observation either and goes to the procedure step 3's Deviation opens for it. A cap kept below the shard count by choice (step 4): the recorded decision, `cap_below` reading non-null and `census-cap-below-shards` still firing, and each shard past the cap reading a named state with its owner entry passing step 2's serving check unless its need is fresh. |
+| Verification | By the branch taken. A cap raise (step 3): `census-refused-full` and `census-cap-below-shards` stop; the shard rows move from `NoCandidate` with `CensusFull` to `Enrolling` or `Protected`, or to another blocker that the full census had masked, which is that blocker's reading and no failure of the raise. The plan names two kinds of blocker once the census no longer stops the shard. The enrollment names one of its own: `Placement`, `Headroom`, `DeviceFailureHold`, `PerHostCap`, `AttachClosed`, `ControlPlaneUnavailable` or `NoEligibleHost` (`Zone::enroll` and `Zone::choose` in `failover/zone_loop/plan.rs`). Each goes to its own procedure: `AttachClosed` to [RB-attach-slots](RB-attach-slots.md), `DeviceFailureHold` to [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold), `ControlPlaneUnavailable` to [RB-control-plane](RB-control-plane.md), and every other one is an observation, recorded as the `no-standby-past-target` row of the standby-capacity guide reads it ([RB-route-standby-capacity](RB-route-standby-capacity.md)). A row that reads `Enrolling` with no blocker of the enrollment's own, or `Protected`, can show the shard's host-side blocker, which `CensusFull` stood ahead of: `RestartHeld`, `RecordedHolderHold`, `DeviceFailureHold` or `SelfSuspect` (`Zone::assess` and `Zone::host_side`). None of the four is an observation: `RestartHeld` goes to [RB-unknown-write](RB-unknown-write.md), `DeviceFailureHold` to RB-hold-device as above, and `RecordedHolderHold` and `SelfSuspect` each to the procedure step 3's Deviation opens for it. A `Protected` row whose owner reads lost while its named standby is short of a quorum reads that standby's `SelfSuspect` or else `QuorumUnreachable` in place of the host-side blocker (`Zone::protected_blocker`); `QuorumUnreachable` is no observation either and goes to the procedure step 3's Deviation opens for it. A cap kept below the shard count by choice (step 4): the recorded decision, `cap_below` reading non-null, which shows that the cap still stands below the shard count and shows no firing of `census-cap-below-shards`, and each shard past the cap reading a named state with its owner entry passing step 2's serving check unless its need is fresh. |
 | Escalation | `{escalation_owner}` |
 | Entry points | `census-refused-full`, `census-cap-below-shards`, `census-near-cap` (ticket). |
 | Evidence | `status.json` before and after, the configuration versions, in `{evidence_store}`. |
@@ -289,13 +289,30 @@
   does not show it, since the file stays after the service stops. The directory on disk is the one the loop
   admitted: under `{directory_lock}`, held until the first document after the restart, the latest `status.json`
   comes from a tick whose `observed_at_us` is later than the last modification of `{directory_file}`, its
-  `directory_version` is non-null and equals the file's `version`, and no shard reads `Unobserved` with source
-  `Succession` or `Directory`. The version comparison binds the document to the file. Without it the two other
+  `directory_version` is non-null and equals the file's `version`, `{directory_file}` is the path that the
+  running unit loaded, and no shard reads `Unobserved` with source
+  `Succession` or `Directory`. Hold the times as counts of whole seconds since the Unix epoch, which read the
+  same in every time zone. `observed_at_us` counts microseconds since that epoch, and
+  `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a document's `tick`, its whole seconds
+  and its time in UTC, a line each. Take those lines from the read of the document that gives the proof's
+  other parts, since a second read can meet a later tick's document. `stat -c '%F %Y' -- {directory_file}` and
+  `stat -L -c %Y -- {directory_file}` print the last modification of the name and of the file it resolves
+  to. The tick is later only where its whole seconds read above both counts. The three counts are readings
+  of one clock, the wall clock of `{reconciler_host}`, where that host's kernel stamped each file time at a
+  write: a time that a tool set or a file server stamped is no such reading and shows no order. Record each
+  count with its time in UTC, which `date -u -d @<seconds>` prints for a count of `stat`. The version
+  comparison binds the document to the file. Without it the two other
   checks pass on a file written before a tick and renamed into place after it, since a rename keeps the write's
   modification time and that tick read the file it replaced, and on the document of a run that has admitted no
   directory, which prints a null `directory_version` and no shard row. A restart starts the directory succession
   chain again from the file on disk ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a
-  file the running loop refuses.
+  file the running loop refuses. The path is shown where `{directory_file}` is the `directory` that `{config}`
+  names and `{config}` has not changed since the unit's start, by the comparison that
+  [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
+  makes: each tick rereads the directory file at the path that the unit loaded at its start
+  ([the reconciler guide](../../agents/reconciler.md#commands)), and `status.json` prints no path. Where
+  `{config}` changed since
+  the start, or the change cannot be read, stop.
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
@@ -358,10 +375,24 @@
 - **Timeout:** two ticks after the restart.
 - **Deviation:** the unit is inactive or failed before the restart: do not restart it here; a `restart` starts a
   stopped unit, and [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it may start.
-  The directory proof fails: stop. Where `directory_version` reads null, or a shard reads `Unobserved` with source
-  `Succession` or `Directory`, the tick refused the file: follow the rule of
-  [editing the directory file](README.md#editing-the-directory-file) for a refused file first. Where the document
-  is older than the file's last modification, or reads another `directory_version` than the file's `version`, the
+  The directory proof fails: stop. Every stop of this step ahead of the restart resumes the deploy dispatch
+  from the stop that this step set. With `{directory_lock}` held, and behind a rename of the file where the
+  operator made one, read `date -u +%s` on `{reconciler_host}` first, and hold the document's whole seconds
+  against that reading and against the two counts that the target proof takes from `stat`. Where the
+  document's whole seconds read at or below one of the three, it says nothing of the file on disk, whatever its
+  `directory_version` and its shard rows read: change nothing, and read the proof again on the next tick's
+  document. A refusal is one of this file only on a document whose whole seconds read above that reading and
+  above both counts, since no rename follows the reading under the lock and the loop takes a tick's time ahead
+  of its read of the file. Where such a document reads `directory_version` null, or a shard
+  `Unobserved` with source `Succession` or `Directory`, read the journal's line for that tick, which names
+  the cause, since the document reads the same for a file that the loop could not read: where the line names
+  a failed read, or cannot be read, keep the file as it is and escalate to `{escalation_owner}`, and follow
+  the rule of
+  [editing the directory file](README.md#editing-the-directory-file) for a refused file only where it names a
+  check that this file failed. The wait for a later document ends behind two ticks: then release
+  `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the counts and the last
+  document. Where a document
+  later than the reading and both counts reads another `directory_version` than the file's `version`, the
   next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
   value failed a check; restore the previous file and start. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
@@ -390,8 +421,11 @@
 - **Effect:** READ-ONLY
 - **Precondition:** the owner keeps a cap below the shard count.
 - **Target proof:** `cap_below` in the document, which reads non-null and names the cap and the shard count.
-- **Action:** record the decision; `census-cap-below-shards` keeps firing while it holds, and `census-near-cap`
-  fires once the census reaches 90 % of the cap.
+- **Action:** record the decision. The row `census-cap-below-shards` fires once, at the first status whose
+  `zones.flags.cap-below` reads true, and fires no second time while each later status reads it true, so the one
+  firing stands for as long as the cap stays below the shard count; the row fires again once a status has ended
+  the firing, as one that reads the flag false does (`run` of the reference evaluator in
+  `failover/report/alarm_tests/mod.rs`). `census-near-cap` fires once the census reaches 90 % of the cap.
 - **Expected invariant:** the shards past the cap run without a standby, in a named state.
 - **Timeout:** none.
 - **Deviation:** none.
