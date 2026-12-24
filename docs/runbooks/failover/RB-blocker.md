@@ -956,9 +956,9 @@ which has four sources (`stage_warm` in `storage/volume/warm.rs`):
 - The shard record names a suffix longer than this build's delta region, and the replay lists the region's end
   unread, whether or not a device read failed
   ([a volume whose stored format this build refuses](#a-volume-whose-stored-format-this-build-refuses)). The load
-  records the cause `Saved`, so where every unit and block inside the region was read the cold fallback drops the
-  checkpoint and the next incarnation opens cold
-  ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)).
+  records the cause `Saved`, so where every unit and block inside the region was read and the other conditions of
+  [the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) stand, the fallback drops the checkpoint
+  and the next incarnation opens cold. A spent record is one of the holds that section names.
 
 Step K1 tells the last from the others. For the first three the bring-up holds with the checkpoint named, the row
 `load-refused` fires, and the fallback drops nothing: its verdict reads `Hold(Cause)`, or `Hold(Unread)` beside a
