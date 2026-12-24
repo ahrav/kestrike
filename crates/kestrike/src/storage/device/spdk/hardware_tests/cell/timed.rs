@@ -392,7 +392,7 @@ pub(crate) fn counted<O: Ops>(
         }
         at = unspent(ranked(settled?, unfilled)?, barren)?;
         if O::COMPOSED {
-            let from = timely(now()?)?;
+            let from = unspent(timely(now()?)?, barren)?;
             ops.maintain();
             at = unspent(timely(now()?)?, barren)?;
             let span = at.saturating_sub(from);
