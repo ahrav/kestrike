@@ -17,6 +17,7 @@
 //! caller; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
 //! [`judge_rows`] read a crate's manifest under the supplied root. Each other function computes its
 //! result from its arguments alone.
+//! `check` uses the local date to evaluate policy gaps.
 
 mod catalog_form;
 mod check;

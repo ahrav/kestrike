@@ -156,7 +156,7 @@ use super::pending::{
 use super::prefetch::hint;
 use super::probe::{self, Event, Primitive};
 use super::recovery::{NO_RECORD, epoch_of, reusable};
-use super::reserve::{return_extent, return_last};
+use super::reserve::{Returned, return_extent, return_last};
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
 use super::word::{self, ABANDONED, ANCHORED, EVICTED, LINKED, RESERVED, RETIRED, STATE};
@@ -270,7 +270,8 @@ pub struct ServiceReport {
     /// that returned one has more work.
     pub partial: usize,
     /// Bytes of the full charged extents (header, payload and padding)
-    /// the returns gave back to the allocator.
+    /// the returns gave back to the allocator's free set. An extent the
+    /// hold set takes after a failed write is returned and adds no byte.
     pub reclaimed_bytes: usize,
     /// Flagged slots left in place because a read right, a fill's write
     /// right or the anchor is still outstanding; they stay flagged for a
@@ -539,7 +540,7 @@ impl<P: Platform> Storage<P> {
             access.release();
             return Ok(ReturnOutcome::Retired);
         }
-        let (_, visits) = return_extent(&mut tables, pool, slot, from);
+        let visits = return_extent(&mut tables, pool, slot, from).visits;
         access.release();
         debug_assert!(visits <= work, "a return past its return work");
         // The preflight covered `work`, so the capped debit always succeeds.
@@ -1318,7 +1319,7 @@ impl Walk<'_, '_> {
                 {
                     probe::event(Event::Detached { slot });
                 }
-                tally.reclaimed_bytes += extent.units as usize * IO_UNIT;
+                tally.reclaimed_bytes += extent.freed as usize * IO_UNIT;
                 tally.fund_return(extent.visits, work);
                 tally.partial += 1;
                 probe::event(Event::ExtentReturn {
@@ -1330,10 +1331,10 @@ impl Walk<'_, '_> {
                 return;
             }
             self.tables.journal().release(slot);
-            let (entries, units, visits) = service_slot(self.tables, pool, slot, sighted, from);
+            let (entries, returned) = service_slot(self.tables, pool, slot, sighted, from);
             self.released += entries;
-            tally.reclaimed_bytes += units as usize * IO_UNIT;
-            tally.fund_return(visits, work);
+            tally.reclaimed_bytes += returned.freed as usize * IO_UNIT;
+            tally.fund_return(returned.visits, work);
             tally.serviced += 1;
             return;
         }
@@ -1739,7 +1740,7 @@ pub(crate) fn park_marked(pool: &Pool, slot: usize, incarnation: u32, marks: u64
 
 /// Discharges one flagged slot, owned in phase `from`, as a deferred
 /// return, and returns how many pending-mark entries to release and the
-/// units returned and the visits the return counted. The caller found the
+/// units that rejoined the free set and the visits the return counted. The caller found the
 /// word's count zero. A retired record is its own proof: only its owner's
 /// drop under the gate retires it and sets the retired bit; its obligation
 /// moved into the ledger when it retired, so no counter entry goes with it.
@@ -1755,14 +1756,14 @@ fn service_slot(
     slot: usize,
     sighted: u64,
     from: HeldPhase,
-) -> (usize, u32, usize) {
+) -> (usize, Returned) {
     let parked = sighted & RETIRED == 0;
     debug_assert!(parked || from == HeldPhase::Retired);
     // The return's one read-modify-write of the word.
     probe::note(Primitive::Rmw);
-    let (units, visits) = return_extent(tables, pool, slot, from);
+    let returned = return_extent(tables, pool, slot, from);
     probe::event(Event::Return { slot });
-    (usize::from(parked), units, visits)
+    (usize::from(parked), returned)
 }
 
 #[cfg(test)]
