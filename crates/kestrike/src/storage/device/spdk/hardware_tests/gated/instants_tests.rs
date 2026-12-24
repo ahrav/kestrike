@@ -1055,6 +1055,22 @@ fn a_tenure_behind_an_earlier_start_states_the_ranges_of_a_hold_s_record_and_non
         "a hold's ranges are the later tenure's: {stated:?}"
     );
     assert!(reuse.covered <= reuse.ranges, "{stated:?}");
+    // Start 3's record under the word of a pass instant, with no ask's number and the same range. The case
+    // writes it by its own hand, since no watch names a range beside a pass word. Its owner served on behind
+    // that record, so the watch of start 4 takes no range from it.
+    let mut passing = stated;
+    passing.instant = Instant::WalkDone.word().to_owned();
+    (passing.ask, passing.reuse, passing.ranges) = (None, None, vec![[4096, 8192]]);
+    publish(3, &passing);
+    let (fourth, stated) = behind(&setup, &mut rig, &mut doubled, 4);
+    assert_ne!(fourth.open, Opened::Refused, "{fourth:?}");
+    let stated = stated.unwrap_or_else(|why| panic!("{why}: {fourth:?}"));
+    let reuse = stated.reuse.expect("a tenure behind an earlier start");
+    assert_eq!(
+        (reuse.earlier, reuse.ranges),
+        (3, 0),
+        "the ranges of a pass instant's hold are none of the later tenure's: {stated:?}"
+    );
 }
 
 #[test]

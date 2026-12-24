@@ -1068,7 +1068,7 @@ impl Watch {
                 if !record.as_ref().is_none_or(shaped) {
                     return Err(format!("{name} names a range that is empty or reversed"));
                 }
-                let held = record.filter(|record| record.ask.is_none());
+                let held = record.filter(Record::parks);
                 let ranges = held.map(|record| record.ranges).unwrap_or_default();
                 Some(Earlier {
                     ordinal: before,

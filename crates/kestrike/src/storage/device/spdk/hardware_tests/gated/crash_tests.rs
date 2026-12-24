@@ -3304,6 +3304,57 @@ fn a_pass_instant_s_hold_that_states_an_ask_s_number_stands_only_at_a_start_arme
     assert!(why.contains(unjudged), "{report}");
 }
 
+#[test]
+fn a_pass_instant_s_hold_with_no_ask_s_number_is_held_to_no_count_of_acknowledged_acts() {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let few = KEYS / 2 - 1;
+    let (reused, (exit, out), report) = behind_a_kill(&cycle, || {
+        // The case writes this record by its own hand, since the fill of this cycle asks an owner that no
+        // instant armed: the answer to that ask as the hold of `walk-done` states it, with no ask's number, no
+        // range and fewer acknowledged acts than half of the keys. Its owner served on behind that turn.
+        arm(dir, base, 1, Instant::WalkDone);
+        let answer = Record::read(dir, base, 1).unwrap();
+        let mut hold = answer.expect("the answer to the fill's ask");
+        hold.instant = Instant::WalkDone.word().to_owned();
+        (hold.ask, hold.acked, hold.owed) = (None, few, hold.owed.min(few));
+        assert!(hold.ranges.is_empty(), "{hold:?}");
+        let name = record_name("instant", 1);
+        state::publish(dir, &name, line(&hold).as_bytes()).unwrap();
+        let made = Cell::new(false);
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            made.set(true);
+            commands::remote(exercise, acts, opening)
+        };
+        let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+        let record = state::read(dir, &record_name("reuse", 2)).unwrap();
+        let checked = check(exercise);
+        let text = state::read(dir, &record_name("check", 2)).unwrap();
+        let report = serde_json::from_str::<Value>(text.expect("the check report").trim_end());
+        (
+            (exit, made.get(), record.is_some()),
+            checked,
+            report.unwrap(),
+        )
+    });
+    assert_eq!(
+        reused,
+        (0, true, true),
+        "the bound of half of the keys holds no pass instant's hold: the reuse tries each key"
+    );
+    assert_eq!(
+        (exit, out.as_str(), result_of(&report)),
+        (1, "", &Value::Null),
+        "a cycle armed with a pass instant stays no result: {report}"
+    );
+    let why = report["no_result"].as_str().unwrap_or_default();
+    let unjudged = "start 1 was armed with walk-done, and check judges no pass instant";
+    assert!(
+        why.contains(unjudged) && !why.contains("is armed behind"),
+        "the check's refusal names no bound of acknowledged acts: {report}"
+    );
+}
+
 /// `behind_two_kills` runs the first tenure of `cycle` to the end of a fill with no instant and kills it, kills
 /// the second tenure with no command sent, and runs `commands` in the third, which stands behind two
 /// interruptions. It returns what `commands` returned.
@@ -4812,6 +4863,61 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
         "a hold's record that names that invalidation in flight keeps the excuse: {}",
         flown.2
     );
+}
+
+/// A pass instant's hold is judged by no rule of a parked owner's hold, through `check`. Start 1 sends the
+/// pattern's first fills, each with its row, and is killed ahead of the first invalidation; its armed record
+/// names `walk-done`, and its record is the hold of that instant, with no ask's number. Its owner served on
+/// behind that record, so the act in flight that the record names and its count beside its session's rows
+/// place no act at the kill. A record that names a fill in flight, and one that names no act in flight and
+/// counts one acknowledged act more than its rows beside a reuse record at its start's ordinal, are each
+/// passed over, and the cycle is no result because a pass instant armed its start.
+#[test]
+fn a_pass_instant_s_hold_is_judged_by_no_rule_of_a_parked_owner_s_hold_and_its_cycle_stays_unjudged()
+ {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let walk = Instant::WalkDone;
+    let judged = |rows: usize, session: u64, gone: super::super::cell::pattern::Act| {
+        arm(dir, base, 1, walk);
+        // The case writes each record by its own hand: no command of this cycle asks an owner for a pass, so
+        // no owner here holds one.
+        let held = |acked: usize, flight: Value| {
+            let mut record = held_record(walk.word(), (0, 0), &[]);
+            (record.session, record.acked, record.owed) = (session, acked as u64, rows as u64);
+            record.in_flight = serde_json::from_value(flight).unwrap();
+            state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
+            check_with(exercise, Some(gone.key), 2)
+        };
+        // A fill in flight is another act than the invalidation with no row.
+        let fill = json!({"op": "fill", "key": gone.key, "version": gone.version});
+        let filling = held(rows, fill);
+        // No act in flight, one acknowledged act more than the session's rows and a reuse record at the
+        // ordinal of start 1: the state in which a parked owner's count places no act.
+        let reuse = record_name("reuse", 1);
+        state::publish(dir, &reuse, line(&failed_pass(exercise, false)).as_bytes()).unwrap();
+        let counted = held(rows + 1, Value::Null);
+        [filling, counted]
+    };
+    let (checked, ()) = behind_a_halt(&cycle, judged, |_, _, _| ());
+    let unjudged = "start 1 was armed with walk-done, and check judges no pass instant";
+    let rows = [
+        "a fill in flight",
+        "a count above the rows beside a reuse record",
+    ];
+    for ((exit, result, report), row) in checked.iter().zip(rows) {
+        assert_eq!(
+            (*exit, result, result_of(report)),
+            (1, &Value::Null, &Value::Null),
+            "{row}: the cycle is no result: {report}"
+        );
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert!(
+            told.contains(unjudged) && !told.contains("the hold's record"),
+            "{row}: the refusal is the one of a pass-armed start and names no rule of a parked owner's \
+             hold: {report}"
+        );
+    }
 }
 
 /// A reuse record of start 1 as a pass that failed at its first refill writes it: the pass read the first filled

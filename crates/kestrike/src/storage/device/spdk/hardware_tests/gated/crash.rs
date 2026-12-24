@@ -973,7 +973,7 @@ impl Interrupted {
     /// `halved` returns an error for a hold's record and for a record that names a range where the record
     /// counts fewer acknowledged acts than half of `keys`.
     fn halved(&self, keys: u64) -> Result<(), String> {
-        let claims = |record: &&Record| record.ask.is_none() || !record.ranges.is_empty();
+        let claims = |record: &&Record| record.parks() || !record.ranges.is_empty();
         let early = |record: &&Record| record.acked < keys / 2;
         match self.record.as_ref().filter(claims).filter(early) {
             None => Ok(()),
@@ -992,7 +992,7 @@ impl Interrupted {
     /// [`instants::Watch::of`] reads them, and its answers count those, so `reuse` and `check` count the same
     /// ranges: an answer is a snapshot of a tenure that served on, and its range is none for a reuse to cover.
     pub(super) fn ranges(&self) -> u64 {
-        let hold = (self.record.as_ref()).filter(|record| record.ask.is_none());
+        let hold = (self.record.as_ref()).filter(|record| record.parks());
         hold.map_or(0, |record| record.ranges.len() as u64)
     }
 }
@@ -1744,7 +1744,7 @@ pub(super) fn in_flight(
     let writer = last.map(|line| line.session);
     let mut parked = false;
     for start in interrupted {
-        let hold = (start.record.as_ref()).filter(|record| record.ask.is_none());
+        let hold = (start.record.as_ref()).filter(|record| record.parks());
         let Some(hold) = hold.filter(|_| writer.is_some() && start.session == writer) else {
             continue;
         };
@@ -2364,7 +2364,7 @@ fn unplaced(
         return Ok(());
     };
     for start in interrupted {
-        let hold = (start.record.as_ref()).filter(|record| record.ask.is_none());
+        let hold = (start.record.as_ref()).filter(|record| record.parks());
         let idle = hold.filter(|hold| start.session == Some(writer) && hold.in_flight.is_none());
         let acted = |line: &&Line| line.session == writer;
         let written = ledger.lines.iter().filter(acted).count() as u64;
@@ -2674,6 +2674,9 @@ fn ledger_named(dir: &Path) -> Result<(), String> {
 /// [`unjudged`] names it; what [`unreached`] names for the latest interrupted start and `reused`, its reuse record;
 /// an interrupted session that holds ledger rows and whose owner left no record; and an interrupted session
 /// whose rows cannot be placed against its record's acknowledged acts. The doc of [`ruled`] states each rule.
+/// That last rule refuses rows above the acknowledged acts behind a parked owner's hold alone; it holds no arm
+/// for a pass instant's hold, which stands only at a start armed with its word, where [`unjudged`] withholds the
+/// cycle's result ahead of it.
 /// [`ruled`] holds the judged start to them, and [`unserved`] holds an earlier recovery to them ahead of its
 /// judgment of the misses that recovery's reuse recorded. It names none for an empty `interrupted`.
 ///
@@ -2734,7 +2737,7 @@ fn withheld(
             };
             let (rows, ordinal) = (acts + behind, start.ordinal);
             let held = format!("the ledger holds {rows} rows of the session of start {ordinal}");
-            if record.ask.is_none() && rows > acked {
+            if record.parks() && rows > acked {
                 return Some(format!(
                     "{held}, more than the {acked} acts that its owner acknowledged ahead of its hold"
                 ));
