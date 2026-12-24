@@ -11,7 +11,7 @@
 [[ -R POSIXLY_CORRECT || :$SHELLOPTS: == *:posix:* ]] || { POSIXLY_CORRECT=1; } 2> /dev/null
 [[ :$SHELLOPTS: == *:posix:* ]] ||
   POSIX_MODE=${SHELLOPTS[1]:?POSIXLY_CORRECT does not turn posix mode on, so a function can stand in for a builtin the lane runs}
-\unset -f unset exit set shopt unalias printf && \unalias -a || {
+\unset -f unset exit set shopt unalias printf command && \unalias -a || {
   { \unset -f printf; } 2> /dev/null &&
     \printf 'rust-lane.sh: a function under the name of a builtin the lane runs does not unset\n' >&2 || :
   \exit 2
@@ -1709,11 +1709,11 @@ guest_inputs() {
 # guest.json joins the receipt.
 qemu() {
   local code=0 record install executable overlay initrd envelope size bound reference refused
-  rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
-    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,receipt.json,credit.json}
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json} \
+    "$EVIDENCE"/{qualified.json,replay.txt,run.txt,report.json,guest.json,native-archive-rows.txt,receipt.json,credit.json})
   [[ -L $EVIDENCE/guest || ! -d $EVIDENCE/guest ]] || ! mountpoint -q -- "$EVIDENCE/guest" \
     || fail "the old guest output is a mount point: $EVIDENCE/guest"
-  rm -rf --one-file-system --preserve-root=all -- "$EVIDENCE/guest" \
+  (trap - ERR; set +h; command -p rm -rf --one-file-system --preserve-root=all -- "$EVIDENCE/guest") \
     || fail "the old guest output holds an entry the lane could not remove: $EVIDENCE/guest"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs

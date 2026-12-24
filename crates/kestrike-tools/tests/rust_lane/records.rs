@@ -202,25 +202,47 @@ fn qemu(lane: &Lane, program: &str, words: &[&str]) -> Command {
 
 #[test]
 fn a_qemu_attempt_that_ends_at_its_inputs_holds_no_record_or_guest_output_of_an_earlier_attempt() {
-    let lane = Lane::new();
-    for name in QEMU_RECORDS {
-        seeded(&lane, &format!("evidence/{name}"));
+    let shadows = "echo ran >> \"$STARTUP_RECORD\"\n\
+                   rm() { echo rm >> \"$STARTUP_RECORD\"; return 0; }\n\
+                   command() { echo command >> \"$STARTUP_RECORD\"; return 0; }\n";
+    for startup in [None, Some(shadows)] {
+        let lane = Lane::new();
+        for name in QEMU_RECORDS {
+            seeded(&lane, &format!("evidence/{name}"));
+        }
+        seeded(&lane, "evidence/guest/run/guest.json");
+        seeded(&lane, "evidence/toolchains.txt");
+        let mut command = qemu(&lane, "bash", &[SCRIPT, "qemu"]);
+        if let Some(text) = startup {
+            lane.tree()
+                .create(Path::new("startup"), text.as_bytes())
+                .expect("the startup file is created");
+            command
+                .env("BASH_ENV", lane.path("startup"))
+                .env("STARTUP_RECORD", lane.path("startup-record.txt"));
+        }
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{startup:?}: {step:?}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            "KESTRIKE_GUEST_INPUTS is unset; the platform owner provisions the guest inputs file\n",
+            "{startup:?}: {step:?}"
+        );
+        let gone = QEMU_RECORDS.iter().filter(|name| **name != "failure.txt");
+        for name in gone.chain(&["guest"]) {
+            let path = lane.path(&format!("evidence/{name}"));
+            let stands = path.try_exists().expect("the entry's name is looked up");
+            assert!(!stands, "{startup:?}: {name} of the earlier attempt stands");
+        }
+        assert_eq!(lane.read("evidence/toolchains.txt"), EARLIER);
+        if startup.is_some() {
+            assert_eq!(
+                lane.read("startup-record.txt"),
+                "ran\n",
+                "a function of the startup file ran"
+            );
+        }
     }
-    seeded(&lane, "evidence/guest/run/guest.json");
-    seeded(&lane, "evidence/toolchains.txt");
-    let step = lane.run(qemu(&lane, "bash", &[SCRIPT, "qemu"]));
-    assert_eq!(step.code, Some(1), "{step:?}");
-    assert_eq!(
-        lane.read("evidence/failure.txt"),
-        "KESTRIKE_GUEST_INPUTS is unset; the platform owner provisions the guest inputs file\n"
-    );
-    let gone = QEMU_RECORDS.iter().filter(|name| **name != "failure.txt");
-    for name in gone.chain(&["guest"]) {
-        let path = lane.path(&format!("evidence/{name}"));
-        let stands = path.try_exists().expect("the entry's name is looked up");
-        assert!(!stands, "{name} of the earlier attempt stands");
-    }
-    assert_eq!(lane.read("evidence/toolchains.txt"), EARLIER);
 }
 
 #[test]
