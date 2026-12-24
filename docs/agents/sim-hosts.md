@@ -1931,10 +1931,13 @@ read whose `ending` is other than `deadline` or whose `merge.adopted` is
 other than true, and a unit that is not running each need a look. The
 newest `runs/N/` of a running unit holds no `run.json` yet. `runs` in
 `fuzz-status` gives each kept run's `ended`, `ending`, `merge` and the
-keys its workers failed under, so one read shows every run that ended
-since the last read: a key whose `rerun` is set there is new in that
-run, and a run that reads `"record": "absent"` below the newest was
-killed or ended ahead of its record. For a merge
+keys its workers failed under, so one read shows each run that ended
+since the last read and is among the 16 a root keeps: a key whose
+`rerun` is set there is new in that run, and a run that reads
+`"record": "absent"` below the newest was killed or ended ahead of its
+record. Where the oldest entry's `run` is above the last read's `next`,
+the runs numbered from that `next` up to that entry are no longer kept
+and went unread. For a merge
 left unadopted, `merge.cause` in `run.json` and `runs/N/merge.stderr`
 give the cause. A run that 16 failed workers ended exits 0, so the unit
 keeps restarting through such runs and only the counts and the ending

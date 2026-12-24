@@ -1035,8 +1035,12 @@ appear under two keys, `libfuzzer: oom` and `worker: out of memory`:
 libFuzzer's limit lies a quarter below the cgroup's, and the kernel
 kills the cgroup when its charge reaches the limit before libFuzzer's
 check; read
-the two together. A `diverged` or `unreproduced` finding keeps its first
-failure: report both results.
+the two together. One hang or slow input can appear under several
+`libfuzzer: timeout in <place>` keys: its report holds the stack at the
+moment libFuzzer's alarm fired, so the place is the function the worker
+was in at that moment; read such keys together where one loop or call
+path reaches their places. A `diverged` or `unreproduced` finding keeps
+its first failure: report both results.
 
 ## Prove a bug
 
