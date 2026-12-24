@@ -2604,17 +2604,29 @@ fn two_wrong_facts_that_the_listing_cannot_contradict_detach_the_owner_and_the_s
         if owner_bound {
             rebind(&cell, first, Some(stray));
         }
+        cell.unenrolled.push(peer.get());
         assert_eq!(cell.listed(1), [attached.as_str().to_owned()]);
         let mut seen = Vec::new();
-        let mut protected = None;
+        let (mut protected, mut detached) = (None, None);
         for tick in 0..40 {
             let at = cell.now_us;
             let (survey, outcomes) = cell.tick();
             assert_eq!(survey.plan().refused, [], "{owner_bound} {at}");
+            let requested = |outcome: &Outcome| outcome.reclaim == Some(Reclaim::DetachRequested);
+            detached = detached.or(outcomes.iter().any(requested).then_some(tick));
             seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
             let state = survey.plan().shards[0].state;
             protected = protected.or((state == ShardState::Protected).then_some(tick));
+            let read = state == ShardState::Protected;
+            assert_eq!(read, protected.is_some(), "{owner_bound} {tick}: {state:?}");
+            assert_eq!(cell.volume(1).enrolled(peer), None, "{owner_bound} {tick}");
         }
+        assert!(
+            detached
+                .zip(protected)
+                .is_some_and(|(detached, read)| detached < read),
+            "{owner_bound} {detached:?} {protected:?}"
+        );
         let outcomes: Vec<Outcome> = seen.iter().map(|(_, outcome)| *outcome).collect();
         assert_eq!(recorded(&outcomes, 1), [Verdict::Advance], "{owner_bound}");
         assert_eq!(bound(&cell, 1, first), Some(stray), "{owner_bound}");
