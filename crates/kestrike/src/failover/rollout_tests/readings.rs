@@ -1,4 +1,4 @@
-use super::rules::{gate_with, handoff};
+use super::rules::{gate_with, handoff, pairs as admitted_of};
 use super::*;
 
 fn read(gate: &Gate, world: &mut World, outcome: &TickOutcome) -> Reading {
@@ -415,4 +415,29 @@ fn the_reading_names_the_installed_color_and_each_color_recorded_done() {
     assert_eq!(next.decisions, [Decision::Accepted]);
     let installed = colors(&gate, &mut world, &next);
     assert_eq!(installed, Some((B, vec![A])));
+}
+
+#[test]
+fn the_reading_counts_two_unreleased_restarts_and_two_standing_moves() {
+    let (mut gate, mut world) = (gate_with(4, 2), World::new());
+    for number in [5, 6] {
+        world.hosts.insert(host(number), hosted(number as u32, B));
+    }
+    let canary = step(&mut gate, &mut world, vec![first_color()]).admitted;
+    assert_eq!(admitted_of(&canary), [(1, 1)]);
+    world.complete(&canary[0]);
+    let mut restarts = Vec::new();
+    for _ in 0..2 {
+        restarts.extend(step(&mut gate, &mut world, Vec::new()).admitted);
+    }
+    assert_eq!(admitted_of(&restarts), [(1, 5), (2, 2)]);
+    let moves = [5, 6].map(|number| Command::HostMove {
+        host: host(number),
+        id: MoveId::new([number as u8; 16]),
+    });
+    let outcome = step(&mut gate, &mut world, moves.to_vec());
+    assert_eq!(outcome.decisions, [Decision::Accepted; 2]);
+    let reading = read(&gate, &mut world, &outcome);
+    let counts = (reading.unreleased, reading.transfers, reading.moves);
+    assert_eq!(counts, (2, 0, 2));
 }

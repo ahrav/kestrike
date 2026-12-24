@@ -324,18 +324,22 @@ pub(crate) fn view(status: &ReconcilerStatus) -> Value {
     })
 }
 
-/// The fixture cases: an empty status, one quiet zone without rows, and two zones with rows.
 fn cases() -> Vec<(&'static str, Vec<ZonePart>)> {
+    use crate::failover::rollout::{Reason, State};
     let mut quiet = sample(1, 0);
     quiet.census = Members::Unavailable;
     quiet.stale_serving = 0;
     quiet.stale_oldest_us = None;
     quiet.unnamed_volumes = None;
     quiet.store.alarm = StoreAlarm::Clear;
+    let mut held = quiet.clone();
+    (held.gate_state, held.gate_reason) = (Some(State::Held), Some(Reason::Authorization));
+    held.gate_hold_alarm = HoldAlarm::Raised;
     vec![
         ("empty", Vec::new()),
         ("one-zone", vec![quiet]),
         ("two-zones", vec![sample(1, 3), sample(2, MAX_ROWS)]),
+        ("held-raised", vec![held]),
     ]
 }
 

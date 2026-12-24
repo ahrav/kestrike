@@ -1307,6 +1307,27 @@ fn an_unread_tick_publishes_no_decisions_and_a_long_outage_raises_the_hold_alarm
 }
 
 #[test]
+fn an_unread_outage_publishes_the_hold_alarm_from_the_survey_at_the_gate_s_bound() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.step();
+    let published: Vec<(State, bool)> = (0..32)
+        .map(|_| {
+            let survey = zone.unread();
+            let reading = survey.status().gate.clone().expect("an open phase");
+            (reading.state, reading.hold_alarm)
+        })
+        .collect();
+    let bound = 300 * S / (10 * S);
+    let expected: Vec<(State, bool)> = (0..32).map(|at| (State::Held, at >= bound)).collect();
+    assert_eq!(
+        published, expected,
+        "a bound of 300 s over surveys 10 s apart, counted from the first held one"
+    );
+}
+
+#[test]
 fn a_designation_that_pairs_an_unreleased_host_with_an_owner_in_flight_by_report_is_withheld() {
     let mut zone = Zone::new();
     zone.open(100);
