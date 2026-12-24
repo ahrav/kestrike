@@ -10,6 +10,7 @@ mod fence_steps;
 mod first_binding;
 mod fresh_first;
 mod held;
+mod long_tick;
 mod loss;
 pub(crate) mod observe;
 mod owed;
