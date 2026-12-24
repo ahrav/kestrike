@@ -4734,7 +4734,7 @@ fn served_poll(
         &restart_holder(),
         target,
         own(),
-        Err(NotSole::Unreadable),
+        Err(crate::storage::PolledRefusal::UNREADABLE),
         &reads,
         sent_at,
     )
