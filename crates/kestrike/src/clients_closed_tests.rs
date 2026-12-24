@@ -46,14 +46,17 @@
 //! The walk's findings, past each of which it cannot name every file the
 //! binary compiles: a `path` attribute in any other form or place, or with
 //! a FILE of another shape; a followed attribute whose FILE leaves the
-//! workspace's root, names no file the guard reads or names a file under
-//! a member's `src/bin`; a `mod` declaration
+//! workspace's root or names no file the guard reads; a `mod` declaration
 //! that resolves to no file, or to two; a declaration `mod r#mod;`, whose
 //! flat file has its children under `mod/` where the walk reads a file
 //! named `mod.rs` as one that owns its directory; an `include!` call; an
-//! unterminated string literal; a first line that opens with `#!` and
-//! opens no inner attribute, which the compiler drops and behind which the
-//! tokens can open a comment over the file's code.
+//! unterminated string literal; a first line that opens with `#!` and is
+//! no inner attribute's `#![`, which the compiler drops and behind which
+//! the tokens can open a comment over the file's code. Two findings stand
+//! for a file that the walk reads: a followed attribute whose FILE names a
+//! file under a member's `src/bin`, and a file reached under the `benches`
+//! of a crate whose `benches` the closed-gates rule does not read. The
+//! paragraphs on that rule below give the reason for each.
 //!
 //! A followed attribute can name a file outside the `src` trees.
 //! [`workspace`] reads the manifests and the `src` trees alone, and the
@@ -243,10 +246,9 @@ pub(crate) fn workspace() -> Files {
 /// If `crates` is no directory; if `crates`, a directory of it, or that
 /// directory's `src` or `benches` is a symbolic link or cannot be
 /// examined; if a listing fails; as [`sources`] does under a `benches`
-/// directory; and if a name under a `benches` directory is
-/// no UTF-8 text: [`sources`] keys a file by a lossy reading of its name,
-/// under which two names can share one key, and the walk would then read
-/// another file than the one a followed FILE names.
+/// directory; and if a name under a `benches` directory is no UTF-8 text
+/// or holds the replacement character ([`lossless`]): the walk would then
+/// read another file than the one a followed FILE names.
 fn benches(root: &Path) -> Vec<(String, String)> {
     // Whether `path` is a directory; an absent entry is none.
     let directory = |path: &Path| {
@@ -275,12 +277,25 @@ fn benches(root: &Path) -> Vec<(String, String)> {
         }
     }
     for (key, _) in &found {
-        assert!(
-            !key.contains(char::REPLACEMENT_CHARACTER),
-            "{key}: a name that is no UTF-8 text"
-        );
+        lossless(key);
     }
     found
+}
+
+/// Holds `key`, a file's key, to a name that the shared walk reads without
+/// loss.
+///
+/// # Panics
+///
+/// If `key` holds the replacement character. [`sources`] keys a file by a
+/// lossy reading of its name, which writes that character for each byte
+/// that is no UTF-8 text, so a name with such a byte and a name that holds
+/// the character itself can share one key.
+fn lossless(key: &str) {
+    assert!(
+        !key.contains(char::REPLACEMENT_CHARACTER),
+        "{key}: a name that is no UTF-8 text, or that holds the replacement character"
+    );
 }
 
 /// `files` with each file of `found` added under its key.
@@ -307,16 +322,26 @@ fn merged(mut files: Files, found: Vec<(String, String)>) -> Files {
 ///
 /// `benches` runs first: it refuses a link at `crates`, at each directory
 /// of it and at that directory's `src`, and `workspace` reads those `src`
-/// trees. The directories above the workspace's root are taken as the
-/// manifest's path gives them.
+/// trees. It is given the checkout by the components of the manifest's
+/// path, since a `..` behind a linked directory names the parent of the
+/// link's target and `benches` would then examine another tree than the one
+/// that holds the link. The directories above the workspace's root are
+/// taken as the manifest's path gives them. Each key of the map is held to
+/// a name read without loss ([`lossless`]), the keys of the `src` trees
+/// among them.
 ///
 /// # Panics
 ///
-/// As [`workspace`], [`benches`] and [`merged`] do.
+/// As [`workspace`], [`benches`], [`merged`] and [`lossless`] do.
 pub(crate) fn walk_files() -> Files {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let found = benches(&root);
-    merged(workspace(), found)
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("a crate stands two directories below its workspace's root");
+    let found = benches(root);
+    let files = merged(workspace(), found);
+    files.keys().for_each(|key| lossless(key));
+    files
 }
 
 /// Each string value of `key` on a `key = "value"` line inside a table
@@ -468,14 +493,20 @@ pub(crate) const DROPPED_LINE: &str =
 /// The finding for a declaration of the raw name `mod`.
 const RAW_MOD: &str = "`mod r#mod;`, whose file's children the guard does not resolve";
 
-/// Whether `source`, with `tokens` its tokens, opens with a line that the
-/// compiler drops and the tokens keep: `#!` at the file's start with no `[`
-/// as its next token, so no inner attribute. Behind such a line the tokens
-/// can open a comment over code that the compiler reads, so a walk of the
-/// tokens would pass that code unread. The attempt guard of
-/// `sim::chaos_guard_tests` asks this of each file it walks.
-pub(crate) fn dropped_line(source: &str, tokens: &[&str]) -> bool {
-    source.starts_with("#!") && tokens.get(2) != Some(&"[")
+/// Whether `source` opens with a line that the compiler drops and the
+/// guard's tokens keep: `#!` at the file's start, behind a byte order mark
+/// where one stands, that is not the `#![` of an inner attribute. Behind
+/// such a line the tokens can open a comment over code that the compiler
+/// reads, so a walk of the tokens would pass that code unread. An inner
+/// attribute written with a space or a comment behind `#!` is held as such
+/// a line too: the compiler's rule turns on the next token, which the
+/// guard's tokens, read past every comment, do not give. The closed-gates
+/// rule holds the same head for the sources that name one of its subjects.
+/// The attempt guard of `sim::chaos_guard_tests` asks this of each file it
+/// walks.
+pub(crate) fn dropped_line(source: &str) -> bool {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    source.starts_with("#!") && !source.starts_with("#![")
 }
 
 /// The position of the `mod` that the `path` attribute at `tokens[at]`
@@ -790,7 +821,7 @@ fn adapter_findings(files: &Files, adapters: &[&str]) -> Vec<String> {
             ));
         }
         let tokens = tokens(&files[path]);
-        if dropped_line(&files[path], &tokens) {
+        if dropped_line(&files[path]) {
             findings.push(format!("{path}: {DROPPED_LINE}"));
         }
         for name in adapters {
@@ -1088,6 +1119,15 @@ fn a_file_reached_by_a_path_attribute_alone_is_read_as_a_binary_source() {
         adapter_findings(&moved, &[PLANTED]),
         [format!("{ENTRY}: mod inner resolves to no file")]
     );
+    // A followed file whose first line the compiler drops is a finding, and
+    // the listed name behind that line is not seen: the tokens read the
+    // line as the opening of a comment over the file.
+    let hidden = format!("#!/*\n{uses}");
+    let dropped = planted(declared.clone(), &[(ENTRY, &hidden)]);
+    assert_eq!(
+        adapter_findings(&dropped, &[PLANTED]),
+        [format!("{ENTRY}: {DROPPED_LINE}")]
+    );
     let twice = "mod shared;\n#[path = \"shared.rs\"]\nmod again;\nfn main() {}";
     let below = "crates/kestrike-aws/src/shared/leaf.rs";
     let beside = "crates/kestrike-aws/src/leaf.rs";
@@ -1334,6 +1374,11 @@ fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
             "#!/*\nmod absent;\nfn main() {}".to_owned(),
             DROPPED_LINE.to_owned(),
         ),
+        // The same line behind a byte order mark, which the compiler strips.
+        (
+            "\u{feff}#!/*\nmod absent;\nfn main() {}".to_owned(),
+            DROPPED_LINE.to_owned(),
+        ),
     ] {
         let tree = planted(files.clone(), &[(MAIN, &text)]);
         assert_eq!(
@@ -1452,7 +1497,7 @@ fn the_benches_reader_ends_at_a_link_and_at_a_file_that_is_no_text() {
     let unnamed = member.join("benches").join(lossy);
     fs::write(&unnamed, "fn lossy() {}").unwrap();
     assert!(
-        refusal().ends_with("crates/member/benches/lossy\u{fffd}.rs: a name that is no UTF-8 text")
+        refusal().ends_with("crates/member/benches/lossy\u{fffd}.rs: a name that is no UTF-8 text, or that holds the replacement character")
     );
     fs::remove_file(unnamed).unwrap();
     let held = member.join("held");

@@ -36,8 +36,10 @@
 //! tokens can read it as the opening of a comment over the file's code. A
 //! declaration that a build without `test` leaves out is not walked,
 //! outside `src` as inside it. In a file under `src` such a declaration is
-//! a finding where its `path` leaves `src`, whether the walk reads the file
-//! or only test builds compile it: the macro fires in test builds, and the
+//! a finding where its `path` leaves `src` or is one the walk does not
+//! read, and so is a test-only `include!` that leaves `src`, whether the
+//! walk reads the file or only test builds compile it: the macro fires in
+//! test builds, and the
 //! catalog guard reads `src` alone. For the same reason the attempt guard
 //! holds each file it reaches outside `src` to no mention of `chaos`. A
 //! file it reaches under the `benches` of a crate whose `benches` the
@@ -632,7 +634,8 @@ enum ModulePath<'a> {
     Literal(&'a str),
     /// An attribute names `path` in a form the walk leaves unread: a raw
     /// or computed value, a literal that holds a backslash, whose escapes
-    /// the walk does not decode, or a `cfg_attr`.
+    /// the walk does not decode, or a control character, since the compiler
+    /// reads a line break written as CR LF as LF alone, or a `cfg_attr`.
     Unread,
 }
 
@@ -675,7 +678,7 @@ fn path_attribute<'a>(source: &'a str, tokens: &[&'a str], at: usize) -> ModuleP
             found = plain
                 .then(|| literal_after(source, tokens[open + 1]))
                 .flatten()
-                .filter(|path| !path.contains('\\'))
+                .filter(|path| !path.contains(|c: char| c == '\\' || c.is_control()))
                 .map_or(ModulePath::Unread, ModulePath::Literal);
         }
         i = open - 1;
@@ -755,37 +758,6 @@ struct Compiled<'a> {
 /// walk cannot resolve.
 type Declaration = Result<(String, String, Vec<String>), String>;
 
-/// The findings for the `mod` items among `unit.tokens[range]`, items of a
-/// file under `src` that only a test build compiles, whose `path` leaves
-/// `src` or stands in a
-/// form the walk does not read. The macro `chaos` fires in test builds and
-/// the catalog guard reads `src` alone, so a file outside `src` that only
-/// such a declaration loads would be read by neither guard. The path is
-/// taken against the directory of the unit's file, the shallowest base a
-/// declaration of that file has: a path that leaves `src` from the
-/// declaration's own base leaves it from there.
-fn test_only_paths(unit: &Compiled<'_>, range: Range<usize>) -> Vec<String> {
-    let (file, tokens) = (unit.file, &unit.tokens);
-    let mut found = Vec::new();
-    // A skipped range whose item does not close ends past the last token.
-    for at in range.filter(|&at| tokens.get(at) == Some(&"mod")) {
-        match path_attribute(unit.source, tokens, at) {
-            ModulePath::Default => {}
-            ModulePath::Literal(path) => {
-                if resolved(parent(file), path).is_none_or(|target| outside(&target)) {
-                    found.push(format!(
-                        "{file}: a test-only module names a path outside `src`"
-                    ));
-                }
-            }
-            ModulePath::Unread => found.push(format!(
-                "{file}: a test-only module names a `path` the walk does not read"
-            )),
-        }
-    }
-    found
-}
-
 /// The module declarations and `include!` calls of `unit` outside its
 /// skipped ranges, in file order, with `owned` the directory the file
 /// owns. A `path` attribute resolves against the file's directory at its
@@ -804,12 +776,17 @@ fn test_only_paths(unit: &Compiled<'_>, range: Range<usize>) -> Vec<String> {
 /// `include!` call, none of its paths out of `src` is followed. Any other
 /// `path` attribute that leaves `src`, and each `include!` that does, is a
 /// finding. So are an inner attribute that names `path` and an `include!`
-/// whose literal holds a backslash: the walk applies no inner attribute and
-/// decodes no escape.
+/// whose literal holds a backslash or a control character: the walk applies
+/// no inner attribute, decodes no escape and reads the literal's text as
+/// written.
 ///
-/// A declaration inside a skipped range is not walked; in a file under
-/// `src`, one whose `path` leaves `src` is a finding ([`test_only_paths`]).
-/// The test-only declarations of a file outside `src` are not read.
+/// A declaration inside a skipped range, which only a test build compiles,
+/// is not walked. In a file under `src` the walk still reads such a range
+/// for its paths, since the macro `chaos` fires in test builds and the
+/// catalog guard reads `src` alone: a `path` or an `include!` there that
+/// leaves `src` is a finding, in the followed form too, and so is each
+/// `path` the walk does not read. The skipped ranges of a file outside
+/// `src` are passed by whole.
 fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
     let (file, tokens) = (unit.file, &unit.tokens);
     let mut out = Vec::new();
@@ -817,25 +794,30 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
     let mut depth = 0_usize;
     // `test_only` returns disjoint ranges in ascending order.
     let mut skipped = unit.skipped.iter().peekable();
+    // The end of the skipped range the walk stands in, in a file under `src`.
+    let mut gated_until = 0;
     let mut i = 0;
     while i < tokens.len() {
         if let Some(range) = skipped.next_if(|range| range.start == i) {
-            if !outside(file) {
-                out.extend(test_only_paths(unit, range.clone()).into_iter().map(Err));
+            if outside(file) {
+                i = range.end;
+                continue;
             }
-            i = range.end;
-            continue;
+            gated_until = range.end;
         }
+        // Inside a skipped range no declaration is walked, and each finding
+        // for a `path` stands, with no path out of `src` followed.
+        let gated = i < gated_until;
         let below = || {
             inline
                 .iter()
                 .fold(owned.to_owned(), |dir, (name, _)| child(&dir, name))
         };
         let (next, after) = (tokens.get(i + 1).copied(), tokens.get(i + 2).copied());
-        match (tokens[i], next, after) {
+        let declared = match (tokens[i], next, after) {
             ("mod", Some(name), Some(";")) => {
                 let label = format!("module `{name}`");
-                out.push(match path_attribute(unit.source, tokens, i) {
+                Some(match path_attribute(unit.source, tokens, i) {
                     ModulePath::Default => {
                         let dir = child(&below(), name);
                         let candidates = vec![format!("{dir}.rs"), format!("{dir}/mod.rs")];
@@ -847,8 +829,9 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
                         } else {
                             below()
                         };
-                        let followed =
-                            |target: &str| !outside(target) || follows(unit.source, name, path);
+                        let followed = |target: &str| {
+                            !outside(target) || (!gated && follows(unit.source, name, path))
+                        };
                         match resolved(&base, path).filter(|target| followed(target)) {
                             Some(target) => Ok((label, parent(&target).to_owned(), vec![target])),
                             None => Err(format!("{file}: {label} names a path outside `src`")),
@@ -857,22 +840,25 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
                     ModulePath::Unread => Err(format!(
                         "{file}: {label} names a `path` the walk does not read"
                     )),
-                });
+                })
             }
             ("mod", Some(name), Some("{")) => {
-                if path_attribute(unit.source, tokens, i) != ModulePath::Default {
-                    out.push(Err(format!(
-                        "{file}: inline module `{name}` names a `path` the walk does not read"
-                    )));
-                }
                 inline.push((name, depth));
+                (path_attribute(unit.source, tokens, i) != ModulePath::Default).then(|| {
+                    Err(format!(
+                        "{file}: inline module `{name}` names a `path` the walk does not read"
+                    ))
+                })
             }
             ("include", Some("!"), _) => {
                 let included = literal_after(unit.source, tokens[i]).unwrap_or("");
                 let target = resolved(parent(file), included).filter(|target| !outside(target));
-                out.push(match target {
+                Some(match target {
                     _ if included.contains('\\') => Err(format!(
                         "{file}: `include!` names a file with a backslash, which the walk does not read"
+                    )),
+                    _ if included.contains(char::is_control) => Err(format!(
+                        "{file}: `include!` names a file with a control character, which the walk does not read"
                     )),
                     Some(target) => Ok((
                         "`include!`".to_owned(),
@@ -880,22 +866,25 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
                         vec![target],
                     )),
                     None => Err(format!("{file}: `include!` names a path outside `src`")),
-                });
+                })
             }
-            ("#", Some("!"), _) if attribute_names_path(&tokens[i + 1..]) => {
-                out.push(Err(format!(
-                    "{file}: an inner attribute names a `path` the walk does not read"
-                )));
+            ("#", Some("!"), _) if attribute_names_path(&tokens[i + 1..]) => Some(Err(format!(
+                "{file}: an inner attribute names a `path` the walk does not read"
+            ))),
+            ("{", _, _) => {
+                depth += 1;
+                None
             }
-            ("{", _, _) => depth += 1,
             ("}", _, _) => {
                 depth = depth.saturating_sub(1);
                 if inline.last().is_some_and(|&(_, at)| at == depth) {
                     inline.pop();
                 }
+                None
             }
-            _ => {}
-        }
+            _ => None,
+        };
+        out.extend(declared.filter(|declared| !gated || declared.is_err()));
         i += 1;
     }
     out
@@ -1023,7 +1012,7 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
         let unit = units.entry(file).or_insert_with(|| {
             let source = sources[file];
             let tokens = tokens(source);
-            if dropped_line(source, &tokens) {
+            if dropped_line(source) {
                 found.push(format!("{file}: {DROPPED_LINE}"));
             }
             let (skipped, open) = test_only(source, &tokens);
@@ -1062,19 +1051,26 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
         }
     }
     // A file under `src` that the walk does not reach is compiled by a test
-    // build alone, where any build compiles it, so each declaration of it is
-    // test-only. A source is read where its text holds the letters `path`.
+    // build alone, where any build compiles it, so the whole of it is read
+    // as a skipped range is. It is taken as one that owns its directory,
+    // the shallowest directory its declarations can resolve against. A
+    // source is read where its text holds the letters `path` or `include`.
     for (&file, &source) in &sources {
-        if outside(file) || units.contains_key(file) || !source.contains("path") {
+        let named = source.contains("path") || source.contains("include");
+        if outside(file) || units.contains_key(file) || !named {
             continue;
         }
+        let tokens = tokens(source);
         let unit = Compiled {
             file,
             source,
-            tokens: tokens(source),
-            skipped: Vec::new(),
+            skipped: std::iter::once(0..tokens.len()).collect(),
+            tokens,
         };
-        for finding in test_only_paths(&unit, 0..unit.tokens.len()) {
+        for finding in declarations(&unit, parent(file))
+            .into_iter()
+            .filter_map(Result::err)
+        {
             if !found.contains(&finding) {
                 found.push(finding);
             }
@@ -1283,12 +1279,15 @@ fn crate_sources() -> Vec<(String, String)> {
 /// The files the attempt guard reads: [`crate_sources`], and each Rust
 /// file outside this crate's `src` in the map the closed-clients guard's
 /// walk reads, keyed by its place against this crate's `src`, so with
-/// leading `..` segments ([`outside`]).
+/// leading `..` segments ([`outside`]). That guard's map is read first: its
+/// readers refuse a link at this crate's directory and at its `src`, which
+/// `crate_sources` then reads.
 fn attempt_sources() -> Vec<(String, String)> {
     let name = Path::new(env!("CARGO_MANIFEST_DIR")).file_name().unwrap();
     let src = ["crates", name.to_str().unwrap(), "src"];
+    let walked = walk_files();
     let mut files = crate_sources();
-    for (path, text) in walk_files() {
+    for (path, text) in walked {
         let parts: Vec<&str> = path.split('/').collect();
         let shared = src.iter().zip(&parts).take_while(|(a, b)| a == b).count();
         if shared < src.len() && path.ends_with(".rs") {
@@ -2253,6 +2252,18 @@ fn each_attempt_fixture_fails_its_own_rule() {
             "storage/probe/entry.rs".to_owned(),
             "an inner attribute names a `path` the walk does not read",
         ),
+        // The compiler reads a line break written as CR LF as LF alone, so
+        // the literal's text names another file than the build reads.
+        (
+            "#[path = \"probe\r\nx.rs\"]\nmod probe;".to_owned(),
+            "storage/probe\r\nx.rs".to_owned(),
+            "module `probe` names a `path` the walk does not read",
+        ),
+        (
+            "include!(\"probe\r\nx.rs\");".to_owned(),
+            "storage/probe\r\nx.rs".to_owned(),
+            "`include!` names a file with a control character, which the walk does not read",
+        ),
     ];
     assert_eq!(
         unread
@@ -2263,32 +2274,46 @@ fn each_attempt_fixture_fails_its_own_rule() {
             .map(|(_, _, finding)| vec![format!("storage/mod.rs: {finding}")])
     );
     // A declaration that only a test build compiles is not walked, and the
-    // macro fires in test builds alone. One whose `path` leaves `src` is a
-    // finding: in a file the walk reads, in a file under `src` that only a
-    // test-only declaration loads, and in a form the walk does not read. A
-    // test-only `path` that stays under `src` is none. A walk that passed
-    // such a declaration by would leave the file it names to no guard.
+    // macro fires in test builds alone. In a file under `src` a test-only
+    // `path` or `include!` that leaves `src` is a finding: in a file the
+    // walk reads, in a file under `src` that only a test-only declaration
+    // loads, in a form the walk does not read, and on an inline module,
+    // whose `path` moves the directory its own declarations resolve
+    // against. A test-only `path` that stays under `src` is none, also where
+    // it would leave `src` from the file's directory and stays under it from
+    // the inline module that holds it. A walk that passed such a declaration
+    // by would leave the file it names to no guard.
     let tests_file = "#[path = \"../../benches/probe/entry.rs\"]\nmod probe;";
-    let gated: [Gated<'_>; 4] = [
+    let gated: [Gated<'_>; 6] = [
         (
             "#[cfg(test)]\n#[path = \"../../benches/probe/entry.rs\"]\nmod probe;",
             &[],
-            &["storage/mod.rs: a test-only module names a path outside `src`"],
+            &["storage/mod.rs: module `probe` names a path outside `src`"],
         ),
         (
             "#[cfg(test)]\nmod tests;",
             &[("storage/tests.rs", tests_file)],
-            &["storage/tests.rs: a test-only module names a path outside `src`"],
+            &["storage/tests.rs: module `probe` names a path outside `src`"],
         ),
         (
             "#[cfg(test)]\n#[cfg_attr(unix, path = \"../../benches/probe/entry.rs\")]\nmod probe;",
             &[],
-            &["storage/mod.rs: a test-only module names a `path` the walk does not read"],
+            &["storage/mod.rs: module `probe` names a `path` the walk does not read"],
         ),
         (
             "#[cfg(test)]\n#[path = \"../gate_tests.rs\"]\nmod tests;",
             &[("gate_tests.rs", tests_file)],
-            &["gate_tests.rs: a test-only module names a path outside `src`"],
+            &["gate_tests.rs: module `probe` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\n#[path = \"..\"]\nmod f {\n    #[path = \"../x.rs\"]\n    mod b;\n}",
+            &[],
+            &["storage/mod.rs: inline module `f` names a `path` the walk does not read"],
+        ),
+        (
+            "#[cfg(test)]\nfn t() { include!(\"../../benches/probe/entry.rs\"); }",
+            &[],
+            &["storage/mod.rs: `include!` names a path outside `src`"],
         ),
     ];
     assert_eq!(
@@ -2300,6 +2325,8 @@ fn each_attempt_fixture_fails_its_own_rule() {
     );
     let inside = "#[cfg(test)]\n#[path = \"../gate_tests.rs\"]\nmod tests;";
     assert_eq!(leaving(inside, &[("gate_tests.rs", "")]), [""; 0]);
+    let nested = "#[cfg(test)]\nmod tests {\n    #[path = \"../../x.rs\"]\n    mod x;\n}";
+    assert_eq!(leaving(nested, &[("x.rs", "")]), [""; 0]);
     // The test-only declarations of a followed file are not read.
     let cases = "#[cfg(test)]\n#[path = \"cases.rs\"]\nmod cases;";
     assert_eq!(leaving(leaves, &[(entry, cases)]), [""; 0]);
