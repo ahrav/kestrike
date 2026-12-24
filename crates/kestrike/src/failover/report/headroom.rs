@@ -290,8 +290,7 @@ pub fn host_recovery_io(peaks: impl IntoIterator<Item = Gauge>, share: HostShare
 }
 
 pub fn shown_instance(host: &Host) -> Option<InstanceId> {
-    let (instance, _) = host.shown_instance_and_boot()?;
-    InstanceId::new(&instance)
+    InstanceId::new(&host.shown_instance()?)
 }
 
 impl Detector {

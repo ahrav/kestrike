@@ -7394,6 +7394,10 @@ fn the_report_s_instance_is_the_binder_s_shown_id_where_that_is_an_instance_id()
         fixture.file("sys/devices/virtual/dmi/id/board_asset_tag", &text);
         assert_eq!(shown_instance(&fixture.host), None, "{text:?}");
     }
+    fixture.file("sys/devices/virtual/dmi/id/board_asset_tag", INSTANCE);
+    fs::remove_file(fixture.host.proc.join("sys/kernel/random/boot_id")).unwrap();
+    assert_eq!(fixture.host.shown_instance_and_boot(), None);
+    assert_eq!(shown_instance(&fixture.host), InstanceId::new(INSTANCE));
 }
 
 /// On a five-second timeout, the helper tries to unblock the reader before joining it and failing the test.
