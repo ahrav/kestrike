@@ -2930,6 +2930,22 @@ fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion()
         disk.drained(),
         "behind a pick that read false, a pick that took the admitted completion reads true"
     );
+    submit(&mut disk, Operation::Read, 5, block(5), &held[0]).unwrap();
+    control.tick(1);
+    control.unwind_next(Some(super::sim::Unwind::Pushed));
+    let mut out = Vec::with_capacity(2);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        disk.pick_completions(&mut CompletionSink::new(&mut out, 2));
+    }));
+    assert_eq!(
+        (unwound.is_err(), out.len(), out[0].token),
+        (true, 1, token(5)),
+        "premise: the pick took the one open completion and then unwound"
+    );
+    assert!(
+        !disk.drained(),
+        "behind a pick that read true, a pick that unwound behind its pushes reads false"
+    );
     assert_eq!(control.outstanding(), 0);
     drop((buffers, held));
     assert!(arena.release().is_ok());
