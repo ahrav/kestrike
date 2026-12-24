@@ -300,7 +300,7 @@ fn jobs(workload: &Workload) -> Vec<Job> {
     let depth = workload.concurrency().to_string();
     let digest = format!("workload_sha256={}", workload.sha256());
     let job = |name: &str, place: Place, seconds: Option<u64>, flush: bool, rest: Pairs| {
-        let mut options = framed(place == Place::First, &digest, seconds, rest);
+        let mut options = framed(place, &digest, seconds, rest);
         if flush && workload.raw_flush() {
             for (key, value) in options.iter_mut() {
                 if *key == "iodepth" {
@@ -409,9 +409,9 @@ fn flushed(options: &[(&'static str, String)]) -> Pairs {
     }
 }
 
-fn framed(stonewall: bool, digest: &str, seconds: Option<u64>, rest: Pairs) -> Pairs {
+fn framed(place: Place, digest: &str, seconds: Option<u64>, rest: Pairs) -> Pairs {
     let mut options = Vec::new();
-    if stonewall {
+    if place == Place::First {
         options.push(("stonewall", "1".to_owned()));
     }
     options.push(("description", digest.to_owned()));
@@ -556,7 +556,11 @@ fn shape_jobs(workload: &Workload, shape: &Shape, devices: &Devices) -> Vec<Job>
     let mut jobs = Vec::with_capacity(sections.len() * devices.names.len());
     for (word, seconds, rest) in sections {
         for (at, device) in devices.names.iter().enumerate() {
-            let mut options = framed(at == 0, &digest, seconds, rest.clone());
+            let place = match at {
+                0 => Place::First,
+                _ => Place::Joined,
+            };
+            let mut options = framed(place, &digest, seconds, rest.clone());
             options.push(("filename", device.clone()));
             let name = format!("{word}-{at}");
             jobs.push(Job { name, options });
