@@ -559,7 +559,14 @@ fn a_cleanup_leaves_a_tree_that_was_moved_aside_while_the_mount_table_was_read()
     let table = aside.path().join("table");
     let name = CString::new(table.as_os_str().as_bytes()).unwrap();
     // SAFETY: `name` is a NUL-terminated path that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(
+        made,
+        0,
+        "mkfifo {}: {}",
+        table.display(),
+        std::io::Error::last_os_error()
+    );
     let moved = fs::canonicalize(aside.path()).unwrap().join("moved");
     let mut replacement = Planted(Vec::new());
     let returned = AtomicBool::new(false);
