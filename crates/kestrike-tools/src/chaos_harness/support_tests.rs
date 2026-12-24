@@ -128,7 +128,7 @@ pub(crate) fn vacated(directory: &Path) -> bool {
 }
 
 /// `alone` returns true in the process that runs the case `name` of `module` alone, and starts that
-/// process otherwise. A case runs its body in a process with one thread to prevent a concurrent fork
+/// process otherwise. A case runs its body in a process to prevent a concurrent fork
 /// from inheriting a descriptor the body holds: a writable descriptor for an executable the body
 /// then starts, or a descriptor that holds a file lock the body then takes again.
 ///
