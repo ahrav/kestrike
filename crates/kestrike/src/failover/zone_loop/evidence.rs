@@ -24,6 +24,14 @@
 //!   between two higher sequences of one boot the memory stamps an advance, on the second at the latest. A report of
 //!   a boot the reader already kept stamps no advance on its first higher sequence, after a restart of the memory
 //!   too; a delayed report of a boot the reader admits as new stamps once.
+//! - WAITS-SEEN: for each host the memory keeps, per shard and volume, the loop time of the last report it took
+//!   for the host that holds a wait entry of that shard and volume ([`ReportMemory::waited`]). `keep_waits`
+//!   stamps entries that satisfy [`waits`] and have `named == Some(true)`. The
+//!   memory reads presence only: a report with no such entry changes nothing, whatever left the entry out. It
+//!   stamps every report it records, of the current boot and of each other boot the reader keeps, and keeps the
+//!   loop time of the last one ([`ReportMemory::taken_us`]). [`ReportMemory::expire_waits`] drops a stamp once it
+//!   stands further ahead of that time than the caller's bound. The stamps leave with the host's record: on a
+//!   directory that names another instance for the host and on a change of its report key.
 //! - [`ReportMemory::track`] keeps a record for every host of the directory's own zone and drops the rest. A host of
 //!   another zone reads as unknown, or as lost when the directory retired it.
 //! - Every dwell restarts on a contrary observation. A listing that shows the instance in a state other than
@@ -62,9 +70,10 @@ use std::sync::Arc;
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::records::{Host, VolumeId};
-use crate::failover::report::{BOOTS, BootAdmission, HostReport};
+use crate::failover::report::{BOOTS, BootAdmission, HostReport, Phase, RecordedRole, VolumeEntry};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
+use crate::net::ownership::Shard;
 
 /// Dwells and error runs continue across complete listings at most `LISTING_GAP_TICKS` numbered ticks and at most
 /// `LISTING_GAP_TICKS` tick periods of loop time apart, the later listing at no lower tick number or loop time.
@@ -371,6 +380,10 @@ fn listing_gap_us(bounds: &ZoneBounds) -> u64 {
     bounds.config().tick_us.saturating_mul(LISTING_GAP_TICKS)
 }
 
+pub(crate) fn waits(entry: &VolumeEntry) -> bool {
+    entry.phase == Some(Phase::Standby) && entry.role == Some(RecordedRole::Standby)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ReportMemory {
     hosts: BTreeMap<Host, Seen>,
@@ -385,6 +398,10 @@ struct Seen {
     // The slot of the current boot: each higher sequence of it stamps an advance.
     current: Option<usize>,
     latest: Option<Arc<HostReport>>,
+    // WAITS-SEEN: per shard and volume, the loop time of the last report taken that holds their wait entry.
+    waits: Vec<(Shard, VolumeId, u64)>,
+    // WAITS-SEEN: the loop time of the last report recorded.
+    taken_us: Option<u64>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
     gap_us: Option<u64>,
@@ -394,7 +411,7 @@ struct Seen {
     preceded_us: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Boot {
     boot: [u8; 16],
     /// The highest sequence recorded from the boot.
@@ -416,6 +433,8 @@ impl ReportMemory {
                 boots: [None; BOOTS],
                 current: None,
                 latest: None,
+                waits: Vec::new(),
+                taken_us: None,
                 advanced_us: None,
                 unanswered_us: None,
                 gap_us: None,
@@ -434,10 +453,51 @@ impl ReportMemory {
         let Some(seen) = self.hosts.get_mut(&report.writer.host) else {
             return;
         };
-        if Self::advance(seen, &report, admission, now_us) {
+        let boots = seen.boots;
+        let promoted = Self::advance(seen, &report, admission, now_us);
+        // WAITS-SEEN: `advance` records a report by its slot of `boots`, also where it promotes no boot.
+        if seen.boots == boots {
+            return;
+        }
+        Self::keep_waits(&mut seen.waits, &report, now_us);
+        seen.taken_us = Some(now_us);
+        if promoted {
             seen.latest = Some(Arc::new(report));
         }
         seen.read_us = Some(now_us);
+    }
+
+    /// WAITS-SEEN: stamps `now_us` for the shard and volume of each wait entry `report` holds.
+    fn keep_waits(waits: &mut Vec<(Shard, VolumeId, u64)>, report: &HostReport, now_us: u64) {
+        let named = |entry: &&VolumeEntry| self::waits(entry) && entry.named == Some(true);
+        let waiting = report.entries.iter().filter(named);
+        for entry in waiting {
+            waits.retain(|&(shard, volume, _)| (shard, volume) != (entry.shard, entry.volume));
+            waits.push((entry.shard, entry.volume, now_us));
+        }
+    }
+
+    /// WAITS-SEEN: drops each stamp that stands more than `bound_us` ahead of the last report recorded for its
+    /// host. A later report of the host is recorded later still, so a dropped stamp is outside `bound_us` of
+    /// every later reading.
+    pub(crate) fn expire_waits(&mut self, bound_us: u64) {
+        for seen in self.hosts.values_mut() {
+            let taken_us = seen.taken_us.unwrap_or(0);
+            (seen.waits).retain(|&(.., at_us)| taken_us.saturating_sub(at_us) <= bound_us);
+        }
+    }
+
+    /// WAITS-SEEN: the loop time of the last report the memory recorded for `host`, `None` when it recorded none.
+    pub(crate) fn taken_us(&self, host: Host) -> Option<u64> {
+        self.hosts.get(&host)?.taken_us
+    }
+
+    /// WAITS-SEEN: the loop time of the last report the memory took for `host` that holds a wait entry of `shard`
+    /// and `volume`, `None` when it keeps none.
+    pub(crate) fn waited(&self, host: Host, shard: Shard, volume: VolumeId) -> Option<u64> {
+        let waits = &self.hosts.get(&host)?.waits;
+        let seen = waits.iter().find(|&&(s, v, _)| (s, v) == (shard, volume));
+        seen.map(|&(.., at)| at)
     }
 
     /// The report of `host` that took its baseline or stamped its last advance, so the held report and the stamp
