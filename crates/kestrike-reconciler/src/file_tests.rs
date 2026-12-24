@@ -14,6 +14,8 @@ fn mode(path: &Path, mode: u32) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
+const UNSHARE: libc::c_int = libc::CLOSE_RANGE_UNSHARE as libc::c_int;
+
 #[test]
 fn a_file_of_the_limit_reads_and_one_byte_more_is_too_large() {
     let scratch = Scratch::new("limit");
@@ -91,9 +93,10 @@ fn a_thread_with_its_own_descriptor_table_reads_the_file_its_path_names() {
     let (number, numbered) = mpsc::channel();
     let (placed, place) = mpsc::channel();
     let reader = std::thread::spawn(move || {
-        // SAFETY: `unshare` takes one flag word. `CLONE_FILES` gives the calling thread a copy of the descriptor
-        // table. The other threads retain the original table.
-        assert_eq!(unsafe { libc::unshare(libc::CLONE_FILES) }, 0);
+        // SAFETY: On success, `CLOSE_RANGE_UNSHARE` gives the calling thread a private descriptor table. The
+        // private table retains only the descriptors that were open below 3.
+        let own = unsafe { libc::close_range(3, libc::c_uint::MAX, UNSHARE) };
+        assert_eq!(own, 0, "{}", std::io::Error::last_os_error());
         let lowest_free = fs::File::open("/dev/null").unwrap().as_raw_fd();
         number.send(lowest_free).unwrap();
         place.recv().unwrap();
