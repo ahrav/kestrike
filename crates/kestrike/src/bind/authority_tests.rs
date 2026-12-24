@@ -5505,14 +5505,43 @@ fn the_authority_rule_refuses_a_state_directory_whose_owner_reads_as_the_overflo
     };
     let refused = Err(AdmissionError::StateDirectory);
     assert_eq!(
-        [judged(u32::MAX), judged(owner), judged(0)],
-        [
-            (Ok(owner), Ok(owner)),
-            (refused, refused),
-            (refused, refused)
-        ],
+        [judged(u32::MAX), judged(owner)],
+        [(Ok(owner), Ok(owner)), (refused, refused)],
         "(authority_directory, check_authority_directory) with the overflow user ID no file carries, then with \
-         the state directory's owner, then with root's, which the walk refuses at `/`"
+         the state directory's owner"
+    );
+}
+
+#[test]
+fn the_authority_rule_refuses_an_ancestor_whose_owner_reads_as_the_overflow_user_id() {
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let root = fs::symlink_metadata("/").unwrap();
+    assert_eq!(
+        root.uid(),
+        0,
+        "the premise: root owns /, an ancestor of the state directory"
+    );
+    if owner == 0 {
+        super::fixture::not_run(
+            "under root the state directory's own owner reads as the overflow user ID 0, so the walk of its ancestors decides nothing",
+        );
+        return;
+    }
+    let judged = |overflow: u32| {
+        let _overflow =
+            super::fixture::StandInOverflow::holding(&setup.root, &format!("{overflow}\n"));
+        (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        )
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [judged(u32::MAX), judged(0)],
+        [(Ok(owner), Ok(owner)), (refused, refused)],
+        "(authority_directory, check_authority_directory) of a state directory of another user than root, with \
+         the overflow user ID no file carries, then with 0, the owner of / above it"
     );
 }
 
