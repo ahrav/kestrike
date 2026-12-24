@@ -151,6 +151,7 @@ patterns! {
     RESULT = r"\Atest result: ok\. 1 passed;(?: 0 failed(?:; \d+ ignored(?:; \d+ measured(?:; \d+ filtered out(?:; finished in [\d.]+s)?)?)?)?;?)?\z";
     STARTED = r"\Atest ([^\s]+) \.\.\. ";
     SLOW = r"\Atest ([^\s]+) has been running for over \d+ seconds\z";
+    RAN = r"\Arunning \d+ tests?(?: \(shuffle seed: \d+\))?\z";
     STATES = r"\A(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?\z";
     SUMMARY = &format!(r"\A\s*{SUMMARY_OPENS}");
     DEPTH = r"\AThe depth of the complete state graph search is (\d+)\.?\z";
@@ -713,6 +714,7 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
 /// When `judge` reaches a declared lasso check, it returns [`Refused::Mismatch`] if the case passes or names an invariant. Otherwise, `judge` propagates a `lasso` error or returns `facts` with the value from `lasso` under `"lasso"`.
 /// `judge` propagates [`Refused::Key`] when the trace lacks a numbered state in the lasso prefix or loop.
 /// For a replay that passes every other check, `judge` returns [`Refused::Mismatch`] when a line of `log` starts with `test <name> ... ` or is libtest's notice `test <name> has been running for over <n> seconds`, and `<name>` differs from the test of the case's command.
+/// For such a replay, `judge` returns [`Refused::Mismatch`] if `log` contains a libtest count line (`running <n> test` or `running <n> tests`, optionally followed by ` (shuffle seed: <seed>)`) but neither of the two test-name formats above occurs.
 pub fn judge(
     dispatch: &Dispatch,
     case: &Case,
@@ -730,13 +732,16 @@ pub fn judge(
     let steps = dispatch.replay_steps(case);
     let facts = verdict(case, log, status, family, steps, bound, session)?;
     if let Some(test) = dispatch.replay_test(case) {
-        let mut named = lines(log).filter_map(|line| {
-            let named = STARTED.captures(line.text);
-            named.or_else(|| SLOW.captures(line.text)).map(first)
-        });
-        if let Some(other) = named.find(|name| *name != test) {
+        let mut names = lines(log).filter_map(|line| tested(line.text)).peekable();
+        let unnamed = names.peek().is_none();
+        if let Some(other) = names.find(|name| *name != test) {
             let other = quoted(other);
             refuse! { Mismatch, case.fields().name, "the log holds the line of the test {other}, and the case's test is {test}" }
+        }
+        let ran = lines(log).find(|line| RAN.is_match(line.text));
+        if let Some(ran) = ran.filter(|_| unnamed) {
+            let ran = quoted(ran.text);
+            refuse! { Mismatch, case.fields().name, "the log holds libtest's line {ran} and no line that names the case's test {test}" }
         }
     }
     Ok(facts)
@@ -838,6 +843,11 @@ fn only<'l>(
 fn printed(line: &str) -> &str {
     let started = STARTED.find(line);
     started.map_or(line, |started| &line[started.end()..])
+}
+
+fn tested(line: &str) -> Option<&str> {
+    let named = STARTED.captures(line);
+    named.or_else(|| SLOW.captures(line)).map(first)
 }
 
 fn reported<'l>(

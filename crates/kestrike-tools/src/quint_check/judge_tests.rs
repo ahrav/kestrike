@@ -4347,3 +4347,88 @@ fn libtest_s_notice_of_a_slow_test_is_held_to_the_case_s_test() {
         assert_eq!(judged(&swapped), foreign, "{swapped}");
     }
 }
+
+const QUIET: &str = "\nrunning 1 test\ncore replay: traces=22 actions=226 agreement=all\n.\ntest \
+                     result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5464 filtered out; \
+                     finished in 16.39s\n\n";
+
+#[test]
+fn a_replay_s_log_that_holds_libtest_s_count_of_its_tests_names_the_case_s_test() {
+    let session = recorded_session();
+    let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+    let judged = |log: &str| judge(&DISPATCH, &case(core), log, get(core, "status"), &session);
+    let recorded = rejudged(core, text(get(core, "log")));
+    assert!(recorded.is_ok(), "{recorded:?}");
+    assert!(!text(get(core, "log")).contains("running"));
+    let own = "failover::tenure_replay_tests::generated_tenure_traces_replay";
+    let unnamed = |ran: &str| {
+        Err(Refused::Mismatch(format!(
+            "tenure-replay: the log holds libtest's line '{ran}' and no line that names the case's \
+             test {own}"
+        )))
+    };
+    let count = "running 1 test\n";
+    assert_eq!(QUIET.matches(count).count(), 1);
+    assert_eq!(judged(QUIET), unnamed("running 1 test"));
+    let named = format!("test {own} ... ok\n");
+    assert_eq!(
+        judged(&QUIET.replace("\n.\n", &format!("\n{named}"))),
+        recorded
+    );
+    let notice = format!("test {own} has been running for over 60 seconds\n");
+    assert_eq!(
+        judged(&QUIET.replace("\n.\n", &format!("\n{notice}.\n"))),
+        recorded
+    );
+    for written in [ONE_THREAD, MANY_THREADS] {
+        assert_eq!(written.matches(count).count(), 1);
+        assert_eq!(judged(written), recorded, "{written}");
+    }
+    assert_eq!(MANY_THREADS.matches(&named).count(), 1);
+    assert_eq!(
+        judged(&MANY_THREADS.replace(&named, "")),
+        unnamed("running 1 test")
+    );
+    for ran in ["running 2 tests", "running 1 test (shuffle seed: 7)"] {
+        let counted = QUIET.replace(count, &format!("{ran}\n"));
+        assert_eq!(judged(&counted), unnamed(ran), "{ran}");
+    }
+    for other in [
+        "",
+        " running 1 test\n",
+        "running 1 test.\n",
+        "running tests\n",
+    ] {
+        let uncounted = QUIET.replace(count, other);
+        assert_eq!(judged(&uncounted), recorded, "{other:?}");
+    }
+
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let log = text(get(connect, "log"));
+    let credited = rejudged(connect, log);
+    assert!(credited.is_ok(), "{credited:?}");
+    let own = "net::q1_replay_tests::connect_replays_generated_q1_traces";
+    let judged = |log: &str| {
+        judge(
+            &DISPATCH,
+            &case(connect),
+            log,
+            get(connect, "status"),
+            &session,
+        )
+    };
+    assert_eq!(
+        judged(&format!("{count}{log}")),
+        Err(Refused::Mismatch(format!(
+            "connect-replay: the log holds libtest's line 'running 1 test' and no line that names \
+             the case's test {own}"
+        )))
+    );
+    assert_eq!(
+        judged(&format!("{count}{log}\ntest {own} ... ok\n")),
+        credited
+    );
+}
