@@ -1503,11 +1503,29 @@ evaluator's reader. The same entry stands ahead of each later install of
 another file at that path, an upgrade or a rollback of the executable among
 them.
 
+On a host that takes a zone over from another host, two acts come ahead of
+the install. First stop and disable the unit on that host
+(`systemctl disable --now kestrike-reconciler` there), or show that host
+gone: the state directory's lock holds one process to one directory, and it
+keeps no second host's loop off the zone. Where step R1 of
+`docs/runbooks/failover/RB-store-degraded.md` holds the unit of that host,
+take no zone over until the hold has ended, since the step's rollback
+enables and starts that unit. Then bring that host's `watermark`, as its
+last run left it, into the new host's state directory, owned by the
+service's user with mode 0600 in a directory of mode 0700, and run no
+`init`: `init` records an empty watermark, and a run over an empty watermark
+accepts a store that has gone back to any version. Where that host is gone,
+or no copy is shown to hold every mark its runs raised, start nothing and
+take step W1 of `docs/runbooks/failover/RB-store-degraded.md`, which keeps
+the service stopped until a copy is proved and two persons agree.
+
 Then install the executable as `/usr/local/bin/kestrike-reconciler`, the
 path the unit's `ExecStart=` names, and the unit file as
-`/etc/systemd/system/kestrike-reconciler.service`. For a new state
-directory, create it and run `init` once as the service's user; an upgrade
-or a rollback of the executable runs no `init`:
+`/etc/systemd/system/kestrike-reconciler.service`. For the first
+reconciler that the zone has had, create the state directory and run `init`
+once as the service's user; an upgrade or a rollback of the executable runs
+no `init`, and neither does a host that takes the zone over from another
+host:
 
 ```sh
 install -d -o kestrike-reconciler -g kestrike-reconciler -m 0700 /var/lib/kestrike-reconciler
@@ -1524,11 +1542,7 @@ systemctl enable --now kestrike-reconciler
 
 `enable` links the unit under `multi-user.target`, as the `[Install]`
 section of the unit file states, so the service starts at each boot, and
-`--now` starts it at once. On a host that takes a zone over from another
-host, first stop and disable the unit on that host
-(`systemctl disable --now kestrike-reconciler` there), or show that host
-gone: the state directory's lock holds one process to one directory, and
-it keeps no second host's loop off the zone. A boot starts an enabled unit also where a
+`--now` starts it at once. A boot starts an enabled unit also where a
 runbook step stopped it: a stop holds a unit until the next boot of its
 host alone, and a step that must hold a unit across a boot disables it, as
 step R1 of `docs/runbooks/failover/RB-store-degraded.md` does. A unit that

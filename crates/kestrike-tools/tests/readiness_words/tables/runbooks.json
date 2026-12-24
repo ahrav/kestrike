@@ -2946,7 +2946,7 @@
           "The check stands ahead of the install: the unit's next start runs whatever file stands at the path its `ExecStart=` names, a restart by the service manager among them.",
           "A zone's first start has no running service, so the check is not waived and the install waits for the evaluator's reader.",
           "Then install the executable as `/usr/local/bin/kestrike-reconciler`, the path the unit's `ExecStart=` names, and the unit file as `/etc/systemd/system/kestrike-reconciler.service`.",
-          "an upgrade or a rollback of the executable runs no `init`",
+          "For the first reconciler that the zone has had, create the state directory and run `init` once as the service's user; an upgrade or a rollback of the executable runs no `init`, and neither does a host that takes the zone over from another host",
           "systemctl daemon-reload systemctl enable --now kestrike-reconciler",
           "`enable` links the unit under `multi-user.target`, as the `[Install]` section of the unit file states, so the service starts at each boot, and `--now` starts it at once.",
           "a stop holds a unit until the next boot of its host alone, and a step that must hold a unit across a boot disables it",
