@@ -2836,6 +2836,12 @@ pub(crate) mod tests {
         crate::store::fixture::enters_alone(id, CHILD_DEADLINE)
     }
 
+    fn terminated(child: u32) -> io::Result<()> {
+        super::exited(child)?;
+        // SAFETY: `kill` takes its arguments by value.
+        super::result(unsafe { libc::kill(child.cast_signed(), libc::SIGTERM) })
+    }
+
     fn zero_closed() -> bool {
         // SAFETY: `F_GETFD` takes the number by value.
         unsafe { libc::fcntl(0, libc::F_GETFD) < 0 }
@@ -4691,9 +4697,7 @@ pub(crate) mod tests {
         // The helper's parent is gone, so this process, a subreaper,
         // adopts the helper, allowing `any_child(0)` to reap it and report
         // its termination signal.
-        // SAFETY: `kill` takes its arguments by value.
-        let ended = unsafe { libc::kill(helper.cast_signed(), libc::SIGTERM) };
-        assert_eq!(ended, 0, "premise: the unreaped helper holds its ID");
+        terminated(helper).expect("premise: this process holds the unreaped helper");
         let mut adopted = Vec::new();
         while let Ok(ended) = any_child(0) {
             adopted.push(ended);
@@ -5253,6 +5257,31 @@ pub(crate) mod tests {
         answered(libc::SYS_getdents64, |_| Some(0));
         let refused = super::group_members(own, 0).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_number_that_names_no_unreaped_child_of_this_process_takes_no_signal() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const ID: &str =
+            "sys::tests::a_number_that_names_no_unreaped_child_of_this_process_takes_no_signal";
+        static KILLS: AtomicUsize = AtomicUsize::new(0);
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let mut child = quiet("/bin/true").spawn().unwrap();
+        child.wait().unwrap();
+        answered(libc::SYS_kill, |_| {
+            KILLS.fetch_add(1, Ordering::SeqCst);
+            Some(0)
+        });
+        let refused = terminated(child.id()).unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(libc::ECHILD), "{refused}");
+        assert_eq!(
+            KILLS.load(Ordering::SeqCst),
+            0,
+            "a released number takes a signal"
+        );
     }
 
     #[test]
