@@ -57,6 +57,7 @@ pub fn name(state: &ShardState) -> &'static str {
         ShardState::NoCandidate => "NoCandidate",
         ShardState::Closed => "Closed",
         ShardState::StandbyUnknown => "StandbyUnknown",
+        ShardState::StandbySilent => "StandbySilent",
         ShardState::OwnerUnknown => "OwnerUnknown",
         ShardState::VolumeImpaired => "VolumeImpaired",
         ShardState::LossUnconfirmed => "LossUnconfirmed",
@@ -107,6 +108,7 @@ fn write_fields(state: &ShardState, fault: Option<&str>, row: &mut Map<String, V
         | ShardState::NoCandidate
         | ShardState::Closed
         | ShardState::StandbyUnknown
+        | ShardState::StandbySilent
         | ShardState::OwnerUnknown
         | ShardState::VolumeImpaired
         | ShardState::LossUnconfirmed

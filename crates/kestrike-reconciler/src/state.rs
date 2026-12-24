@@ -350,4 +350,4 @@ impl WatermarkLog for Watermarks {
 
 #[cfg(test)]
 #[path = "state_tests.rs"]
-mod tests;
+pub(crate) mod tests;

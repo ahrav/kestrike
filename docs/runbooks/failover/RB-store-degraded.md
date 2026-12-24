@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 19 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -193,17 +193,29 @@
 - **Action:** read `entries.invalidations` on each owner across consecutive reports: the INVALIDATEs held through
   the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 64) and stays below it.
   INVALIDATEs that arrive after the store answers hold until their own page write, so a busy owner's gauge need
-  not reach 0. A wire caller whose INVALIDATE is unacknowledged resends it, as the client's own rule has it
-  (`Client::invalidate` in `net/client.rs`): it keeps polling the client and takes each acknowledgment with
-  `take_invalidated` after a poll. An acknowledgment settles a call where the same client received it and its
-  request field, its key and both bounds of its interval equal that call's (`acknowledge` in
-  `net/driver/mod.rs` states the match); each client counts its request fields from zero, and an acknowledgment
+  not reach 0. A wire caller whose INVALIDATE is unacknowledged resends it, and the two callers read an
+  acknowledgment by rules of their own. A caller of the engine client keeps polling the client and takes each
+  acknowledgment with `take_invalidated` after a poll: an `Invalidated` settles the call whose request field it
+  carries (`Client::invalidate` in `net/client.rs`), and the caller itself compares the key and the bounds the
+  `Invalidated` carries; each client counts its request fields from zero, so a field settles a call of the
+  client that returned it alone. A caller of the hosted client reads each invalidate's completion and takes no
+  acknowledgment itself: the driver ends an invalidate `Acknowledged` where the client of its own endpoint
+  received an INVALIDATED whose request field, key and both bounds equal that invalidate's (`acknowledge` in
+  `net/driver/mod.rs`), and every other ending of a sent invalidate, `Failed`, `Expired` at the caller's
+  `deadline_us`, a cancel or the stop, reads as one that may have applied
+  ([the hosted client guide](../../agents/hosted-client.md#invalidates)). An acknowledgment
   that matches no call this way settles nothing. Where none settles a call of this invalidation, its earlier
-  attempts for that key and interval among them, it sends a new `invalidate` call: a call that returns `Ok`
-  returns a new request field, and a call that returns an error gives none. It sends one call at a time: the
-  next goes only once the earlier call's own deadline has passed, which the caller sets (the hosted client's
-  `Handle::invalidate` takes it as `deadline_us` and ends the invalidate `Expired` there), so a poll alone
-  sends no copy.
+  attempts for that key and interval among them, the caller sends a new `invalidate` call: a call that returns
+  `Ok` returns a new request field, or for the hosted client a new ticket, and a call that returns an error
+  gives none. Neither client sends a copy by itself, so a poll alone sends none, and the caller sends one call
+  at a time: the next goes only once the earlier call's own deadline has passed, which the caller sets. A new
+  call is a new removal where the owner no longer holds a row of that key and interval: a newly held
+  invalidate removes the key's current object whatever its version and ends the key's fill in flight, so a
+  resend behind a pair that committed can end a version that was filled since, while one that matches a pair
+  still held removes nothing anew
+  ([what an invalidate removes and fences](../../agents/hosted-client.md#what-an-invalidate-removes-and-fences)).
+  The caller therefore puts no newer version of that key that it wants kept until an invalidate of it ends
+  acknowledged, and it bounds its resends.
   The owner joins a resend to a row it still holds for that pair where the row is of the same peer and session,
   or was held with no wire asker; a resend under another session is held as a row of its own, under the same
   limit, where it can be refused `Contended` with no typed reply. One acknowledged page write answers every row
@@ -253,16 +265,24 @@
   `ValidationException` or `AccessDeniedException`, a throttling code among them (`Dynamo::write` and `classify`
   in `storage/store/dynamo.rs`, over the faults `Table` returns in `crates/kestrike-aws/src/dynamo.rs`). The
   client counts such a write as `unknown` (`submit` in `storage/store/client.rs`), and it may still commit.
-  Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no `Invalidated`
-  for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted, also where the gauge
-  stands below its limit and the three counters stand still, since a reply the owner's ring or the client's inbox
-  dropped moves none of them. Record the key, the interval, the request field of each call that returned `Ok`
-  and the local error of each call that returned one, keep the
+  Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no acknowledgment
+  for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted. The read that shows
+  it is the caller's own, its request fields against `take_invalidated` or its invalidates' completions. No
+  report, status or tool of this tree gives this step's operator a caller's unacknowledged calls:
+  `TBD - BLOCKS EXECUTION`, so this branch opens on the caller's own record alone. The owner's fields do not
+  show it. `entries.invalidations` counts the pairs the owner holds now and names no caller, key or request, so
+  it reads the same for a pair refused `Contended` at the limit, a row that a withdrawal, a close or a spent
+  tenure dropped, and a committed pair whose reply the owner's ring or the client's inbox dropped; and the
+  three store counters count the owner's store calls, which none of those moves. A gauge below its limit and
+  counters that stand still therefore show no caller acknowledged. Record the key and the interval. For a
+  caller of the engine client, record the client with the request field of each call that returned `Ok` and
+  the local error of each call that returned one. For a caller of the hosted client, record the service's own
+  name of each submit with its `attempted_us` and its completion's outcome, or that it was cancelled. Keep the
   invalidation unresolved, and escalate to `{escalation_store}`.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the gauges before and after; for an INVALIDATE with no acknowledgment at `{store_wait}`, its key,
-  its interval, the request field of each call that returned `Ok` and the local error of each that did not.
+  its interval and the Deviation's record of each call.
 
 ## Store restore
 
@@ -303,7 +323,14 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`.
 - **Action:** on each of them, first record the unit's state, `systemctl is-active kestrike-reconciler`, with
-  its read time; then `sudo systemctl stop kestrike-reconciler`. Keep `{state_dir}/watermark` as it
+  its read time, and whether a boot starts it, `systemctl is-enabled kestrike-reconciler`. A unit that reads
+  `disabled` while step R1's evidence, read as the Rollback reads it, shows a record of another run that still
+  holds the unit was disabled by that run: record that run's reading as this run's own. Then, for a unit that read
+  `enabled`, `sudo systemctl disable kestrike-reconciler`, and behind it
+  `sudo systemctl stop kestrike-reconciler`. The stop alone holds a unit until the next boot of its host,
+  which starts an enabled unit (`WantedBy=multi-user.target` in the unit file); the disable takes the unit out
+  of the boot ahead of the stop, and a unit that this step leaves enabled, or whose `is-enabled` cannot be read,
+  is not shown held across a boot (the Deviation). Keep `{state_dir}/watermark` as it
   is; do not run `init` on the directory. Read `Table.TableId`, `Table.CreationDateTime` and, where present,
   `Table.RestoreSummary` from the provider's reply:
   `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table} --output json`.
@@ -324,11 +351,14 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   leaves the unit in none of those states at the read, and a start that lands behind this read, also while this
   run still reads other units, are caught by no read of that Action and by no read of RB-control-plane step 3
   ahead of that start.
-- **Expected invariant:** each unit reads inactive, and stays stopped until the reopen step; each watermark file
+- **Expected invariant:** each unit reads inactive, and stays stopped until the reopen step, across a boot of
+  its host where this step disabled it; each watermark file
   keeps every mark its service raised.
 - **Timeout:** `TimeoutStopSec` of the unit (300 s).
 - **Deviation:** a unit already exited 3: leave it stopped. A reconciler whose configuration names the table
-  cannot be shown stopped: the fleet is not shown closed (step R3).
+  cannot be shown stopped: the fleet is not shown closed (step R3). A unit that stays enabled behind this
+  step's stop, or whose `is-enabled` reading failed, starts at a boot of its host: where a boot of that host
+  ahead of the reopen step cannot be ruled out, the fleet is not shown closed (step R3).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** before a planned restore, while `describe-table` still shows the `TableId` this
   step recorded, `sudo systemctl start kestrike-reconciler` returns it, on each unit whose recorded state read
@@ -348,11 +378,22 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   ahead of this step's first stop shows no run for the rollback to return, and the rollback does not start the
   unit even where a stop of this step ended a run that started behind the record. On a detected entry there is
   none: the name points at the table after the event, and the unit stays stopped.
+  Ahead of its starts the rollback enables again each unit whose record read `enabled`,
+  `sudo systemctl enable kestrike-reconciler`, under the same read of step R1's evidence as a start: a unit
+  that the read shows still held by another run, or does not show free of such a hold, stays disabled, and the
+  rollback's record names it. A run carries a reading it took from another run as its own, so the last hold to
+  clear enables a unit that the first run read `enabled`.
+  The rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk and waits for no
+  reader check: the status reader entry of
+  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+  gates an install and holds no start. Behind the start, take the entry's running-file record where no record
+  covers the file.
   A run that this rollback starts prints `status_schema=<n>` ahead of the status line of the first tick whose
   sealed status it published, so the journal shows at that line that the run opened the table and published a
   sealed status.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
-  run the journal shows admitted on `{store_table}`, and the three fields with their read time. Each unit's
+  run the journal shows admitted on `{store_table}`, and the three fields with their read time. Whether each
+  unit read `enabled`, with the record of another run where this run took that run's reading, its running-file record where one was taken, and each disable. Each unit's
   state at the Action's later read with its read time and, for each unit found started at that read, the time
   of its second stop. Where this
   step's rollback ran: its time, and each unit it started or left as it was, with the time of the rollback's
