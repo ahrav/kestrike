@@ -1,9 +1,10 @@
 nvme: ask no controller for doorbell buffers
 
-Where a controller's Identify data offers Doorbell Buffer Config (bit 8 of
-OACS), nvme_ctrlr_set_doorbell_buffer_config allocates two pages of host
+Where a PCIe controller's Identify data offers Doorbell Buffer Config (bit 8
+of OACS), nvme_ctrlr_set_doorbell_buffer_config allocates two pages of host
 memory at the attach, the shadow doorbells and the event indexes, and gives
-the controller their addresses by that command. An enabled controller may
+the controller their addresses by that command. It makes the request for a
+PCIe controller alone. An enabled controller may
 write the event indexes at any time. At the pinned commit
 nvme_ctrlr_free_doorbell_buffer frees both pages with no read of a register,
 from two places that a controller reaches enabled. nvme_ctrlr_disconnect_done
@@ -13,7 +14,8 @@ it disconnected for every result of nvme_ctrlr_disable_poll but -EAGAIN
 (nvme_pcie_common.c line 1005): behind a disable that finished, and behind
 one that failed by a state past its time or a register access that failed.
 nvme_ctrlr_destruct_async (nvme_ctrlr.c line 4420) frees them ahead of the
-shutdown, which leaves CC.EN at 1. A controller that still runs then writes
+shutdown, which leaves CC.EN at 1 with the default options. A controller
+that still runs then writes
 into memory that the process has given to another use.
 
 The patch removes the request. The state SET_DB_BUF_CFG moves to SET_HOST_ID
