@@ -113,12 +113,12 @@ fn listed(dir: &Path) -> Result<Vec<String>, io::ErrorKind> {
 /// error:
 ///
 /// - `NotFound`: the descriptor closed behind the listing.
-/// - `ENAMETOOLONG`: the kernel writes a link's text into `PATH_MAX` bytes and fails the read of a path that
-///   exceeds them with its terminator and, for an unlinked file, its ` (deleted)`. A lock entry whose joined path
-///   exceeds `PATH_MAX` reads so for as long as its lock is held. The count passes over this failure where `dir`
-///   fits `PATH_MAX` with its terminator: a text that fails so is longer than `dir`, the one text the count
-///   compares, and the link of each descriptor on `dir` reads whole. Where `dir` does not fit, the failure is the
-///   count's error.
+/// - `ENAMETOOLONG`: the kernels this project runs on write a link's text into `PATH_MAX` bytes and fail the
+///   read of a path that exceeds them with its terminator and, for an unlinked file, its ` (deleted)`; a kernel
+///   whose buffer is one page of another size reads otherwise. A lock entry whose joined path exceeds `PATH_MAX`
+///   reads so for as long as its lock is held. The count passes over this failure where `dir` fits `PATH_MAX`
+///   with its terminator: a text that fails so is longer than `dir`, the one text the count compares, and the
+///   link of each descriptor on `dir` reads whole. Where `dir` does not fit, the failure is the count's error.
 fn descriptors_of(dir: &Path) -> Result<usize, io::ErrorKind> {
     let limit = usize::try_from(libc::PATH_MAX).unwrap();
     let dir_reads_whole = dir.as_os_str().len() < limit;
@@ -944,11 +944,13 @@ fn the_lock_directory_s_descriptor_is_closed_when_an_acquisition_returns() {
 }
 
 /// A file whose path exceeds `PATH_MAX` stays open in this thread's table, as the lock entry of a directory at
-/// the limit does while its lock is held, and the read of its link fails with `ENAMETOOLONG`. The count of a
-/// directory whose path fits `PATH_MAX` passes over that descriptor: it reads zero, one beside a descriptor of
-/// the directory, and zero again behind that descriptor's close, for the scratch base and for the directory at
-/// the limit beneath it alike. Each counted descriptor stands at a number above the file's, so the listing meets
-/// the failing link first and a count of one shows that the count goes on behind it. The count of the file's own
+/// the limit does while its lock is held, and the read of its link fails with `ENAMETOOLONG`. That failure is the
+/// case's premise and the first member of its assertion: a kernel whose buffer for a link's text is one page of
+/// another size than `PATH_MAX` bytes reads that link whole, and the case fails there. The count of a directory
+/// whose path fits `PATH_MAX` passes over that descriptor: it reads zero, one beside a descriptor of the
+/// directory, and zero again behind that descriptor's close, for the scratch base and for the directory at the
+/// limit beneath it alike. Each counted descriptor stands at a number above the file's, so the listing meets the
+/// failing link first and a count of one shows that the count goes on behind it. The count of the file's own
 /// path, which exceeds `PATH_MAX`, returns the failure as its error.
 #[test]
 fn the_descriptor_count_passes_over_a_link_past_path_max_but_no_link_of_its_directory() {
