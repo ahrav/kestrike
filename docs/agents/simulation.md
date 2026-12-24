@@ -980,7 +980,7 @@ callers. Two keys with one place
 and two error types are two findings. The report stands in
 `stderr.tail`, or, for an input of a merge whose report lies ahead of
 the output's last 64 KiB, in `runs/N/merge.stderr` of the run that
-`record.json` names; step 2's rerun starts the worker with no `PATH`, so its
+`record.json` names, while that run is one of the 16 the root keeps; step 2's rerun starts the worker with no `PATH`, so its
 own report names no frame.
 The key `worker: input without a claim` is the exception: the worker
 kept the input as a failure and its claim file is missing, and
