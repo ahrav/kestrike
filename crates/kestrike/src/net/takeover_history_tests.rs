@@ -476,13 +476,20 @@ impl GetRecord {
 
 impl Event {
     fn answered(&self) -> Option<(Tenure, u8)> {
-        match self {
-            Self::Read {
-                answer: Answer::Unanswered(_) | Answer::Receipt,
-                ..
-            } => None,
-            Self::Read { n, tenure, .. } => Some((*tenure, *n)),
-            _ => None,
+        let Self::Read {
+            n, tenure, answer, ..
+        } = self
+        else {
+            return None;
+        };
+        match answer {
+            Answer::Hit(..)
+            | Answer::Unreadable(_)
+            | Answer::Cut(..)
+            | Answer::Failed(..)
+            | Answer::Missing
+            | Answer::Refused => Some((*tenure, *n)),
+            Answer::Unanswered(_) | Answer::Receipt => None,
         }
     }
 
@@ -1680,13 +1687,14 @@ impl World {
                 } if from == cut => *by,
                 Event::Read {
                     tenure: by, answer, ..
-                } if !matches!(
-                    answer,
-                    Answer::Refused | Answer::Unanswered(_) | Answer::Receipt
-                ) =>
-                {
-                    *by
-                }
+                } => match answer {
+                    Answer::Hit(..)
+                    | Answer::Unreadable(_)
+                    | Answer::Cut(..)
+                    | Answer::Failed(..)
+                    | Answer::Missing => *by,
+                    Answer::Refused | Answer::Unanswered(_) | Answer::Receipt => continue,
+                },
                 Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
                     by.unwrap_or(active)
                 }
