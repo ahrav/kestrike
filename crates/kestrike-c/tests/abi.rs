@@ -1174,9 +1174,9 @@ mod pins {
         assert!(!kept(" 0x1e (FLAGS) NODELETE") && !kept(path));
         let own = shipped::own_dir("abi");
         let (source, object) = (own.join("planted.c"), own.join("libplanted.so"));
-        let text = "unsigned kestrike_version(void) { return 1; }\n";
-        fs::write(&source, text).expect("the planted object's source");
         let linked = |flagged: bool| {
+            let text = format!("int kestrike_version(void) {{ return 1; }}\nint kept_{flagged};\n");
+            fs::write(&source, text).expect("the planted object's source");
             let (compiler, language) = LANGUAGES[0];
             let mut link = Command::new(compiler);
             link.args(language).args(STRICT).args(["-shared", "-fPIC"]);
@@ -1192,7 +1192,7 @@ mod pins {
             let [copied, symbols, dynamic, hosted] = reading(&object, || drop(linked(!flagged)));
             assert_eq!(copied, ahead, "the copy is the object as it stood");
             assert_ne!(copied, digest(&object), "another object stands at the path");
-            assert!(symbols.ends_with(" T kestrike_version\n"), "{symbols}");
+            assert!(symbols.contains(&format!(" B kept_{flagged}\n")));
             assert_eq!(kept(&dynamic), flagged, "{dynamic}");
             assert_eq!(hosted, hosts, "flagged: {flagged}");
         }
