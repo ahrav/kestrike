@@ -1,5 +1,6 @@
 //! The rc11 lane cases use a stand-in `herd7`. The checker lanes' lock case and its control run the
-//! rc11 lane in a fixture tree.
+//! rc11 lane in a fixture tree. The checker lanes' stop case starts each lane in a directory that
+//! contains only `Cargo.lock`.
 
 use std::ffi::OsString;
 use std::os::unix::fs::symlink;
@@ -7,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use super::kani::left::stopped_in_the_lock_digest;
 use super::{
-    SCRIPT, checkout, commands, exists, lane_run, made, member, names, parsed, read_file, written,
+    SCRIPT, checkout, cleared, commands, exists, lane_run, made, member, names, parsed, read_file,
+    written,
 };
 use kestrike_tools::json::Value;
 
@@ -213,4 +216,99 @@ fn a_checker_lane_whose_lock_stays_reaches_its_judgment() {
         failure.starts_with("the RC11 judgment refused: "),
         "{failure}"
     );
+}
+
+const JUDGED: [&str; 3] = ["report.json", "receipt.json", "credit.json"];
+
+/// One report serves the three lanes: it holds the members that the credited summaries of the
+/// RC11, GenMC and Verus lanes read.
+const EARLIER: &str = "{\"credited\": true, \"tests\": {}, \"cases\": {}, \"results\": {\"verified\": 0, \"items\": []}}\n";
+
+/// The summary step appends to the lane's summary file, so `summarized` empties that file first
+/// and returns the text of this one step.
+fn summarized(lane: &Lane, words: &[&str]) -> String {
+    let summary = lane.path("summary.md");
+    cleared(&summary);
+    let step = lane_run(lane, top(), words, &[], Duration::from_secs(120));
+    assert_eq!(step.code, Some(0), "{words:?}: {step:?}");
+    read_file(&summary)
+}
+
+/// The planted evidence represents a credited run that precedes the invocation under test.
+fn planted(lane: &Lane) -> PathBuf {
+    let root = lane.path("root");
+    made(&root);
+    written(&root.join("Cargo.lock"), "# tracked\n");
+    made(&lane.path("evidence"));
+    for name in JUDGED {
+        written(&lane.path("evidence").join(name), EARLIER);
+    }
+    root
+}
+
+#[test]
+fn a_checker_run_stopped_in_its_first_lock_digest_is_summarized_red_behind_a_credited_run() {
+    let rows: [(&[&str], &[&str], &str); 4] = [
+        (&["rc11"], &["summary", "rc11"], "RC11 litmus oracle"),
+        (&["verus"], &["summary", "verus"], "Verus proofs"),
+        (
+            &["genmc", "pr"],
+            &["summary", "genmc", "pr"],
+            "GenMC pr profile",
+        ),
+        (
+            &["genmc", "pr", "credit_model"],
+            &["summary", "genmc", "pr"],
+            "GenMC pr profile",
+        ),
+    ];
+    for (words, summary, title) in rows {
+        let lane = Lane::new();
+        let root = planted(&lane);
+        let credited = format!("### {title}: credited");
+        let earlier = summarized(&lane, summary);
+        assert!(
+            earlier.contains(&credited),
+            "{words:?}: the earlier run: {earlier}"
+        );
+        let command = lane.lane(&root, &checkout(SCRIPT), words);
+        let (status, stdout, stderr) =
+            stopped_in_the_lock_digest(&lane, command, &format!("{words:?}"));
+        assert_eq!(status.code(), Some(143), "{words:?}: {stdout}{stderr}");
+        assert_eq!(lane.read("evidence/exit.txt"), "143\n", "{words:?}");
+        let stopped = summarized(&lane, summary);
+        assert!(
+            stopped.contains(&format!("### {title}: red")) && !stopped.contains(&credited),
+            "{words:?}: the stopped run: {stopped}"
+        );
+        for name in JUDGED {
+            assert!(
+                !exists(&lane.path("evidence").join(name)),
+                "{words:?}: {name} of an earlier run stands beside the stop's 143"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_genmc_call_with_no_profile_keeps_the_records_of_an_earlier_run() {
+    let lane = Lane::new();
+    let root = planted(&lane);
+    let step = lane.run_within(
+        lane.lane(&root, &checkout(SCRIPT), &["genmc", ""]),
+        Duration::from_secs(120),
+    );
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert!(
+        step.stderr
+            .contains("usage: rust-lane.sh genmc pr|scheduled [CASE...]"),
+        "{step:?}"
+    );
+    for name in JUDGED {
+        assert_eq!(
+            lane.read(&format!("evidence/{name}")),
+            EARLIER,
+            "{name}: {step:?}"
+        );
+    }
 }

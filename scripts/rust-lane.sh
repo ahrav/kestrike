@@ -457,9 +457,8 @@ on_error() {
   fail "rust-lane.sh failed at line $1: ${2%%$'\n'*}"
 }
 
-# Clearing prior results before installing the trap keeps exit status 143 specific to the interrupted profiled
-# `kani` run.
-if [[ ${1:-} == kani && -n ${2:-} ]]; then
+# Clear prior results before installing the trap so an interrupted run cannot inherit credit from an earlier run.
+if [[ ${1:-} == rc11 || ${1:-} == verus || ( -n ${2:-} && ( ${1:-} == kani || ${1:-} == genmc ) ) ]]; then
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json")
 fi
 trap on_signal TERM INT

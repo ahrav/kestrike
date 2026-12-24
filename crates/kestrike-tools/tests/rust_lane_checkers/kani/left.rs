@@ -151,7 +151,7 @@ PATH=${PATH#*:} exec sha256sum "$@"
 "#;
 
 /// The digest stand-in holds the lane's first lock digest until the case has sent `SIGTERM`.
-pub(super) fn stopped_in_the_lock_digest(
+pub(in crate::rust_lane_checkers) fn stopped_in_the_lock_digest(
     lane: &Lane,
     mut command: Command,
     row: &str,
