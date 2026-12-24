@@ -844,7 +844,100 @@ fn garble(sector: &mut [u8], choice: &mut SplitMix64) {
 
 /// Fresh zeroed media of `capacity` bytes.
 pub(crate) fn media(capacity: u64) -> Media {
-    Rc::new(RefCell::new(vec![0; usize::try_from(capacity).unwrap()]))
+    Rc::new(RefCell::new(zeroed(usize::try_from(capacity).unwrap())))
+}
+
+/// A block shorter than this is written whole: the calls that discard its pages cost more than the write.
+#[cfg(all(target_os = "linux", target_pointer_width = "64", not(miri)))]
+const DISCARD_FLOOR: usize = 1 << 20;
+
+/// Of this many blocks in a row that a thread's resident pages send to the write, the last is discarded.
+#[cfg(all(target_os = "linux", target_pointer_width = "64", not(miri)))]
+const WRITTEN_RUN: u32 = 16;
+
+/// `len` zero bytes.
+///
+/// The allocator hands a scene the block the scene before it freed, which holds that scene's bytes in the pages
+/// it touched. A block of [`DISCARD_FLOOR`] bytes or more is zeroed by one of two roads, chosen by how many of
+/// its whole pages are resident. Where at most one in eight is, the pages are discarded: the kernel frees the
+/// resident ones and zero-fills a page at its next touch, so the block costs the pages its last holder touched
+/// and the pages its next holder touches, where a write costs the block's length. Otherwise the block is written
+/// whole: a holder that touches most of its pages pays less for the write than for a fault at each page. A
+/// written block is resident whole whatever its holder touches, so the last of every [`WRITTEN_RUN`] blocks in a
+/// row that a thread would write is discarded instead, and the block behind it shows what one holder touched.
+///
+/// Both roads return the same bytes. A discard counts only where the kernel reports no page of the range
+/// resident behind it, which a mapping that discards in larger units than the range's pages does not give, and
+/// a discarded page reads as zeros because the block lies in private anonymous memory: the system allocator
+/// takes its blocks from the heap or from a mapping of its own, and no executable of this crate replaces that
+/// allocator's memory.
+#[cfg(all(target_os = "linux", target_pointer_width = "64", not(miri)))]
+fn zeroed(len: usize) -> Vec<u8> {
+    thread_local! {
+        /// Blocks in a row this thread wrote whole.
+        static WRITTEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    // SAFETY: `sysconf` reads a constant of the running system.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(0);
+    if len < DISCARD_FLOOR || !page.is_power_of_two() {
+        return vec![0; len];
+    }
+    let mut bytes = Vec::<u8>::with_capacity(len);
+    let start = bytes.as_mut_ptr();
+    let head = start.align_offset(page).min(len);
+    let pages = (len - head) / page;
+    let whole = pages * page;
+    // SAFETY: `head <= len`, so the address lies inside the block or one past its end.
+    let first = unsafe { start.add(head) };
+    // The resident pages among the block's whole pages, or `None` where the kernel does not say.
+    let resident = || {
+        let mut states = [0_u8; 1024];
+        let mut count = 0;
+        for at in (0..pages).step_by(states.len()) {
+            let run = states.len().min(pages - at);
+            // SAFETY: the range is `run` whole pages inside the block `with_capacity` returned, which is
+            // mapped, and `states` holds a byte for each of them.
+            let told = unsafe {
+                libc::mincore(first.add(at * page).cast(), run * page, states.as_mut_ptr())
+            };
+            if told != 0 {
+                return None;
+            }
+            count += states[..run]
+                .iter()
+                .filter(|&&state| state & 1 == 1)
+                .count();
+        }
+        Some(count)
+    };
+    let sparse = resident().is_some_and(|resident| resident * 8 <= pages);
+    let written = WRITTEN.get().saturating_add(1);
+    // SAFETY: the range is whole pages of this block alone, and the block holds no value yet, so the call drops
+    // bytes of no other allocation and of no allocator header.
+    let discarded = (sparse || written >= WRITTEN_RUN)
+        && unsafe { libc::madvise(first.cast(), whole, libc::MADV_DONTNEED) } == 0
+        && resident() == Some(0);
+    WRITTEN.set(if discarded { 0 } else { written });
+    // SAFETY: each written range lies inside the block's `len` bytes. Behind the writes every byte of the block
+    // is zero: either every whole page was discarded from private anonymous memory, where the next touch of a
+    // page that is not resident reads zeros, and the bytes ahead of those pages and behind them were written,
+    // or the block was written whole.
+    unsafe {
+        if discarded {
+            std::ptr::write_bytes(start, 0, head);
+            std::ptr::write_bytes(first.add(whole), 0, len - head - whole);
+        } else {
+            std::ptr::write_bytes(start, 0, len);
+        }
+        bytes.set_len(len);
+    }
+    bytes
+}
+
+/// `len` zero bytes.
+#[cfg(not(all(target_os = "linux", target_pointer_width = "64", not(miri))))]
+fn zeroed(len: usize) -> Vec<u8> {
+    vec![0; len]
 }
 
 /// Substitutes the medium under `media`'s name with a copy of `with`'s bytes: every device over `media` reads the
