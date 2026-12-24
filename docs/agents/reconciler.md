@@ -1875,17 +1875,20 @@ adds one keeps it above what a run takes:
   ends no run: the tick names the file with
   `Too many open files (os error 24)` on standard error and its status
   line reads `shards=0`, and so does each later tick under that limit. The
-  child process of the crate's service cases (`runs::child` in
+  start is the largest of these needs. The child process of the crate's
+  service cases (`runs::child` in
   `crates/kestrike-reconciler/tests/service.rs`), which runs the loop over
-  fakes that hold no
-  connection, held seven descriptors, the ten less the three connections,
-  on a build whose start held none of its inputs' directories:
-  under a limit of 7 it ended at its start with exit 4, under 8 it ran and
-  each tick's reread of the directory file failed so, and under 9 it ran
-  whole. With the three connections held on top, a publish meets a limit
-  of 10, a reread of the directory file meets a limit of 11, and a limit
-  of 12 holds both; no run of the three clients under a limit stands
-  behind that sum. A
+  fakes that hold no connection and reads three inputs that stand five
+  directories below the root, held seven descriptors at a tick, the ten
+  less the three connections, and its start took 29: under a limit of 21
+  or less the load exited 2 on the first input it could not open, under 22
+  and 23 the state directory's open exited 4, under 24 to 28 the
+  comparison behind the lock exited 2 on the configuration file, and under
+  29 the child ran whole. At these counts a limit that a start passes holds
+  each tick's reread and publish, so the exits of a publish and of a reread
+  stand for a run that gains descriptors behind its start, as by refreshes
+  and lookups in flight, or whose limit is lowered while it runs. No run of
+  the three clients under a limit stands behind these figures. A
   whole replace that meets the limit fails its
   raise: the store client withdraws under `Log` and the run exits 3, so
   read the unit's descriptor limit ahead of a repair of the disk behind a
