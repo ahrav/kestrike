@@ -45,7 +45,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   read the same. A host's partition is a field of the directory, and the command that reads the directory under
   the read role is `TBD - BLOCKS EXECUTION`, as above: until it exists, list the zone's other self-suspecting
   hosts from the pages that fired and record that the partitions were not read.
-- **Expected invariant:** a self-suspecting host nominates nothing; the owners it stands by for keep their shards.
+- **Expected invariant:** a self-suspecting host nominates nothing; the owners it stands by for keep their shards, but
+  for a takeover whose fence had started ahead of the suspicion ([RB-blocker](RB-blocker.md#step-n1-read-the-suspicion-and-its-reach)).
 - **Timeout:** the arbiter's dwell.
 - **Deviation:** several partitions' hosts suspect themselves together: a zone network event; escalate to
   `{escalation_network}`. While the partitions are unread, several hosts of the zone that suspect themselves

@@ -2643,7 +2643,9 @@ standby that suspects itself reads `SelfSuspect` ahead of this blocker
 `self-suspect-host` (page, from the network guide): at least `self_suspect` peers held a suspicion at one tick with
 no veto, no fresh declared reading and no return from a silent suspicion (a healthy heartbeat with fewer than two empty windows behind it, or as many as the heartbeat's delivery bound spans; a returned suspect counts all the same while `self_suspect` or more silent suspects have been heard healthy since their suspicion began), so the host suspects itself for the arbiter's dwell, publishes no
 nomination, refuses revalidation and reports its repair demand (SELF-SUSPICION in `failover/detect/host.rs`). The
-shards it stands by for keep their owners; a failed owner among them gets no takeover from this host while the
+shards it stands by for keep their owners, but for a takeover whose fence had started ahead of the suspicion: that
+one goes on at the mark in the volume record and asks the detector nothing. A failed owner among them gets no other
+takeover from this host while the
 suspicion holds, and the reconciler shows the blocker `SelfSuspect` on such a shard.
 
 ### Step N1: Read the suspicion and its reach
@@ -2657,7 +2659,9 @@ suspicion holds, and the reconciler shows the blocker `SelfSuspect` on such a sh
   does not name that host, so the shards of another standby that suspects itself read the same.
   `kestrike-record 'shard#<shard>'` prints the record's standby in its `standby:` line, a host number or `none`.
   Keep a row whose record cannot be read or decoded as possibly this host's, and say so in the escalation.
-- **Expected invariant:** no takeover from the host while the dwell lasts.
+- **Expected invariant:** no takeover from the host begins while the dwell lasts. One whose fence had started ends in
+  the dwell all the same: read the owner entry of the shard and the volume record of its active volume
+  ([reading a store record](README.md#reading-a-store-record)) ahead of calling a new owner a fault.
 - **Timeout:** the arbiter's dwell.
 - **Deviation:** a shard with a failed owner reads `SelfSuspect` past the dwell: escalate to `{escalation_network}`
   with the host and the zone of the `status.json` whose rows were read (its `zone` field). The host's partition
@@ -2676,7 +2680,7 @@ suspicion holds, and the reconciler shows the blocker `SelfSuspect` on such a sh
   step N1.
 - **Action:** `TBD - BLOCKS EXECUTION`: no code consumes the host's repair demand, and the network repair is
   outside this repository. Escalate to `{escalation_network}`.
-- **Expected invariant:** ownership stays as the records name it.
+- **Expected invariant:** ownership stays as the records name it, but for a takeover whose fence had started (step N1).
 - **Timeout:** none.
 - **Deviation:** none.
 - **Retry or reconcile:** none.
