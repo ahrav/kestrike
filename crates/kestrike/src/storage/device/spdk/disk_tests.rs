@@ -582,6 +582,14 @@ impl Scripted {
         SCRIPT.with_borrow_mut(|script| script.connecting = Some(hook));
     }
 
+    /// Subsequent scripted connects on this thread return null.
+    pub(crate) fn unconnected(keeps: bool) {
+        SCRIPT.with_borrow_mut(|script| {
+            script.controller = None;
+            script.keeps = keeps;
+        });
+    }
+
     /// `hook` runs inside this thread's next scripted disconnect, the call that starts a controller's disable,
     /// before the disconnect answers.
     pub(crate) fn on_disconnect(hook: Box<dyn FnOnce()>) {
