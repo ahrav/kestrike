@@ -1342,7 +1342,7 @@
    "document": "crates/kestrike/src/failover/rollout_tests/landed.rs",
    "region": [{"written": true}],
    "in": ["ahead of the first start of a reconciler executable in a zone, the operator's evaluator takes a reader for the",
-          "schema that executable seals, built from the status contract of its build, beside its reader for the schema the",
+          "schema that executable seals, built from the status contract of its build,",
           "a check waived only where both schemas are read and equal, the executable's read from"],
    "out": ["ahead of that build's first start", "the build that seals the new schema"]},
   {"case": "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks",

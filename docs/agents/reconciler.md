@@ -564,7 +564,10 @@ reader for it, built from the status contract of that executable's build,
 beside its reader for the schema the running service seals
 ([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
 makes this a check ahead of the start and holds the start until the
-reader is shown). The check is the default of every such start: it covers
+reader is shown). The reader comes with the alarm catalog of the same
+build, which pins that build's status contract by path, schema and SHA-256
+(`contracts.status` of `crates/kestrike/src/failover/report/alarms.json`):
+a catalog's rows read the fields of the contract it pins. The check is the default of every such start: it covers
 a zone whose running schema is unread, a zone with no running service, a
 stopped unit among them, and a zone's first reconciler start. It is
 waived only where both schemas are read and equal: the schema read from
@@ -574,14 +577,19 @@ that answers `schema` with `unknown command` and exit 2 is of a build
 earlier than the command, and its schema is unread. The `schema` of
 a checkout's `status_contract.json` is no read of the schema an
 executable seals. The
-evaluator keeps the earlier reader until no reconciler executable that a
-zone's deployment can start seals its schema, the installed executable of
+evaluator keeps the earlier reader until no reconciler process that runs
+seals its schema, a process started from a file that was since replaced or
+removed among them, no reconciler executable that a
+zone's deployment can start seals it, the installed executable of
 a unit that is stopped, held after an exit or between two restarts and a
 retained rollback executable among them, and the evaluator has read each
 status sealed in it or that status is discarded on record, the
 `status.sealed` that an ended or failed run left in its state directory
 and a copy the collector holds among them, on a step up of the schema and
-on a return to the earlier one alike.
+on a return to the earlier one alike. A running process seals the schema
+of the file it was started from until it ends, so a replaced file alone
+retires no reader. The running schema is read from the running
+invocation's line and each startable file's with `schema`, as above.
 
 The deploy gate compares no status schema. Its format table lists the
 formats that one build of the fleet reads from another, and the status is
