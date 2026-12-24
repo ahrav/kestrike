@@ -17,7 +17,7 @@ use super::bounded::{Unfinished, Watch, unfinished, until, within};
 use super::children::{self, Output, Patience, Starts, Step};
 use super::image::{Image, Taken};
 use super::inputs::Inputs;
-use super::record::{self, Collected, Facts, Held, Outcome};
+use super::record::{self, Collected, Facts, Held, Opened, Outcome};
 use super::state::{self, JOB, Locked, RECEIPT, RECORD, SAMPLES, State, TARGETS, WORKLOAD};
 use crate::measure::fio;
 use crate::measure::input;
@@ -134,7 +134,11 @@ false and the opened file is a block device, reads the device's write-cache repo
 queue/write_cache below /sys/dev/block/<major>:<minor>, the whole disk's for a partition, and
 refuses a report that is anything but the one line write through, with the report's path and
 what it holds or the error of its read: such a run flushes no write, so it times durable
-writes only on a device with no volatile write cache. A regular file is asked for no report;
+writes only on a device with no volatile write cache. The report is the kernel's reading of
+the queue: a write to that file changes the reading and leaves the device's cache as it is,
+so the caller leaves the report as the driver set it, and a report that reads write through
+is a condition of durable writes that this command checks and no proof of them. A regular
+file is asked for no report;
 starts the
 fio program with the one word --version, the null device as standard input and the state
 directory it holds as the working directory, waits up to 10
@@ -402,6 +406,7 @@ struct Bounds {
 }
 
 struct Admitted {
+    opened: Opened,
     kind: String,
     read: Workload,
     workload: Vec<u8>,
@@ -682,7 +687,7 @@ fn standing(inputs: &Inputs) -> Result<(), String> {
     }
 }
 
-fn writable(device: &str, flushed: bool, sys: &Path) -> Result<(), String> {
+fn writable(device: &str, flushed: bool, sys: &Path) -> Result<Opened, String> {
     let opened = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -698,10 +703,25 @@ fn writable(device: &str, flushed: bool, sys: &Path) -> Result<(), String> {
         .metadata()
         .map_err(|error| format!("KESTRIKE_CELL_DEVICE {device:?}: {error}"))?;
     let kind = status.file_type();
-    match (kind.is_file(), kind.is_block_device()) {
-        (true, _) => Ok(()),
-        (_, true) if flushed => Ok(()),
-        (_, true) => unflushed(sys, device, status.rdev()),
+    let regular = kind.is_file().then(|| Opened::Regular {
+        dev: status.dev(),
+        ino: status.ino(),
+    });
+    let block = kind.is_block_device().then(|| status.rdev());
+    identified(regular, block, flushed, sys, device)
+}
+
+pub(super) fn identified(
+    regular: Option<Opened>,
+    block: Option<u64>,
+    flushed: bool,
+    sys: &Path,
+    device: &str,
+) -> Result<Opened, String> {
+    match (regular, block) {
+        (Some(file), _) => Ok(file),
+        (_, Some(rdev)) if flushed => Ok(Opened::Block { rdev }),
+        (_, Some(rdev)) => unflushed(sys, device, rdev).map(|()| Opened::Block { rdev }),
         _ => Err(unfit(device)),
     }
 }
@@ -723,7 +743,8 @@ pub(super) fn unflushed(sys: &Path, device: &str, rdev: u64) -> Result<(), Strin
     ));
     let needs = format!(
         "rates.raw_flush of the workload is false, and a run that flushes no write times \
-         durable writes only where that report reads {THROUGH:?}"
+         durable writes only where that report, the kernel's reading of the cache as the \
+         device's driver set it, reads {THROUGH:?}"
     );
     let unread = |path: &Path, error: io::Error| {
         format!(
@@ -977,7 +998,7 @@ fn surveyed(
         None => (None, fio::MEASURES.to_vec()),
     };
     let locked = Locked::of(Path::new(inputs.state()))?;
-    writable(inputs.device(), read.raw_flush(), Path::new(SYS))?;
+    let opened = writable(inputs.device(), read.raw_flush(), Path::new(SYS))?;
     released(inputs.fio(), &locked.home(), watch, asking)?;
     let top = std::path::absolute(top)
         .map_err(|error| format!("the top {top:?} gives no absolute path: {error}"))?;
@@ -990,6 +1011,7 @@ fn surveyed(
         return Err(format!("signal {signal} arrived ahead of the run"));
     }
     Ok(Admitted {
+        opened,
         kind: read.kind().to_owned(),
         workload_sha256: read.sha256().to_owned(),
         job_sha256: sha256::hex(job.as_bytes()),
@@ -1068,6 +1090,7 @@ impl Admitted {
     ) -> (Collected, Result<(), String>) {
         let (output, job) = (at(SAMPLES), at(JOB));
         let held = Held {
+            opened: self.opened,
             workload: &self.read,
             job_sha256: &self.job_sha256,
             device: inputs.device(),

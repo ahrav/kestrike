@@ -372,7 +372,9 @@ pub type Entry = (Vec<u8>, Option<Vec<u8>>);
 /// `entries` returns an error for a malformed record or a record that violates the order Git
 /// lists in: paths ascend by their bytes, a directory's path with `/` appended, a path at
 /// stage 0 has one record, and the stages of an unmerged path ascend. `entries` rejects a
-/// directory record if an earlier file, link, or submodule record has the same path.
+/// directory record if an earlier file, link, or submodule record has the same path. For
+/// commit listings, `entries` requires each parent directory record to precede its child
+/// records.
 fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     let form = || "a record has another form".to_owned();
     let Some(whole) = listing.strip_suffix(b"\0") else {
@@ -381,6 +383,7 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
     let mut found: Vec<Entry> = Vec::new();
     let mut last = b'0';
     let mut before: Vec<u8> = Vec::new();
+    let mut open: Vec<&[u8]> = Vec::new();
     for record in whole.split(|&byte| byte == 0) {
         let tab = record.iter().position(|&byte| byte == b'\t');
         let tab = tab.ok_or_else(form)?;
@@ -442,6 +445,25 @@ fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
                 "the record of the path {} repeats a path or breaks Git's order",
                 preview(path, SHOWN)
             ));
+        }
+        if let Tree::Commit(_) = tree {
+            let below = |directory: &[u8]| {
+                path.strip_prefix(directory)
+                    .is_some_and(|rest| rest.first() == Some(&b'/'))
+            };
+            while open.last().is_some_and(|directory| !below(directory)) {
+                open.pop();
+            }
+            let slash = path.iter().rposition(|&byte| byte == b'/');
+            if slash.map(|at| &path[..at]) != open.last().copied() {
+                return Err(format!(
+                    "the record of the path {} follows no record of its directory",
+                    preview(path, SHOWN)
+                ));
+            }
+            if regular.is_none() {
+                open.push(path);
+            }
         }
         last = stage;
         before = key;
@@ -1099,6 +1121,42 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_s_record_below_a_directory_follows_that_directory_s_record() {
+        for refused in [
+            &[("blob", "src"), ("blob", "src/a.rs")][..],
+            &[("blob", "src/a.rs")],
+            &[("tree", "a"), ("blob", "a/b/c")],
+            &[("tree", "a"), ("blob", "a/b"), ("blob", "c/d")],
+            &[
+                ("tree", "a"),
+                ("tree", "a/b"),
+                ("blob", "a/b/c"),
+                ("tree", "a/d/e"),
+            ],
+            &[("tree", "a"), ("blob", "ab/c")],
+            &[("blob", "a/x"), ("tree", "a")],
+        ] {
+            let sentence = committed(refused).expect_err("the record is refused");
+            assert!(
+                sentence.contains("follows no record of its directory"),
+                "{refused:?}: {sentence}"
+            );
+        }
+        let nested = [
+            ("blob", "a-b"),
+            ("tree", "a"),
+            ("tree", "a/b"),
+            ("blob", "a/b/c"),
+            ("blob", "a/d"),
+            ("blob", "e"),
+        ];
+        assert_eq!(
+            committed(&nested),
+            Ok(["a-b", "a/b/c", "a/d", "e"].map(str::to_owned).to_vec())
+        );
+    }
+
+    #[test]
     fn a_commit_s_directory_at_a_file_s_path_is_refused() {
         for refused in [
             &[("blob", "src"), ("tree", "src"), ("blob", "src/a.rs")][..],
@@ -1152,7 +1210,6 @@ mod tests {
             ][..],
             &[("tree", "src"), ("tree", "src"), ("blob", "src/b.rs")],
             &[("tree", "b"), ("tree", "a")],
-            &[("blob", "a/x"), ("tree", "a")],
             &[("tree", "a"), ("blob", "a.b")],
         ] {
             let sentence = committed(refused).expect_err("the order is refused");

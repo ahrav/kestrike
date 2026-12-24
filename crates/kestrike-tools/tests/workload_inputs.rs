@@ -100,3 +100,90 @@ fn a_usage_fault_a_refused_workload_file_and_a_linked_input_exit_2_with_one_refu
     );
     assert_eq!(ran(&top, &[twice]), (Some(2), String::new(), refused));
 }
+
+fn git(top: &Path, words: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(top)
+        .args([
+            "-c",
+            "user.name=case",
+            "-c",
+            "user.email=case@example.invalid",
+        ])
+        .args(words)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .stdin(Stdio::null())
+        .output()
+        .expect("git starts");
+    let told = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "{words:?}: {told}");
+    String::from_utf8(output.stdout)
+        .expect("git writes text")
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn the_commit_form_reads_the_workload_and_each_row_s_file_from_the_commit_s_tree() {
+    let rows: [(&str, &[u8]); 2] = [("src/a.rs", b"fn a() {}\n"), ("rules.md", b"the rules\n")];
+    let (scratch, workload) = laid(&rows);
+    let top = scratch.0.join("top");
+    fs::copy(&workload, top.join("workload.json")).expect("the workload file is copied");
+    git(&top, &["init", "--quiet"]);
+    git(&top, &["add", "."]);
+    git(&top, &["commit", "--quiet", "-m", "the sealed rows"]);
+    let sealed = git(&top, &["rev-parse", "HEAD"]);
+    let sound = (Some(0), String::new(), String::new());
+    let at = |commit: &str| ran(&top, &["--commit", commit, "workload.json"]);
+    assert_eq!(at(&sealed), sound);
+    fs::write(top.join("rules.md"), b"newer rules\n").expect("the rules are rewritten");
+    assert_eq!(at(&sealed), sound, "the working tree's file is left unread");
+    assert_eq!(ran(&top, &[&workload]).0, Some(1));
+    git(&top, &["add", "rules.md"]);
+    git(&top, &["rm", "--quiet", "src/a.rs"]);
+    git(
+        &top,
+        &[
+            "commit",
+            "--quiet",
+            "-m",
+            "the rules move and a source goes",
+        ],
+    );
+    let moved = git(&top, &["rev-parse", "HEAD"]);
+    let lines = format!(
+        "src/a.rs: no file stands at the path\n\
+         rules.md: the file holds {}, and the row states {}\n",
+        hexdigest(b"newer rules\n"),
+        hexdigest(b"the rules\n")
+    );
+    assert_eq!(at(&moved), (Some(1), lines, String::new()));
+    assert_eq!(at(&sealed), sound);
+    let tree = git(&top, &["rev-parse", &format!("{sealed}^{{tree}}")]);
+    for (commit, why) in [
+        (&sealed[..12], "is no full object id"),
+        (tree.as_str(), "the object store holds no commit"),
+        ("HEAD", "is no full object id"),
+    ] {
+        let (code, out, err) = at(commit);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{commit}: {err}");
+        assert!(err.contains(why), "{commit}: {err}");
+    }
+    let (code, out, err) = ran(&top, &["--commit", &sealed, "absent.json"]);
+    assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
+    assert!(err.contains("holds no file at the path"), "{err}");
+    std::os::unix::fs::symlink("workload.json", top.join("linked.json")).expect("the link");
+    git(&top, &["add", "linked.json"]);
+    git(
+        &top,
+        &["commit", "--quiet", "-m", "a link to the workload file"],
+    );
+    let linked = git(&top, &["rev-parse", "HEAD"]);
+    let (code, out, err) = ran(&top, &["--commit", &linked, "linked.json"]);
+    assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
+    assert!(
+        err.contains("the commit holds no regular file at the path"),
+        "{err}"
+    );
+}

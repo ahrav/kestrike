@@ -1606,8 +1606,25 @@ fn the_measure_table_of_the_scan_is_the_manifest_s_table_and_a_change_of_it_is_r
     assert_ne!(measure_table(&weakened), table);
 }
 
-/// `measure_gaps` reports textual deviations from the expected `kestrike` features table and
-/// path dependency declaration.
+const REPOSITORY: &str = "repository = \"https://github.com/ahrav/kestrike\"";
+
+/// `names_the_crate` matches `kestrike` as a whole token. ASCII letters, ASCII digits, `-`, and
+/// `_` form tokens; all other bytes and line ends delimit them.
+fn names_the_crate(line: &str) -> bool {
+    let joins = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    line.match_indices("kestrike").any(|(at, found)| {
+        let ahead = at.checked_sub(1).and_then(|at| line.as_bytes().get(at));
+        let behind = line.as_bytes().get(at + found.len());
+        !ahead.is_some_and(joins) && !behind.is_some_and(joins)
+    })
+}
+
+/// `measure_gaps` reports one table diagnostic unless `own` has exactly one `[features]` header
+/// whose sole nonblank, noncomment entry is `measure = ["dep:serde", "dep:serde_json"]`. It reads
+/// the noncomment lines of each manifest. Of `own` it flags a line that names the crate or holds
+/// a backslash, and accepts exact matches for `name = "kestrike"` and [`REPOSITORY`]. Of a
+/// dependent it flags a line that names the crate, holds `measure` or holds a backslash, and
+/// accepts exact matches for `kestrike = { path = "../kestrike" }` and [`REPOSITORY`].
 fn measure_gaps(own: &str, dependents: &[(&str, &str)]) -> Vec<String> {
     let mut gaps = Vec::new();
     let headed = |line: &&str| line.trim() == "[features]";
@@ -1622,12 +1639,24 @@ fn measure_gaps(own: &str, dependents: &[(&str, &str)]) -> Vec<String> {
     } else {
         gaps.push("the crate's manifest holds no one features table".to_owned());
     }
+    let stated = |text: &'_ str| {
+        let lines = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'));
+        lines.map(str::to_owned).collect::<Vec<String>>()
+    };
+    for line in stated(own) {
+        let admitted = ["name = \"kestrike\"", REPOSITORY].contains(&line.as_str());
+        if (names_the_crate(&line) || line.contains('\\')) && !admitted {
+            gaps.push(format!("the crate's manifest: {line}"));
+        }
+    }
     for (name, text) in dependents {
-        for line in text.lines() {
-            let named = line.trim_start();
-            let takes = named.starts_with("kestrike =") || named.contains("dependencies.kestrike]");
-            let forwards = line.contains("kestrike/measure") || line.contains("kestrike?/measure");
-            if forwards || takes && line != "kestrike = { path = \"../kestrike\" }" {
+        for line in stated(text) {
+            let admitted =
+                ["kestrike = { path = \"../kestrike\" }", REPOSITORY].contains(&line.as_str());
+            let asks = names_the_crate(&line) || line.contains("measure") || line.contains('\\');
+            if asks && !admitted {
                 gaps.push(format!("{name}: {line}"));
             }
         }
@@ -1691,31 +1720,77 @@ fn each_manifest_form_that_enables_measure_is_a_gap_of_its_own() {
         assert_eq!(gaps.len(), 1, "{manifest}: {gaps:?}");
         assert!(gaps[0].starts_with("the crate's "), "{gaps:?}");
     }
-    for (dependent, line) in [
+    let asking: [(String, &[&str]); 11] = [
         (
             format!("{TAKES}\n[features]\nmeasure = [\"kestrike/measure\"]\n"),
-            "measure = [\"kestrike/measure\"]",
+            &["measure = [\"kestrike/measure\"]"],
         ),
         (
             format!("{TAKES}\n[features]\n\nwide = [\n    \"kestrike?/measure\",\n]\n"),
-            "    \"kestrike?/measure\",",
+            &["    \"kestrike?/measure\","],
         ),
         (
             "[dependencies]\nkestrike = { path = \"../kestrike\", features = [\"measure\"] }\n"
                 .to_owned(),
-            "kestrike = { path = \"../kestrike\", features = [\"measure\"] }",
+            &["kestrike = { path = \"../kestrike\", features = [\"measure\"] }"],
         ),
         (
-            "[dependencies.kestrike]\npath = \"../kestrike\"\n".to_owned(),
-            "[dependencies.kestrike]",
+            "[dependencies.kestrike]\npath = \"../kestrike\"\nfeatures = [\"measure\"]\n"
+                .to_owned(),
+            &[
+                "[dependencies.kestrike]",
+                "path = \"../kestrike\"",
+                "features = [\"measure\"]",
+            ],
         ),
-    ] {
-        assert_eq!(
-            measure_gaps(OWN, &[("taker", TAKES), ("other", &dependent)]),
-            [format!("other: {line}")],
-            "{dependent}"
-        );
+        (
+            "[dependencies]\n\"kestrike\" = { path = \"../kestrike\" }\n".to_owned(),
+            &["\"kestrike\" = { path = \"../kestrike\" }"],
+        ),
+        (
+            "[dependencies]\nkestrike={path=\"../kestrike\",features=[\"measure\"]}\n".to_owned(),
+            &["kestrike={path=\"../kestrike\",features=[\"measure\"]}"],
+        ),
+        (
+            "[dependencies]\nkestrike.path = \"../kestrike\"\nkestrike.features = [\"measure\"]\n"
+                .to_owned(),
+            &[
+                "kestrike.path = \"../kestrike\"",
+                "kestrike.features = [\"measure\"]",
+            ],
+        ),
+        (
+            "[dependencies]\ncore = { package = \"kestrike\", path = \"../kestrike\" }\n"
+                .to_owned(),
+            &["core = { package = \"kestrike\", path = \"../kestrike\" }"],
+        ),
+        (
+            format!("{TAKES}\n[features]\nwide = [\"k\\u0065strike/m\\u0065asure\"]\n"),
+            &["wide = [\"k\\u0065strike/m\\u0065asure\"]"],
+        ),
+        (
+            "[dependencies]\nkestrike = { path = \"../kestrike\" } # as it stands\n".to_owned(),
+            &["kestrike = { path = \"../kestrike\" } # as it stands"],
+        ),
+        (
+            "[dependencies]\n  kestrike = { path = \"../kestrike\" }\n".to_owned(),
+            &["  kestrike = { path = \"../kestrike\" }"],
+        ),
+    ];
+    for (dependent, lines) in &asking {
+        let found = measure_gaps(OWN, &[("taker", TAKES), ("other", dependent)]);
+        let gaps: Vec<String> = lines.iter().map(|line| format!("other: {line}")).collect();
+        assert_eq!(found, gaps, "{dependent}");
     }
+    let apart = "[package]\nname = \"kestrike-tools\"\nrepository = \"https://github.com/ahrav/kestrike\"\n# kestrike/measure\n\n[dependencies]\nkestrike = { path = \"../kestrike\" }\nkestrike_lab = \"1\"\n";
+    assert_eq!(measure_gaps(OWN, &[("apart", apart)]), Vec::<String>::new());
+    let own = format!(
+        "{OWN}\n[dev-dependencies]\nkestrike = {{ path = \".\", features = [\"measure\"] }}\n"
+    );
+    assert_eq!(
+        measure_gaps(&own, &[("taker", TAKES)]),
+        ["the crate's manifest: kestrike = { path = \".\", features = [\"measure\"] }"]
+    );
 }
 
 /// Reversing the scan needle in `tests/soak_cli.rs` yields the catalog's

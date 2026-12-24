@@ -327,8 +327,8 @@ fn decoded(literal: &str) -> Option<String> {
             '0' => out.push('\0'),
             quoted @ ('\\' | '\'' | '"') => out.push(quoted),
             'x' => {
-                let digits: String = chars.by_ref().take(2).collect();
-                let value = u8::from_str_radix(&digits, 16).ok().filter(u8::is_ascii)?;
+                let (high, low) = (chars.next()?.to_digit(16)?, chars.next()?.to_digit(16)?);
+                let value = u8::try_from(high * 16 + low).ok().filter(u8::is_ascii)?;
                 out.push(char::from(value));
             }
             'u' => {
@@ -1301,5 +1301,14 @@ fn the_guard_flags_production_and_external_imports() {
     ];
     for (file, source) in &admitted {
         assert!(violations(file, source).is_empty(), "{file}: {source}");
+    }
+}
+
+#[test]
+fn a_byte_escape_takes_exactly_two_hexadecimal_digits() {
+    assert_eq!(decoded(r#""\x6deasure""#).as_deref(), Some("measure"));
+    assert_eq!(decoded(r#""\x6Deasure""#).as_deref(), Some("measure"));
+    for refused in [r#""\x+6""#, r#""\x6""#, r#""\x6g""#, r#""\x80""#, r#""\x""#] {
+        assert_eq!(decoded(refused), None, "{refused}");
     }
 }

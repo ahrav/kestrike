@@ -182,3 +182,26 @@ fn the_workload_file_is_read_under_its_limit_and_its_refusals_name_it() {
         assert!(USAGE.contains(stated), "{stated}");
     }
 }
+
+#[test]
+fn a_constant_outside_json_and_a_top_that_is_no_directory_end_the_check() {
+    let tree = planted(&[("src/a.rs", b"a\n")]);
+    let sound = workload(&format!("[{}]", row("src/a.rs", b"a\n")));
+    assert_eq!(rows(sound.as_bytes()).map(|rows| rows.len()), Ok(1));
+    for constant in ["NaN", "Infinity", "-Infinity"] {
+        let other = sound.replacen("[1]", &format!("[{constant}]"), 1);
+        assert_ne!(other, sound);
+        let refused = rows(other.as_bytes()).expect_err(constant);
+        assert!(
+            refused.starts_with("the workload file is no JSON the measuring tools read: "),
+            "{constant}: {refused}"
+        );
+    }
+    let file = tree.0.join("workload.json");
+    fs::write(&file, &sound).expect("written");
+    assert_eq!(judged(&tree.0, &file), Ok(Vec::new()));
+    for top in [tree.0.join("absent"), tree.0.join("src/a.rs")] {
+        let refused = format!("the top {} is no directory that reads", top.display());
+        assert_eq!(judged(&top, &file), Err(refused));
+    }
+}

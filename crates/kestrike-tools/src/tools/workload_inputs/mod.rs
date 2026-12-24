@@ -7,16 +7,23 @@ use std::ffi::OsString;
 use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
+use std::process::Stdio;
 
+use crate::git::{REPOSITORY_VARIABLES, caller_environ, git_spawned};
 use crate::json::{self, Value};
+use crate::process::refuse_ignored_sigchld;
 use crate::python::hexdigest;
 use crate::stream::{catch_file_size_signal, emit};
+use crate::tools::no_python::{
+    SETS, STORED, Start, Tree, entered, is_object_id, output, output_of,
+};
 use crate::verify_receipts::walk::{self, Unopened};
 use crate::verify_receipts::{Link, bounded_read, open_nowait};
 
 pub const NAME: &str = "workload-inputs";
 
 pub const USAGE: &str = "usage: workload-inputs WORKLOAD
+       workload-inputs --commit COMMIT WORKLOAD
 Checks each row of the member inputs of the workload file WORKLOAD against the checkout the
 tool is started for. A row is an object of the two members path and sha256: a path of the
 checkout in normal components from its top, and the SHA-256 of that file in 64 lowercase
@@ -26,13 +33,21 @@ or is absent:
   PATH: the file holds SHA256, and the row states SHA256
   PATH: no file stands at the path
 Exit 0 with no line where every row's file holds its digest. Exit 1 with the lines. Exit 2 with
-one line on standard error and none on standard output for a usage fault; for a workload file of
-more than 1048576 bytes or one that is no JSON object with an inputs array of such rows, an
-object key written twice and a path stated twice among them; and for a file whose read fails,
-one that is no regular file or holds more than 67108864 bytes among them.
-A seal takes its rows at the commit it is made from: start the tool in a checkout of that
-commit. A pass holds for a tree that no other process changes during the run, and it says
-nothing of a file that no row names.";
+this text on standard error and nothing on standard output for a usage fault. Exit 2 with one
+line on standard error and nothing on standard output for a top that is no directory; for a
+workload file of more than 1048576 bytes or one that is no JSON object with an inputs array of
+such rows, an object key written twice, a constant outside JSON and a path stated twice among
+them; and for a file whose read fails, one that is no regular file or holds more than 67108864
+bytes among them.
+With --commit, COMMIT is the full object id of a commit in the repository Git finds from the
+checkout, and WORKLOAD is the workload file's path from the top of that commit's tree. The tool
+reads the workload file and each row's file from the commit's tree, through one listing of the
+tree and one read of each blob, and reads no file of the working tree. A link or a submodule
+at a row's path or at WORKLOAD exits 2.
+A seal takes its rows at the commit it is made from: check a seal with --commit and that
+commit. Without --commit a pass holds for the working tree while no other process changes it,
+and it shows nothing of a commit. A pass in either form says nothing of a file that no row
+names.";
 
 const WORKLOAD_MAX_BYTES: u64 = 1 << 20;
 const INPUT_MAX_BYTES: u64 = 1 << 26;
@@ -78,6 +93,9 @@ pub(super) fn rows(workload: &[u8]) -> Result<Vec<Row>, String> {
         .map_err(|error| format!("the workload file is no UTF-8: {error}"))?;
     let document = json::parse_unique(text)
         .map_err(|error| format!("the workload file is no JSON of single keys: {error}"))?;
+    crate::measure::reader::parse(workload).map_err(|fault| {
+        format!("the workload file is no JSON the measuring tools read: {fault}")
+    })?;
     let Value::Object(members) = document else {
         return Err("the workload file holds no JSON object".to_owned());
     };
@@ -131,11 +149,101 @@ pub(super) fn differing(top: &Path, rows: &[Row]) -> Result<Vec<String>, String>
 }
 
 pub(super) fn judged(top: &Path, workload: &Path) -> Result<Vec<String>, String> {
+    let rooted = std::fs::metadata(top).map(|status| status.is_dir());
+    if !matches!(rooted, Ok(true)) {
+        return Err(format!(
+            "the top {} is no directory that reads",
+            top.display()
+        ));
+    }
     let named = |reason: String| format!("{}: {reason}", workload.display());
     let file = open_nowait(workload, Link::Followed).map_err(|error| named(error.to_string()))?;
     let bytes =
         bounded_read(file, WORKLOAD_MAX_BYTES).map_err(|refused| named(refused.to_string()))?;
     differing(top, &rows(&bytes).map_err(named)?)
+}
+
+pub(super) fn committed(start: Start<'_>, id: &str, workload: &str) -> Result<Vec<String>, String> {
+    if !is_object_id(id.as_bytes()) {
+        return Err(format!("{id:?} is no full object id"));
+    }
+    let peeled = format!("{id}^{{commit}}");
+    let reply = output(
+        start,
+        &["rev-parse", "--verify", "--end-of-options", &peeled],
+    )
+    .map_err(|told| format!("the object store holds no commit {id}: {told}"))?;
+    if reply.strip_suffix(b"\n") != Some(id.as_bytes()) {
+        return Err(format!("{id} is the id of no commit"));
+    }
+    let listed = entered(start, Tree::Commit(id))?;
+    let blob = |path: &str, most: u64| -> Result<Option<Vec<u8>>, String> {
+        let at = listed.binary_search_by(|(kept, _)| kept.as_slice().cmp(path.as_bytes()));
+        let Ok(at) = at else {
+            return Ok(None);
+        };
+        let held = listed[at].1.as_deref().map(std::str::from_utf8);
+        let Some(Ok(blob)) = held else {
+            return Err(format!(
+                "{path}: the commit holds no regular file at the path"
+            ));
+        };
+        let stated = output(start, &["cat-file", "-s", blob])?;
+        let size = stated
+            .strip_suffix(b"\n")
+            .filter(|size| !size.is_empty() && size.iter().all(u8::is_ascii_digit))
+            .and_then(|size| std::str::from_utf8(size).ok()?.parse::<u64>().ok())
+            .ok_or_else(|| format!("{path}: git cat-file -s states no size of the file"))?;
+        if size > most {
+            return Err(format!("{path}: the file holds more than {most} bytes"));
+        }
+        let bytes = output_of(start, &["cat-file", "blob", blob], size)?;
+        match u64::try_from(bytes.len()).ok() == Some(size) {
+            true => Ok(Some(bytes)),
+            false => Err(format!(
+                "{path}: git cat-file blob gives {} bytes of a file of {size}",
+                bytes.len()
+            )),
+        }
+    };
+    let bytes = blob(workload, WORKLOAD_MAX_BYTES)?
+        .ok_or_else(|| format!("{workload}: the commit {id} holds no file at the path"))?;
+    let rows = rows(&bytes).map_err(|reason| format!("{workload}: {reason}"))?;
+    let mut lines = Vec::new();
+    for Row { path, sha256 } in &rows {
+        match blob(path, INPUT_MAX_BYTES)?.map(|bytes| hexdigest(&bytes)) {
+            None => lines.push(format!("{path}: no file stands at the path")),
+            Some(found) if found != *sha256 => lines.push(format!(
+                "{path}: the file holds {found}, and the row states {sha256}"
+            )),
+            Some(_) => {}
+        }
+    }
+    Ok(lines)
+}
+
+fn at_commit(top: &Path, id: &str, workload: &str) -> Result<Vec<String>, String> {
+    refuse_ignored_sigchld()?;
+    let mut environ = caller_environ();
+    environ.retain(|(name, _)| !name.as_encoded_bytes().starts_with(b"GIT_TRACE"));
+    let start = |args: &[&str], piped: bool| {
+        git_spawned(&environ, |git| {
+            let input = if piped { Stdio::piped() } else { Stdio::null() };
+            git.args(STORED)
+                .args(args)
+                .envs(SETS)
+                .current_dir(top)
+                .stdin(input)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            for name in REPOSITORY_VARIABLES {
+                git.env_remove(name);
+            }
+            git.env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+            Ok(())
+        })
+    };
+    committed(&start, id, workload)
 }
 
 fn said(why: &str) -> u8 {
@@ -147,10 +255,15 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     if let Err(error) = catch_file_size_signal() {
         return said(&format!("SIGXFSZ cannot be caught: {error}"));
     }
-    let [workload] = args else {
-        return said(USAGE);
+    let found = match args {
+        [workload] => judged(top, Path::new(workload)),
+        [flag, id, workload] if flag == "--commit" => match (id.to_str(), workload.to_str()) {
+            (Some(id), Some(workload)) => at_commit(top, id, workload),
+            _ => Err("COMMIT and WORKLOAD are UTF-8 with --commit".to_owned()),
+        },
+        _ => return said(USAGE),
     };
-    match judged(top, Path::new(workload)) {
+    match found {
         Ok(lines) if lines.is_empty() => 0,
         Ok(lines) => match emit(io::stdout().as_fd(), &(lines.join("\n") + "\n")) {
             Ok(()) => 1,

@@ -2223,7 +2223,10 @@ below another repository's top, does not build the workspace.
 Each entry lists the index with `git --no-literal-pathspecs ls-files --stage -z --full-name -- :/`,
 which reads the whole index from any directory of the work tree, under a relative `GIT_DIR` or
 `GIT_WORK_TREE`, and expands a sparse index. A listing passes only in Git's order: paths ascend by
-their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A path
+their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A
+commit's listing carries its directory records too: a directory record at the path of an earlier
+file, link or submodule record gives no verdict, and so does a record below a directory whose own
+record does not stand ahead of it, which is the listing of a tree entry whose name holds a `/`. A path
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
 abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
@@ -3667,21 +3670,26 @@ the change's own branch is such a commit once it holds the cited files' change, 
 ## The tool workload-inputs
 
 ```sh
-bash scripts/tool.sh workload-inputs verification/measurement/targets/workload-<kind>.json
+bash scripts/tool.sh workload-inputs verification/measurement/targets/workload-KIND.json
+bash scripts/tool.sh workload-inputs --commit COMMIT verification/measurement/targets/workload-KIND.json
 ```
 
-The tool checks each row of a workload file's `inputs` against the checkout it is started for: the
-SHA-256 of the file at the row's `path` against the row's `sha256`. It prints nothing and exits 0
-where every row holds, prints one line for each row whose file holds another digest or is absent
-and exits 1, and exits 2 with one line on standard error for a usage fault, a workload file or a
-row it refuses and a file whose read fails. Its usage text, which it prints for any count of
-arguments but one, states the form of a row, the two lines and the bounds.
+The tool checks each row of a workload file's `inputs`: the SHA-256 of the file at the row's `path`
+against the row's `sha256`. The first form reads the working tree of the checkout it is started
+for. The second reads the workload file and each row's file from the tree of the commit `COMMIT`,
+a full object id, through one listing of that tree and one read of each blob, and reads no file
+of the working tree. It prints nothing and exits 0 where every row holds, prints one line for each
+row whose file holds another digest or is absent and exits 1, and exits 2 with one line on
+standard error for a top that is no directory, a workload file or a row it refuses and a file
+whose read fails. A usage fault exits 2 with the whole usage text on standard error, which states
+the form of a row, the two lines and the bounds.
 
-A seal takes its rows at the commit it is made from, so the check belongs to that commit: start the
-tool in a checkout of it. Between two seals a change to a file that a row names leaves that row off
-its file until the rows are stated again, and no lane and no hook row starts the tool. The cases
+A seal takes its rows at the commit it is made from, so a seal is checked with `--commit` and that
+commit: a pass of the first form holds for the working tree and shows nothing of a commit. Between
+two seals a change to a file that a row names leaves that row off its file until the rows are
+stated again, and no lane and no hook row starts the tool. The cases
 of `tools::workload_inputs::tests` and of `workload_inputs` in the test target `tools` run it over
-trees they make, and none runs it over the checkout's own workload files.
+trees and repositories they make, and none runs it over the checkout's own workload files.
 
 ## The tool cargo-config
 

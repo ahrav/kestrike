@@ -1,6 +1,10 @@
 //! `rename-noreplace` invokes `renameat2` by number through the C library's imported `syscall`
 //! symbol.
-#![cfg(target_os = "linux")]
+#![cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    not(target_feature = "crt-static")
+))]
 
 use std::process::{Command, Stdio};
 

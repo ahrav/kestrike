@@ -2371,11 +2371,17 @@ fn git_command(root: &std::path::Path, words: &[&str]) -> std::process::Command 
             git.env_remove(name);
         }
     }
+    let transports = if words.first() == Some(&"clone") {
+        "file"
+    } else {
+        ""
+    };
     git.args(["-c", "core.useReplaceRefs=false", "-C"])
         .arg(root)
         .args(words)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_ALLOW_PROTOCOL", transports)
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_NO_REPLACE_OBJECTS", "1");
     git
@@ -2545,6 +2551,8 @@ fn the_cell_s_git_reads_fetch_no_missing_object_and_follow_no_replacement() {
     told(&source, &["add", "file"]);
     let first = committed(&source, "the commit that holds the file");
     let blob = told(&source, &["rev-parse", &format!("{first}:file")]);
+    std::fs::write(source.join("file"), "held by the second commit\n").expect("the file");
+    told(&source, &["add", "file"]);
     let second = committed(&source, "the commit that replaces the first");
     told(&source, &["config", "uploadpack.allowFilter", "true"]);
     told(
@@ -2560,12 +2568,34 @@ fn the_cell_s_git_reads_fetch_no_missing_object_and_follow_no_replacement() {
         !missing.status.success(),
         "the read fetched the blob from the clone's promisor remote"
     );
+    let mut older = git_command(&clone, &["cat-file", "-e", &blob]);
+    older.env_remove("GIT_NO_LAZY_FETCH");
+    let missing = output_quiet(&mut older).expect("git starts");
+    assert!(
+        !missing.status.success(),
+        "a read with no GIT_NO_LAZY_FETCH fetched the blob over the file transport"
+    );
     assert!(git_in(&source, &["cat-file", "-e", &blob]).status.success());
     let parent = |commit: &str| told(&source, &["rev-parse", &format!("{commit}^{{tree}}")]);
-    let own = parent(&first);
+    let (own, other) = (parent(&first), parent(&second));
+    assert_ne!(own, other, "the two commits hold one tree");
     told(&source, &["replace", &first, &second]);
     told(&source, &["config", "core.useReplaceRefs", "true"]);
     assert_eq!(parent(&first), own, "the read followed the replacement");
+    let unguarded = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&source)
+        .args(["rev-parse", &format!("{first}^{{tree}}")])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env_remove("GIT_NO_REPLACE_OBJECTS")
+        .output()
+        .expect("git starts");
+    assert_eq!(
+        String::from_utf8_lossy(&unguarded.stdout).trim_end(),
+        other,
+        "a read with neither guard follows the replacement"
+    );
     let command = git_command(&source, &["status"]);
     let words: Vec<&std::ffi::OsStr> = command.get_args().collect();
     assert_eq!(
@@ -2588,6 +2618,15 @@ fn the_cell_s_git_reads_fetch_no_missing_object_and_follow_no_replacement() {
             "{name}"
         );
     }
+    let transports = |command: &std::process::Command| {
+        let set = command
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new("GIT_ALLOW_PROTOCOL"));
+        set.and_then(|(_, value)| value.map(std::ffi::OsStr::to_owned))
+    };
+    assert_eq!(transports(&command), Some(std::ffi::OsString::new()));
+    let cloning = git_command(&source, &["clone", "--quiet", &url, "again"]);
+    assert_eq!(transports(&cloning), Some(std::ffi::OsString::from("file")));
 }
 
 /// The test skips shallow clones because their history may omit the recipe's `start` commit.

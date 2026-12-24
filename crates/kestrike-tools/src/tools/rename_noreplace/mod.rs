@@ -37,18 +37,23 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         return said(format!("{shown}: a path holds a NUL byte"), 2);
     };
     type Word = libc::c_long;
-    let (cwd, flags) = (Word::from(libc::AT_FDCWD), libc::RENAME_NOREPLACE as Word);
-    // SAFETY: `source` and `target` are NUL-terminated strings that outlive the call, passed as
-    // the pointers `renameat2` reads; the other words pass by value, and `AT_FDCWD` resolves
-    // each relative path from the working directory. The kernel's `renameat2` reads five words.
+    let (cwd, flags, unused): (Word, Word, Word) = (
+        Word::from(libc::AT_FDCWD),
+        libc::RENAME_NOREPLACE as Word,
+        0,
+    );
+    // SAFETY: `source` and `target` are NUL-terminated strings that live until the call returns,
+    // and `AT_FDCWD` resolves each relative path from the working directory. musl's `syscall`
+    // reads six words behind the number, and the kernel's `renameat2` reads the first five.
     let status = unsafe {
         libc::syscall(
             libc::SYS_renameat2,
             cwd,
-            source.as_ptr(),
+            source.as_ptr() as Word,
             cwd,
-            target.as_ptr(),
+            target.as_ptr() as Word,
             flags,
+            unused,
         )
     };
     if status == 0 {

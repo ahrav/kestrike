@@ -38,7 +38,7 @@ pub fn gated(attributes: &[Attribute]) -> bool {
 fn names(path: &Path) -> Vec<String> {
     path.segments
         .iter()
-        .map(|segment| segment.ident.to_string())
+        .map(|segment| segment.ident.unraw().to_string())
         .collect()
 }
 
@@ -70,8 +70,8 @@ fn can_set_path(arguments: &TokenStream) -> bool {
     };
     evaluate(&predicate) != Some(false)
         && parts.any(|attribute| match attribute.as_slice() {
-            [TokenTree::Ident(name), ..] if name == "path" => true,
-            [TokenTree::Ident(name), TokenTree::Group(group)] if name == "cfg_attr" => {
+            [TokenTree::Ident(name), ..] if name.unraw() == "path" => true,
+            [TokenTree::Ident(name), TokenTree::Group(group)] if name.unraw() == "cfg_attr" => {
                 can_set_path(&group.stream())
             }
             _ => false,
@@ -88,7 +88,7 @@ fn applies_gate(arguments: &TokenStream) -> bool {
             let names: Vec<String> = attribute
                 .iter()
                 .filter_map(|tree| match tree {
-                    TokenTree::Ident(ident) => Some(ident.to_string()),
+                    TokenTree::Ident(ident) => Some(ident.unraw().to_string()),
                     _ => None,
                 })
                 .collect();

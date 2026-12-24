@@ -47,8 +47,7 @@ const FALSE: [&str; 8] = [
 const MEASURE: &str = "feature = \"measure\"";
 
 /// `measure_read` collapses `feature = "measure"` to [`MEASURE`] so `evaluate` can match it as a
-/// single token, and gives `r#true` and `r#false` back their `r#`, so `evaluate` reads each as
-/// an option's name.
+/// single token.
 fn measure_read<'a>(text: &'a str, tokens: Vec<&'a str>) -> Vec<&'a str> {
     let mut read = Vec::with_capacity(tokens.len());
     let mut at = 0;
@@ -58,10 +57,6 @@ fn measure_read<'a>(text: &'a str, tokens: Vec<&'a str>) -> Vec<&'a str> {
         {
             read.push(MEASURE);
             at += 3;
-        } else if matches!(tokens[at], "true" | "false") && raw_identifier(text, tokens[at]) {
-            let start = tokens[at].as_ptr().addr() - text.as_ptr().addr();
-            read.push(&text[start - 2..start + tokens[at].len()]);
-            at += 1;
         } else {
             read.push(tokens[at]);
             at += 1;
@@ -199,13 +194,16 @@ fn variant_parts<'a, 'b>(tokens: &'b [&'a str]) -> Vec<&'b [&'a str]> {
     parts
 }
 
-fn evaluate(predicate: &[&str]) -> Option<bool> {
+fn evaluate(text: &str, predicate: &[&str]) -> Option<bool> {
     match predicate {
-        ["true"] => Some(true),
-        ["false"] => Some(false),
+        [literal @ ("true" | "false")] if !raw_identifier(text, literal) => {
+            Some(*literal == "true")
+        }
+        ["true" | "false"] => None,
         [name] if FALSE.contains(name) || *name == MEASURE => Some(false),
         [name, "(", inner @ .., ")"] => {
-            let values: Vec<Option<bool>> = arguments(inner).into_iter().map(evaluate).collect();
+            let each = |part| evaluate(text, part);
+            let values: Vec<Option<bool>> = arguments(inner).into_iter().map(each).collect();
             match *name {
                 "all" if values.contains(&Some(false)) => Some(false),
                 "all" if values.iter().all(|value| *value == Some(true)) => Some(true),
@@ -224,15 +222,16 @@ fn evaluate(predicate: &[&str]) -> Option<bool> {
 
 /// True when the attribute body `attribute`, the tokens between `#[` and
 /// `]`, excludes its item.
-fn gates(attribute: &[&str]) -> bool {
+fn gates(text: &str, attribute: &[&str]) -> bool {
     match attribute {
         ["cfg", "(", predicate @ .., ",", ")"] | ["cfg", "(", predicate @ .., ")"] => {
-            evaluate(predicate) == Some(false)
+            evaluate(text, predicate) == Some(false)
         }
         ["cfg_attr", "(", inner @ .., ")"] => {
             let parts = arguments(inner);
             parts.split_first().is_some_and(|(predicate, applied)| {
-                evaluate(predicate) == Some(true) && applied.iter().any(|part| gates(part))
+                evaluate(text, predicate) == Some(true)
+                    && applied.iter().any(|part| gates(text, part))
             })
         }
         _ => {
@@ -248,16 +247,16 @@ fn gates(attribute: &[&str]) -> bool {
 /// True when the attribute body is a `cfg_attr` whose predicate the build
 /// model leaves true or unknown and that applies `path`, directly or
 /// through a nested `cfg_attr`.
-fn sets_path(attribute: &[&str]) -> bool {
+fn sets_path(text: &str, attribute: &[&str]) -> bool {
     let ["cfg_attr", "(", inner @ .., ")"] = attribute else {
         return false;
     };
     let parts = arguments(inner);
     parts.split_first().is_some_and(|(predicate, applied)| {
-        evaluate(predicate) != Some(false)
+        evaluate(text, predicate) != Some(false)
             && applied
                 .iter()
-                .any(|part| part.first() == Some(&"path") || sets_path(part))
+                .any(|part| part.first() == Some(&"path") || sets_path(text, part))
     })
 }
 
@@ -379,7 +378,7 @@ impl Scan<'_> {
         let (mut arm, mut turbofish) = (false, 0usize);
         let mut i = 0;
         while i < tokens.len() {
-            let gated = || attributes.iter().any(|attribute| gates(attribute));
+            let gated = || attributes.iter().any(|attribute| gates(text, attribute));
             let next = tokens.get(i + 1).copied();
             match tokens[i] {
                 "=" if next == Some(">") => {
@@ -412,7 +411,7 @@ impl Scan<'_> {
                 }
                 "#" if next == Some("!") && tokens.get(i + 2) == Some(&"[") => {
                     let end = closing(tokens, i + 2);
-                    if gates(&tokens[i + 3..end - 1]) {
+                    if gates(text, &tokens[i + 3..end - 1]) {
                         return;
                     }
                     i = end;
@@ -477,7 +476,10 @@ impl Scan<'_> {
                         self.found.push(Listed {
                             path: path.join("::"),
                             file: rel.to_owned(),
-                            variants: variants(&tokens[(open + 1).min(end)..end.saturating_sub(1)]),
+                            variants: variants(
+                                text,
+                                &tokens[(open + 1).min(end)..end.saturating_sub(1)],
+                            ),
                         });
                     }
                     attributes.clear();
@@ -510,7 +512,10 @@ impl Scan<'_> {
         attributes: &[&[&str]],
     ) {
         let name = path.join("::");
-        if attributes.iter().any(|attribute| sets_path(attribute)) {
+        if attributes
+            .iter()
+            .any(|attribute| sets_path(text, attribute))
+        {
             self.problems.push(format!(
                 "{rel}: `mod {name}` takes its file from a `cfg_attr` the build model cannot rule out"
             ));
@@ -562,13 +567,13 @@ impl Scan<'_> {
     }
 }
 
-fn variants(body: &[&str]) -> Vec<String> {
+fn variants(text: &str, body: &[&str]) -> Vec<String> {
     let mut found = Vec::new();
     for part in variant_parts(body) {
         let (mut k, mut gated) = (0, false);
         while part.get(k) == Some(&"#") && part.get(k + 1) == Some(&"[") {
             let end = closing(part, k + 1);
-            gated |= gates(&part[k + 2..end - 1]);
+            gated |= gates(text, &part[k + 2..end - 1]);
             k = end;
         }
         if let Some(name) = part.get(k)
@@ -1476,6 +1481,11 @@ fn an_enum_in_an_inline_module_takes_the_module_in_its_path() {
     );
     let register = with_row(
         r#"{"enum":"storage::disk::gen::InnerRefusal","variant":"Busy","sites":[],"state":"unmeasured"}"#,
+    );
+    assert_eq!(fixture(&raw, &register), Vec::<String>::new());
+    let raw = format!("{DISK}pub mod r#true {{\n    pub enum InnerRefusal {{ r#false }}\n}}\n");
+    let register = with_row(
+        r#"{"enum":"storage::disk::true::InnerRefusal","variant":"false","sites":[],"state":"unmeasured"}"#,
     );
     assert_eq!(fixture(&raw, &register), Vec::<String>::new());
 }
