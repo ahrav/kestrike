@@ -714,3 +714,33 @@ fn a_record_of_single_reach_refuses_its_reach_behind_a_carrier_with_no_write_and
         assert_eq!(writes(&store), before, "{reach:?}");
     }
 }
+
+#[test]
+fn a_change_between_the_shard_reread_and_the_acquire_leaves_no_tenure_behind_the_acquire() {
+    let bumped = Some(Target::of(&shard_record(TAKEN + 1)));
+    let superseded = Check::UnheldExit(Lineage::Superseded);
+    let named = confirmed(Check::Volume(Trigger::VolumeState));
+    let ended = confirmed(Check::Local(Local::Ended));
+    let rows: [(Step, Check); 4] = [
+        (bumps_the_shard_record, superseded.clone()),
+        (takes_the_shard_over, superseded),
+        (names_another_shard, named),
+        (ends_the_own_attach, ended),
+    ];
+    for (at, (step, check)) in rows.into_iter().enumerate() {
+        let mut world = World::open();
+        let store = world.store();
+        let moved = store.clone();
+        world.card.after_register = Some(Box::new(move |_| step(&moved)));
+        let refused = (world.restart())
+            .run(&mut client(&store), &sample(), &mut world.card)
+            .unwrap_err();
+        let expected = Refused {
+            check,
+            flip: None,
+            recovery: bumped,
+        };
+        assert_eq!(refused, expected, "{at}");
+        assert_eq!(world.card.log, EXIT, "{at}");
+    }
+}

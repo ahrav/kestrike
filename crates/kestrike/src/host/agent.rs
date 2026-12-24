@@ -1012,10 +1012,6 @@ impl Agent {
             .map(|kept| &kept.status)
     }
 
-    /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows `Held`, or shows the
-    /// `Held` exit of its last incarnation and no serving tenure, and it is silent once its last status, other than
-    /// a parked or closing one, is older than the restart grace the agent holds, [`RESTART_GRACE_US`] unless a test
-    /// set another.
     pub fn healthy(&self, now: u64) -> bool {
         let grace = self.grace();
         // A process that died before its first status reached the agent leaves its role unreported.

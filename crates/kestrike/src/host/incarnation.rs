@@ -21,8 +21,7 @@
 //!   parked status; duties that hold no status link have no ending status, and a park behind them publishes the
 //!   `Starting` status as parked, with the exit's label and no entry. With no served tenure it publishes
 //!   nothing behind its `Starting` status, so the agent's
-//!   silence rule reads the host as it reads a process that holds no tenure; the two exceptions publish a parked
-//!   status with the exit's label and no entry: a request to retire that a fresh acquisition or a bring-up short
+//!   silence rule reads the host as it reads a process that holds no tenure; the park publishes a parked status with the exit's label behind a request to retire that a fresh acquisition or a bring-up short
 //!   of `Live` ended with, and a volume record that names another shard while the shard record still names this
 //!   host owner and that volume active, since a known local refusal is no silence on the host's detector. Where
 //!   the role read returned such a pair, and a retired role behind it ([`Unbegun::foreign`]), the park
@@ -2085,8 +2084,7 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// Holds a process whose incarnation ended through an exit that parks: publishes `status`, its parked status
 /// where the park has one (ONE-EXIT states which parks do; with `None` it publishes nothing as it begins, and
 /// the paragraph on `named` says what it may take later),
-/// to `cell` as the park begins and again ahead of each call of `park`, since that status exempts the process
-/// from the agent's silence rule and the agent reads it for no longer than its staleness bound; and waits in
+/// to `cell` as the park begins and again ahead of each call of `park`, since the agent reads it for no longer than its staleness bound; and waits in
 /// [`wait_seen`] in `role`, the role the incarnation's outcome implies. A view period of the wait is waited out in
 /// calls of `park` bounded by one status period, as [`incarnate`] states for its `park`, and a `stop` that is
 /// set between two calls ends the period. The park's first role read comes ahead of its first

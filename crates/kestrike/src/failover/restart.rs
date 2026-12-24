@@ -25,7 +25,7 @@
 //!    pair the volume record read after it records for another host as the one holder, with every other registrant
 //!    recorded or under an ended attach's key (`LineagePreempt::resolve_counted` over the census above), the
 //!    restart takes the lineage arm of steps 6 to 9. When Report #1 shows nobody holding, `Restart::exits` selects the
-//!    unheld exit of steps 6 to 9 or the refusal [`Check::Unheld`] (UNHELD-EXIT).
+//!    unheld exit of steps 6 to 9 or the refusal [`Check::Unheld`].
 //! 6. Bump `E: n -> n + 1` by an exact-version compare-and-swap on the shard record read in step 1, and proceed only
 //!    on its acknowledged success; the session is `g·2^32 + 2n + 2`.
 //! 7. Preempt-and-Abort naming the own key, which requires Success. The lineage arm instead registers the own pair
@@ -49,7 +49,7 @@
 //!    boundary over those admitted pairs, which the tenure's serving authority starts from. The lineage arm then
 //!    reads the shard record again, and that read must still name the bumped tenure and this active volume: its
 //!    preempt named another host's key, and a takeover can commit over the bumped tenure while that preempt runs.
-//! 9. `Fencing::fenced` fences every coverage page under the new session, so the acknowledged invalidations precede the tenure's service. In the lineage arm, [`WarmSource`] takes the checkpoint, cut and ancestry from the shard record reread after Report #2. Otherwise, it takes them from the record committed by step 6, whose bump changes only `E` from step 1.
+//! 9. `Fencing::fenced` fences every coverage page under the new session, so the acknowledged invalidations precede the tenure's service. In the lineage arm, [`WarmSource`] takes the checkpoint, cut and ancestry from the shard record reread after Report #2.
 //!
 //! Invariants:
 //!
@@ -125,12 +125,7 @@
 //!   - the fresh-host attach to the retained volume, while a recorded registration of another host holds, or a
 //!     replacement on control-plane evidence of actual volume loss.
 //!
-//!   A [`Check::Unheld`] refusal recurs on every rerun while its Report does, and a takeover's Report #1 with nobody
-//!   holding refuses `Holder(Unresolved)`, a designated fresh host's included, so no automatic step ends it: the
-//!   volume and its evidence stay retained and the shard unavailable until an operator acts or the volume is lost. A
-//!   [`Check::Coverage`] refusal of a page cap below the encoded empty page recurs the same way: every rerun that
-//!   passes step 1 and the local record's step refuses it again ahead of its device, and every takeover of the
-//!   record refuses it at its step 1 with no write, until an operator rewrites the record. A
+//!   [`Check::Coverage`] refusal of a page cap below the encoded empty page recurs until an operator rewrites the record. A
 //!   [`Check::RecordedHolder`] refusal at Report #1 recurs while its holder, a recorded pair of this host's own
 //!   earlier attach, holds. It ends by the fresh-host attach, or by a designated standby's takeover, whose Report #1
 //!   admits the holder under SUPERSEDED-TENURE-PREEMPT (`failover::takeover`). A takeover's resolution admits the
@@ -340,10 +335,7 @@ pub enum Check {
     /// registrant is recorded, under the shard record step 1 read naming this host. A predecessor's
     /// registration that ended after a committed takeover, a fresh path that stopped after its bump and before its
     /// Acquire, and a self preempt that unregistered its caller leave this state; none shows volume loss. The restart
-    /// refuses with no flip and carries the target in [`Refused::recovery`]. It issues no Register or Acquire, so a
-    /// rerun over the same reservation refuses again, and a designated host's takeover refuses `Holder(Unresolved)`
-    /// with nobody holding, so the volume stays active and retained and the shard stays unavailable until an operator
-    /// acts or the volume is lost. A rerun whose device step fails holds as well (DEVICE-FAILURE-HOLD).
+    /// refuses with no flip and carries the target in [`Refused::recovery`].
     Unheld,
     /// Report #1 identifies another host's recorded pair as the holder. The pair pins an `Ended` entry, and
     /// `VolumeRecord::preemptable` returns false for that pair. The restart retains the volume and carries the

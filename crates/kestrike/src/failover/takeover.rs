@@ -121,9 +121,6 @@
 //!   into the table at `N_reg` and preempts the holder. The predecessor designated over that tenure while its own
 //!   pair still holds refuses the same way at its takeover, and its restart refuses `Unobserved` before its bump
 //!   with no flip request; its rerun takes the self preempt once the table counts `N_reg`. A
-//!   Report #1 with nobody holding refuses `Holder(Unresolved)`. When `unheld_among_recorded` accepts the successor's
-//!   restart Report, that restart refuses `Unheld` with no flip under NO-HOLDER-HOLD, so a registration that ended
-//!   without a preempt leaves the volume retained as well; an unrecorded registrant keeps the refusal and its flip. A
 //!   successor restart whose device step fails holds with no flip (DEVICE-FAILURE-HOLD), so a transient fault on it
 //!   keeps the volume.
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is the acknowledged CAS on the

@@ -74,7 +74,7 @@
 //!   the run-behind bound counts from the last status the agent kept and not from the last one the child
 //!   published. A status of the ended incarnation that the agent receives after the end starts its count again
 //!   at that receipt, which shortens the silence the agent reads from then on and leaves the bound's interval
-//!   as it was. The run-behind bound is stated for the ends whose silence the agent counts, those whose last
+//!   as it was. The run-behind bound is stated for the ends whose last
 //!   kept status reads `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`: an end whose last kept
 //!   status reads `Parked` or `Closing`, and a held end, are outside it. The sum holds for one restart: a
 //!   successor that the caller starts and that reaches its first status, behind an end the caller read as the
