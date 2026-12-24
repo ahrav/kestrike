@@ -41,7 +41,7 @@ mod segment_v2;
 ))]
 mod segment_v2_barrier_tests;
 #[cfg(test)]
-mod segment_v2_tests;
+pub(crate) mod segment_v2_tests;
 
 pub use boot::{BootIdentity, BootWitness};
 pub(crate) use boot::{BootRule, BootStamp, STAMP_LEN, Writers};

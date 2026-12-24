@@ -1713,25 +1713,37 @@ fn a_fifo_at_the_segment_s_or_the_marker_s_path_opens_as_an_absent_file_without_
     );
 }
 
+pub(crate) fn marker_file(marker: u64) -> std::fs::File {
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+    // SAFETY: the name is a NUL-terminated literal that lives through the call.
+    let fd = unsafe { libc::memfd_create(c"vmclock0".as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(fd >= 0, "the kernel gives an anonymous file");
+    // SAFETY: `fd` is an open descriptor that this function alone holds, and the `File` takes it over.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut device = [0; MARKER_LEN];
+    device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
+    device[16..].copy_from_slice(&marker.to_le_bytes());
+    file.write_all(&device).unwrap();
+    file
+}
+
 #[test]
 fn the_production_reader_gives_a_witness_in_the_initial_time_namespace_alone() {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = scratch_dir("segment-v2-witness");
-    let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
-    let mut device = [0; MARKER_LEN];
-    device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
-    device[16..].copy_from_slice(&MARKER.to_le_bytes());
-    std::fs::write(&marker, device).unwrap();
-    let open = || SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, 100_000_000);
+    let marker = marker_file(MARKER);
+    let open = || {
+        let marker = marker.try_clone().unwrap();
+        SegmentV2::from_files(None, Some(marker), ClockScale::UtcSmeared, 3, 100_000_000)
+    };
     let mut plain = open().expect("a reader on an admitted target");
     let mut regular = open().unwrap().identified(identity());
     let mut reader = open().unwrap().identified(identity()).marker_as_device();
     let host_time = super::super::os::in_host_time(std::path::Path::new("/proc"))
         .expect("the process reads its own time namespace");
     let witness = reader.boot_witness();
-    std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(plain.boot_witness(), None, "a reader with no identity");
     assert_eq!(regular.boot_witness(), None, "a marker in a regular file");
     assert_eq!(

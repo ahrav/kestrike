@@ -167,21 +167,11 @@ fn a_volume_under_the_production_reader_stamps_its_tenure_in_the_initial_time_na
     use super::super::portable::boot_tests::{BOOT, HOST};
     use super::super::portable::{BootIdentity, BootStamp};
     const MARKER: u64 = 0xD15C;
-    let base = crate::bind::fixture::temp_base();
-    let dir = crate::scratch::own_dir(&base, "volume-clock-stamp", 0o700);
-    let mut device = [0; 24];
-    device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
-    device[16..].copy_from_slice(&MARKER.to_le_bytes());
-    std::fs::write(dir.join("vmclock0"), device).unwrap();
+    let marker = super::super::portable::segment_v2_tests::marker_file(MARKER);
     let open = || {
-        SegmentV2::open(
-            &dir.join("shm0"),
-            &dir.join("vmclock0"),
-            TEST_CLOCK.scale,
-            3,
-            100_000_000,
-        )
-        .expect("a reader on an admitted target")
+        let marker = marker.try_clone().unwrap();
+        SegmentV2::from_files(None, Some(marker), TEST_CLOCK.scale, 3, 100_000_000)
+            .expect("a reader on an admitted target")
     };
     let identity = BootIdentity::new(HOST, BOOT).unwrap();
     let host_time = super::super::os::in_host_time(std::path::Path::new("/proc"))
@@ -252,7 +242,6 @@ fn a_volume_under_the_production_reader_stamps_its_tenure_in_the_initial_time_na
             "{case}"
         );
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
